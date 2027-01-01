@@ -8,53 +8,53 @@ import std.mem
 import std.verify
 
 /// Comptime target simulation rate (60 Hz) and fixed timestep delta.
-pub const TARGET_FPS types.Positive[Int] = comptime { 60 }
-pub const MAX_FRAME_SUBSTEPS types.Positive[Int] = comptime { 8 }
+pub const TARGET_FPS types.Positive[int] = comptime { 60 }
+pub const MAX_FRAME_SUBSTEPS types.Positive[int] = comptime { 8 }
 
 /// 8-byte C/GPU-aligned 2D vector (exact match for WGSL `vec2<f32>` / MSL `float2`).
 @ffi.repr(C)
 pub record Vec2f {
-    x Float32
-    y Float32
+    x f32
+    y f32
 }
 
 /// 16-byte GPU Uniform-aligned 3D/4D vector (`vec4<f32>` / `float4` std140/std430).
 @ffi.repr(C)
 pub record Vec4f {
-    x Float32
-    y Float32
-    z Float32
-    w Float32
+    x f32
+    y f32
+    z f32
+    w f32
 }
 
 /// 16-byte GPU-aligned unit quaternion for 3D rotations.
 @ffi.repr(C)
 pub record Quatf {
-    x Float32
-    y Float32
-    z Float32
-    w Float32
+    x f32
+    y f32
+    z f32
+    w f32
 }
 
 /// 64-byte column-major 4x4 projection/model-view matrix (exact GPU UBO layout).
 @ffi.repr(C)
 pub record Mat4f {
-    m00 Float32
-    m01 Float32
-    m02 Float32
-    m03 Float32
-    m10 Float32
-    m11 Float32
-    m12 Float32
-    m13 Float32
-    m20 Float32
-    m21 Float32
-    m22 Float32
-    m23 Float32
-    m30 Float32
-    m31 Float32
-    m32 Float32
-    m33 Float32
+    m00 f32
+    m01 f32
+    m02 f32
+    m03 f32
+    m10 f32
+    m11 f32
+    m12 f32
+    m13 f32
+    m20 f32
+    m21 f32
+    m22 f32
+    m23 f32
+    m30 f32
+    m31 f32
+    m32 f32
+    m33 f32
 }
 
 /// Compile-time GPU Uniform/Vertex ABI alignment proofs (verified before codegen!).
@@ -71,21 +71,21 @@ comptime {
 
 @mem.no_heap
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_dot2_scalar_contract")
-pub pure fn dot2_scalar(ax Float, ay Float, bx Float, by Float) Float {
+pub pure fn dot2_scalar(ax float, ay float, bx float, by float) float {
     ax * bx + ay * by
 }
 
 @mem.no_heap
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_dot3_scalar_contract")
-pub pure fn dot3_scalar(ax Float, ay Float, az Float, bx Float, by Float, bz Float) Float {
+pub pure fn dot3_scalar(ax float, ay float, az float, bx float, by float, bz float) float {
     ax * bx + ay * by + az * bz
 }
 
 @mem.no_heap
 pub pure fn aabb2_overlaps(
-    ax Float, ay Float, aw Float, ah Float,
-    bx Float, by Float, bw Float, bh Float
-) Bool
+    ax float, ay float, aw float, ah float,
+    bx float, by float, bw float, bh float
+) bool
     requires aw > 0.0 && ah > 0.0 && bw > 0.0 && bh > 0.0
 {
     ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by
@@ -93,9 +93,9 @@ pub pure fn aabb2_overlaps(
 
 @mem.no_heap
 pub pure fn aabb3_overlaps(
-    ax0 Float, ay0 Float, az0 Float, ax1 Float, ay1 Float, az1 Float,
-    bx0 Float, by0 Float, bz0 Float, bx1 Float, by1 Float, bz1 Float
-) Bool
+    ax0 float, ay0 float, az0 float, ax1 float, ay1 float, az1 float,
+    bx0 float, by0 float, bz0 float, bx1 float, by1 float, bz1 float
+) bool
     requires ax0 <= ax1 && ay0 <= ay1 && az0 <= az1
     requires bx0 <= bx1 && by0 <= by1 && bz0 <= bz1
 {
@@ -105,7 +105,7 @@ pub pure fn aabb3_overlaps(
 /// Fixed-timestep accumulator step count: statically verified zero-allocation and bounded
 /// by `MAX_FRAME_SUBSTEPS` to prevent spiral-of-death frame stalls!
 @mem.no_heap
-pub pure fn fixed_timestep_steps(accum_ms Int, frame_dt_ms Int, step_ms types.Positive[Int]) Int
+pub pure fn fixed_timestep_steps(accum_ms int, frame_dt_ms int, step_ms types.Positive[int]) int
     requires accum_ms >= 0 && frame_dt_ms >= 0
     ensures result >= 0 && result <= MAX_FRAME_SUBSTEPS
 {
@@ -118,10 +118,10 @@ pub pure fn fixed_timestep_steps(accum_ms Int, frame_dt_ms Int, step_ms types.Po
 @mem.no_heap
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_spatial_cell_index_contract")
 pub pure fn spatial_cell_index(
-    cx types.NonNegative[Int],
-    cy types.NonNegative[Int],
-    grid_w types.Positive[Int]
-) types.NonNegative[Int]
+    cx types.NonNegative[int],
+    cy types.NonNegative[int],
+    grid_w types.Positive[int]
+) types.NonNegative[int]
     requires cx < grid_w
 {
     cy * grid_w + cx
@@ -143,25 +143,25 @@ pub pure fn mat4_identity() Mat4f {
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_mat4_translate_contract")
-pub pure fn mat4_translate(tx Float, ty Float, tz Float) Mat4f {
+pub pure fn mat4_translate(tx float, ty float, tz float) Mat4f {
     let z = 0.0f32
     let o = 1.0f32
     Mat4f {
         m00 = o, m01 = z, m02 = z, m03 = z,
         m10 = z, m11 = o, m12 = z, m13 = z,
         m20 = z, m21 = z, m22 = o, m23 = z,
-        m30 = tx.as!(Float32), m31 = ty.as!(Float32), m32 = tz.as!(Float32), m33 = o,
+        m30 = tx.as!(f32), m31 = ty.as!(f32), m32 = tz.as!(f32), m33 = o,
     }
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_mat4_scale_contract")
-pub pure fn mat4_scale(sx Float, sy Float, sz Float) Mat4f {
+pub pure fn mat4_scale(sx float, sy float, sz float) Mat4f {
     let z = 0.0f32
     let o = 1.0f32
     Mat4f {
-        m00 = sx.as!(Float32), m01 = z, m02 = z, m03 = z,
-        m10 = z, m11 = sy.as!(Float32), m12 = z, m13 = z,
-        m20 = z, m21 = z, m22 = sz.as!(Float32), m23 = z,
+        m00 = sx.as!(f32), m01 = z, m02 = z, m03 = z,
+        m10 = z, m11 = sy.as!(f32), m12 = z, m13 = z,
+        m20 = z, m21 = z, m22 = sz.as!(f32), m23 = z,
         m30 = z, m31 = z, m32 = z, m33 = o,
     }
 }
@@ -169,87 +169,87 @@ pub pure fn mat4_scale(sx Float, sy Float, sz Float) Mat4f {
 /// Column-major 4x4 matrix multiplication (`a * b`).
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_mat4_mul_contract")
 pub pure fn mat4_mul(a Mat4f, b Mat4f) Mat4f {
-    let a00 = a.m00.as(Float)
-    let a01 = a.m01.as(Float)
-    let a02 = a.m02.as(Float)
-    let a03 = a.m03.as(Float)
-    let a10 = a.m10.as(Float)
-    let a11 = a.m11.as(Float)
-    let a12 = a.m12.as(Float)
-    let a13 = a.m13.as(Float)
-    let a20 = a.m20.as(Float)
-    let a21 = a.m21.as(Float)
-    let a22 = a.m22.as(Float)
-    let a23 = a.m23.as(Float)
-    let a30 = a.m30.as(Float)
-    let a31 = a.m31.as(Float)
-    let a32 = a.m32.as(Float)
-    let a33 = a.m33.as(Float)
+    let a00 = a.m00.as(float)
+    let a01 = a.m01.as(float)
+    let a02 = a.m02.as(float)
+    let a03 = a.m03.as(float)
+    let a10 = a.m10.as(float)
+    let a11 = a.m11.as(float)
+    let a12 = a.m12.as(float)
+    let a13 = a.m13.as(float)
+    let a20 = a.m20.as(float)
+    let a21 = a.m21.as(float)
+    let a22 = a.m22.as(float)
+    let a23 = a.m23.as(float)
+    let a30 = a.m30.as(float)
+    let a31 = a.m31.as(float)
+    let a32 = a.m32.as(float)
+    let a33 = a.m33.as(float)
 
-    let b00 = b.m00.as(Float)
-    let b01 = b.m01.as(Float)
-    let b02 = b.m02.as(Float)
-    let b03 = b.m03.as(Float)
-    let b10 = b.m10.as(Float)
-    let b11 = b.m11.as(Float)
-    let b12 = b.m12.as(Float)
-    let b13 = b.m13.as(Float)
-    let b20 = b.m20.as(Float)
-    let b21 = b.m21.as(Float)
-    let b22 = b.m22.as(Float)
-    let b23 = b.m23.as(Float)
-    let b30 = b.m30.as(Float)
-    let b31 = b.m31.as(Float)
-    let b32 = b.m32.as(Float)
-    let b33 = b.m33.as(Float)
+    let b00 = b.m00.as(float)
+    let b01 = b.m01.as(float)
+    let b02 = b.m02.as(float)
+    let b03 = b.m03.as(float)
+    let b10 = b.m10.as(float)
+    let b11 = b.m11.as(float)
+    let b12 = b.m12.as(float)
+    let b13 = b.m13.as(float)
+    let b20 = b.m20.as(float)
+    let b21 = b.m21.as(float)
+    let b22 = b.m22.as(float)
+    let b23 = b.m23.as(float)
+    let b30 = b.m30.as(float)
+    let b31 = b.m31.as(float)
+    let b32 = b.m32.as(float)
+    let b33 = b.m33.as(float)
 
     Mat4f {
-        m00 = (a00 * b00 + a10 * b01 + a20 * b02 + a30 * b03).as!(Float32),
-        m01 = (a01 * b00 + a11 * b01 + a21 * b02 + a31 * b03).as!(Float32),
-        m02 = (a02 * b00 + a12 * b01 + a22 * b02 + a32 * b03).as!(Float32),
-        m03 = (a03 * b00 + a13 * b01 + a23 * b02 + a33 * b03).as!(Float32),
-        m10 = (a00 * b10 + a10 * b11 + a20 * b12 + a30 * b13).as!(Float32),
-        m11 = (a01 * b10 + a11 * b11 + a21 * b12 + a31 * b13).as!(Float32),
-        m12 = (a02 * b10 + a12 * b11 + a22 * b12 + a32 * b13).as!(Float32),
-        m13 = (a03 * b10 + a13 * b11 + a23 * b12 + a33 * b13).as!(Float32),
-        m20 = (a00 * b20 + a10 * b21 + a20 * b22 + a30 * b23).as!(Float32),
-        m21 = (a01 * b20 + a11 * b21 + a21 * b22 + a31 * b23).as!(Float32),
-        m22 = (a02 * b20 + a12 * b21 + a22 * b22 + a32 * b23).as!(Float32),
-        m23 = (a03 * b20 + a13 * b21 + a23 * b22 + a33 * b23).as!(Float32),
-        m30 = (a00 * b30 + a10 * b31 + a20 * b32 + a30 * b33).as!(Float32),
-        m31 = (a01 * b30 + a11 * b31 + a21 * b32 + a31 * b33).as!(Float32),
-        m32 = (a02 * b30 + a12 * b31 + a22 * b32 + a32 * b33).as!(Float32),
-        m33 = (a03 * b30 + a13 * b31 + a23 * b32 + a33 * b33).as!(Float32),
+        m00 = (a00 * b00 + a10 * b01 + a20 * b02 + a30 * b03).as!(f32),
+        m01 = (a01 * b00 + a11 * b01 + a21 * b02 + a31 * b03).as!(f32),
+        m02 = (a02 * b00 + a12 * b01 + a22 * b02 + a32 * b03).as!(f32),
+        m03 = (a03 * b00 + a13 * b01 + a23 * b02 + a33 * b03).as!(f32),
+        m10 = (a00 * b10 + a10 * b11 + a20 * b12 + a30 * b13).as!(f32),
+        m11 = (a01 * b10 + a11 * b11 + a21 * b12 + a31 * b13).as!(f32),
+        m12 = (a02 * b10 + a12 * b11 + a22 * b12 + a32 * b13).as!(f32),
+        m13 = (a03 * b10 + a13 * b11 + a23 * b12 + a33 * b13).as!(f32),
+        m20 = (a00 * b20 + a10 * b21 + a20 * b22 + a30 * b23).as!(f32),
+        m21 = (a01 * b20 + a11 * b21 + a21 * b22 + a31 * b23).as!(f32),
+        m22 = (a02 * b20 + a12 * b21 + a22 * b22 + a32 * b23).as!(f32),
+        m23 = (a03 * b20 + a13 * b21 + a23 * b22 + a33 * b23).as!(f32),
+        m30 = (a00 * b30 + a10 * b31 + a20 * b32 + a30 * b33).as!(f32),
+        m31 = (a01 * b30 + a11 * b31 + a21 * b32 + a31 * b33).as!(f32),
+        m32 = (a02 * b30 + a12 * b31 + a22 * b32 + a32 * b33).as!(f32),
+        m33 = (a03 * b30 + a13 * b31 + a23 * b32 + a33 * b33).as!(f32),
     }
 }
 
 /// Right-handed reverse-Z/0..1 perspective projection matrix (Metal/Vulkan/WebGPU clip space).
 /// Statically verifies `aspect > 0`, `near_z > 0`, `far_z > near_z`, and `focal_len > 0`!
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_mat4_perspective_focal_contract")
-pub pure fn mat4_perspective_focal(focal_len Float, aspect Float, near_z Float, far_z Float) Mat4f
+pub pure fn mat4_perspective_focal(focal_len float, aspect float, near_z float, far_z float) Mat4f
     requires focal_len > 0.0 && aspect > 0.0 && near_z > 0.0 && far_z > near_z
 {
     let z = 0.0f32
     let inv_range = 1.0 / (near_z - far_z)
     Mat4f {
-        m00 = (focal_len / aspect).as!(Float32), m01 = z, m02 = z, m03 = z,
-        m10 = z, m11 = focal_len.as!(Float32), m12 = z, m13 = z,
-        m20 = z, m21 = z, m22 = (far_z * inv_range).as!(Float32), m23 = (-1.0).as(Float32),
-        m30 = z, m31 = z, m32 = (near_z * far_z * inv_range).as!(Float32), m33 = z,
+        m00 = (focal_len / aspect).as!(f32), m01 = z, m02 = z, m03 = z,
+        m10 = z, m11 = focal_len.as!(f32), m12 = z, m13 = z,
+        m20 = z, m21 = z, m22 = (far_z * inv_range).as!(f32), m23 = (-1.0).as(f32),
+        m30 = z, m31 = z, m32 = (near_z * far_z * inv_range).as!(f32), m33 = z,
     }
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_mat4_transform_vec4_contract")
 pub pure fn mat4_transform_vec4(m Mat4f, v Vec4f) Vec4f {
-    let x = v.x.as(Float)
-    let y = v.y.as(Float)
-    let z = v.z.as(Float)
-    let w = v.w.as(Float)
+    let x = v.x.as(float)
+    let y = v.y.as(float)
+    let z = v.z.as(float)
+    let w = v.w.as(float)
     Vec4f {
-        x = ((m.m00.as(Float)) * x + (m.m10.as(Float)) * y + (m.m20.as(Float)) * z + (m.m30.as(Float)) * w).as!(Float32),
-        y = ((m.m01.as(Float)) * x + (m.m11.as(Float)) * y + (m.m21.as(Float)) * z + (m.m31.as(Float)) * w).as!(Float32),
-        z = ((m.m02.as(Float)) * x + (m.m12.as(Float)) * y + (m.m22.as(Float)) * z + (m.m32.as(Float)) * w).as!(Float32),
-        w = ((m.m03.as(Float)) * x + (m.m13.as(Float)) * y + (m.m23.as(Float)) * z + (m.m33.as(Float)) * w).as!(Float32),
+        x = ((m.m00.as(float)) * x + (m.m10.as(float)) * y + (m.m20.as(float)) * z + (m.m30.as(float)) * w).as!(f32),
+        y = ((m.m01.as(float)) * x + (m.m11.as(float)) * y + (m.m21.as(float)) * z + (m.m31.as(float)) * w).as!(f32),
+        z = ((m.m02.as(float)) * x + (m.m12.as(float)) * y + (m.m22.as(float)) * z + (m.m32.as(float)) * w).as!(f32),
+        w = ((m.m03.as(float)) * x + (m.m13.as(float)) * y + (m.m23.as(float)) * z + (m.m33.as(float)) * w).as!(f32),
     }
 }
 
@@ -259,38 +259,38 @@ pub pure fn quat_identity() Quatf {
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_quat_mul_contract")
 pub pure fn quat_mul(a Quatf, b Quatf) Quatf {
-    let ax = a.x.as(Float)
-    let ay = a.y.as(Float)
-    let az = a.z.as(Float)
-    let aw = a.w.as(Float)
-    let bx = b.x.as(Float)
-    let by = b.y.as(Float)
-    let bz = b.z.as(Float)
-    let bw = b.w.as(Float)
+    let ax = a.x.as(float)
+    let ay = a.y.as(float)
+    let az = a.z.as(float)
+    let aw = a.w.as(float)
+    let bx = b.x.as(float)
+    let by = b.y.as(float)
+    let bz = b.z.as(float)
+    let bw = b.w.as(float)
     Quatf {
-        x = (aw * bx + ax * bw + ay * bz - az * by).as!(Float32),
-        y = (aw * by - ax * bz + ay * bw + az * bx).as!(Float32),
-        z = (aw * bz + ax * by - ay * bx + az * bw).as!(Float32),
-        w = (aw * bw - ax * bx - ay * by - az * bz).as!(Float32),
+        x = (aw * bx + ax * bw + ay * bz - az * by).as!(f32),
+        y = (aw * by - ax * bz + ay * bw + az * bx).as!(f32),
+        z = (aw * bz + ax * by - ay * bx + az * bw).as!(f32),
+        w = (aw * bw - ax * bx - ay * by - az * bz).as!(f32),
     }
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_quat_normalize_contract")
 pub pure fn quat_normalize(q Quatf) Quatf {
-    let x = q.x.as(Float)
-    let y = q.y.as(Float)
-    let z = q.z.as(Float)
-    let w = q.w.as(Float)
+    let x = q.x.as(float)
+    let y = q.y.as(float)
+    let z = q.z.as(float)
+    let w = q.w.as(float)
     let n2 = x * x + y * y + z * z + w * w
     if n2 <= 0.0000000001 {
         return quat_identity()
     }
     let inv = 1.0 / math.sqrt(types.clamp_non_neg(n2))
     Quatf {
-        x = (x * inv).as!(Float32),
-        y = (y * inv).as!(Float32),
-        z = (z * inv).as!(Float32),
-        w = (w * inv).as!(Float32),
+        x = (x * inv).as!(f32),
+        y = (y * inv).as!(f32),
+        z = (z * inv).as!(f32),
+        w = (w * inv).as!(f32),
     }
 }
 
@@ -298,11 +298,11 @@ pub pure fn quat_normalize(q Quatf) Quatf {
 @mem.no_heap
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_ray_aabb3_intersect_contract")
 pub pure fn ray_aabb3_intersect(
-    ox Float, oy Float, oz Float,
-    inv_dx Float, inv_dy Float, inv_dz Float,
-    bmin_x Float, bmin_y Float, bmin_z Float,
-    bmax_x Float, bmax_y Float, bmax_z Float
-) Bool
+    ox float, oy float, oz float,
+    inv_dx float, inv_dy float, inv_dz float,
+    bmin_x float, bmin_y float, bmin_z float,
+    bmax_x float, bmax_y float, bmax_z float
+) bool
     requires bmin_x <= bmax_x && bmin_y <= bmax_y && bmin_z <= bmax_z
 {
     let tx1 = (bmin_x - ox) * inv_dx

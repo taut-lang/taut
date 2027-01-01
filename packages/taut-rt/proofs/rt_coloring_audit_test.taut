@@ -80,8 +80,8 @@ fn audit_opt_level(kir_dir Text, opt_tag Text, suffix Text) RtColorSummary {
     let total = s_core.merge(s_sync).merge(s_alloc).merge(s_sn).merge(s_zc)
     io.println(
         f"  A-09 [{opt_tag}] PASS: roots={total.total_roots} "
-        ++ f"(C0={total.color0}, C1={total.color1}, C2={total.color2}, C3={total.color3}, C4={total.color4}) | "
-        ++ f"lock_fns={total.total_lock_fns} (spin={total.spin_lock_fns}, mutex={total.mutex_lock_fns})"
+            ++ f"(C0={total.color0}, C1={total.color1}, C2={total.color2}, C3={total.color3}, C4={total.color4}) | "
+            ++ f"lock_fns={total.total_lock_fns} (spin={total.spin_lock_fns}, mutex={total.mutex_lock_fns})"
     )
     total
 }

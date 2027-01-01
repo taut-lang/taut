@@ -15,8 +15,8 @@ pub const AI_DIAG_FORMAT Text = "taut-ai-diag-v1"
 
 pub record AiDiagItem {
     pub file       Text
-    pub line       Int
-    pub col        Int
+    pub line       int
+    pub col        int
     pub code       Text
     pub fn_name    Text
     pub kind       Text
@@ -28,8 +28,8 @@ pub record AiDiagItem {
 impl AiDiagItem {
     pub pure fn new(
         file Text,
-        line Int,
-        col Int,
+        line int,
+        col int,
         code Text,
         fn_name Text,
         kind Text,
@@ -114,7 +114,7 @@ impl AiDiagEmitter {
     }
 
     /// Collapses newlines/redundant whitespace and truncates cleanly to `max_len` bytes.
-    pure fn compact_text(s Text, max_len Int) Text {
+    pure fn compact_text(s Text, max_len int) Text {
         let n = s.len()
         let b = text.TextBuilder.new()
         var prev_sp = true
@@ -139,7 +139,7 @@ impl AiDiagEmitter {
     }
 
     /// Renders a single-line compact `taut-ai-diag-v1` JSON payload.
-    pub pure fn render(ok Bool, diags List[AiDiagItem]) Text {
+    pub pure fn render(ok bool, diags List[AiDiagItem]) Text {
         var arr List[json.JsonValue] = []
         var i = 0
         while i < diags.len() {
@@ -159,8 +159,8 @@ impl AiDiagEmitter {
 
     pure fn render_single_error(
         file Text,
-        line Int,
-        col Int,
+        line int,
+        col int,
         code Text,
         fn_name Text,
         kind Text,
@@ -183,6 +183,7 @@ impl AiDiagEmitter {
             tv.DiagCode.E0413 => ("cast", "prove range for .as(T) or use .as?(T)")
             tv.DiagCode.E0414 => ("ensures", "strengthen guard or fix return expr")
             tv.DiagCode.E0415 => ("vacuous_requires", "relax contradictory requires clauses so at least one valid input exists")
+            tv.DiagCode.E0460 => ("legacy_primitive", "replace retired PascalCase machine primitive with canonical D-90 lowercase spelling")
             tv.DiagCode.E0506 => ("coherence_guard", "do not override core traits or literals on built-in scalar/math types")
             tv.DiagCode.E0622 => ("checkfree", "discharge runtime check statically")
             tv.DiagCode.E0701 => ("invariant", "strengthen loop invariant")
@@ -211,7 +212,7 @@ impl AiDiagEmitter {
     }
 
     /// Resolves the enclosing function/method name for a 1-based source `line`.
-    pure fn find_enclosing_fn_at_line(arena syntax.AstArena, prog syntax.ProgramNode, line Int) Text {
+    pure fn find_enclosing_fn_at_line(arena syntax.AstArena, prog syntax.ProgramNode, line int) Text {
         var best_name = ""
         var best_line = 0
         var di = 0

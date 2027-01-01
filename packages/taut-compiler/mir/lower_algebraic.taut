@@ -8,7 +8,7 @@ import std.ffi
 import std.text
 import taut_compiler.syntax
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum MirAlgKind {
     MaNone       = 0
@@ -23,9 +23,9 @@ pub record MirAlgInfo {
     pub inner_name Text
     pub inner_ty   MirType
     pub erased_ty  MirType
-    pub bits       Int
-    pub is_signed  Bool
-    pub modulus    Int
+    pub bits       int
+    pub is_signed  bool
+    pub modulus    int
 }
 
 impl MirAlgInfo {
@@ -42,16 +42,16 @@ impl MirAlgInfo {
         }
     }
 
-    pub pure fn is_some(self) Bool {
+    pub pure fn is_some(self) bool {
         self.kind.tag() != MirAlgKind.MaNone.tag()
     }
 }
 
-pure fn mir_alg_scalar_ty(raw_name Text, ptr_bits Int) Option[MirType] {
+pure fn mir_alg_scalar_ty(raw_name Text, ptr_bits int) Option[MirType] {
     mir_alg_scalar_ty_d90(raw_name, ptr_bits)
 }
 
-pure fn mir_alg_unsigned_ty_for_bits(bits Int) MirType {
+pure fn mir_alg_unsigned_ty_for_bits(bits int) MirType {
     if bits == 8 { return MirType.uint8() }
     if bits == 16 { return MirType.uint16() }
     if bits == 32 { return MirType.uint32() }
@@ -60,7 +60,7 @@ pure fn mir_alg_unsigned_ty_for_bits(bits Int) MirType {
 
 /// Decodes a canonical algebraic type name (`Wrapping[UInt32]`, `Saturating[Int8]`, `ModInt[7]`)
 /// into its unboxed scalar `MirType` and algebraic metadata.
-pub pure fn mir_parse_alg_type_name(name Text, ptr_bits Int) MirAlgInfo
+pub pure fn mir_parse_alg_type_name(name Text, ptr_bits int) MirAlgInfo
     ensures result.bits >= 0 && result.modulus >= 0
 {
     let n = name.len()
@@ -153,7 +153,7 @@ pub pure fn mir_parse_alg_type_name(name Text, ptr_bits Int) MirAlgInfo
 }
 
 /// Maps a D-86 explicit algebraic literal suffix (`wu8..wint`, `su8..sint`) to its erased `MirType`.
-pure fn mir_alg_type_from_suffix(suf Text, ptr_bits Int) Option[MirType] {
+pure fn mir_alg_type_from_suffix(suf Text, ptr_bits int) Option[MirType] {
     var canon = ""
     if suf == "wu8" { canon = "Wrapping[UInt8]" }
     else if suf == "wu16" { canon = "Wrapping[UInt16]" }
@@ -186,7 +186,7 @@ pure fn mir_alg_type_from_suffix(suf Text, ptr_bits Int) Option[MirType] {
 
 impl AstLowerer {
     /// Resolves `Wrapping[T]`, `Saturating[T]`, or `ModInt[P]` AST type nodes directly to erased scalars.
-    pure fn try_resolve_alg_type_node(self, tn syntax.TypeNode, depth Int) Option[MirType] {
+    pure fn try_resolve_alg_type_node(self, tn syntax.TypeNode, depth int) Option[MirType] {
         if !tn.name.match("Wrapping" | "Saturating" | "ModInt") {
             return None
         }
@@ -239,7 +239,7 @@ impl AstLowerer {
         if info.is_some() { Some(info.erased_ty) } else { None }
     }
 
-    pure fn eval_alg_const_name(self, nm Text) Int {
+    pure fn eval_alg_const_name(self, nm Text) int {
         let cidx = self.find_const(nm)
         if cidx >= 0 && cidx < len(self.consts) {
             return self.consts[cidx].val
@@ -247,7 +247,7 @@ impl AstLowerer {
         AstLowerer.parse_int_literal(nm)
     }
 
-    pure fn eval_alg_const_expr(self, eid syntax.ExprId, depth Int) Int {
+    pure fn eval_alg_const_expr(self, eid syntax.ExprId, depth int) int {
         if !eid.is_some() {
             return 0
         }
@@ -342,7 +342,7 @@ impl AstLowerer {
         inout self,
         eid syntax.ExprId,
         e syntax.ExprNode,
-        depth Int
+        depth int
     ) Result[Option[MirValId], Text] {
         // Fold negated signed algebraic literal (`-128si8`, `-128wi8`, `-5`) before unary dispatch
         if e.un_op.tag() == syntax.UnOpKind.UnNeg.tag() && e.lhs.is_some() {
@@ -380,7 +380,7 @@ impl AstLowerer {
                         let ln = self.arena.exprs[lidx]
                         let may_alg = ln.kind.match(
                             syntax.ExprKind.ExUnary | syntax.ExprKind.ExBinary | syntax.ExprKind.ExMethodCall
-                            | syntax.ExprKind.ExCall
+                                | syntax.ExprKind.ExCall
                         )
                         if !may_alg {
                             return Ok(None)
@@ -644,7 +644,7 @@ impl AstLowerer {
         inout self,
         eid syntax.ExprId,
         e syntax.ExprNode,
-        depth Int
+        depth int
     ) Result[Option[MirValId], Text] {
         // 1. Static calls on `Wrapping` / `Saturating` / `ModInt`
         if e.lhs.is_some() {
@@ -848,7 +848,7 @@ impl AstLowerer {
         v MirValId,
         n_val MirValId,
         info MirAlgInfo,
-        is_left Bool
+        is_left bool
     ) MirValId {
         let u_ty = mir_alg_unsigned_ty_for_bits(info.bits)
         let n64 = self.emit_alg_cast(n_val, MirType.int64())
@@ -1191,7 +1191,7 @@ impl AstLowerer {
         self.emit_alg_cast(res, info.erased_ty)
     }
 
-    pure fn emit_mod_add_i64(inout self, a64 MirValId, b64 MirValId, p Int) MirValId {
+    pure fn emit_mod_add_i64(inout self, a64 MirValId, b64 MirValId, p int) MirValId {
         let p_c = self.emit_const_int(p)
         let gap = self.emit_alg_wrap_binop(MirOpKind.OpSub, p_c, a64, MirType.int64())
         let wrap = self.emit_alg_cmp(MirOpKind.OpGe, b64, gap, MirType.int64())
@@ -1219,7 +1219,7 @@ impl AstLowerer {
         self.emit_alg_cast(res, info.erased_ty)
     }
 
-    pure fn emit_mod_mul_i64(inout self, a64 MirValId, b64 MirValId, p Int) MirValId {
+    pure fn emit_mod_mul_i64(inout self, a64 MirValId, b64 MirValId, p int) MirValId {
         if p <= 3037000499 {
             let prod = self.emit_alg_wrap_binop(MirOpKind.OpMul, a64, b64, MirType.int64())
             let p_c = self.emit_const_int(p)
@@ -1305,7 +1305,7 @@ impl AstLowerer {
         self.emit_alg_cast(acc_p, info.erased_ty)
     }
 
-    pure fn emit_mod_inv(inout self, a MirValId, info MirAlgInfo, proved_nz Bool) MirValId {
+    pure fn emit_mod_inv(inout self, a MirValId, info MirAlgInfo, proved_nz bool) MirValId {
         if !proved_nz {
             let a64 = self.emit_alg_cast(a, MirType.int64())
             let z = self.emit_const_int(0)
@@ -1330,11 +1330,13 @@ impl AstLowerer {
         rname Text,
         arg_names List[Text],
         raw_vals List[MirValId],
-        has_base Bool,
-        base_v MirValId
+        has_base bool,
+        base_v MirValId,
+        depth int
     ) Result[List[MirValId], Text] {
         let ridx = self.module.find_record(rname)
-        if ridx < 0 || ridx >= len(self.module.records) || (len(arg_names) == 0 && !has_base) {
+        if ridx < 0 || ridx >= self.module.records.len()
+            || (arg_names.len() == 0 && !has_base && raw_vals.len() == self.module.records[ridx].field_names.len()) {
             return Ok(raw_vals)
         }
         let rdef = self.module.records[ridx]
@@ -1353,9 +1355,7 @@ impl AstLowerer {
                     }
                     di = mir_inc(di)
                 }
-                if !found_decl {
-                    return Err("unknown field `" ++ an ++ "` in record literal `" ++ rname ++ "`")
-                }
+                if !found_decl { return Err("unknown field `" ++ an ++ "` in record literal `" ++ rname ++ "`") }
             }
             chk_i = mir_inc(chk_i)
         }
@@ -1382,10 +1382,11 @@ impl AstLowerer {
                 fg.imm_str = fnm
                 self.emit_inst(fg)
                 ordered.push(fv)
-            } else if len(arg_names) == 0 && fi < len(raw_vals) {
+            } else if arg_names.len() == 0 && fi < raw_vals.len() {
                 ordered.push(raw_vals[fi])
             } else {
-                return Err("record literal `" ++ rname ++ "` missing required field `" ++ fnm ++ "`")
+                let def_eid = self.lookup_record_field_default_expr(rname, fnm)
+                if def_eid.is_some() { ordered.push(self.lower_expr(def_eid, mir_inc(depth))?) } else { return Err("record literal `" ++ rname ++ "` missing required field `" ++ fnm ++ "`") }
             }
             fi = mir_inc(fi)
         }

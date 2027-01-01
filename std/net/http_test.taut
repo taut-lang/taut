@@ -146,9 +146,24 @@ fn http_multiplexed_c10k_single_thread_concurrent_keepalive() {
 
     // Open 3 simultaneous Keep-Alive connections and interleave requests across ALL 3
     // concurrently — proves the single-threaded Reactor truly multiplexes non-blocking sockets!
-    var c1 = match http_connect(host) { Ok(c) => c Err(_) => { assert false; HttpConn { fd = -1, host = "", buf = "" } } }
-    var c2 = match http_connect(host) { Ok(c) => c Err(_) => { assert false; HttpConn { fd = -1, host = "", buf = "" } } }
-    var c3 = match http_connect(host) { Ok(c) => c Err(_) => { assert false; HttpConn { fd = -1, host = "", buf = "" } } }
+    var c1 = match http_connect(host) {
+        Ok(c) => c Err(_) => {
+            assert false
+            HttpConn { fd = -1, host = "", buf = "" }
+        }
+    }
+    var c2 = match http_connect(host) {
+        Ok(c) => c Err(_) => {
+            assert false
+            HttpConn { fd = -1, host = "", buf = "" }
+        }
+    }
+    var c3 = match http_connect(host) {
+        Ok(c) => c Err(_) => {
+            assert false
+            HttpConn { fd = -1, host = "", buf = "" }
+        }
+    }
 
     var round = 0
     while round < 4 {
@@ -218,7 +233,12 @@ fn http_multiplexed_hardened_resists_slowloris_and_header_flood_without_blocking
     net_close(flood)
 
     // 3. Healthy Keep-Alive client must be served immediately despite the 3 stalled Slowloris sockets
-    var healthy = match http_connect(host) { Ok(c) => c Err(_) => { assert false; HttpConn { fd = -1, host = "", buf = "" } } }
+    var healthy = match http_connect(host) {
+        Ok(c) => c Err(_) => {
+            assert false
+            HttpConn { fd = -1, host = "", buf = "" }
+        }
+    }
     match healthy.get("/fast") { Ok(r) => { assert r.status == 200 && r.body == "ok:/fast" } Err(_) => { assert false } }
     match healthy.get("/fast2") { Ok(r) => { assert r.status == 200 && r.body == "ok:/fast2" } Err(_) => { assert false } }
     healthy.close()
@@ -625,7 +645,7 @@ fn http_r1_p1_regressions_sse_cr_close_delimited_pipelined_and_drain_timeout() {
             discard net_write_text(
                 cfd,
                 "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nresp1"
-                ++ "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nresp2"
+                    ++ "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nresp2"
             )
             discard net_read(cfd, 1024)
             net_close(cfd)
@@ -711,7 +731,7 @@ fn http_r1_p1_regressions_sse_cr_close_delimited_pipelined_and_drain_timeout() {
     assert srv_bw.join() >= 1
 }
 
-pure fn verify_http_message_ready_min_len_contract(b Bytes) Bool
+pure fn verify_http_message_ready_min_len_contract(b Bytes) bool
     ensures !result || b.len() >= 4
 {
     http_message_ready(b)
@@ -1680,7 +1700,7 @@ fn http_async_timer_wheel_smoke() {
 }
 
 record TestDirectWireHandler {
-    tag Int
+    tag int
 }
 
 impl HttpWireHandler for TestDirectWireHandler {
@@ -1690,8 +1710,8 @@ impl HttpWireHandler for TestDirectWireHandler {
         raw Bytes,
         chunked_body Option[Bytes],
         inout out Bytes,
-        inout delay_ms Int
-    ) Int {
+        inout delay_ms int
+    ) int {
         if req.path_eq(raw, "/direct") {
             let blen = match chunked_body {
                 Some(b) => b.len()

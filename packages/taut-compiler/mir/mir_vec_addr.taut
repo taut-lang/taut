@@ -14,39 +14,39 @@
 // 0. L0-Verified Safe Indexing & Nominal-ID Helpers (Shared by Wave 3 Passes)
 // ============================================================================
 
-pure fn vec_int_at(xs List[Int], idx Int, default_v Int) Int {
+pure fn vec_int_at(xs List[int], idx int, default_v int) int {
     if idx >= 0 && idx < xs.len() { xs[idx] } else { default_v }
 }
 
-pure fn vec_bool_at(xs List[Bool], idx Int) Bool {
+pure fn vec_bool_at(xs List[bool], idx int) bool {
     idx >= 0 && idx < xs.len() && xs[idx]
 }
 
-pure fn vec_val_at(xs List[MirValId], idx Int) MirValId {
+pure fn vec_val_at(xs List[MirValId], idx int) MirValId {
     if idx >= 0 && idx < xs.len() { xs[idx] } else { MirValId.none() }
 }
 
-pure fn vec_int_set(inout xs List[Int], idx Int, v Int) {
+pure fn vec_int_set(inout xs List[int], idx int, v int) {
     if idx >= 0 && idx < xs.len() { xs[idx] = v }
 }
 
-pure fn vec_bool_set(inout xs List[Bool], idx Int, v Bool) {
+pure fn vec_bool_set(inout xs List[bool], idx int, v bool) {
     if idx >= 0 && idx < xs.len() { xs[idx] = v }
 }
 
-pure fn vec_blk_id(raw Int) MirBlockId {
+pure fn vec_blk_id(raw int) MirBlockId {
     if raw >= 0 { MirBlockId.from(raw) } else { MirBlockId.from(0) }
 }
 
-pure fn vec_val_id(raw Int) MirValId {
+pure fn vec_val_id(raw int) MirValId {
     if raw >= 0 { MirValId.from(raw) } else { MirValId.none() }
 }
 
-pure fn vec_loc_id(raw Int) MirLocalId {
+pure fn vec_loc_id(raw int) MirLocalId {
     if raw >= 0 { MirLocalId.from(raw) } else { MirLocalId.from(0) }
 }
 
-pure fn vec_def_inst(f MirFunc, def_b List[Int], def_i List[Int], vid Int) Option[MirInst] {
+pure fn vec_def_inst(f MirFunc, def_b List[int], def_i List[int], vid int) Option[MirInst] {
     if vid >= 0 && vid < def_b.len() && vid < def_i.len() {
         let db = def_b[vid]
         let di = def_i[vid]
@@ -57,7 +57,7 @@ pure fn vec_def_inst(f MirFunc, def_b List[Int], def_i List[Int], vid Int) Optio
     None
 }
 
-pure fn vec_same_local_load(f MirFunc, def_b List[Int], def_i List[Int], r0 Int, r1 Int) Bool {
+pure fn vec_same_local_load(f MirFunc, def_b List[int], def_i List[int], r0 int, r1 int) bool {
     match vec_def_inst(f, def_b, def_i, r0) {
         Some(i0) => match vec_def_inst(f, def_b, def_i, r1) {
             Some(i1) =>
@@ -69,21 +69,21 @@ pure fn vec_same_local_load(f MirFunc, def_b List[Int], def_i List[Int], r0 Int,
     }
 }
 
-pure fn vec_blk_inst(blk MirBlock, idx Int) Option[MirInst] {
+pure fn vec_blk_inst(blk MirBlock, idx int) Option[MirInst] {
     if idx >= 0 && idx < blk.insts.len() { Some(blk.insts[idx]) } else { None }
 }
 
-pure fn vec_get_block(f MirFunc, bi Int) Option[MirBlock] {
+pure fn vec_get_block(f MirFunc, bi int) Option[MirBlock] {
     if bi >= 0 && bi < f.blocks.len() { Some(f.blocks[bi]) } else { None }
 }
 
-pure fn vec_set_block(inout f MirFunc, bi Int, blk MirBlock) {
+pure fn vec_set_block(inout f MirFunc, bi int, blk MirBlock) {
     if bi >= 0 && bi < f.blocks.len() { f.blocks[bi] = blk }
 }
 
 /// Fast O(N) pre-scan: returns `true` iff `f` contains any `Float32`/`Float32x4` value, param, or local,
 /// allowing Wave 3 SIMD passes to skip integer-only functions in linear time with zero CFG analysis.
-pure fn mir_fn_has_float32_ops(f MirFunc) Bool {
+pure fn mir_fn_has_float32_ops(f MirFunc) bool {
     var pi = 0
     while pi < f.params.len() {
         let pt = f.params[pi].ty
@@ -110,9 +110,9 @@ pure fn mir_fn_has_float32_ops(f MirFunc) Bool {
 }
 
 /// Fast O(N) pre-scan: returns `true` iff `f` contains any `MiSimdF32x4Load`/`MiSimdF32x4Store` intrinsic.
-pure fn mir_fn_has_v128_intrin(f MirFunc) Bool {
-    let k_ld = MirIntrinKind.MiSimdF32x4Load.tag().as(Int)
-    let k_st = MirIntrinKind.MiSimdF32x4Store.tag().as(Int)
+pure fn mir_fn_has_v128_intrin(f MirFunc) bool {
+    let k_ld = MirIntrinKind.MiSimdF32x4Load.tag().as(int)
+    let k_st = MirIntrinKind.MiSimdF32x4Store.tag().as(int)
     var bi = 0
     while bi < f.blocks.len() {
         var ii = 0
@@ -134,10 +134,10 @@ pure fn mir_fn_has_v128_intrin(f MirFunc) Bool {
 
 /// Per-function constant and `base + const_off` index hints for `KbcEmitter`.
 record KbcListAddrHints {
-    const_has  List[Bool]
-    const_vals List[Int]
-    add_base   List[Int]
-    add_off    List[Int]
+    const_has  List[bool]
+    const_vals List[int]
+    add_base   List[int]
+    add_off    List[int]
 }
 
 impl KbcListAddrHints {
@@ -150,8 +150,8 @@ impl KbcListAddrHints {
 /// in `mf` so `KbcEmitter` distributes element shift over constant offsets cleanly.
 pure fn mir_build_list_addr_hints(
     mf MirFunc,
-    const_has List[Bool],
-    const_vals List[Int]
+    const_has List[bool],
+    const_vals List[int]
 ) KbcListAddrHints {
     let cap = if mf.next_val >= 0 { mir_inc(mf.next_val) } else { 1 }
     var val_is_i64 = List.filled(cap, false)
@@ -246,14 +246,14 @@ pure fn mir_build_list_addr_hints(
 /// Emits element address `&lst[idx]` distributing constant element offsets out of the element shift.
 pure fn kbc_emit_list_elem_addr_hinted(
     inout fb KbcFnBuf,
-    lp Int,
-    raw_idx_vid Int,
-    idx64 Int,
-    shift_bits Int,
-    cached_dat Int,
+    lp int,
+    raw_idx_vid int,
+    idx64 int,
+    shift_bits int,
+    cached_dat int,
     hints KbcListAddrHints,
-    m2k List[Int]
-) Int {
+    m2k List[int]
+) int {
     let dat = if cached_dat >= 0 { cached_dat } else { fb.emit_list_data_ptr(lp) }
     let scale = if shift_bits == 2 { 4 } else { 8 }
     if raw_idx_vid >= 0 && raw_idx_vid < hints.const_has.len() && raw_idx_vid < hints.const_vals.len()
@@ -290,17 +290,17 @@ pure fn kbc_emit_list_elem_addr_hinted(
 /// Checked `n_lanes`-element SIMD list base pointer using `KbcListAddrHints`.
 pure fn kbc_emit_list_ptr_checked_hinted(
     inout fb KbcFnBuf,
-    lst_v Int,
-    lst_ty Int,
+    lst_v int,
+    lst_ty int,
     lst_mty MirType,
-    raw_idx_vid Int,
-    off64 Int,
-    n_lanes Int,
-    proved_safe Bool,
-    cached_dat Int,
+    raw_idx_vid int,
+    off64 int,
+    n_lanes int,
+    proved_safe bool,
+    cached_dat int,
     hints KbcListAddrHints,
-    m2k List[Int]
-) Int {
+    m2k List[int]
+) int {
     let lp = KbcEmitter.coerce_val_mir(fb, lst_v, lst_ty, lst_mty, K_TY_PTR)
     if !proved_safe {
         let cur_len = fb.emit_buf_len_inline(lp)
@@ -313,16 +313,16 @@ pure fn kbc_emit_list_ptr_checked_hinted(
 /// Inline typed `OpListGet` using `KbcListAddrHints`.
 pure fn kbc_emit_list_get_hinted(
     inout fb KbcFnBuf,
-    lp Int,
-    raw_idx_vid Int,
-    idx64 Int,
-    kty Int,
-    is_packed_f32 Bool,
-    proved_safe Bool,
-    cached_dat Int,
+    lp int,
+    raw_idx_vid int,
+    idx64 int,
+    kty int,
+    is_packed_f32 bool,
+    proved_safe bool,
+    cached_dat int,
     hints KbcListAddrHints,
-    m2k List[Int]
-) Int {
+    m2k List[int]
+) int {
     if !proved_safe {
         fb.emit_buf_bounds_check(lp, idx64)
     }
@@ -341,17 +341,17 @@ pure fn kbc_emit_list_get_hinted(
 /// Inline typed `OpListSet` using `KbcListAddrHints`.
 pure fn kbc_emit_list_set_hinted(
     inout fb KbcFnBuf,
-    lp Int,
-    raw_idx_vid Int,
-    idx64 Int,
-    val_vid Int,
-    val_ty Int,
+    lp int,
+    raw_idx_vid int,
+    idx64 int,
+    val_vid int,
+    val_ty int,
     val_mty MirType,
-    is_packed_f32 Bool,
-    proved_safe Bool,
-    cached_dat Int,
+    is_packed_f32 bool,
+    proved_safe bool,
+    cached_dat int,
     hints KbcListAddrHints,
-    m2k List[Int]
+    m2k List[int]
 ) {
     if !proved_safe {
         fb.emit_buf_bounds_check(lp, idx64)
@@ -375,7 +375,7 @@ pure fn kbc_emit_list_set_hinted(
 // 2. General SSA Remapping, Pure DCE, and Trivial Jump-Chain Merging
 // ============================================================================
 
-pure fn mir_remap_val_once(v MirValId, vmap List[Int]) MirValId {
+pure fn mir_remap_val_once(v MirValId, vmap List[int]) MirValId {
     if !v.is_some() { return v }
     var cur = v.raw()
     var hop = 0
@@ -386,7 +386,7 @@ pure fn mir_remap_val_once(v MirValId, vmap List[Int]) MirValId {
     if cur >= 0 { MirValId.from(cur) } else { MirValId.none() }
 }
 
-pure fn mir_remap_val_list(vs List[MirValId], vmap List[Int]) List[MirValId] {
+pure fn mir_remap_val_list(vs List[MirValId], vmap List[int]) List[MirValId] {
     var out List[MirValId] = []
     var i = 0
     while i < vs.len() {
@@ -396,7 +396,7 @@ pure fn mir_remap_val_list(vs List[MirValId], vmap List[Int]) List[MirValId] {
     out
 }
 
-pure fn mir_remap_inst_uses(ins MirInst, vmap List[Int]) MirInst {
+pure fn mir_remap_inst_uses(ins MirInst, vmap List[int]) MirInst {
     var out = ins
     out.a0 = mir_remap_val_once(out.a0, vmap)
     out.a1 = mir_remap_val_once(out.a1, vmap)
@@ -406,7 +406,7 @@ pure fn mir_remap_inst_uses(ins MirInst, vmap List[Int]) MirInst {
     out
 }
 
-pure fn mir_remap_term_uses(tm MirTerm, vmap List[Int]) MirTerm {
+pure fn mir_remap_term_uses(tm MirTerm, vmap List[int]) MirTerm {
     var out = tm
     out.cond = mir_remap_val_once(out.cond, vmap)
     out.ret_val = mir_remap_val_once(out.ret_val, vmap)
@@ -415,7 +415,7 @@ pure fn mir_remap_term_uses(tm MirTerm, vmap List[Int]) MirTerm {
     out
 }
 
-pure fn mir_apply_val_remap_fn(inout f MirFunc, vmap List[Int]) {
+pure fn mir_apply_val_remap_fn(inout f MirFunc, vmap List[int]) {
     var bi = 0
     while bi < f.blocks.len() {
         var blk = f.blocks[bi]
@@ -430,7 +430,7 @@ pure fn mir_apply_val_remap_fn(inout f MirFunc, vmap List[Int]) {
     }
 }
 
-pure fn mir_count_block_preds(f MirFunc) List[Int] {
+pure fn mir_count_block_preds(f MirFunc) List[int] {
     let nb = f.blocks.len()
     var preds = List.filled(nb, 0)
     var bi = 0
@@ -448,7 +448,7 @@ pure fn mir_count_block_preds(f MirFunc) List[Int] {
 }
 
 /// True iff `ins` is side-effect-free, non-trapping, and safe to drop when its `dst` has 0 uses.
-pure fn mir_inst_is_pure_dce_eligible(ins MirInst) Bool {
+pure fn mir_inst_is_pure_dce_eligible(ins MirInst) bool {
     if !ins.dst.is_some() { return false }
     if ins.op.tag() == MirOpKind.OpFloatParse.tag() {
         return !ins.imm_str.is_empty()
@@ -466,16 +466,16 @@ pure fn mir_inst_is_pure_dce_eligible(ins MirInst) Bool {
         return match MirIntrinKind.from_code(ins.imm_int) {
             Some(k) => k.match(
                 MirIntrinKind.MiF32SelectGt | MirIntrinKind.MiSimdF32x4New | MirIntrinKind.MiSimdF32x4Splat
-                | MirIntrinKind.MiSimdF32x4Add | MirIntrinKind.MiSimdF32x4Sub | MirIntrinKind.MiSimdF32x4Mul
-                | MirIntrinKind.MiSimdF32x4Div | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max
-                | MirIntrinKind.MiSimdF32x4Fma | MirIntrinKind.MiSimdF32x4Select
-                | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot
-                | MirIntrinKind.MiSimdF32x4CmpEq | MirIntrinKind.MiSimdF32x4CmpGt | MirIntrinKind.MiSimdF32x4CmpGe
-                | MirIntrinKind.MiSimdF32x4BitSelect | MirIntrinKind.MiSimdF32x4ToI32
-                | MirIntrinKind.MiSimdI32x4ToF32Bits | MirIntrinKind.MiSimdF32x4SelectGt
-                | MirIntrinKind.MiSimdF32x4ReduceMaxGt | MirIntrinKind.MiSimdI32x4New
-                | MirIntrinKind.MiSimdI32x4Splat | MirIntrinKind.MiSimdI32x4Add | MirIntrinKind.MiSimdI32x4Sub
-                | MirIntrinKind.MiSimdI32x4Mul | MirIntrinKind.MiSimdI32x4ReduceSum
+                    | MirIntrinKind.MiSimdF32x4Add | MirIntrinKind.MiSimdF32x4Sub | MirIntrinKind.MiSimdF32x4Mul
+                    | MirIntrinKind.MiSimdF32x4Div | MirIntrinKind.MiSimdF32x4Min | MirIntrinKind.MiSimdF32x4Max
+                    | MirIntrinKind.MiSimdF32x4Fma | MirIntrinKind.MiSimdF32x4Select
+                    | MirIntrinKind.MiSimdF32x4ReduceSum | MirIntrinKind.MiSimdF32x4Dot
+                    | MirIntrinKind.MiSimdF32x4CmpEq | MirIntrinKind.MiSimdF32x4CmpGt | MirIntrinKind.MiSimdF32x4CmpGe
+                    | MirIntrinKind.MiSimdF32x4BitSelect | MirIntrinKind.MiSimdF32x4ToI32
+                    | MirIntrinKind.MiSimdI32x4ToF32Bits | MirIntrinKind.MiSimdF32x4SelectGt
+                    | MirIntrinKind.MiSimdF32x4ReduceMaxGt | MirIntrinKind.MiSimdI32x4New
+                    | MirIntrinKind.MiSimdI32x4Splat | MirIntrinKind.MiSimdI32x4Add | MirIntrinKind.MiSimdI32x4Sub
+                    | MirIntrinKind.MiSimdI32x4Mul | MirIntrinKind.MiSimdI32x4ReduceSum
             ) || (ins.proved_safe && k.match(
                     MirIntrinKind.MiSimdF32x4Load | MirIntrinKind.MiSimdF32x4Lane | MirIntrinKind.MiSimdI32x4Lane
             ))
@@ -484,12 +484,12 @@ pure fn mir_inst_is_pure_dce_eligible(ins MirInst) Bool {
     }
     ins.op.match(
         MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
-        | MirOpKind.OpCopy | MirOpKind.OpLocalLoad | MirOpKind.OpLocalAddr | MirOpKind.OpEnumTag
-        | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpNeg
-        | MirOpKind.OpIntCast | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits
-        | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe
-        | MirOpKind.OpNot | MirOpKind.OpBitNot | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
-        | MirOpKind.OpBitXor
+            | MirOpKind.OpCopy | MirOpKind.OpLocalLoad | MirOpKind.OpLocalAddr | MirOpKind.OpEnumTag
+            | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpNeg
+            | MirOpKind.OpIntCast | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits
+            | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe
+            | MirOpKind.OpNot | MirOpKind.OpBitNot | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
+            | MirOpKind.OpBitXor
     )
 }
 
@@ -633,7 +633,7 @@ pure fn mir_merge_trivial_jump_blocks(inout f MirFunc) {
 // ============================================================================
 
 /// Returns `true` iff SSA value `v` in `f` has concrete packed `List[Float32]` type.
-pure fn mir_val_is_packed_f32_list(f MirFunc, v MirValId, def_b List[Int], def_i List[Int]) Bool {
+pure fn mir_val_is_packed_f32_list(f MirFunc, v MirValId, def_b List[int], def_i List[int]) bool {
     if !v.is_some() { return false }
     let vr = v.raw()
     var pi = 0
@@ -663,9 +663,9 @@ pure fn mir_val_is_packed_f32_list(f MirFunc, v MirValId, def_b List[Int], def_i
 pure fn mir_classify_f32_list_origin(
     f MirFunc,
     v MirValId,
-    def_b List[Int],
-    def_i List[Int]
-) (Int, Int, Int) {
+    def_b List[int],
+    def_i List[int]
+) (int, int, int) {
     if !v.is_some() { return (0, -1, -1) }
     var vr = v.raw()
     var step = 0
@@ -796,9 +796,9 @@ pure fn mir_f32_lists_provably_disjoint(
     f MirFunc,
     dst_v MirValId,
     src_v MirValId,
-    def_b List[Int],
-    def_i List[Int]
-) Bool {
+    def_b List[int],
+    def_i List[int]
+) bool {
     if !dst_v.is_some() || !src_v.is_some() || dst_v.raw() == src_v.raw() { return false }
     let (dk, d0, d1) = mir_classify_f32_list_origin(f, dst_v, def_b, def_i)
     let (sk, s0, s1) = mir_classify_f32_list_origin(f, src_v, def_b, def_i)
@@ -817,9 +817,9 @@ pure fn mir_f32_lists_same_identity(
     f MirFunc,
     v0 MirValId,
     v1 MirValId,
-    def_b List[Int],
-    def_i List[Int]
-) Bool {
+    def_b List[int],
+    def_i List[int]
+) bool {
     if !v0.is_some() || !v1.is_some() { return false }
     if v0.raw() == v1.raw() { return true }
     let (k0, a0, b0) = mir_classify_f32_list_origin(f, v0, def_b, def_i)
@@ -831,16 +831,16 @@ pure fn mir_f32_lists_same_identity(
 pure fn mir_parse_unit_stride_idx(
     f MirFunc,
     idx_v MirValId,
-    k_lid Int,
-    body_bi Int,
-    loc_stored_in_body List[Bool],
-    const_has List[Bool],
-    const_vals List[Int],
-    def_b List[Int],
-    def_i List[Int],
-    idom List[Int],
-    depth Int
-) (Bool, MirValId, Int, Bool) {
+    k_lid int,
+    body_bi int,
+    loc_stored_in_body List[bool],
+    const_has List[bool],
+    const_vals List[int],
+    def_b List[int],
+    def_i List[int],
+    idom List[int],
+    depth int
+) (bool, MirValId, int, bool) {
     if depth > 6 || !idx_v.is_some() { return (false, MirValId.none(), 0, false) }
     let vr = idx_v.raw()
     if vr < const_has.len() && vr < const_vals.len() && const_has[vr] {
@@ -910,13 +910,13 @@ pure fn mir_parse_unit_stride_idx(
 pure fn mir_idx_same_or_disjoint(
     f MirFunc,
     b0 MirValId,
-    c0 Int,
+    c0 int,
     b1 MirValId,
-    c1 Int,
-    trip_n Int,
-    def_b List[Int],
-    def_i List[Int]
-) (Bool, Bool) {
+    c1 int,
+    trip_n int,
+    def_b List[int],
+    def_i List[int]
+) (bool, bool) {
     let same_base = if !b0.is_some() && !b1.is_some() {
         true
     } else if b0.is_some() && b1.is_some() {
@@ -940,18 +940,18 @@ pure fn mir_make_intrin_inst(
     kind MirIntrinKind,
     ty MirType,
     args List[MirValId],
-    proved_safe Bool,
+    proved_safe bool,
     guard MirCowGuard
 ) MirInst {
     var ins = MirInst.make_guarded(dst, MirOpKind.OpIntrin, ty, guard)
-    ins.imm_int = kind.tag().as(Int)
+    ins.imm_int = kind.tag().as(int)
     ins.args = args
     ins.proved_safe = proved_safe
     ins
 }
 
 /// Checks if a local `lid` stored inside `body_bi` is strictly dead outside `body_bi`.
-pure fn mir_local_only_used_in_block(f MirFunc, lid Int, body_bi Int) Bool {
+pure fn mir_local_only_used_in_block(f MirFunc, lid int, body_bi int) bool {
     if lid < 0 || lid >= f.locals.len() || f.locals[lid].is_inout { return false }
     var bi = 0
     while bi < f.blocks.len() {
@@ -974,7 +974,7 @@ pure fn mir_emit_offset_idx(
     inout f MirFunc,
     inout out_insts List[MirInst],
     base_v MirValId,
-    const_off Int
+    const_off int
 ) MirValId {
     if !base_v.is_some() {
         let cv = f.alloc_val()
@@ -1008,9 +1008,9 @@ pure fn mir_emit_offset_idx(
 /// not referenced outside `hdr_bi`), and call-free `body_bi`.
 pure fn mir_match_clean_2blk_loop(
     f MirFunc,
-    hdr_bi Int,
-    preds List[Int]
-) (Bool, Int, Int, Int) {
+    hdr_bi int,
+    preds List[int]
+) (bool, int, int, int) {
     if hdr_bi <= 0 || hdr_bi >= f.blocks.len() || vec_int_at(preds, hdr_bi, 0) != 2 {
         return (false, -1, -1, -1)
     }
@@ -1057,8 +1057,8 @@ pure fn mir_match_clean_2blk_loop(
         let hins = hblk.insts[hi]
         if !hins.op.match(
             MirOpKind.OpLocalLoad | MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpCopy
-            | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe
-            | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpNot
+                | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe
+                | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpNot
         ) {
             return (false, -1, -1, -1)
         }
@@ -1087,11 +1087,11 @@ pure fn mir_match_clean_2blk_loop(
         let op = bblk.insts[ii].op
         if op.match(
             MirOpKind.OpCall | MirOpKind.OpCallIndirect | MirOpKind.OpListNew | MirOpKind.OpListFilled
-            | MirOpKind.OpListPush | MirOpKind.OpListPop | MirOpKind.OpCowEnsureUnique
-            | MirOpKind.OpAllocRecord | MirOpKind.OpFieldSet | MirOpKind.OpLocalAddr
-            | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpTrap
-            | MirOpKind.OpBytesNew | MirOpKind.OpBytesPush | MirOpKind.OpBytesSet
-            | MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal
+                | MirOpKind.OpListPush | MirOpKind.OpListPop | MirOpKind.OpCowEnsureUnique
+                | MirOpKind.OpAllocRecord | MirOpKind.OpFieldSet | MirOpKind.OpLocalAddr
+                | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpTrap
+                | MirOpKind.OpBytesNew | MirOpKind.OpBytesPush | MirOpKind.OpBytesSet
+                | MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal
         ) {
             return (false, -1, -1, -1)
         }
@@ -1104,13 +1104,13 @@ pure fn mir_match_clean_2blk_loop(
 pure fn mir_idx_is_loop_inv_in_body(
     f MirFunc,
     v MirValId,
-    body_bi Int,
-    loc_stored List[Bool],
-    def_b List[Int],
-    def_i List[Int],
-    idom List[Int],
-    depth Int
-) Bool {
+    body_bi int,
+    loc_stored List[bool],
+    def_b List[int],
+    def_i List[int],
+    idom List[int],
+    depth int
+) bool {
     if depth > 6 || !v.is_some() { return false }
     let vr = v.raw()
     if vr >= def_b.len() || vr >= def_i.len() { return false }
@@ -1129,7 +1129,7 @@ pure fn mir_idx_is_loop_inv_in_body(
         return lid >= 0 && lid < loc_stored.len() && !loc_stored[lid]
     }
     if ins.op.match(MirOpKind.OpAdd | MirOpKind.OpAddOvf | MirOpKind.OpSub | MirOpKind.OpSubOvf
-        | MirOpKind.OpMul | MirOpKind.OpMulOvf)
+            | MirOpKind.OpMul | MirOpKind.OpMulOvf)
         && ins.int_meta.width.tag() == MirIntWidth.W64.tag()
         && ins.int_meta.mode.match(MirArithMode.AmWrapping | MirArithMode.AmProvedNsw | MirArithMode.AmProvedNuw) {
         return mir_idx_is_loop_inv_in_body(f, ins.a0, body_bi, loc_stored, def_b, def_i, idom, mir_inc(depth))
@@ -1143,16 +1143,16 @@ pure fn mir_body_may_write_list(
     f MirFunc,
     bblk MirBlock,
     arr MirValId,
-    def_b List[Int],
-    def_i List[Int]
-) Bool {
+    def_b List[int],
+    def_i List[int]
+) bool {
     var ii = 0
     while ii < bblk.insts.len() {
         let ins = bblk.insts[ii]
         if ins.op.tag() == MirOpKind.OpListSet.tag() {
             if !mir_f32_lists_provably_disjoint(f, ins.a0, arr, def_b, def_i) { return true }
         } else if ins.op.tag() == MirOpKind.OpIntrin.tag()
-            && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(Int) && ins.args.len() >= 1 {
+            && ins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(int) && ins.args.len() >= 1 {
             if !mir_f32_lists_provably_disjoint(f, ins.args[0], arr, def_b, def_i) { return true }
         }
         ii = mir_inc(ii)
@@ -1184,7 +1184,7 @@ pure fn mir_pair_v128_loads_in_fn(inout f MirFunc) {
             }
             let ins = blk.insts[i]
             if ins.op.tag() == MirOpKind.OpIntrin.tag()
-                && ins.imm_int == MirIntrinKind.MiSimdF32x4Load.tag().as(Int)
+                && ins.imm_int == MirIntrinKind.MiSimdF32x4Load.tag().as(int)
                 && ins.proved_safe && ins.args.len() == 2 {
                 let lim = if i + 12 < n { i + 12 } else { n }
                 var def_in_win = List.filled(cap, -1)
@@ -1195,7 +1195,7 @@ pure fn mir_pair_v128_loads_in_fn(inout f MirFunc) {
                     if !emitted[j] {
                         let jins = blk.insts[j]
                         if jins.op.tag() == MirOpKind.OpIntrin.tag()
-                            && jins.imm_int == MirIntrinKind.MiSimdF32x4Load.tag().as(Int)
+                            && jins.imm_int == MirIntrinKind.MiSimdF32x4Load.tag().as(int)
                             && jins.proved_safe && jins.args.len() == 2
                             && jins.args[0].raw() == ins.args[0].raw() {
                             pair_j = j
@@ -1203,13 +1203,13 @@ pure fn mir_pair_v128_loads_in_fn(inout f MirFunc) {
                         }
                         if jins.op.match(
                             MirOpKind.OpCall | MirOpKind.OpCallIndirect | MirOpKind.OpListSet
-                            | MirOpKind.OpListPush | MirOpKind.OpLocalStore | MirOpKind.OpFieldSet
-                            | MirOpKind.OpCowEnsureUnique | MirOpKind.OpTrap
+                                | MirOpKind.OpListPush | MirOpKind.OpLocalStore | MirOpKind.OpFieldSet
+                                | MirOpKind.OpCowEnsureUnique | MirOpKind.OpTrap
                         ) {
                             break
                         }
                         if jins.op.tag() == MirOpKind.OpIntrin.tag()
-                            && jins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(Int) {
+                            && jins.imm_int == MirIntrinKind.MiSimdF32x4Store.tag().as(int) {
                             break
                         }
                         if jins.dst.is_some() && jins.dst.raw() < cap { def_in_win[jins.dst.raw()] = j }
@@ -1218,7 +1218,7 @@ pure fn mir_pair_v128_loads_in_fn(inout f MirFunc) {
                 }
                 if pair_j > i && pair_j < n && pair_j < emitted.len() && blk.insts[pair_j].args.len() >= 2 {
                     let ov = blk.insts[pair_j].args[1]
-                    var need List[Int] = []
+                    var need List[int] = []
                     var ok_hoist = true
                     let d1 = if ov.is_some() { vec_int_at(def_in_win, ov.raw(), -1) } else { -1 }
                     if d1 >= 0 && d1 < n {

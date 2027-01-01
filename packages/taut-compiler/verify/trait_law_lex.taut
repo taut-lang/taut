@@ -33,7 +33,7 @@ impl L0Env {
 // ============================================================================
 
 impl L0Env {
-    pure fn record_elem_order_witness(inout self, arr_a Text, arr_b Text, idx_var Text, op_tag UInt8) {
+    pure fn record_elem_order_witness(inout self, arr_a Text, arr_b Text, idx_var Text, op_tag u8) {
         self.add_elem_ne_witness(arr_a, arr_b, idx_var)
         if op_tag == syntax.BinOpKind.BinLt.tag() {
             self.add_rel_le(l_alias_key(arr_a, idx_var), l_alias_key(arr_b, idx_var), -1)
@@ -47,7 +47,7 @@ pure fn bool_pair_fact_key(a Text, b Text) Text {
     if a <= b { "$beq:" ++ a ++ "," ++ b } else { "$beq:" ++ b ++ "," ++ a }
 }
 
-pure fn is_bool_pair_ident(env L0Env, nm Text) Bool {
+pure fn is_bool_pair_ident(env L0Env, nm Text) bool {
     if nm.is_empty() || env.is_mutated(nm) || list_has_text(env.ext.int_scalar_vars, nm) {
         return false
     }
@@ -60,7 +60,7 @@ pure fn refine_container_and_bool_eq_cond(
     arena syntax.AstArena,
     lhs syntax.ExprId,
     rhs syntax.ExprId,
-    op_tag UInt8,
+    op_tag u8,
     inout env L0Env
 ) {
     refine_container_view_cond(arena, lhs, rhs, op_tag, env)
@@ -93,7 +93,7 @@ pure fn refine_container_and_bool_eq_cond(
     }
 }
 
-pure fn resolve_bool_ident_via_pairs(env L0Env, nm Text) Option[Bool] {
+pure fn resolve_bool_ident_via_pairs(env L0Env, nm Text) Option[bool] {
     if nm.is_empty() || env.is_mutated(nm) { return None }
     match env.get_bool_fact(nm) {
         Some(v) => { return Some(v) }
@@ -130,7 +130,7 @@ pure fn resolve_bool_ident_via_pairs(env L0Env, nm Text) Option[Bool] {
 
 /// Extracts canonical MSB-first lexicographic `exists k in 0..len(a) { a[k] <|> b[k] && forall j in (k + 1)..len(a) { a[j] == b[j] } }`.
 /// Returns `Some((arr_a, arr_b, want_lt))` where `want_lt == true` for `<` and `false` for `>`.
-pure fn extract_lex_exists_info(arena syntax.AstArena, eid syntax.ExprId) Option[(Text, Text, Bool)] {
+pure fn extract_lex_exists_info(arena syntax.AstArena, eid syntax.ExprId) Option[(Text, Text, bool)] {
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
     if en.kind.tag() != syntax.ExprKind.ExExists.tag() || len(en.arg_names) != 1 || len(en.args) != 1 {
         return None
@@ -214,7 +214,7 @@ pure fn extract_lex_exists_info(arena syntax.AstArena, eid syntax.ExprId) Option
                 && ix2.kind.tag() == syntax.ExprKind.ExIndex.tag()
                 && expr_is_ident_named(arena, ix1.rhs, jv) && expr_is_ident_named(arena, ix2.rhs, jv)
                 && ((expr_is_ident_named(arena, ix1.lhs, arr_a) && expr_is_ident_named(arena, ix2.lhs, arr_b))
-                || (expr_is_ident_named(arena, ix1.lhs, arr_b) && expr_is_ident_named(arena, ix2.lhs, arr_a)))
+                    || (expr_is_ident_named(arena, ix1.lhs, arr_b) && expr_is_ident_named(arena, ix2.lhs, arr_a)))
             None => false
         }
         None => false
@@ -233,7 +233,7 @@ pure fn arr_len_lin_in_env(env L0Env, arr_name Text) LinExpr {
     LinExpr.var_term("#len:" ++ arr_name)
 }
 
-pure fn env_has_lex_diff_witness(env L0Env, arr_a Text, arr_b Text, want_lt Bool) Bool {
+pure fn env_has_lex_diff_witness(env L0Env, arr_a Text, arr_b Text, want_lt bool) bool {
     let hi_len = arr_len_lin_in_env(env, arr_a)
     var i = 0
     while i < len(env.ext.elem_ne_witnesses) {
@@ -277,7 +277,7 @@ pure fn env_has_lex_diff_witness(env L0Env, arr_a Text, arr_b Text, want_lt Bool
 pure fn verify_lex_exists_and_bool_eq_pred(
     arena syntax.AstArena,
     eid syntax.ExprId,
-    polarity Bool,
+    polarity bool,
     env L0Env
 ) Option[AtomicCheckRes] {
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
@@ -442,7 +442,7 @@ pure fn verify_lex_exists_and_bool_eq_pred(
     None
 }
 
-pure fn expr_is_len_eq_zero_conj(arena syntax.AstArena, eid syntax.ExprId, al Text, bl Text) Bool {
+pure fn expr_is_len_eq_zero_conj(arena syntax.AstArena, eid syntax.ExprId, al Text, bl Text) bool {
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
     if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinAnd.tag() {
         return false
@@ -462,11 +462,11 @@ pure fn expr_is_len_eq_zero_conj(arena syntax.AstArena, eid syntax.ExprId, al Te
     l0 && r0
 }
 
-pure fn expr_is_ident_pair_eq(arena syntax.AstArena, eid syntax.ExprId, a Text, b Text) Bool {
+pure fn expr_is_ident_pair_eq(arena syntax.AstArena, eid syntax.ExprId, a Text, b Text) bool {
     match arena_get_expr(arena, eid) {
         Some(n) => n.kind.tag() == syntax.ExprKind.ExBinary.tag() && n.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
             && ((expr_is_ident_named(arena, n.lhs, a) && expr_is_ident_named(arena, n.rhs, b))
-            || (expr_is_ident_named(arena, n.lhs, b) && expr_is_ident_named(arena, n.rhs, a)))
+                || (expr_is_ident_named(arena, n.lhs, b) && expr_is_ident_named(arena, n.rhs, a)))
         None => false
     }
 }
@@ -479,7 +479,7 @@ pure fn expr_is_zero_iff_signed_seq_eq(
     al Text,
     bn Text,
     bl Text
-) Bool {
+) bool {
     let en = match arena_get_expr(arena, cid) { Some(n) => n, None => { return false } }
     if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinEq.tag() {
         return false
@@ -537,7 +537,7 @@ pure fn expr_is_zero_iff_signed_seq_eq(
     has_neg_eq && has_len_eq && has_forall
 }
 
-pure fn expr_is_lex_mag_order(arena syntax.AstArena, eid syntax.ExprId, al Text, bl Text, want_lt Bool) Bool {
+pure fn expr_is_lex_mag_order(arena syntax.AstArena, eid syntax.ExprId, al Text, bl Text, want_lt bool) bool {
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
     if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinOr.tag() {
         return false
@@ -575,7 +575,7 @@ pure fn expr_is_lt_iff_signed_seq_lex(
     al Text,
     bn Text,
     bl Text
-) Bool {
+) bool {
     let en = match arena_get_expr(arena, cid) { Some(n) => n, None => { return false } }
     if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinEq.tag() {
         return false
@@ -648,7 +648,7 @@ pure fn cmp_body_is_verified_signed_lex_call(
     types TypeTable,
     verified_ensures List[Text],
     failed_ensures List[Text]
-) Bool {
+) bool {
     if len(cmp_md.params) != 2 { return false }
     let p0 = cmp_md.params[0].name
     let p1 = cmp_md.params[1].name

@@ -6,44 +6,44 @@ import std.ffi
 import std.text
 import taut_compiler.syntax
 
-pub const VERIFY_I64_MAX Int = 9223372036854775807
-pub const VERIFY_I64_MIN Int = -9223372036854775808
+pub const VERIFY_I64_MAX int = 9223372036854775807
+pub const VERIFY_I64_MIN int = -9223372036854775808
 /// Physical address-space length cap (`2^48`) for allocated containers (`List`/`Bytes`/`Text`/`Map`):
 /// strictly `< VERIFY_I64_MAX` so `len(xs) + k` and `i + 1` for `i <= len(xs)` are overflow-free,
 /// while `(2^48)^2 > VERIFY_I64_MAX` still fails closed on quadratic products.
-pub const MAX_ALLOC_LEN Int = 281474976710656
-pub const VERIFY_MAX_DEPTH Int = 48
+pub const MAX_ALLOC_LEN int = 281474976710656
+pub const VERIFY_MAX_DEPTH int = 48
 
 /// Checked saturating non-negative increment for loop counters under `--strict-overflow`.
-pub pure fn v_inc(i Int) Int
+pub pure fn v_inc(i int) int
     ensures result >= 0
 {
     if i < 0 { 0 } else if i < VERIFY_I64_MAX { i + 1 } else { i }
 }
 
 /// Safe signed 64-bit integer division (`b != 0`, `I64_MIN / -1` guarded).
-pub pure fn safe_i64_div(a Int, b Int) Int
+pub pure fn safe_i64_div(a int, b int) int
     ensures b == 0 => result == 0
 {
     if b == 0 { 0 } else if b == -1 { if a > VERIFY_I64_MIN { 0 - a } else { a } } else { a / b }
 }
 
 /// Safe signed 64-bit integer remainder (`b != 0`, `I64_MIN % -1` guarded).
-pub pure fn safe_i64_rem(a Int, b Int) Int
+pub pure fn safe_i64_rem(a int, b int) int
     ensures (b == 0 || b == -1) => result == 0
 {
     if b == 0 || b == -1 { 0 } else { a % b }
 }
 
 /// Checked non-negative decrement bounded below by 0.
-pub pure fn v_dec(i Int) Int
+pub pure fn v_dec(i int) int
     ensures result >= 0
 {
     if i <= 0 { 0 } else { i - 1 }
 }
 
 /// Overflow-checked 64-bit signed addition (zero external dependency, self-hostable).
-pub pure fn v_checked_add(a Int, b Int) Option[Int]
+pub pure fn v_checked_add(a int, b int) Option[int]
     ensures match result {
     Some(_) => !(b > 0 && a > VERIFY_I64_MAX - b)
     None => true
@@ -59,7 +59,7 @@ pub pure fn v_checked_add(a Int, b Int) Option[Int]
 }
 
 /// Overflow-checked 64-bit signed subtraction (zero external dependency, self-hostable).
-pub pure fn v_checked_sub(a Int, b Int) Option[Int]
+pub pure fn v_checked_sub(a int, b int) Option[int]
     ensures match result {
     Some(_) => !(b < 0 && a > VERIFY_I64_MAX + b)
     None => true
@@ -75,7 +75,7 @@ pub pure fn v_checked_sub(a Int, b Int) Option[Int]
 }
 
 /// Overflow-checked 64-bit signed multiplication (zero external dependency, self-hostable).
-pub pure fn v_checked_mul(a Int, b Int) Option[Int]
+pub pure fn v_checked_mul(a int, b int) Option[int]
     ensures match result {
     Some(_) => true
     None => a != 0 && b != 0
@@ -101,25 +101,25 @@ pub pure fn v_checked_mul(a Int, b Int) Option[Int]
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type SemTypeId = Int where self >= 0
+pub type SemTypeId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type SymId = Int where self >= 0
+pub type SymId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type ScopeId = Int where self >= 0
+pub type ScopeId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type ObligId = Int where self >= 0
+pub type ObligId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type GateId = Int where self >= 0
+pub type GateId = int where self >= 0
 
 // ============================================================================
 // 2. `@ffi.repr(UInt8)` Canonical Semantic & Diagnostic Tags (`D-60`)
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum TyKind {
     TyUnknown  = 0
@@ -150,7 +150,7 @@ pub enum TyKind {
     TyDyn      = 25
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum DiagCode {
     E0201 = 0
@@ -186,6 +186,7 @@ pub enum DiagCode {
     E0750 = 30
     E0506 = 31
     E0415 = 32
+    E0460 = 33
 }
 
 impl DiagCode {
@@ -224,11 +225,12 @@ impl DiagCode {
             E0750 => "E0750"
             E0506 => "E0506"
             E0415 => "E0415"
+            E0460 => "E0460"
         }
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum ProofTier {
     TierL0Interval     = 0
@@ -237,7 +239,19 @@ pub enum ProofTier {
     TierDepKernel      = 3
 }
 
-@ffi.repr(UInt8)
+impl ProofTier {
+    @deny(wildcard_match)
+    pub pure fn name(self) Text {
+        match self {
+            TierL0Interval => "TierL0Interval"
+            TierKernelFarkas => "TierKernelFarkas"
+            TierKernelBvBounds => "TierKernelBvBounds"
+            TierDepKernel => "TierDepKernel"
+        }
+    }
+}
+
+@ffi.repr(u8)
 @derive(Eq)
 pub enum SymKind {
     SymVar    = 0
@@ -249,7 +263,7 @@ pub enum SymKind {
     SymConst  = 6
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum LinearState {
     LinUninit   = 0
@@ -257,7 +271,7 @@ pub enum LinearState {
     LinConsumed = 2
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum GatePolarity {
     GateNone     = 0
@@ -265,7 +279,7 @@ pub enum GatePolarity {
     GateNegative = 2
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum ClauseKind {
     ClauseEnsures   = 0
@@ -283,7 +297,7 @@ impl ClauseKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum ClauseStatus {
     Proved      = 0
@@ -301,7 +315,7 @@ impl ClauseStatus {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum FnClauseKind {
     FnRequires  = 0
@@ -310,7 +324,7 @@ pub enum FnClauseKind {
     FnWhere     = 3
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum L0BvOp {
     BvAdd = 0
@@ -328,14 +342,14 @@ pub record Ty {
     pub name    Text
     pub elem    SemTypeId
     pub extra   SemTypeId
-    pub has_ref Bool
-    pub ref_lo  Int
-    pub ref_hi  Int
+    pub has_ref bool
+    pub ref_lo  int
+    pub ref_hi  int
 }
 
 /// Centralized total classification methods on `TyKind` (zero `_ =>` wildcards).
 impl TyKind {
-    pub pure fn is_int_scalar(self) Bool {
+    pub pure fn is_int_scalar(self) bool {
         match self {
             TyInt | TyInt8 | TyInt16 | TyInt32 | TyInt64 | TyUInt8 | TyUInt16 | TyUInt32 | TyUInt64 => true
             TyUnknown | TyUnit | TyBool | TyFloat | TyFloat32 | TyText | TyBytes | TyList | TyOption | TyResult
@@ -343,7 +357,7 @@ impl TyKind {
         }
     }
 
-    pub pure fn is_float_scalar(self) Bool {
+    pub pure fn is_float_scalar(self) bool {
         match self {
             TyFloat | TyFloat32 => true
             TyUnknown | TyUnit | TyBool | TyInt | TyInt8 | TyInt16 | TyInt32 | TyInt64 | TyUInt8 | TyUInt16
@@ -354,55 +368,58 @@ impl TyKind {
 }
 
 impl Ty {
-    pub pure fn is_int_scalar(self) Bool {
+    pub pure fn is_int_scalar(self) bool {
         self.kind.is_int_scalar()
     }
 
-    pub pure fn is_numeric(self) Bool {
+    pub pure fn is_numeric(self) bool {
         self.kind.is_int_scalar() || self.kind.is_float_scalar()
     }
 
-    pub pure fn is_distinct(self) Bool {
+    pub pure fn is_distinct(self) bool {
         self.kind.tag() == TyKind.TyDistinct.tag()
     }
 
-    pub pure fn is_enum_like(self) Bool {
+    pub pure fn is_enum_like(self) bool {
         self.kind.tag() == TyKind.TyEnum.tag()
             || self.kind.tag() == TyKind.TyOption.tag()
             || self.kind.tag() == TyKind.TyResult.tag()
     }
 
     pub pure fn display_name(self) Text {
-        if !self.name.is_empty() {
-            return self.name
-        }
         match self.kind {
-            TyUnknown => "Any"
+            TyUnknown => if !self.name.is_empty() { self.name } else { "Any" }
             TyUnit => "Unit"
-            TyBool => "Bool"
-            TyInt => "Int"
-            TyInt8 => "Int8"
-            TyInt16 => "Int16"
-            TyInt32 => "Int32"
-            TyInt64 => "Int64"
-            TyUInt8 => "UInt8"
-            TyUInt16 => "UInt16"
-            TyUInt32 => "UInt32"
-            TyUInt64 => "UInt64"
-            TyFloat => "Float"
-            TyFloat32 => "Float32"
+            TyBool => "bool"
+            TyInt => "int"
+            TyInt8 => "i8"
+            TyInt16 => "i16"
+            TyInt32 => "i32"
+            TyInt64 => if self.name == "ISize" { "isize" } else { "i64" }
+            TyUInt8 => if self.name == "Byte" { "byte" } else { "u8" }
+            TyUInt16 => "u16"
+            TyUInt32 => if self.name == "Char" { "char" } else { "u32" }
+            TyUInt64 => if self.name == "USize" { "usize" } else { "u64" }
+            TyFloat => if self.name == "Float" { "float" } else { "f64" }
+            TyFloat32 => if self.name == "Float16" {
+                "f16"
+            } else if self.name == "BFloat16" {
+                "bf16"
+            } else {
+                "f32"
+            }
             TyText => "Text"
             TyBytes => "Bytes"
-            TyList => "List"
-            TyOption => "Option"
-            TyResult => "Result"
-            TyRecord => "Record"
-            TyEnum => "Enum"
-            TyDistinct => "Distinct"
-            TyFn => "Fn"
-            TyTuple => "Tuple"
+            TyList => if !self.name.is_empty() { self.name } else { "List" }
+            TyOption => if !self.name.is_empty() { self.name } else { "Option" }
+            TyResult => if !self.name.is_empty() { self.name } else { "Result" }
+            TyRecord => if !self.name.is_empty() { self.name } else { "Record" }
+            TyEnum => if !self.name.is_empty() { self.name } else { "Enum" }
+            TyDistinct => if !self.name.is_empty() { self.name } else { "Distinct" }
+            TyFn => if !self.name.is_empty() { self.name } else { "Fn" }
+            TyTuple => if !self.name.is_empty() { self.name } else { "Tuple" }
             TyError => "<error>"
-            TyDyn => "dyn"
+            TyDyn => if !self.name.is_empty() { self.name } else { "dyn" }
         }
     }
 }
@@ -411,7 +428,7 @@ pub record SemFieldInfo {
     pub name     Text
     pub ty       SemTypeId
     pub vis      syntax.VisKind
-    pub is_ghost Bool
+    pub is_ghost bool
     pub owner    Text
 }
 
@@ -419,10 +436,10 @@ pub record RecordInfo {
     pub name         Text
     pub ty_id        SemTypeId
     pub fields       List[SemFieldInfo]
-    pub is_linear    Bool
-    pub is_ghost     Bool
-    pub is_view      Bool
-    pub is_external  Bool
+    pub is_linear    bool
+    pub is_ghost     bool
+    pub is_view      bool
+    pub is_external  bool
     pub where_exprs  List[syntax.ExprId]
 }
 
@@ -430,34 +447,34 @@ pub record EnumInfo {
     pub name               Text
     pub ty_id              SemTypeId
     pub variants           List[Text]
-    pub is_repr            Bool
-    pub is_proof_inductive Bool
-    pub has_discr_bounds   Bool
-    pub discr_lo           Int
-    pub discr_hi           Int
-    pub has_niche          Bool
-    pub niche_val          Int
+    pub is_repr            bool
+    pub is_proof_inductive bool
+    pub has_discr_bounds   bool
+    pub discr_lo           int
+    pub discr_hi           int
+    pub has_niche          bool
+    pub niche_val          int
 }
 
 pub record DistinctInfo {
     pub name        Text
     pub ty_id       SemTypeId
     pub base_ty     SemTypeId
-    pub is_distinct Bool
-    pub has_bounds  Bool
-    pub bound_lo    Int
-    pub bound_hi    Int
+    pub is_distinct bool
+    pub has_bounds  bool
+    pub bound_lo    int
+    pub bound_hi    int
     pub where_expr  syntax.ExprId
-    pub has_niche   Bool
-    pub niche_val   Int
+    pub has_niche   bool
+    pub niche_val   int
 }
 
 pub record MethodInfo {
     pub owner         Text
     pub name          Text
-    pub has_self      Bool
-    pub is_inout_self Bool
-    pub is_pure       Bool
+    pub has_self      bool
+    pub is_inout_self bool
+    pub is_pure       bool
     pub param_names   List[Text]
     pub param_tys     List[SemTypeId]
     pub ret_ty        SemTypeId
@@ -466,14 +483,14 @@ pub record MethodInfo {
 
 pub record FnSigInfo {
     pub name         Text
-    pub is_pure      Bool
-    pub is_ghost     Bool
-    pub is_gate      Bool
+    pub is_pure      bool
+    pub is_ghost     bool
+    pub is_gate      bool
     pub gate_ok_tag  Text
-    pub is_sink      Bool
+    pub is_sink      bool
     pub param_names  List[Text]
     pub param_tys    List[SemTypeId]
-    pub param_inout  List[Bool]
+    pub param_inout  List[bool]
     pub ret_ty       SemTypeId
     pub decl_id      syntax.DeclId
     pub clauses      List[syntax.ExprId]
@@ -485,6 +502,7 @@ pub record TypeTable {
     pub enums              List[EnumInfo]
     pub distincts          List[DistinctInfo]
     pub methods            List[MethodInfo]
+    pub assoc_consts       List[AssocConstInfo]
     pub fns                List[FnSigInfo]
     pub generic_decls      List[GenericDeclEntry]
     record_idx             StrIndex
@@ -492,12 +510,12 @@ pub record TypeTable {
     distinct_idx           StrIndex
     fn_idx                 StrIndex
     method_idx             StrPairIndex
-    pub alias_indexed      Bool
+    pub alias_indexed      bool
     type_alias_idx         StrIndex
     type_alias_targets     List[syntax.TypeId]
-    pub rec_arena_indexed  Bool
-    record_decl_idx        List[Int]
-    record_has_where_trans List[Bool]
+    pub rec_arena_indexed  bool
+    record_decl_idx        List[int]
+    record_has_where_trans List[bool]
 }
 
 impl TypeTable {
@@ -510,6 +528,7 @@ impl TypeTable {
             enums = []
             distincts = []
             methods = []
+            assoc_consts = []
             fns = []
             generic_decls = []
             record_idx = StrIndex.new()
@@ -524,7 +543,7 @@ impl TypeTable {
             record_decl_idx = []
             record_has_where_trans = []
         }
-        // Pre-intern primitive types at fixed indices 0..18
+        // Pre-intern primitive types at fixed indices 0..18 (D-90 canonical lowercase display names)
         discard tbl.intern_prim(TyKind.TyUnknown, "Any")
         discard tbl.intern_prim(TyKind.TyUnit, "Unit")
         discard tbl.intern_prim(TyKind.TyBool, "Bool")
@@ -608,7 +627,7 @@ impl TypeTable {
 
     /// Read-only AST type lookup returning full interned compound `SemTypeId`s (`List[List[Int]]`,
     /// `Option[(A, B)]`, `Result[T, E]`) already registered during Pass 1/2 resolution.
-    pure fn lookup_ast_type(self, arena syntax.AstArena, tid syntax.TypeId, depth Int) SemTypeId {
+    pure fn lookup_ast_type(self, arena syntax.AstArena, tid syntax.TypeId, depth int) SemTypeId {
         if depth > 8 || !tid.is_some() {
             return self.ty_unknown()
         }
@@ -762,15 +781,15 @@ impl TypeTable {
         None
     }
 
-    pure fn is_known_type_name(self, name Text) Bool {
+    pure fn is_known_type_name(self, name Text) bool {
         let cname = canonical_prim_type_name(name)
         if cname.match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64"
-            | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool" | "Char"
-            | "Text" | "Bytes" | "Unit" | "List" | "Map" | "Set" | "Option" | "Result" | "Ptr" | "MutPtr" | "CStr" | "CVoid"
-            | "AtomicInt" | "Mutex" | "Channel" | "Float32x4" | "Float32x8" | "Float64x2" | "Float64x4" | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
-            | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset" | "Wrapping" | "Saturating" | "ModInt"
-            | "Nat" | "MathInt" | "Rat" | "Real" | "Prop"
+                | "ISize" | "USize" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Bool" | "Char"
+                | "Text" | "Bytes" | "Unit" | "List" | "Map" | "Set" | "Option" | "Result" | "Ptr" | "MutPtr" | "CStr" | "CVoid"
+                | "AtomicInt" | "Mutex" | "Channel" | "Float32x4" | "Float32x8" | "Float64x2" | "Float64x4" | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
+                | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset" | "Wrapping" | "Saturating" | "ModInt"
+                | "Nat" | "MathInt" | "Rat" | "Real" | "Prop"
         ) {
             return true
         }
@@ -780,11 +799,11 @@ impl TypeTable {
         false
     }
 
-    pure fn is_linear_type(self, id SemTypeId) Bool {
+    pure fn is_linear_type(self, id SemTypeId) bool {
         self.is_linear_type_d(id, 0)
     }
 
-    pure fn is_ghost_type(self, id SemTypeId) Bool {
+    pure fn is_ghost_type(self, id SemTypeId) bool {
         let t = self.get(id)
         if t.name.match("GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset") {
             return true
@@ -862,13 +881,13 @@ pub record SymEntry {
     pub kind     SymKind
     pub name     Text
     pub ty       SemTypeId
-    pub is_mut   Bool
-    pub is_ghost Bool
+    pub is_mut   bool
+    pub is_ghost bool
 }
 
 pub record SymTable {
     pub entries    List[SymEntry]
-    pub next_scope Int
+    pub next_scope int
 }
 
 impl SymTable {
@@ -888,8 +907,8 @@ impl SymTable {
         kind SymKind,
         name Text,
         ty SemTypeId,
-        is_mut Bool,
-        is_ghost Bool
+        is_mut bool,
+        is_ghost bool
     ) SymId {
         let id = SymId.from(self.entries.len())
         self.entries.push(SymEntry { id, scope, kind, name, ty, is_mut, is_ghost })
@@ -908,7 +927,7 @@ impl SymTable {
         None
     }
 
-    pure fn truncate_to(inout self, mark Int) {
+    pure fn truncate_to(inout self, mark int) {
         let m = if mark < 0 { 0 } else { mark }
         while self.entries.len() > m {
             discard self.entries.pop()
@@ -920,8 +939,8 @@ pub record Diag {
     pub code    DiagCode
     pub message Text
     pub hint    Text
-    pub line    Int
-    pub col     Int
+    pub line    int
+    pub col     int
 }
 
 impl Diag {
@@ -958,7 +977,7 @@ pub record ProofEntry {
     pub id      ObligId
     pub tier    ProofTier
     pub detail  Text
-    pub line    Int
+    pub line    int
 }
 
 pub record ClauseOutcome {
@@ -966,22 +985,25 @@ pub record ClauseOutcome {
     pub kind    ClauseKind
     pub status  ClauseStatus
     pub detail  Text
-    pub line    Int
+    pub line    int
 }
 
 pub record FnTrapInfo {
     pub fn_name  Text
-    pub may_trap Bool
+    pub may_trap bool
 }
 
 /// Typed per-function safety summary recorded directly by `L0Verifier` (zero line-number heuristics).
 pub record FnSafetySummary {
-    pub fn_name Text, pub has_safety_proof Bool, pub best_tier ProofTier, pub has_diag Bool, pub has_safety_diag Bool
+    pub fn_name Text, pub has_safety_proof bool, pub best_tier ProofTier, pub has_diag bool, pub has_safety_diag bool
 }
 
 impl FnSafetySummary {
-    pure fn from_slices(fn_name Text, proofs List[ProofEntry], p0 Int, diags List[Diag], d0 Int) FnSafetySummary {
-        var has_sp = false; var best_tier = ProofTier.TierL0Interval; var best_r = 0; var pi = if p0 < 0 { 0 } else { p0 }
+    pure fn from_slices(fn_name Text, proofs List[ProofEntry], p0 int, diags List[Diag], d0 int) FnSafetySummary {
+        var has_sp = false
+        var best_tier = ProofTier.TierL0Interval
+        var best_r = 0
+        var pi = if p0 < 0 { 0 } else { p0 }
         while pi < proofs.len() {
             let p = proofs[pi]
             if !p.detail.contains("contract") && !p.detail.contains("ensures") {
@@ -994,7 +1016,9 @@ impl FnSafetySummary {
             }
             pi = v_inc(pi)
         }
-        var has_d = false; var has_sd = false; var di = if d0 < 0 { 0 } else { d0 }
+        var has_d = false
+        var has_sd = false
+        var di = if d0 < 0 { 0 } else { d0 }
         while di < diags.len() {
             has_d = true
             if diags[di].code.code_str().match("E0410" | "E0412" | "E0413" | "E0821" | "E0763") { has_sd = true }
@@ -1009,7 +1033,7 @@ pub record ExprTypeEntry {
     pub ty_id   SemTypeId
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum ResolvedCallKind {
     RcNone = 0
@@ -1027,7 +1051,7 @@ pub record ResolvedCallEntry {
     pub owner_type Text
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum ProvedSiteKind {
     PsNone = 0
@@ -1058,9 +1082,9 @@ pub record VerifiedHir {
     pub fn_safety           List[FnSafetySummary]
     pub fn_metrics          List[FnVerifyMetric]
     pub trait_laws          TraitLawRegistry
-    pub expr_ty_map         List[Int]
-    pub expr_ty_indexed_len Int
-    pub has_sorry_taint     Bool
+    pub expr_ty_map         List[int]
+    pub expr_ty_indexed_len int
+    pub has_sorry_taint     bool
     pub dyn_summary         DynSummary
     pub escape_summaries    List[FnEscapeSummary]
     pub closure_tiers       List[ClosureSiteSummary]
@@ -1145,7 +1169,7 @@ impl VerifiedHir {
         self.proved_sites.push(ProvedSiteEntry { expr_id = eid, kind = kind })
     }
 
-    pub pure fn has_proved_site(self, eid syntax.ExprId, kind ProvedSiteKind) Bool
+    pub pure fn has_proved_site(self, eid syntax.ExprId, kind ProvedSiteKind) bool
         ensures eid.raw() == 0 => !result
     {
         if eid.raw() == 0 {
@@ -1166,26 +1190,26 @@ impl VerifiedHir {
 }
 
 pub record VerifyReport {
-    pub ok                  Bool
+    pub ok                  bool
     pub diagnostics         List[Diag]
     pub warnings            List[Text]
     pub proofs              List[ProofEntry]
     pub clause_outcomes     List[ClauseOutcome]
-    pub l0_proofs           Int
-    pub farkas_certified    Int
-    pub bv_certified        Int
-    pub dep_kernel_certs    Int
-    pub dep_kernel_theorems Int
+    pub l0_proofs           int
+    pub farkas_certified    int
+    pub bv_certified        int
+    pub dep_kernel_certs    int
+    pub dep_kernel_theorems int
     pub dep_certs           List[DepKernelCertRecord]
     pub dep_arm_failures    List[DepArmFailure]
     pub proof_step_certs    List[ProofStepCertRecord]
-    pub proof_step_replayed Int
+    pub proof_step_replayed int
     pub sorry_taint         SorryTaintReport
     pub p3                  DepP3Report
     pub lean_imports        LeanImportReport
-    pub clauses_proved      Int
-    pub clauses_refuted     Int
-    pub clauses_unsupported Int
+    pub clauses_proved      int
+    pub clauses_refuted     int
+    pub clauses_unsupported int
     pub hir                 VerifiedHir
 }
 
@@ -1220,7 +1244,7 @@ impl VerifyReport {
             hir = VerifiedHir.new(TypeTable.new())
         }
     }
-    pub pure fn has_code(self, c DiagCode) Bool
+    pub pure fn has_code(self, c DiagCode) bool
         ensures self.diagnostics.len() == 0 => !result
     {
         if self.diagnostics.len() == 0 {
@@ -1239,13 +1263,13 @@ impl VerifyReport {
         }
     }
 
-    pub pure fn total_proofs(self) Int {
+    pub pure fn total_proofs(self) int {
         self.proofs.len()
     }
 
     /// Strict fail-closed clause invariant: EVERY required contract clause MUST be `Proved`
     /// (zero refuted clauses AND zero unsupported/unproved clauses).
-    pub pure fn all_clauses_proved(self) Bool
+    pub pure fn all_clauses_proved(self) bool
         ensures (self.clauses_refuted > 0 || self.clauses_unsupported > 0) => !result
     {
         if self.clauses_refuted > 0 || self.clauses_unsupported > 0 {
@@ -1266,7 +1290,7 @@ impl VerifyReport {
 }
 
 /// Checks if an attribute list contains an attribute matching `path`.
-pub pure fn attrs_has(attrs List[syntax.AttrNode], path Text) Bool
+pub pure fn attrs_has(attrs List[syntax.AttrNode], path Text) bool
     ensures attrs.len() == 0 => !result
 {
     if attrs.len() == 0 {

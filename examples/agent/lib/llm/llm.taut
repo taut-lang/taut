@@ -17,9 +17,9 @@ pub record ToolCall {
 }
 
 pub record TokenUsage {
-    pub input_tokens  types.NonNegative[Int]
-    pub cached_tokens types.NonNegative[Int]
-    pub output_tokens types.NonNegative[Int]
+    pub input_tokens  types.NonNegative[int]
+    pub cached_tokens types.NonNegative[int]
+    pub output_tokens types.NonNegative[int]
 }
 
 pub record LlmTurn {
@@ -33,25 +33,25 @@ pub record LlmRequest {
     pub instructions Text
     pub input_items  List[json.JsonValue]
     pub tools        json.JsonValue
-    pub stream       Bool
+    pub stream       bool
 }
 
 impl LlmRequest {
     pub pure fn user_item(text Text) json.JsonValue {
         let part = json.JsonValue.object()
-            .set("type", JStr("input_text"))
-            .set("text", JStr(text))
+        .set("type", JStr("input_text"))
+        .set("text", JStr(text))
         let content = json.JsonValue.array().push(part)
         json.JsonValue.object()
-            .set("role", JStr("user"))
-            .set("content", content)
+        .set("role", JStr("user"))
+        .set("content", content)
     }
 
     pub pure fn tool_output_item(call_id Text, tool_output Text) json.JsonValue {
         json.JsonValue.object()
-            .set("type", JStr("function_call_output"))
-            .set("call_id", JStr(call_id))
-            .set("output", JStr(tool_output))
+        .set("type", JStr("function_call_output"))
+        .set("call_id", JStr(call_id))
+        .set("output", JStr(tool_output))
     }
 }
 
@@ -130,15 +130,15 @@ impl OpenAIProvider {
         let reasoning = json.JsonValue.object().set("effort", JStr(self.effort))
         let include = json.JsonValue.array().push(JStr("reasoning.encrypted_content"))
         json.JsonValue.object()
-            .set("model", JStr(self.model))
-            .set("instructions", JStr(req.instructions))
-            .set("input", JArr(req.input_items))
-            .set("tools", req.tools)
-            .set("stream", JBool(true))
-            .set("store", JBool(false))
-            .set("reasoning", reasoning)
-            .set("include", include)
-            .set("prompt_cache_key", JStr("taut-agent:" ++ req.session_id))
+        .set("model", JStr(self.model))
+        .set("instructions", JStr(req.instructions))
+        .set("input", JArr(req.input_items))
+        .set("tools", req.tools)
+        .set("stream", JBool(true))
+        .set("store", JBool(false))
+        .set("reasoning", reasoning)
+        .set("include", include)
+        .set("prompt_cache_key", JStr("taut-agent:" ++ req.session_id))
     }
 }
 
@@ -203,9 +203,9 @@ impl LlmProvider for OpenAIProvider {
                                         None => json.JsonValue.object()
                                     }
                                     calls.push(ToolCall {
-                                        call_id = cid,
-                                        name = cname,
-                                        arguments = parsed_args
+                                            call_id = cid,
+                                            name = cname,
+                                            arguments = parsed_args
                                     })
                                 }
                             }
@@ -262,13 +262,13 @@ impl LlmProvider for OpenAIProvider {
         }
 
         Ok(LlmTurn {
-            output_items = out_items,
-            tool_calls = calls,
-            usage = TokenUsage {
-                input_tokens = types.clamp_non_neg(in_tok),
-                cached_tokens = types.clamp_non_neg(cached_tok),
-                output_tokens = types.clamp_non_neg(out_tok)
-            }
+                output_items = out_items,
+                tool_calls = calls,
+                usage = TokenUsage {
+                    input_tokens = types.clamp_non_neg(in_tok),
+                    cached_tokens = types.clamp_non_neg(cached_tok),
+                    output_tokens = types.clamp_non_neg(out_tok)
+                }
         })
     }
 }

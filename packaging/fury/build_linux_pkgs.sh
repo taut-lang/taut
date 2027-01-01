@@ -27,8 +27,13 @@ DEB_STAGE="$(mktemp -d)"
 trap 'rm -rf "${DEB_STAGE}"' EXIT
 
 mkdir -p "${DEB_STAGE}/DEBIAN" "${DEB_STAGE}/usr/bin" "${DEB_STAGE}/usr/share/taut/packages" "${DEB_STAGE}/usr/share/doc/taut"
-cp "${BIN_DIR}/taut" "${DEB_STAGE}/usr/bin/"
-chmod 0755 "${DEB_STAGE}/usr/bin/taut"
+cp "${BIN_DIR}/taut" "${DEB_STAGE}/usr/bin/taut"
+if [ -f "${BIN_DIR}/tautc" ]; then
+  cp "${BIN_DIR}/tautc" "${DEB_STAGE}/usr/bin/tautc"
+else
+  cp "${BIN_DIR}/taut" "${DEB_STAGE}/usr/bin/tautc"
+fi
+chmod 0755 "${DEB_STAGE}/usr/bin/taut" "${DEB_STAGE}/usr/bin/tautc"
 cp -R "${ROOT_DIR}/std" "${DEB_STAGE}/usr/share/taut/std"
 if [ -d "${ROOT_DIR}/api" ]; then
   cp -R "${ROOT_DIR}/api" "${DEB_STAGE}/usr/share/taut/api"
@@ -88,6 +93,11 @@ model checking, erased ghost fields, Perceus RC, and single-source GPU kernels.
 %install
 mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/share/taut/packages %{buildroot}/usr/share/doc/taut
 install -m 0755 "${ROOT_DIR}/${BIN_DIR}/taut" %{buildroot}/usr/bin/taut
+if [ -f "${ROOT_DIR}/${BIN_DIR}/tautc" ]; then
+  install -m 0755 "${ROOT_DIR}/${BIN_DIR}/tautc" %{buildroot}/usr/bin/tautc
+else
+  install -m 0755 "${ROOT_DIR}/${BIN_DIR}/taut" %{buildroot}/usr/bin/tautc
+fi
 cp -R "${ROOT_DIR}/std" %{buildroot}/usr/share/taut/std
 if [ -d "${ROOT_DIR}/api" ]; then
   cp -R "${ROOT_DIR}/api" %{buildroot}/usr/share/taut/api
@@ -108,6 +118,7 @@ install -m 0644 "${ROOT_DIR}/LICENSE" %{buildroot}/usr/share/doc/taut/LICENSE
 
 %files
 /usr/bin/taut
+/usr/bin/tautc
 /usr/share/taut/std
 /usr/share/taut/api
 /usr/share/taut/packages

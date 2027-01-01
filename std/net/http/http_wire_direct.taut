@@ -13,7 +13,7 @@ import std.time
 
 /// Formats a Unix timestamp (seconds) as an RFC 9110 §5.6.7 IMF-fixdate string
 /// (e.g. `"Thu, 25 Dec 2026 02:26:00 GMT"`).
-pub pure fn http_format_imf_date(unix_secs Int) Text
+pub pure fn http_format_imf_date(unix_secs int) Text
     ensures result.len() > 0
 {
     let dt = time.unix_secs_to_datetime(unix_secs)
@@ -39,10 +39,10 @@ pub pure fn http_format_imf_date(unix_secs Int) Text
 /// Appends an HTTP/1.1 `HEAD` response (headers + `Content-Length`, zero body bytes) directly into `out`.
 pub pure fn http_wire_write_head_into(
     inout out Bytes,
-    status Int,
+    status int,
     content_type Text,
-    content_len Int,
-    keep_alive Bool
+    content_len int,
+    keep_alive bool
 )
     ensures out.len() >= 1
 {
@@ -55,11 +55,11 @@ pub pure fn http_wire_write_head_into(
 /// Appends an HTTP/1.1 `HEAD` response with an optional RFC 9110 `Date` header value into `out`.
 pub pure fn http_wire_write_head_dated_into(
     inout out Bytes,
-    status Int,
+    status int,
     content_type Text,
-    content_len Int,
+    content_len int,
     imf_date Text,
-    keep_alive Bool
+    keep_alive bool
 )
     ensures out.len() >= 1
 {
@@ -92,7 +92,7 @@ pub pure fn http_wire_write_head_dated_into(
 pub pure fn http_wire_write_options_into(
     inout out Bytes,
     allow Text,
-    keep_alive Bool
+    keep_alive bool
 )
     ensures out.len() >= 1
 {
@@ -107,7 +107,7 @@ pub pure fn http_wire_write_options_dated_into(
     inout out Bytes,
     allow Text,
     imf_date Text,
-    keep_alive Bool
+    keep_alive bool
 )
     ensures out.len() >= 1
 {
@@ -129,11 +129,11 @@ pub pure fn http_wire_write_options_dated_into(
 /// Appends an HTTP/1.1 response with `Text` body and optional RFC 9110 `Date` header into `out`.
 pub pure fn http_wire_write_text_dated_into(
     inout out Bytes,
-    status Int,
+    status int,
     content_type Text,
     body Text,
     imf_date Text,
-    keep_alive Bool
+    keep_alive bool
 )
     ensures out.len() >= 1
 {
@@ -171,11 +171,11 @@ pub pure fn http_wire_write_text_dated_into(
 /// Appends an HTTP/1.1 response with raw `Bytes` body and optional RFC 9110 `Date` header into `out`.
 pub pure fn http_wire_write_bytes_dated_into(
     inout out Bytes,
-    status Int,
+    status int,
     content_type Text,
     body Bytes,
     imf_date Text,
-    keep_alive Bool
+    keep_alive bool
 )
     ensures out.len() >= 1
 {
@@ -210,7 +210,7 @@ pub pure fn http_wire_write_bytes_dated_into(
     }
 }
 
-const HTTP_WIRE_DIRECT_RX_CAP Int = 16384
+const HTTP_WIRE_DIRECT_RX_CAP int = 16384
 
 /// Zero-allocation monomorphized wire handler interface for `http_serve_sharded_wire_handler`.
 /// Implementors write HTTP/1.1 response bytes directly into `inout out` (`rc == 1`, zero CoW copies),
@@ -224,22 +224,22 @@ pub trait HttpWireHandler {
         raw Bytes,
         chunked_body Option[Bytes],
         inout out Bytes,
-        inout delay_ms Int
-    ) Int
+        inout delay_ms int
+    ) int
 }
 
 fn http_wire_direct_close_slot(
-    wrfd Int,
-    fd Int,
-    slot Int,
-    need_staged_close Bool,
-    inout conn_fds List[Int],
+    wrfd int,
+    fd int,
+    slot int,
+    need_staged_close bool,
+    inout conn_fds List[int],
     inout conn_bufs List[Bytes],
     inout conn_wbufs List[Bytes],
-    inout conn_woffs List[Int],
-    inout conn_wclose List[Bool],
-    inout conn_gens List[Int],
-    inout fd_slot List[Int]
+    inout conn_woffs List[int],
+    inout conn_wclose List[bool],
+    inout conn_gens List[int],
+    inout fd_slot List[int]
 )
     ensures fd_slot.len() == old(fd_slot.len())
 {
@@ -282,15 +282,15 @@ fn http_wire_direct_close_slot(
 /// keeping `out_batch` uniquely owned (`rc == 1`) across events. Copies only the unsent tail on EAGAIN.
 /// Returns `1` keep-open, `0` staged-close, `-1` hard error.
 fn http_wire_direct_flush_batch(
-    wrfd Int,
-    fd Int,
-    slot Int,
+    wrfd int,
+    fd int,
+    slot int,
     out_batch Bytes,
-    close_after Bool,
+    close_after bool,
     inout conn_wbufs List[Bytes],
-    inout conn_woffs List[Int],
-    inout conn_wclose List[Bool]
-) Int
+    inout conn_woffs List[int],
+    inout conn_wclose List[bool]
+) int
     ensures result >= -1 && result <= 1
 {
     let wlen = out_batch.len()
@@ -333,20 +333,20 @@ fn http_wire_direct_flush_batch(
 }
 
 fn http_wire_direct_drain[H HttpWireHandler](
-    wrfd Int,
-    tok Int,
-    slot Int,
-    conn_gen Int,
+    wrfd int,
+    tok int,
+    slot int,
+    conn_gen int,
     src Bytes,
-    src_len Int,
+    src_len int,
     inout req HttpWireRequest,
     inout chunked_body Option[Bytes],
     inout out_batch Bytes,
     inout timers HttpTimerHeap,
-    inout local_served Int,
-    inout batch_close Bool,
+    inout local_served int,
+    inout batch_close bool,
     handler H
-) Int
+) int
     ensures result >= 0
 {
     var cursor = 0
@@ -428,24 +428,24 @@ fn http_wire_direct_drain[H HttpWireHandler](
 }
 
 fn http_wire_direct_worker_loop[H HttpWireHandler](
-    wrfd Int,
-    my_lfd Int,
+    wrfd int,
+    my_lfd int,
     stop AtomicInt,
     total_served AtomicInt,
     handler H
-) Int
+) int
     ensures result >= 0
 {
     if my_lfd >= 0 {
         reactor_add(wrfd, my_lfd, reactor.EVENT_READ, -1)
     }
-    var conn_fds List[Int] = []
+    var conn_fds List[int] = []
     var conn_bufs List[Bytes] = []
     var conn_wbufs List[Bytes] = []
-    var conn_woffs List[Int] = []
-    var conn_wclose List[Bool] = []
-    var conn_gens List[Int] = []
-    var fd_slot List[Int] = List.filled(256, -1)
+    var conn_woffs List[int] = []
+    var conn_wclose List[bool] = []
+    var conn_gens List[int] = []
+    var fd_slot List[int] = List.filled(256, -1)
     var timers = HttpTimerHeap.new()
     var next_gen = 1
     var local_served = 0
@@ -463,7 +463,7 @@ fn http_wire_direct_worker_loop[H HttpWireHandler](
         let wait_ms = if timers.size() == 0 {
             15
         } else {
-            let now_wait Int = time_now_ns()
+            let now_wait int = time_now_ns()
             if now_wait >= 0 {
                 http_async_wait_timeout_ms(timers.peek_due_ns(), now_wait)
             } else {
@@ -477,13 +477,13 @@ fn http_wire_direct_worker_loop[H HttpWireHandler](
             invariant 0 <= ei && ei <= nev && nev == evs.len() && local_served >= 0
         {
             let packed = evs[ei]
-            let tok Int = reactor.event_token(packed)
+            let tok int = reactor.event_token(packed)
             if tok < 0 && my_lfd >= 0 {
                 var accepting = true
                 while accepting
                     invariant local_served >= 0
                 {
-                    let cfd Int = net_tcp_accept(my_lfd)
+                    let cfd int = net_tcp_accept(my_lfd)
                     if cfd >= 0 {
                         net_set_nonblocking(cfd, true)
                         reactor_add(wrfd, cfd, reactor.EVENT_READ, cfd)
@@ -539,7 +539,7 @@ fn http_wire_direct_worker_loop[H HttpWireHandler](
                         while woff >= 0 && woff < wlen
                             invariant 0 <= woff && local_served >= 0
                         {
-                            let wn Int = os_net.raw_write_bytes_range(tok, wb, woff, wlen - woff)
+                            let wn int = os_net.raw_write_bytes_range(tok, wb, woff, wlen - woff)
                             if wn > 0 {
                                 if wn > wlen - woff {
                                     woff = wlen
@@ -728,7 +728,7 @@ fn http_wire_direct_worker_loop[H HttpWireHandler](
                 invariant local_served >= 0
             {
                 let (tfd, tgen, twire, tclose) = timers.pop_min()
-                let tfd_i Int = tfd
+                let tfd_i int = tfd
                 var tslot = -1
                 if tfd_i >= 0 && tfd_i < fd_slot.len() {
                     tslot = fd_slot[tfd_i]
@@ -785,11 +785,11 @@ fn http_wire_direct_worker_loop[H HttpWireHandler](
 /// RX/TX Buffers and Non-Blocking Monotonic Timer Wheel (`0` heap allocations per hot-path request).
 pub fn http_serve_sharded_wire_handler[H HttpWireHandler](
     addr Text,
-    workers Int,
+    workers int,
     port_out AtomicInt,
     stop AtomicInt,
     handler H
-) Int
+) int
     ensures result >= -1
 {
     let lfd = net_tcp_listen(addr)
@@ -804,7 +804,7 @@ pub fn http_serve_sharded_wire_handler[H HttpWireHandler](
     if nw > 1 && net_has_reuseport_lb() {
         let host = http_addr_host_part(addr)
         let bind_addr = f"{host}:{port}"
-        var reuse_lfds List[Int] = [lfd]
+        var reuse_lfds List[int] = [lfd]
         var ok = true
         var li = 1
         while li < nw
@@ -843,7 +843,7 @@ pub fn http_serve_sharded_wire_handler[H HttpWireHandler](
                 threads[ti].join()
                 ti += 1
             }
-            let raw_srv Int = total_served.load(sync.ORDER_SEQ_CST)
+            let raw_srv int = total_served.load(sync.ORDER_SEQ_CST)
             if raw_srv >= 0 {
                 return raw_srv
             }
@@ -860,7 +860,7 @@ pub fn http_serve_sharded_wire_handler[H HttpWireHandler](
         }
     }
 
-    var worker_rfds List[Int] = []
+    var worker_rfds List[int] = []
     var threads List[sync.Thread] = []
     let total_served = atomic_new(0)
     var wi = 0
@@ -915,7 +915,7 @@ pub fn http_serve_sharded_wire_handler[H HttpWireHandler](
     reactor_del(arfd, lfd)
     reactor_close(arfd)
     net_close(lfd)
-    let raw_srv Int = total_served.load(sync.ORDER_SEQ_CST)
+    let raw_srv int = total_served.load(sync.ORDER_SEQ_CST)
     if raw_srv >= 0 {
         return raw_srv
     }

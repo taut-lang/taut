@@ -13,7 +13,7 @@ import std.verify
 
 /// Foreign `pthread` / FLS Perceus TLS lifecycle state machine (`taut#465`):
 ///   `Uninit(0) -> Active(1) -> Destroying(2) -> Reclaimed(3)` (acyclic, idempotent teardown).
-@ffi.repr(UInt32)
+@ffi.repr(u32)
 @derive(FromRepr, Name)
 pub enum PerceusTlsState {
     Uninit = 0
@@ -26,27 +26,27 @@ pub enum PerceusTlsState {
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_pack_unpack_roundtrip")
-pub pure fn tls_pack_tid_state(tid UInt32, state PerceusTlsState) Int {
-    ((state.tag().as(UInt64) << 32u64) | tid.as(UInt64)).wrapping_as(Int)
+pub pure fn tls_pack_tid_state(tid u32, state PerceusTlsState) int {
+    ((state.tag().as(u64) << 32u64) | tid.as(u64)).wrapping_as(int)
 }
 
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_pack_unpack_roundtrip")
-pub pure fn tls_unpack_tid(word Int) UInt32 {
-    (word.wrapping_as(UInt64) & 0xFFFFFFFFu64).wrapping_as(UInt32)
+pub pure fn tls_unpack_tid(word int) u32 {
+    (word.wrapping_as(u64) & 0xFFFFFFFFu64).wrapping_as(u32)
 }
 
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_pack_unpack_roundtrip")
-pub pure fn tls_unpack_state_raw(word Int) UInt32 {
-    ((word.wrapping_as(UInt64) >> 32u64) & 0xFFFFFFFFu64).wrapping_as(UInt32)
+pub pure fn tls_unpack_state_raw(word int) u32 {
+    ((word.wrapping_as(u64) >> 32u64) & 0xFFFFFFFFu64).wrapping_as(u32)
 }
 
 @mem.no_heap
 @verify.checkfree
-pub pure fn tls_state_from_u32(raw UInt32) PerceusTlsState {
+pub pure fn tls_state_from_u32(raw u32) PerceusTlsState {
     match raw {
         1u32 => PerceusTlsState.Active
         2u32 => PerceusTlsState.Destroying
@@ -58,7 +58,7 @@ pub pure fn tls_state_from_u32(raw UInt32) PerceusTlsState {
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_valid_transitions_strict_order")
-pub pure fn tls_can_transition(from_st PerceusTlsState, to_st PerceusTlsState) Bool {
+pub pure fn tls_can_transition(from_st PerceusTlsState, to_st PerceusTlsState) bool {
     match from_st {
         PerceusTlsState.Uninit => to_st == PerceusTlsState.Active
         PerceusTlsState.Active => to_st == PerceusTlsState.Destroying
@@ -72,18 +72,18 @@ pub pure fn tls_can_transition(from_st PerceusTlsState, to_st PerceusTlsState) B
 ///          5=tls_active_threads, 6=drops_mu_ptr, 7=weak_mu_ptr, 8=mt_atomic_mode,
 ///          9=large_os_chunks.
 @mem.no_heap
-fn zc_global_slot_addr(which Int) VirtAddr {
+fn zc_global_slot_addr(which int) VirtAddr {
     let p = match which {
-        0 => unsafe { static_addr(g_zc_slab_os_pages).as(USize) }
-        1 => unsafe { static_addr(g_zc_mt_tls_state).as(USize) }
-        2 => unsafe { static_addr(g_zc_mt_tls_key).as(USize) }
-        3 => unsafe { static_addr(g_zc_tls_inits).as(USize) }
-        4 => unsafe { static_addr(g_zc_tls_destroys).as(USize) }
-        5 => unsafe { static_addr(g_zc_tls_active_threads).as(USize) }
-        6 => unsafe { static_addr(g_zc_drops_mu_ptr).as(USize) }
-        7 => unsafe { static_addr(g_zc_weak_mu_ptr).as(USize) }
-        9 => unsafe { static_addr(g_zc_large_os_chunks).as(USize) }
-        _ => unsafe { static_addr(g_zc_mt_atomic_mode).as(USize) }
+        0 => unsafe { static_addr(g_zc_slab_os_pages).as(usize) }
+        1 => unsafe { static_addr(g_zc_mt_tls_state).as(usize) }
+        2 => unsafe { static_addr(g_zc_mt_tls_key).as(usize) }
+        3 => unsafe { static_addr(g_zc_tls_inits).as(usize) }
+        4 => unsafe { static_addr(g_zc_tls_destroys).as(usize) }
+        5 => unsafe { static_addr(g_zc_tls_active_threads).as(usize) }
+        6 => unsafe { static_addr(g_zc_drops_mu_ptr).as(usize) }
+        7 => unsafe { static_addr(g_zc_weak_mu_ptr).as(usize) }
+        9 => unsafe { static_addr(g_zc_large_os_chunks).as(usize) }
+        _ => unsafe { static_addr(g_zc_mt_atomic_mode).as(usize) }
     }
     VirtAddr.from(p)
 }
@@ -103,18 +103,18 @@ fn current_mt_cache_if_init() VirtAddr {
     if zc_global_slot_addr(1).atomic_load_i64() != 2 {
         return null_virt_addr()
     }
-    let key = OsTlsKey.from(zc_global_slot_addr(2).atomic_load_i64().wrapping_as(UInt64))
+    let key = OsTlsKey.from(zc_global_slot_addr(2).atomic_load_i64().wrapping_as(u64))
     VirtAddr.from_mut_cvoid(pal_tls_get(key))
 }
 
 /// Explicitly flushes & destroys the calling foreign thread's Perceus TLS cache (idempotent).
 /// Clears OS TLS slot BEFORE invoking `mt_cache_flush_and_destroy` so OS thread exit never double-frees.
 @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_explicit_flush_then_os_exit_no_double_teardown")
-fn tls_flush_current_thread_raw() Bool {
+fn tls_flush_current_thread_raw() bool {
     if zc_global_slot_addr(1).atomic_load_i64() != 2 {
         return false
     }
-    let key = OsTlsKey.from(zc_global_slot_addr(2).atomic_load_i64().wrapping_as(UInt64))
+    let key = OsTlsKey.from(zc_global_slot_addr(2).atomic_load_i64().wrapping_as(u64))
     let cur = pal_tls_get(key)
     let cur_v = VirtAddr.from_mut_cvoid(cur)
     if cur_v.is_null() {
@@ -127,7 +127,7 @@ fn tls_flush_current_thread_raw() Bool {
 
 @ffi.export("taut_zc_tls_flush_current")
 @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_explicit_flush_then_os_exit_no_double_teardown")
-pub fn zc_tls_flush_current() Int
+pub fn zc_tls_flush_current() int
     ensures result == 0 || result == 1
 {
     if tls_flush_current_thread_raw() { 1 } else { 0 }
@@ -135,7 +135,7 @@ pub fn zc_tls_flush_current() Int
 
 @ffi.export("taut_zc_tls_current_state_abi")
 @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_pack_unpack_roundtrip")
-pub fn zc_tls_current_state_abi() UInt32 {
+pub fn zc_tls_current_state_abi() u32 {
     let cache = current_mt_cache_if_init()
     if cache.is_null() {
         return PerceusTlsState.Uninit.tag()
@@ -146,18 +146,18 @@ pub fn zc_tls_current_state_abi() UInt32 {
 
 @ffi.export("taut_zc_tls_active_threads_abi")
 @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_reinit_after_teardown_zero_leak")
-pub fn zc_tls_active_threads_abi() Int {
+pub fn zc_tls_active_threads_abi() int {
     zc_global_slot_addr(5).atomic_load_i64()
 }
 
 @ffi.export("taut_zc_tls_init_count_abi")
 @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_reinit_after_teardown_zero_leak")
-pub fn zc_tls_init_count_abi() Int {
+pub fn zc_tls_init_count_abi() int {
     zc_global_slot_addr(3).atomic_load_i64()
 }
 
 @ffi.export("taut_zc_tls_teardown_count_abi")
 @lean_model("proofs/lean4/PalFstatatPthreadTlsSoundness.lean#thm_tls_reinit_after_teardown_zero_leak")
-pub fn zc_tls_teardown_count_abi() Int {
+pub fn zc_tls_teardown_count_abi() int {
     zc_global_slot_addr(4).atomic_load_i64()
 }

@@ -11,46 +11,46 @@ import std.verify
 /// Internal mutable parser state threaded through recursive-descent routines.
 record CParseState {
     toks           List[CToken]
-    pos            Int
+    pos            int
     opts           CImportOptions
-    consts         map.Map[Text, Int]
+    consts         map.Map[Text, int]
     typedefs_map   map.Map[Text, CType]
-    enum_names     map.Map[Text, Int]
-    struct_indices map.Map[Text, Int]
-    union_indices  map.Map[Text, Int]
+    enum_names     map.Map[Text, int]
+    struct_indices map.Map[Text, int]
+    union_indices  map.Map[Text, int]
     enums          List[CEnumDecl]
     typedefs       List[CTypedefDecl]
     structs        List[CStructDecl]
     unions         List[CUnionDecl]
     funcs          List[CFuncDecl]
     diagnostics    List[CImportDiagnostic]
-    where pos >= 0
+        where pos >= 0
 }
 
 record CBaseTypeOut {
     ty        CType
-    is_extern Bool
-    is_static Bool
-    is_inline Bool
-    is_packed Bool
-    next_pos  Int
-    where next_pos >= 0
+    is_extern bool
+    is_static bool
+    is_inline bool
+    is_packed bool
+    next_pos  int
+        where next_pos >= 0
 }
 
 record CDeclaratorOut {
     name      Text
     ty        CType
-    bit_width Int
-    next_pos  Int
-    where bit_width >= 0 && next_pos >= 0
+    bit_width int
+    next_pos  int
+        where bit_width >= 0 && next_pos >= 0
 }
 
 record CParamListOut {
     params      List[CParamDecl]
-    is_variadic Bool
+    is_variadic bool
     c_sig_part  Text
-    next_pos    Int
-    where next_pos >= 0
+    next_pos    int
+        where next_pos >= 0
 }
 
 // =========================================================================
@@ -59,7 +59,7 @@ record CParamListOut {
 
 /// Parses a C parameter list starting right AFTER `(` and consuming the closing `)`.
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_parse_c_param_list_contract")
-pure fn parse_c_param_list(st CParseState, start Int) Result[CParamListOut, Text] {
+pure fn parse_c_param_list(st CParseState, start int) Result[CParamListOut, Text] {
     let toks = st.toks
     let n = toks.len()
     var pos = clamp_pos(start, n)
@@ -158,10 +158,10 @@ pure fn parse_c_param_list(st CParseState, start Int) Result[CParamListOut, Text
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_parse_c_declarator_contract")
 pure fn parse_c_declarator(
     st CParseState,
-    start Int,
+    start int,
     base CType,
-    is_param Bool,
-    allow_bitfield Bool
+    is_param bool,
+    allow_bitfield bool
 ) Result[CDeclaratorOut, Text] {
     let toks = st.toks
     let n = toks.len()
@@ -220,7 +220,7 @@ pure fn parse_c_declarator(
         pos = n
     }
 
-    var dims List[Int] = []
+    var dims List[int] = []
     var saw_unsized = false
     while pos < n && c_token_kind_eq(toks[pos].kind, CTokenKind.TokLBracket)
         invariant 0 <= pos && pos <= n
@@ -302,7 +302,7 @@ pure fn parse_c_declarator(
 // 3. Enum, Struct, Union, Typedef, and Prototype Parsers
 // =========================================================================
 
-pure fn add_diag(inout st CParseState, severity Text, line Int, message Text) {
+pure fn add_diag(inout st CParseState, severity Text, line int, message Text) {
     st.diagnostics.push(CImportDiagnostic { severity, line = safe_line(line), message })
 }
 
@@ -334,7 +334,7 @@ pure fn register_or_replace_struct(inout st CParseState, decl CStructDecl) {
     }
 }
 
-pure fn register_opaque_struct(inout st CParseState, tag Text, line Int) {
+pure fn register_opaque_struct(inout st CParseState, tag Text, line int) {
     match st.struct_indices.get(tag) {
         Some(_) => {}
         None => {
@@ -387,7 +387,7 @@ pure fn register_or_replace_union(inout st CParseState, decl CUnionDecl) {
 }
 
 /// Parses `{ A = 0, B = 1 << 2, C }` starting on `{`.
-pure fn parse_enum_body(inout st CParseState, enum_name Text, decl_line Int) Result[Unit, Text] {
+pure fn parse_enum_body(inout st CParseState, enum_name Text, decl_line int) Result[Unit, Text] {
     let dline = safe_line(decl_line)
     let toks = st.toks
     let n = toks.len()
@@ -447,7 +447,7 @@ pure fn parse_enum_body(inout st CParseState, enum_name Text, decl_line Int) Res
 }
 
 /// Parses `{ field1; field2; ... }` starting on `{` for a `struct` or `union`.
-pure fn parse_aggregate_fields(inout st CParseState, decl_line Int) Result[List[CFieldDecl], Text]
+pure fn parse_aggregate_fields(inout st CParseState, decl_line int) Result[List[CFieldDecl], Text]
     ensures match result { Ok(_) => st.toks.len() > 0, Err(_) => true }
 {
     let dline = safe_line(decl_line)
@@ -530,7 +530,7 @@ pure fn parse_aggregate_fields(inout st CParseState, decl_line Int) Result[List[
 }
 
 /// Parses a `typedef ...;` top-level declaration (starting right AFTER `typedef`).
-pure fn parse_typedef_decl(inout st CParseState, decl_line Int, pre_packed Bool) Result[Unit, Text] {
+pure fn parse_typedef_decl(inout st CParseState, decl_line int, pre_packed bool) Result[Unit, Text] {
     let dline = safe_line(decl_line)
     let toks = st.toks
     let n = toks.len()
@@ -981,9 +981,9 @@ impl CHeaderModule {
             opts,
             consts = lex_out.consts,
             typedefs_map = map.Map[Text, CType].new(),
-            enum_names = map.Map[Text, Int].new(),
-            struct_indices = map.Map[Text, Int].new(),
-            union_indices = map.Map[Text, Int].new(),
+            enum_names = map.Map[Text, int].new(),
+            struct_indices = map.Map[Text, int].new(),
+            union_indices = map.Map[Text, int].new(),
             enums = [],
             typedefs = [],
             structs = [],

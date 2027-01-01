@@ -7,7 +7,7 @@ import std.text
 import taut_compiler_driver.spec
 
 /// Checked saturating non-negative increment for `--strict-overflow` loop counters.
-pub pure fn d_inc(i Int) Int
+pub pure fn d_inc(i int) int
     ensures result >= 0
 {
     if i < 0 {
@@ -20,7 +20,7 @@ pub pure fn d_inc(i Int) Int
 }
 
 /// Checked saturating non-negative addition for `--strict-overflow` totals.
-pub pure fn d_add(a Int, b Int) Int
+pub pure fn d_add(a int, b int) int
     ensures result >= 0
 {
     let x = if a < 0 { 0 } else { a }
@@ -37,7 +37,7 @@ pub pure fn d_add(a Int, b Int) Int
 }
 
 /// Checked non-negative decrement bounded below by 0.
-pub pure fn d_dec(i Int) Int
+pub pure fn d_dec(i int) int
     ensures result >= 0
 {
     if i <= 0 { 0 } else { i - 1 }
@@ -48,46 +48,46 @@ pub pure fn d_dec(i Int) Int
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type StageId = Int where self >= 0 && self <= 3
+pub type StageId = int where self >= 0 && self <= 3
 
 @derive(Eq, Ord, Hash, Display)
-pub type ArtifactBytes = Int where self >= 0
+pub type ArtifactBytes = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type ProofTotal = Int where self >= 0
+pub type ProofTotal = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type DiagTotal = Int where self >= 0
+pub type DiagTotal = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type CacheBytes = Int where self >= 0
+pub type CacheBytes = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type CacheBudgetMb = Int where self >= 1 && self <= 1048576
+pub type CacheBudgetMb = int where self >= 1 && self <= 1048576
 
 @derive(Eq, Ord, Hash, Display)
-pub type CacheEntryCount = Int where self >= 0
+pub type CacheEntryCount = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type Z3JobLimit = Int where self >= 1 && self <= 256
+pub type Z3JobLimit = int where self >= 1 && self <= 256
 
 @derive(Eq, Ord, Hash, Display)
-pub type Z3SlotId = Int where self >= 0 && self < 256
+pub type Z3SlotId = int where self >= 0 && self < 256
 
 @derive(Eq, Ord, Hash, Display)
-pub type StaleLockAgeMs = Int where self >= 1000
+pub type StaleLockAgeMs = int where self >= 1000
 
 @derive(Eq, Ord, Hash, Display)
-pub type JobLimit = Int where self >= 1 && self <= 256
+pub type JobLimit = int where self >= 1 && self <= 256
 
 @derive(Eq, Ord, Hash, Display)
-pub type VerifyJobLimit = Int where self >= 1 && self <= 256
+pub type VerifyJobLimit = int where self >= 1 && self <= 256
 
 @derive(Eq, Ord, Hash, Display)
-pub type JobSlotId = Int where self >= 0 && self < 256
+pub type JobSlotId = int where self >= 0 && self < 256
 
 @derive(Eq, Ord, Hash, Display)
-pub type StoreBytes = Int where self >= 0
+pub type StoreBytes = int where self >= 0
 
 impl StageId {
     pub pure fn s0() StageId {
@@ -115,7 +115,7 @@ impl StageId {
 // Pre-RC High-MIR PCC Solver Selection (`--verify-pcc --pcc-solver`)
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum PccSolver {
     PccTautLean = 0
@@ -153,7 +153,7 @@ impl PccSolver {
 /// Defaults to `FullRequired` (100% proof coverage, fail-closed on gaps or vacuous `0/0`).
 /// Developers may explicitly opt out with `--allow-partial-coverage` or `--unproved`,
 /// which stamps `PartialCoverage`/`Unproved` (`full_coverage_certified=false`) into receipts.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum CoveragePolicy {
     FullRequired   = 0
@@ -172,7 +172,7 @@ impl CoveragePolicy {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_full_required(self) Bool {
+    pub pure fn is_full_required(self) bool {
         match self {
             CoveragePolicy.FullRequired => true
             CoveragePolicy.PartialAllowed | CoveragePolicy.UnprovedOptOut => false
@@ -180,7 +180,7 @@ impl CoveragePolicy {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_opt_out(self) Bool {
+    pub pure fn is_opt_out(self) bool {
         match self {
             CoveragePolicy.FullRequired => false
             CoveragePolicy.PartialAllowed | CoveragePolicy.UnprovedOptOut => true
@@ -192,7 +192,7 @@ impl CoveragePolicy {
 // Library / Freestanding Build Output Kind (`--lib shared|static|obj`)
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum BuildLibKind {
     LibExe     = 0
@@ -214,7 +214,7 @@ impl BuildLibKind {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_lib(self) Bool {
+    pub pure fn is_lib(self) bool {
         match self {
             BuildLibKind.LibShared | BuildLibKind.LibStatic | BuildLibKind.LibObj => true
             BuildLibKind.LibExe | BuildLibKind.LibUnknown => false
@@ -237,7 +237,7 @@ impl BuildLibKind {
 // Native Codegen Backend Selection (`--backend kova|auto`)
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum BuildBackend {
     BackendKova        = 0
@@ -255,7 +255,7 @@ impl BuildBackend {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_supported(self) Bool {
+    pub pure fn is_supported(self) bool {
         match self {
             BuildBackend.BackendKova => true
             BuildBackend.BackendUnsupported | BuildBackend.BackendUnknown => false
@@ -276,6 +276,13 @@ impl BuildBackend {
 // Core Driver Configuration & Result Records
 // ============================================================================
 
+pub record PreloadedEmbed {
+    pub const_name   Text
+    pub rel_path     Text
+    pub bytes        Bytes
+    pub section_name Text
+}
+
 pub record CompileOptions {
     pub out_path              Text
     pub emit_kbc_path         Text
@@ -286,9 +293,9 @@ pub record CompileOptions {
     pub shared_soname         Text
     pub lib_kind              BuildLibKind
     pub backend               BuildBackend
-    pub no_runtime            Bool
-    pub strip_symbols         Bool
-    pub debug_info            Bool
+    pub no_runtime            bool
+    pub strip_symbols         bool
+    pub debug_info            bool
     pub linker                Text
     pub sysroot               Text
     pub c_srcs                List[Text]
@@ -306,80 +313,81 @@ pub record CompileOptions {
     pub opt_level             spec.OptLevel
     pub proof_solver          spec.ProofSolver
     pub pcc_solver            PccSolver
-    pub pcc_solver_explicit   Bool
-    pub verify_pcc            Bool
-    pub verbose_pcc           Bool
-    pub spec_mutate           Bool
+    pub pcc_solver_explicit   bool
+    pub verify_pcc            bool
+    pub verbose_pcc           bool
+    pub spec_mutate           bool
     pub spec_mutate_fn        Text
     pub spec_mutate_cache_dir Text
     pub write_spec_lock_path  Text
     pub lock_specs_path       Text
     pub emit_view_iface_path  Text
     pub view_iface_path       Text
-    pub diff_oracle           Bool
+    pub diff_oracle           bool
     pub diff_oracle_fn        Text
-    pub emit_cex_test         Bool
+    pub emit_cex_test         bool
     pub emit_cex_test_path    Text
-    pub three_surface_receipt Bool
-    pub strict_overflow                Bool
-    pub max_z3_per_fn                  Int
-    pub strict_coverage                Bool
-    pub proof_coverage                 Bool
-    pub proof_coverage_json            Bool
-    pub require_full_coverage          Bool
+    pub three_surface_receipt bool
+    pub strict_overflow                bool
+    pub max_z3_per_fn                  int
+    pub strict_coverage                bool
+    pub proof_coverage                 bool
+    pub proof_coverage_json            bool
+    pub require_full_coverage          bool
     pub coverage_policy                CoveragePolicy
-    pub explicit_require_full_coverage Bool
-    pub explicit_allow_partial         Bool
-    pub explicit_unproved              Bool
-    pub quiet_coverage_warn            Bool
-    pub zero_c_rt                      Bool
-    pub skip_verify           Bool
-    pub json_output           Bool
-    pub ai_json               Bool
-    pub fmt_check_only        Bool
-    pub no_origins            Bool
-    pub show_erased           Bool
-    pub show_spans            Bool
-    pub warn_redundant_checks Bool
-    pub audit_ffi_boundary    Bool
+    pub explicit_require_full_coverage bool
+    pub explicit_allow_partial         bool
+    pub explicit_unproved              bool
+    pub quiet_coverage_warn            bool
+    pub zero_c_rt                      bool
+    pub skip_verify           bool
+    pub json_output           bool
+    pub ai_json               bool
+    pub fmt_check_only        bool
+    pub no_origins            bool
+    pub show_erased           bool
+    pub show_spans            bool
+    pub warn_redundant_checks bool
+    pub audit_ffi_boundary    bool
     pub diff_spec_guard_base  Text
     pub pins_path             Text
     pub pins_root             Text
     pub pins_scan             Text
-    pub strict_wired          Bool
+    pub strict_wired          bool
     pub test_filter                Text
-    pub test_exact                 Bool
-    pub affected_only              Bool
-    pub force_test                 Bool
+    pub test_exact                 bool
+    pub affected_only              bool
+    pub force_test                 bool
     pub run_args                   List[Text]
-    pub profile_slow_fns_enabled   Bool
-    pub profile_slow_fns_print     Bool
-    pub profile_slow_fns_top       Int
+    pub profile_slow_fns_enabled   bool
+    pub profile_slow_fns_print     bool
+    pub profile_slow_fns_top       int
     pub profile_json_path          Text
     pub cache_dir                  Text
     pub store_dir                  Text
-    pub no_cache                   Bool
-    pub verify_timeout_ms          Int
-    pub slow_fn_ms                 Int
-    pub z3_rlimit                  Int
+    pub no_cache                   bool
+    pub verify_timeout_ms          int
+    pub slow_fn_ms                 int
+    pub z3_rlimit                  int
     pub z3_jobs                    Option[Z3JobLimit]
     pub max_jobs                   Option[JobLimit]
     pub verify_jobs                Option[VerifyJobLimit]
     pub fast_noop                  Option[NoopMode]
-    pub watchdog_enabled           Bool
-    pub watchdog_heartbeat_ms      Int
+    pub watchdog_enabled           bool
+    pub watchdog_heartbeat_ms      int
     pub show_goals_spec            Text
     pub dep_cert_out_path          Text
-    pub verify_parity              Bool
-    pub use_daemon                 Bool
-    pub mc_jit                     Bool
-    pub mc_explain_deopt           Bool
-    pub mc_explain_slow            Bool
-    pub parallel_gid               Bool
-    pub pbt_on_unknown             Bool
-    pub pbt_seed                   Int
+    pub verify_parity              bool
+    pub use_daemon                 bool
+    pub mc_jit                     bool
+    pub mc_explain_deopt           bool
+    pub mc_explain_slow            bool
+    pub parallel_gid               bool
+    pub pbt_on_unknown             bool
+    pub pbt_seed                   int
     pub tautpkg_dir                Text
-    pub no_tautpkg                 Bool
+    pub no_tautpkg                 bool
+    pub preloaded_embeds           List[PreloadedEmbed]
 }
 
 impl CompileOptions {
@@ -488,6 +496,7 @@ impl CompileOptions {
             pbt_seed = 42
             tautpkg_dir = ""
             no_tautpkg = false
+            preloaded_embeds = []
         }
     }
 
@@ -604,6 +613,7 @@ impl CompileOptions {
             pbt_seed = self.pbt_seed
             tautpkg_dir = self.tautpkg_dir
             no_tautpkg = self.no_tautpkg
+            preloaded_embeds = self.preloaded_embeds
         }
     }
 }
@@ -623,7 +633,7 @@ impl FfiBuildAttrs {
     }
 }
 
-pure fn ws_text_in_list(xs List[Text], v Text) Bool {
+pure fn ws_text_in_list(xs List[Text], v Text) bool {
     var i = 0
     while i < xs.len() {
         if xs[i] == v { return true }
@@ -648,9 +658,9 @@ pure fn ws_merge_unique_texts(base List[Text], extra List[Text]) List[Text]
 }
 
 pub record CheckSummary {
-    pub ok                  Bool
-    pub files_checked       Int
-    pub modules_loaded      Int
+    pub ok                  bool
+    pub files_checked       int
+    pub modules_loaded      int
     pub l0_proofs           ProofTotal
     pub farkas_certified    ProofTotal
     pub bv_certified        ProofTotal
@@ -680,7 +690,7 @@ impl CheckSummary {
         }
     }
 
-    pub pure fn all_clauses_proved(self) Bool {
+    pub pure fn all_clauses_proved(self) bool {
         self.clauses_refuted.raw() == 0 && self.clauses_unsupported.raw() == 0
     }
 
@@ -727,21 +737,21 @@ pub record BuildArtifact {
     pub obj_bytes         ArtifactBytes
     pub kbc_sha256        Text
     pub obj_sha256        Text
-    pub fn_count          Int
-    pub rc_plans          Int
+    pub fn_count          int
+    pub rc_plans          int
     pub gate              spec.GateVerdict
     pub check_stats       CheckSummary
-    pub zero_c_rt_linked  Bool
+    pub zero_c_rt_linked  bool
     pub zero_c_obj_bytes  ArtifactBytes
     pub zero_c_obj_sha256 Text
     pub receipt_path      Text
     pub header_path       Text
     pub coverage_mode     Text
-    pub pkg_kbc_hits         Int
-    pub pkg_kbc_misses       Int
-    pub obj_cache_hit        Bool
-    pub noop_seal_hit        Bool
-    pub noop_shadow_verified Bool
+    pub pkg_kbc_hits         int
+    pub pkg_kbc_misses       int
+    pub obj_cache_hit        bool
+    pub noop_seal_hit        bool
+    pub noop_shadow_verified bool
     pub cow_copy_mode        Text
 }
 
@@ -756,17 +766,17 @@ pub record DdcReport {
     pub obj_sha256_s2b  Text
     pub peer_kbc_sha256 Text
     pub peer_obj_sha256 Text
-    pub exec_exit_code  Int
+    pub exec_exit_code  int
     pub exec_stdout     Text
     pub detail          Text
 }
 
 impl DdcReport {
-    pub pure fn is_bit_exact(self) Bool {
+    pub pure fn is_bit_exact(self) bool {
         self.status.tag() == spec.DdcStatus.DdcBitExact.tag()
     }
 
-    pub pure fn is_deterministic_same_driver(self) Bool {
+    pub pure fn is_deterministic_same_driver(self) bool {
         self.status.tag() == spec.DdcStatus.DdcSameDriverOnly.tag()
     }
 

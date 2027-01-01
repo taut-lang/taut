@@ -16,20 +16,20 @@ pub record DepP3NatBridge {}
 
 record NatBoundFact {
     pub var_name Text
-    pub upper    Int
+    pub upper    int
     pub sym_ub   Text
 }
 
 impl DepP3NatBridge {
     /// Returns true iff `ty_name` is a bounded D-08 machine integer type (accepts D-90 lowercase & legacy).
-    pub pure fn is_machine_int_type(ty_name Text) Bool {
+    pub pure fn is_machine_int_type(ty_name Text) bool {
         canonical_prim_type_name(ty_name).match(
             "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
-            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "USize" | "Char"
+                | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "USize" | "Char"
         )
     }
 
-    pub pure fn machine_int_max_i64(ty_name Text) Int
+    pub pure fn machine_int_max_i64(ty_name Text) int
         ensures result >= 127
     {
         let ch = canonical_prim_type_name(ty_name)
@@ -43,7 +43,7 @@ impl DepP3NatBridge {
         else { VERIFY_I64_MAX }
     }
 
-    pure fn sym_ub_satisfies_target(sym Text, target_ty Text) Bool {
+    pure fn sym_ub_satisfies_target(sym Text, target_ty Text) bool {
         let tgt = canonical_prim_type_name(target_ty)
         if sym == "INT8_MAX" { true }
         else if sym == "UINT8_MAX" { !tgt.match("Int8") }
@@ -76,7 +76,7 @@ impl DepP3NatBridge {
     pub pure fn check_p3_std_proof_gate_in_pkg(
         arena syntax.AstArena,
         prog syntax.ProgramNode,
-        is_defining_std_proof_pkg Bool,
+        is_defining_std_proof_pkg bool,
         inout diags List[Diag]
     )
         ensures prog.decls.len() == 0 => diags.len() == old(diags.len())
@@ -127,7 +127,7 @@ impl DepP3NatBridge {
     }
 
     /// Returns true iff the file declares its own user `Nat` type (e.g., P1 custom ADT tests).
-    pub pure fn program_declares_user_nat(arena syntax.AstArena, prog syntax.ProgramNode) Bool
+    pub pure fn program_declares_user_nat(arena syntax.AstArena, prog syntax.ProgramNode) bool
         ensures prog.decls.len() == 0 => !result
     {
         if prog.decls.len() == 0 {
@@ -137,14 +137,14 @@ impl DepP3NatBridge {
         }
     }
 
-    pure fn program_declares_user_nat_impl(arena syntax.AstArena, prog syntax.ProgramNode) Bool {
+    pure fn program_declares_user_nat_impl(arena syntax.AstArena, prog syntax.ProgramNode) bool {
         var i = 0
         while i < prog.decls.len() {
             match arena_get_decl(arena, prog.decls[i]) {
                 Some(d) => {
                     if d.name == "Nat" && (d.kind.tag() == syntax.DeclKind.DkEnum.tag()
-                        || d.kind.tag() == syntax.DeclKind.DkRecord.tag()
-                        || d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag()) {
+                            || d.kind.tag() == syntax.DeclKind.DkRecord.tag()
+                            || d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag()) {
                         return true
                     }
                 }
@@ -155,7 +155,7 @@ impl DepP3NatBridge {
         false
     }
 
-    pure fn parse_nonneg_int_lit(s Text) Option[Int] {
+    pure fn parse_nonneg_int_lit(s Text) Option[int] {
         let n = s.len()
         if n == 0 || n > 19 { return None }
         var acc = 0
@@ -180,7 +180,7 @@ impl DepP3NatBridge {
         eid syntax.ExprId,
         nat_vars List[Text],
         inout facts List[NatBoundFact],
-        depth Int
+        depth int
     ) {
         if !eid.is_some() || depth > 24 { return }
         let en = match arena_get_expr(arena, eid) {
@@ -224,7 +224,7 @@ impl DepP3NatBridge {
         }
     }
 
-    pure fn expr_is_nat_typed(arena syntax.AstArena, eid syntax.ExprId, nat_vars List[Text], depth Int) Bool {
+    pure fn expr_is_nat_typed(arena syntax.AstArena, eid syntax.ExprId, nat_vars List[Text], depth int) bool {
         if !eid.is_some() || depth > 16 { return false }
         let en = match arena_get_expr(arena, eid) {
             Some(e) => e
@@ -254,7 +254,7 @@ impl DepP3NatBridge {
             syntax.ExprKind.ExBinary => {
                 en.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul)
                     && (DepP3NatBridge.expr_is_nat_typed(arena, en.lhs, nat_vars, v_inc(depth))
-                    || DepP3NatBridge.expr_is_nat_typed(arena, en.rhs, nat_vars, v_inc(depth)))
+                        || DepP3NatBridge.expr_is_nat_typed(arena, en.rhs, nat_vars, v_inc(depth)))
             }
             syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
                 | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
@@ -271,7 +271,7 @@ impl DepP3NatBridge {
         }
     }
 
-    pure fn expr_is_neg_int_lit(arena syntax.AstArena, eid syntax.ExprId) Bool {
+    pure fn expr_is_neg_int_lit(arena syntax.AstArena, eid syntax.ExprId) bool {
         match arena_get_expr(arena, eid) {
             Some(e) => e.kind.tag() == syntax.ExprKind.ExUnary.tag()
                 && e.un_op.tag() == syntax.UnOpKind.UnNeg.tag()
@@ -283,7 +283,7 @@ impl DepP3NatBridge {
         }
     }
 
-    pure fn has_range_evidence_for(var_txt Text, target_ty Text, facts List[NatBoundFact]) Bool {
+    pure fn has_range_evidence_for(var_txt Text, target_ty Text, facts List[NatBoundFact]) bool {
         let max_val = DepP3NatBridge.machine_int_max_i64(target_ty)
         var i = 0
         while i < facts.len() {
@@ -307,7 +307,7 @@ impl DepP3NatBridge {
         nat_vars List[Text],
         facts List[NatBoundFact],
         inout diags List[Diag],
-        depth Int
+        depth int
     ) {
         if !eid.is_some() || depth > 40 { return }
         let en = match arena_get_expr(arena, eid) {
@@ -318,8 +318,8 @@ impl DepP3NatBridge {
         if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
             && en.bin_op.match(
             syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe
-            | syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe
-            | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                | syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe
+                | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
         ) {
             let l_nat = DepP3NatBridge.expr_is_nat_typed(arena, en.lhs, nat_vars, 0)
             let r_nat = DepP3NatBridge.expr_is_nat_typed(arena, en.rhs, nat_vars, 0)
@@ -343,9 +343,9 @@ impl DepP3NatBridge {
                     diags.push(Diag.new(
                             DiagCode.E0413,
                             "cannot convert unbounded proof `Nat` `" ++ vtxt ++ "` to bounded D-08 machine integer `"
-                            ++ tgt ++ "` without range evidence or checked conversion",
+                                ++ tgt ++ "` without range evidence or checked conversion",
                             "add explicit range evidence (e.g. `requires " ++ vtxt
-                            ++ " <= INT64_MAX`) or call `Nat.to_int_checked(" ++ vtxt ++ ")`",
+                                ++ " <= INT64_MAX`) or call `Nat.to_int_checked(" ++ vtxt ++ ")`",
                             en.span
                     ))
                 }
@@ -422,7 +422,7 @@ impl DepP3NatBridge {
         inout facts List[NatBoundFact],
         ret_ty_txt Text,
         inout diags List[Diag],
-        depth Int
+        depth int
     ) {
         if depth > 40 { return }
         let n = stmts.len()
@@ -572,14 +572,14 @@ impl DepP3NatBridge {
     // 3. Well-Founded (`decreases`) & Structural Recursion Termination Checker
     // ========================================================================
 
-    pure fn cond_guards_pos_nat(arena syntax.AstArena, cond_eid syntax.ExprId, vname Text) Bool {
+    pure fn cond_guards_pos_nat(arena syntax.AstArena, cond_eid syntax.ExprId, vname Text) bool {
         let s = syntax.SyntaxFmt.expr_to_text(arena, cond_eid)
         s.contains(vname ++ " > 0") || s.contains("0 < " ++ vname)
             || s.contains(vname ++ " >= 1") || s.contains("1 <= " ++ vname)
             || s.contains(vname ++ " != 0") || s.contains("0 != " ++ vname)
     }
 
-    pure fn expr_is_strict_sub_of(arena syntax.AstArena, arg_eid syntax.ExprId, vname Text) Bool {
+    pure fn expr_is_strict_sub_of(arena syntax.AstArena, arg_eid syntax.ExprId, vname Text) bool {
         match arena_get_expr(arena, arg_eid) {
             Some(en) => {
                 if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
@@ -613,15 +613,15 @@ impl DepP3NatBridge {
         arena syntax.AstArena,
         eid syntax.ExprId,
         fn_name Text,
-        measure_idx Int,
+        measure_idx int,
         measure_var Text,
         param_names List[Text],
         pos_vars List[Text],
         smaller_pairs List[(Text, Text)],
-        inout saw_rec Bool,
-        inout all_valid Bool,
+        inout saw_rec bool,
+        inout all_valid bool,
         inout bad_reason Text,
-        depth Int
+        depth int
     ) {
         if !eid.is_some() || depth > 40 { return }
         let en = match arena_get_expr(arena, eid) {
@@ -701,7 +701,7 @@ impl DepP3NatBridge {
             let ctxt = syntax.SyntaxFmt.expr_to_text(arena, en.cond)
             if !measure_var.is_empty()
                 && (ctxt == measure_var ++ " == 0" || ctxt == "0 == " ++ measure_var
-                || ctxt == measure_var ++ " == Nat.zero") {
+                    || ctxt == measure_var ++ " == Nat.zero") {
                 e_pos.push(measure_var)
             }
             DepP3NatBridge.check_rec_calls_in_expr(
@@ -768,15 +768,15 @@ impl DepP3NatBridge {
         arena syntax.AstArena,
         stmts List[syntax.StmtId],
         fn_name Text,
-        measure_idx Int,
+        measure_idx int,
         measure_var Text,
         param_names List[Text],
         pos_vars List[Text],
         smaller_pairs List[(Text, Text)],
-        inout saw_rec Bool,
-        inout all_valid Bool,
+        inout saw_rec bool,
+        inout all_valid bool,
         inout bad_reason Text,
-        depth Int
+        depth int
     ) {
         if depth > 40 { return }
         var i = 0
@@ -892,7 +892,7 @@ impl DepP3NatBridge {
         eid syntax.ExprId,
         known List[Text],
         inout refs List[Text],
-        depth Int
+        depth int
     ) {
         if !eid.is_some() || depth > 40 { return }
         let en = match arena_get_expr(arena, eid) {
@@ -928,7 +928,7 @@ impl DepP3NatBridge {
         stmts List[syntax.StmtId],
         known List[Text],
         inout refs List[Text],
-        depth Int
+        depth int
     ) {
         if depth > 40 { return }
         var i = 0

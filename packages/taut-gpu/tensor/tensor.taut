@@ -25,72 +25,72 @@ import taut_gpu.attr as gpu
 ///   - NVIDIA CUDA (`sm_89+`): 128-bit aligned superblocks (`Q4_0_SB8` / `Q8_0_SB8`) or `e4m3fn` FP8 Tensor Cores
 ///   - Apple Silicon Metal: 128-bit aligned `Q4_0_SB8` / `Q8_0_SB8` + `simdgroup_half8x8` batch MMA
 ///   - Google Cloud TPU: native hardware sub-byte `tensor<...xi4>` (`PJRT_Buffer_Type_S4`) + 394 TOPS INT8 MXU (`W4A8`)
-pub alias Int4 = Int8
-pub alias FP8 = UInt8
-pub alias Q4_0 = UInt8
-pub alias Q5_0 = UInt8
-pub alias Q5_1 = UInt8
-pub alias Q8_0 = UInt8
-pub alias Q4_K = UInt8
-pub alias Q5_K = UInt8
-pub alias Q6_K = UInt8
-pub alias Q2_K = UInt8
-pub alias Q3_K = UInt8
-pub alias IQ4_XS = UInt8
+pub alias Int4 = i8
+pub alias FP8 = u8
+pub alias Q4_0 = u8
+pub alias Q5_0 = u8
+pub alias Q5_1 = u8
+pub alias Q8_0 = u8
+pub alias Q4_K = u8
+pub alias Q5_K = u8
+pub alias Q6_K = u8
+pub alias Q2_K = u8
+pub alias Q3_K = u8
+pub alias IQ4_XS = u8
 /// OCP Microscaling FP4 (32 E2M1 4-bit elements + 1 shared E8M0 exponent = 17 B / 32 weights = 0.531 B/wt).
-pub alias MXFP4 = UInt8
+pub alias MXFP4 = u8
 
 @gpu.struct("std430")
 pub record MatMulParams {
-    pub m UInt32
-    pub n UInt32
-    pub k UInt32
-    pub _pad UInt32
+    pub m u32
+    pub n u32
+    pub k u32
+    pub _pad u32
 }
 
 /// 2D dense tensor parameterized by optional element `DType` (defaults to `Float32`).
 /// Backwards-compatible: bare `Tensor2D` resolves directly to `Tensor2D[Float32]`.
-pub record Tensor2D[DType = Float32] {
-    pub rows types.Positive[Int]
-    pub cols types.Positive[Int]
+pub record Tensor2D[DType = f32] {
+    pub rows types.Positive[int]
+    pub cols types.Positive[int]
     pub data List[DType]
 }
 
 /// Const-Generic Dependent-Shape Matrix Type Alias (`Matrix[R, C]` / `Matrix[R, C, DType = Float16]`):
 /// Encodes exact row/column dimensions, backing length, and element DType right in the type signature!
-pub alias Matrix[R Int, C Int, DType = Float32] =
+pub alias Matrix[R int, C int, DType = f32] =
 Tensor2D[DType] where self.rows == R && self.cols == C && self.data.len() == R * C
 
 /// General N-dimensional dense tensor parameterized by optional element `DType` (defaults to `Float32`).
 // @allow(procedural_api)
-pub record NdTensor[DType = Float32] {
-    pub shape List[types.Positive[Int]]
+pub record NdTensor[DType = f32] {
+    pub shape List[types.Positive[int]]
     pub data List[DType]
 }
 
 /// Variadic Dependent-Shape Tensor (`Tensor[4]`, `Tensor[4, 8]`, `Tensor[1, 1, 2, 3, 4, DType = Float16]`):
 /// Statically verifies rank (`self.shape.len() == len(Shape)`), exact element count
 /// (`self.data.len() == prod(Shape)`), and element `DType` at compile time!
-pub alias Tensor[...Shape Int, DType = Float32] =
+pub alias Tensor[...Shape int, DType = f32] =
 NdTensor[DType] where self.shape.len() == len(Shape) && self.data.len() == prod(Shape) // lint:allow(S059)
 
 /// Variadic Dependent-Rank Shape descriptor (`Shape[4]`, `Shape[1, 1, 2, 3, 4]`).
-pub alias Shape[...Dims Int] = List[types.Positive[Int]] where self.len() == len(Dims) // lint:allow(S059)
+pub alias Shape[...Dims int] = List[types.Positive[int]] where self.len() == len(Dims) // lint:allow(S059)
 
 /// 3D Batched Matrix / Sequence Tensor (`[B, M, N]`, optional `DType = Float32`).
-pub alias Tensor3D[B Int, M Int, N Int, DType = Float32] =
+pub alias Tensor3D[B int, M int, N int, DType = f32] =
 NdTensor[DType] where self.shape.len() == 3 && self.data.len() == B * M * N
 
 /// 4D Multi-Head Attention Tensor (`[B, Heads, Seq, HeadDim]`, optional `DType = Float32`).
-pub alias Tensor4D[B Int, H Int, S Int, D Int, DType = Float32] =
+pub alias Tensor4D[B int, H int, S int, D int, DType = f32] =
 NdTensor[DType] where self.shape.len() == 4 && self.data.len() == B * H * S * D
 
 /// Compile-time verified 2D Matrix transpose (`[R, C]` -> `[C, R]`, preserves element count `R * C`).
 // @allow(procedural_api)
 pub pure fn nd_transpose_2d[DType](
     t NdTensor[DType],
-    rows Int where 1 <= self && self <= 4096,
-    cols Int where 1 <= self && self <= 4096,
+    rows int where 1 <= self && self <= 4096,
+    cols int where 1 <= self && self <= 4096,
 ) NdTensor[DType]
     requires t.shape.len() == 2 && t.data.len() == rows * cols
     ensures result.shape.len() == 2 && result.data.len() == cols * rows
@@ -106,7 +106,7 @@ pub pure fn nd_transpose_2d[DType](
         }
         r += 1
     }
-    let out_shape List[types.Positive[Int]] = [cols, rows]
+    let out_shape List[types.Positive[int]] = [cols, rows]
     NdTensor { shape = out_shape, data = out }
 }
 
@@ -115,20 +115,20 @@ pub pure fn nd_transpose_2d[DType](
 @verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_nd_batch_matmul_contract")
 // @allow(procedural_api)
 pub pure fn nd_batch_matmul(
-    a NdTensor[Float32],
-    b NdTensor[Float32],
-    batch Int where 1 <= self && self <= 256,
-    m Int where 1 <= self && self <= 1024,
-    k Int where 1 <= self && self <= 1024,
-    n Int where 1 <= self && self <= 1024,
-) NdTensor[Float32]
+    a NdTensor[f32],
+    b NdTensor[f32],
+    batch int where 1 <= self && self <= 256,
+    m int where 1 <= self && self <= 1024,
+    k int where 1 <= self && self <= 1024,
+    n int where 1 <= self && self <= 1024,
+) NdTensor[f32]
     requires a.shape.len() == 3 && b.shape.len() == 3
     requires a.data.len() == batch * m * k && b.data.len() == batch * k * n
     ensures result.shape.len() == 3 && result.data.len() == batch * m * n
 {
     let total = batch * m * n
-    let zero Float32 = 0.0
-    var out List[Float32] = list_filled(total, zero)
+    let zero f32 = 0.0
+    var out List[f32] = list_filled(total, zero)
     var bi = 0
     while bi < batch invariant bi >= 0 && out.len() == total {
         let a_off = bi * m * k
@@ -138,7 +138,7 @@ pub pure fn nd_batch_matmul(
         while i < m invariant i >= 0 && out.len() == total {
             var j = 0
             while j < n invariant j >= 0 && out.len() == total {
-                var acc Float32 = zero
+                var acc f32 = zero
                 var p = 0
                 while p < k invariant p >= 0 {
                     acc = acc + a.data[a_off + i * k + p] * b.data[b_off + p * n + j]
@@ -151,24 +151,24 @@ pub pure fn nd_batch_matmul(
         }
         bi += 1
     }
-    let out_shape List[types.Positive[Int]] = [batch, m, n]
+    let out_shape List[types.Positive[int]] = [batch, m, n]
     NdTensor { shape = out_shape, data = out }
 }
 
 /// Compile-time verified Last-Axis Broadcast Add (`Tensor[...Leading, D] + Tensor[D] -> Tensor[...Leading, D]`).
 // @allow(procedural_api)
 pub pure fn nd_broadcast_add_last(
-    x NdTensor[Float32],
-    bias NdTensor[Float32],
-    leading Int where 1 <= self && self <= 65536,
-    dim Int where 1 <= self && self <= 8192,
-) NdTensor[Float32]
+    x NdTensor[f32],
+    bias NdTensor[f32],
+    leading int where 1 <= self && self <= 65536,
+    dim int where 1 <= self && self <= 8192,
+) NdTensor[f32]
     requires x.data.len() == leading * dim && bias.data.len() == dim
     ensures result.shape.len() == x.shape.len() && result.data.len() == leading * dim
 {
     let total = leading * dim
-    let zero Float32 = 0.0
-    var out List[Float32] = list_filled(total, zero)
+    let zero f32 = 0.0
+    var out List[f32] = list_filled(total, zero)
     var row = 0
     while row < leading invariant row >= 0 && out.len() == total {
         let base = row * dim
@@ -184,22 +184,22 @@ pub pure fn nd_broadcast_add_last(
 
 // @allow(procedural_api)
 pub pure fn tensor2d_zeros(
-    r Int where 1 <= self && self <= 4096,
-    c Int where 1 <= self && self <= 4096,
+    r int where 1 <= self && self <= 4096,
+    c int where 1 <= self && self <= 4096,
 ) Tensor2D
     ensures result.rows == r && result.cols == c && result.data.len() == r * c
 {
     let n = r * c
-    let zero Float32 = 0.0
-    let data List[Float32] = list_filled(n, zero)
+    let zero f32 = 0.0
+    let data List[f32] = list_filled(n, zero)
     Tensor2D { rows = r, cols = c, data = data }
 }
 
 // @allow(procedural_api)
 pub pure fn tensor2d_from_data(
-    r Int where 1 <= self && self <= 4096,
-    c Int where 1 <= self && self <= 4096,
-    data List[Float32],
+    r int where 1 <= self && self <= 4096,
+    c int where 1 <= self && self <= 4096,
+    data List[f32],
 ) Tensor2D
     requires data.len() == r * c
     ensures result.rows == r && result.cols == c && result.data.len() == r * c
@@ -210,8 +210,8 @@ pub pure fn tensor2d_from_data(
 /// Polymorphic 2D tensor constructor for any element DType (`Float16`, `BFloat16`, `Float32`, `Float64`).
 // @allow(procedural_api)
 pub pure fn tensor2d_of[DType](
-    r Int where 1 <= self && self <= 4096,
-    c Int where 1 <= self && self <= 4096,
+    r int where 1 <= self && self <= 4096,
+    c int where 1 <= self && self <= 4096,
     data List[DType],
 ) Tensor2D[DType]
     requires data.len() == r * c
@@ -222,43 +222,43 @@ pub pure fn tensor2d_of[DType](
 
 // @allow(procedural_api)
 pub pure fn tensor2d_zeros_f16(
-    r Int where 1 <= self && self <= 4096,
-    c Int where 1 <= self && self <= 4096,
-) Tensor2D[DType = Float16]
+    r int where 1 <= self && self <= 4096,
+    c int where 1 <= self && self <= 4096,
+) Tensor2D[DType = f16]
     ensures result.rows == r && result.cols == c && result.data.len() == r * c
 {
     let n = r * c
-    let zero Float16 = 0.0.as!(Float16)
-    let data List[Float16] = list_filled(n, zero)
+    let zero f16 = 0.0.as!(f16)
+    let data List[f16] = list_filled(n, zero)
     Tensor2D { rows = r, cols = c, data = data }
 }
 
 // @allow(procedural_api)
 pub pure fn tensor2d_zeros_bf16(
-    r Int where 1 <= self && self <= 4096,
-    c Int where 1 <= self && self <= 4096,
-) Tensor2D[DType = BFloat16]
+    r int where 1 <= self && self <= 4096,
+    c int where 1 <= self && self <= 4096,
+) Tensor2D[DType = bf16]
     ensures result.rows == r && result.cols == c && result.data.len() == r * c
 {
     let n = r * c
-    let zero BFloat16 = 0.0.as!(BFloat16)
-    let data List[BFloat16] = list_filled(n, zero)
+    let zero bf16 = 0.0.as!(bf16)
+    let data List[bf16] = list_filled(n, zero)
     Tensor2D { rows = r, cols = c, data = data }
 }
 
 /// Converts a `Tensor2D[Float32]` to compact 2-byte `Tensor2D[Float16]` (half RAM/VRAM!).
 // @allow(procedural_api)
-pub pure fn tensor2d_to_f16(a Tensor2D) Tensor2D[DType = Float16]
+pub pure fn tensor2d_to_f16(a Tensor2D) Tensor2D[DType = f16]
     requires a.rows <= 4096 && a.cols <= 4096
     requires a.data.len() == a.rows * a.cols
     ensures result.rows == a.rows && result.cols == a.cols && result.data.len() == a.rows * a.cols
 {
     let total = a.rows * a.cols
-    let z Float16 = 0.0.as!(Float16)
-    var out List[Float16] = list_filled(total, z)
+    let z f16 = 0.0.as!(f16)
+    var out List[f16] = list_filled(total, z)
     var i = 0
     while i < total invariant i >= 0 && out.len() == total {
-        out[i] = a.data[i].as!(Float16)
+        out[i] = a.data[i].as!(f16)
         i += 1
     }
     Tensor2D { rows = a.rows, cols = a.cols, data = out }
@@ -266,17 +266,17 @@ pub pure fn tensor2d_to_f16(a Tensor2D) Tensor2D[DType = Float16]
 
 /// Upcasts a `Tensor2D[Float16]` back to `Tensor2D[Float32]`.
 // @allow(procedural_api)
-pub pure fn tensor2d_f16_to_f32(a Tensor2D[DType = Float16]) Tensor2D
+pub pure fn tensor2d_f16_to_f32(a Tensor2D[DType = f16]) Tensor2D
     requires a.rows <= 4096 && a.cols <= 4096
     requires a.data.len() == a.rows * a.cols
     ensures result.rows == a.rows && result.cols == a.cols && result.data.len() == a.rows * a.cols
 {
     let total = a.rows * a.cols
-    let z Float32 = 0.0
-    var out List[Float32] = list_filled(total, z)
+    let z f32 = 0.0
+    var out List[f32] = list_filled(total, z)
     var i = 0
     while i < total invariant i >= 0 && out.len() == total {
-        out[i] = a.data[i].as(Float32)
+        out[i] = a.data[i].as(f32)
         i += 1
     }
     Tensor2D { rows = a.rows, cols = a.cols, data = out }
@@ -285,7 +285,7 @@ pub pure fn tensor2d_f16_to_f32(a Tensor2D[DType = Float16]) Tensor2D
 /// Verified N-dimensional tensor constructor preserving exact rank and element count.
 // @allow(procedural_api)
 pub pure fn nd_tensor_from_data[DType](
-    shape List[types.Positive[Int]],
+    shape List[types.Positive[int]],
     data List[DType],
 ) NdTensor[DType]
     ensures result.shape.len() == shape.len() && result.data.len() == data.len()
@@ -296,26 +296,26 @@ pub pure fn nd_tensor_from_data[DType](
 /// Zero-initialized N-dimensional `Float32` tensor with verified rank & element count.
 // @allow(procedural_api)
 pub pure fn nd_tensor_zeros(
-    shape List[types.Positive[Int]],
-    total Int where 1 <= self && self <= 16777216,
+    shape List[types.Positive[int]],
+    total int where 1 <= self && self <= 16777216,
 ) NdTensor
     ensures result.shape.len() == shape.len() && result.data.len() == total
 {
-    let z Float32 = 0.0
-    let data List[Float32] = list_filled(total, z)
+    let z f32 = 0.0
+    let data List[f32] = list_filled(total, z)
     NdTensor { shape, data }
 }
 
 /// Zero-initialized N-dimensional `Float16` tensor (2 bytes/elem) with verified rank & element count.
 // @allow(procedural_api)
 pub pure fn nd_tensor_zeros_f16(
-    shape List[types.Positive[Int]],
-    total Int where 1 <= self && self <= 16777216,
-) NdTensor[DType = Float16]
+    shape List[types.Positive[int]],
+    total int where 1 <= self && self <= 16777216,
+) NdTensor[DType = f16]
     ensures result.shape.len() == shape.len() && result.data.len() == total
 {
-    let z Float16 = 0.0.as!(Float16)
-    let data List[Float16] = list_filled(total, z)
+    let z f16 = 0.0.as!(f16)
+    let data List[f16] = list_filled(total, z)
     NdTensor { shape, data }
 }
 
@@ -325,7 +325,7 @@ pub pure fn nd_tensor_zeros_f16(
 // @allow(procedural_api)
 pub pure fn nd_reshape[DType](
     t NdTensor[DType],
-    new_shape List[types.Positive[Int]],
+    new_shape List[types.Positive[int]],
 ) NdTensor[DType]
     ensures result.shape.len() == new_shape.len() && result.data.len() == t.data.len()
 {
@@ -346,13 +346,13 @@ pub pure fn tensor2d_matmul(a Tensor2D, b Tensor2D) Tensor2D
     let m = a.rows
     let k = a.cols
     let n = b.cols
-    let zero Float32 = 0.0
-    var out List[Float32] = list_filled(total, zero)
+    let zero f32 = 0.0
+    var out List[f32] = list_filled(total, zero)
     var i = 0
     while i < m invariant i >= 0 && out.len() == total {
         var j = 0
         while j < n invariant j >= 0 && out.len() == total {
-            var acc Float32 = zero
+            var acc f32 = zero
             var p = 0
             while p < k invariant p >= 0 {
                 let av = a.data[i * k + p]
@@ -377,8 +377,8 @@ pub pure fn tensor2d_add_relu(a Tensor2D, b Tensor2D) Tensor2D
     ensures result.rows == a.rows && result.cols == a.cols && result.data.len() == a.rows * a.cols
 {
     let total = a.rows * a.cols
-    let zero Float32 = 0.0
-    var out List[Float32] = list_filled(total, zero)
+    let zero f32 = 0.0
+    var out List[f32] = list_filled(total, zero)
     if b.rows == 1 && b.data.len() == b.cols {
         let cols = b.cols
         var i = 0
@@ -422,8 +422,8 @@ impl Tensor2D {
         ensures result.rows == self.rows && result.cols == self.cols && result.data.len() == self.rows * self.cols
     {
         let total = self.rows * self.cols
-        let zero Float32 = 0.0
-        var out List[Float32] = list_filled(total, zero)
+        let zero f32 = 0.0
+        var out List[f32] = list_filled(total, zero)
         if rhs.rows == 1 && rhs.data.len() == rhs.cols {
             let cols = rhs.cols
             var i = 0
@@ -450,8 +450,8 @@ impl Tensor2D {
         ensures result.rows == self.rows && result.cols == self.cols && result.data.len() == self.rows * self.cols
     {
         let total = self.rows * self.cols
-        let zero Float32 = 0.0
-        var out List[Float32] = list_filled(total, zero)
+        let zero f32 = 0.0
+        var out List[f32] = list_filled(total, zero)
         if rhs.rows == 1 && rhs.data.len() == rhs.cols {
             let cols = rhs.cols
             var i = 0
@@ -478,8 +478,8 @@ impl Tensor2D {
         ensures result.rows == self.rows && result.cols == self.cols && result.data.len() == self.rows * self.cols
     {
         let total = self.rows * self.cols
-        let zero Float32 = 0.0
-        var out List[Float32] = list_filled(total, zero)
+        let zero f32 = 0.0
+        var out List[f32] = list_filled(total, zero)
         if rhs.rows == 1 && rhs.data.len() == rhs.cols {
             let cols = rhs.cols
             var i = 0

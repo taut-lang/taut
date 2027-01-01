@@ -91,7 +91,7 @@ impl PathUtil {
         }
     }
 
-    pure fn is_within_root_core(root Text, candidate Text) Bool {
+    pure fn is_within_root_core(root Text, candidate Text) bool {
         let nr = PathUtil.normalize(root)
         let nc = PathUtil.normalize(candidate)
         if nr == "/" {
@@ -104,7 +104,7 @@ impl PathUtil {
     }
 
     /// Returns `true` iff normalized `candidate` stays within (or equals) normalized `root`.
-    pub pure fn is_within_root(root Text, candidate Text) Bool
+    pub pure fn is_within_root(root Text, candidate Text) bool
         ensures (root.len() == 0 && candidate.len() == 0) => result
     {
         let rn = root.len()
@@ -157,7 +157,7 @@ impl PathUtil {
     }
 
     /// Lexicographic ASCII comparison `<` on two `Text` values.
-    pub pure fn text_lt(a Text, b Text) Bool
+    pub pure fn text_lt(a Text, b Text) bool
         ensures b.len() == 0 => !result
     {
         let nb = b.len()
@@ -240,7 +240,7 @@ impl PathUtil {
 }
 
 pub record ManifestParser {
-    pub strict Bool
+    pub strict bool
 }
 
 impl ManifestParser {
@@ -285,7 +285,7 @@ impl ManifestParser {
     }
 
     /// Returns `true` iff `line` contains an unquoted `]` closing an array literal.
-    pure fn has_unquoted_rbracket(line Text) Bool {
+    pure fn has_unquoted_rbracket(line Text) bool {
         let n = line.len()
         var in_dq = false
         var in_sq = false
@@ -317,7 +317,7 @@ impl ManifestParser {
         root_dir Text,
         field_label Text,
         inout out List[Text]
-    ) Result[Bool, LoaderError] {
+    ) Result[bool, LoaderError] {
         let s = raw.trim()
         let n = s.len()
         if n < 2 || s.byte_at(0) != b'[' {
@@ -563,13 +563,13 @@ impl ManifestParser {
 
     /// Validates and commits an accumulated `[[policy]]` table entry into `policies`.
     pure fn flush_policy_rule(
-        in_policy Bool,
-        rule_idx Int,
+        in_policy bool,
+        rule_idx int,
         paths List[Text],
         enforce List[Text],
         root_dir Text,
         inout policies List[PolicyRule]
-    ) Result[Bool, LoaderError] {
+    ) Result[bool, LoaderError] {
         if !in_policy {
             return Ok(true)
         }
@@ -580,7 +580,7 @@ impl ManifestParser {
     }
 
     /// Parses a non-negative integer literal from a TOML value.
-    pure fn parse_toml_nonneg_int(raw Text, root_dir Text, field_label Text) Result[Int, LoaderError] {
+    pure fn parse_toml_nonneg_int(raw Text, root_dir Text, field_label Text) Result[int, LoaderError] {
         let s = raw.trim()
         if s.len() == 0 {
             return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, field_label ++ " requires a non-negative integer"))
@@ -723,10 +723,10 @@ impl ManifestParser {
         raw_v Text,
         root_dir Text,
         inout lean_deps List[LeanDepSpec],
-        inout arr_mode Int,
+        inout arr_mode int,
         inout arr_b text.TextBuilder,
         inout cur_ldep_name Text
-    ) Result[Bool, LoaderError] {
+    ) Result[bool, LoaderError] {
         let dep_name = safe_slice(section, 10, section.len()).trim()
         if dep_name.is_empty() {
             return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "empty package name in `[lean_deps.]` section"))
@@ -842,7 +842,7 @@ impl ManifestParser {
         raw_v Text,
         root_dir Text,
         inout deps List[DepSpec]
-    ) Result[Bool, LoaderError] {
+    ) Result[bool, LoaderError] {
         let dep_name = safe_slice(section, 13, section.len()).trim()
         let v = ManifestParser.unquote(raw_v)
         if k == "path" {
@@ -864,7 +864,7 @@ impl ManifestParser {
         Ok(true)
     }
 
-    pure fn parse_section_header(clean Text, root_dir Text) Result[(Text, Bool), LoaderError] {
+    pure fn parse_section_header(clean Text, root_dir Text) Result[(Text, bool), LoaderError] {
         if clean.starts_with("[[") {
             if !clean.ends_with("]]") || clean.len() < 5 {
                 return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "malformed array-of-tables header in `taut.toml`: `" ++ clean ++ "`"))
@@ -888,15 +888,15 @@ impl ManifestParser {
     pure fn parse_policy_kv(
         k Text,
         raw_v Text,
-        policy_idx Int,
+        policy_idx int,
         root_dir Text,
-        inout saw_paths Bool,
-        inout saw_enforce Bool,
+        inout saw_paths bool,
+        inout saw_enforce bool,
         inout cur_paths List[Text],
         inout cur_enforce List[Text],
-        inout arr_mode Int,
+        inout arr_mode int,
         inout arr_b text.TextBuilder
-    ) Result[Bool, LoaderError] {
+    ) Result[bool, LoaderError] {
         if k == "paths" {
             if saw_paths {
                 return Err(LoaderError.make("E0101", LoaderErrKind.ErrManifest, root_dir, "duplicate `paths` key in `[[policy]]` #" ++ text.from_int(policy_idx)))

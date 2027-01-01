@@ -157,8 +157,11 @@ fn test_farkas_obligation_binding_and_correspondence_controls() {
 
 @test
 fn test_s3a_farkas_wire_decoding_i128_and_fail_closed_negative_controls() {
-    let checker = FarkasChecker.new(); let aud = ReceiptAuditor.new()
-    let b1 = bi.BigInt.from(1); let b2 = bi.BigInt.from(2); let bm1 = bi.BigInt.from(-1)
+    let checker = FarkasChecker.new()
+    let aud = ReceiptAuditor.new()
+    let b1 = bi.BigInt.from(1)
+    let b2 = bi.BigInt.from(2)
+    let bm1 = bi.BigInt.from(-1)
     let r_ok = [
         FarkasWireRow.from_int_rhs([FarkasWireTerm.from_int(0, 1), FarkasWireTerm.from_int(1, -1)], 3),
         FarkasWireRow.from_int_rhs([FarkasWireTerm.from_int(1, 1)], 2),
@@ -187,7 +190,8 @@ fn test_s3a_farkas_wire_decoding_i128_and_fail_closed_negative_controls() {
     let r_i128 = checker.verify_wire_i128(FarkasWireCert.new(["x"], [FarkasWireRow.new([FarkasWireTerm.new(0, im)], bm1), FarkasWireRow.new([FarkasWireTerm.new(0, im.neg())], bm1)], [b2, b2]))
     testing.assert_true(!r_i128.is_verified() && (match r_i128.error { Some(e) => e.code == ArithmeticOverflow, None => false }), "i128 mul overflow rejected")
     let p126 = bi.BigInt.from(2).pow(126)
-    let r126p = FarkasWireRow.new([FarkasWireTerm.new(0, p126)], bm1); let r126n = FarkasWireRow.new([FarkasWireTerm.new(0, p126.neg())], bm1)
+    let r126p = FarkasWireRow.new([FarkasWireTerm.new(0, p126)], bm1)
+    let r126n = FarkasWireRow.new([FarkasWireTerm.new(0, p126.neg())], bm1)
     testing.assert_true(!checker.verify_wire_i128(FarkasWireCert.new(["x"], [r126p, r126p, r126n, r126n], [b1, b1, b1, b1])).is_verified(), "i128 sum overflow rejected")
 
     // Wire JSON Farkas receipt (`vars` + `arith: i128`) + tampered SHA-256 + signed OOB rejection
@@ -1125,9 +1129,9 @@ fn test_verification_receipt_no_obligations_and_split_endpoints() {
 pure fn mk_test_layer_rec(
     layer Text,
     endpoint ProofEndpoint,
-    expected Int,
-    generated Int,
-    verified Int,
+    expected int,
+    generated int,
+    verified int,
     unspec List[Text],
     verdict CoverageVerdict
 ) LayerCoverageRecord
@@ -1329,7 +1333,7 @@ fn test_verification_receipt_adversarial_negative_controls() {
     let forged_skip_covered = kir_tv.set("skipped", json.JArr([skip_non_scalar]))
     testing.assert_true(
         aud.audit_json(mk_sealed_receipt_obj([spec_hir, forged_skip_covered]).stringify()).status()
-        == AuditStatus.Tampered,
+            == AuditStatus.Tampered,
         "skipped non_scalar claiming COVERED must be rejected"
     )
 
@@ -1376,7 +1380,7 @@ fn test_verification_receipt_adversarial_negative_controls() {
     .set("verdict", json.JStr("UNCOVERED"))
     testing.assert_true(
         aud.audit_json(mk_sealed_receipt_obj([spec_hir, skipped_kir_honest, kir_tv]).stringify()).status()
-        == AuditStatus.Tampered,
+            == AuditStatus.Tampered,
         "duplicate layer_coverage smuggling must fail closed"
     )
 

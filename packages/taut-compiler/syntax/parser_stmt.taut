@@ -62,7 +62,7 @@ impl Parser {
         }
     }
 
-    pure fn is_assign_op(k TokKind) Bool {
+    pure fn is_assign_op(k TokKind) bool {
         match k {
             Eq | PlusEq | MinusEq | StarEq | SlashEq | AmpEq | PipeEq | CaretEq | ShlEq | ShrEq => true
             KwImport | KwAs | KwPub | KwType | KwRecord | KwEnum | KwTrait | KwImpl | KwFor | KwIn | KwDyn | KwFn
@@ -98,7 +98,7 @@ impl Parser {
         }
     }
 
-    pure fn can_start_expr_after_kw(self) Bool {
+    pure fn can_start_expr_after_kw(self) bool {
         let k = self.peek_kind()
         match k {
             Newline | Semi | RBrace | RParen | RBracket | Comma | Eof | DocComment => false
@@ -400,10 +400,10 @@ impl Parser {
         let is_plain_end = k.tag() == TokKind.Semi.tag() || k.tag() == TokKind.RBrace.tag()
             || k.tag() == TokKind.Eof.tag() || k.tag() == TokKind.DocComment.tag()
             || (k.tag() == TokKind.Newline.tag()
-            && !self.allow_newline_before_binop(self.peek_non_nl().kind)
-            && !self.peek_non_nl().is_kind(TokKind.Dot)
-            && !self.peek_non_nl().is_kind(TokKind.QuestionQuestion)
-            && !self.peek_non_nl().is_kind(TokKind.Implies))
+                && !self.allow_newline_before_binop(self.peek_non_nl().kind)
+                && !self.peek_non_nl().is_kind(TokKind.Dot)
+                && !self.peek_non_nl().is_kind(TokKind.QuestionQuestion)
+                && !self.peek_non_nl().is_kind(TokKind.Implies))
         if is_plain_end {
             let nid = self.arena.alloc_node_id()
             var node = StmtNode.make(nid, StmtKind.StExpr, "", start_sp)
@@ -510,8 +510,8 @@ impl Parser {
             || nxt.is_kind(TokKind.KwTrue)
             || nxt.is_kind(TokKind.KwFalse)
             || (nxt.is_kind(TokKind.Ident)
-            && (n1.is_kind(TokKind.LBrace) || n1.is_kind(TokKind.LParen) || n1.is_kind(TokKind.Dot)
-                || n1.is_kind(TokKind.Pipe) || n1.is_kind(TokKind.At)))
+                && (n1.is_kind(TokKind.LBrace) || n1.is_kind(TokKind.LParen) || n1.is_kind(TokKind.Dot)
+                    || n1.is_kind(TokKind.Pipe) || n1.is_kind(TokKind.At)))
         if is_complex_pat {
             return self.parse_let_complex_pat(kind, kw.span)
         }
@@ -759,6 +759,11 @@ impl Parser {
             Ok(e) => e
             Err(e) => { return Err(e) }
         }
+        var msg_expr = ExprId.none()
+        if self.at(TokKind.Comma) {
+            discard self.bump()
+            msg_expr = self.parse_expr()?
+        }
         var by_body List[StmtId] = []
         if self.peek_non_nl().is_kind(TokKind.Ident) && self.peek_non_nl().text == "by"
             && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
@@ -774,6 +779,7 @@ impl Parser {
         let nid = self.arena.alloc_node_id()
         var node = StmtNode.make(nid, StmtKind.StAssert, "assert", kw.span)
         node.expr = cond
+        node.lhs = msg_expr
         node.body = by_body
         Ok(self.arena.alloc_stmt(node))
     }
@@ -832,31 +838,31 @@ impl Parser {
 }
 
 /// Default strict-tactic toggle (`true` post-`[P0 Cutover]`: legacy whitespace tactics rejected with `E0459`).
-pub const D85_STRICT_TACTICS_DEFAULT Bool = true
+pub const D85_STRICT_TACTICS_DEFAULT bool = true
 
 /// Policy controlling `D-85` canonical call-syntax tactic enforcement (`E0459`).
 pub record D85TacticPolicy {
-    pub strict_call_syntax Bool
+    pub strict_call_syntax bool
 }
 
 /// Returns `true` iff `name` is a zero-argument Layer-3 proof tactic (`refl()`, `omega()`, etc.).
-pub pure fn d85_is_zero_arg_tactic(name Text) Bool {
+pub pure fn d85_is_zero_arg_tactic(name Text) bool {
     name.match(
         "assumption" | "split" | "left" | "right" | "sym" | "refl" | "rfl"
-        | "omega" | "simp" | "bv" | "trivial" | "contradiction" | "sorry"
+            | "omega" | "simp" | "bv" | "trivial" | "contradiction" | "sorry"
     )
 }
 
 /// Returns `true` iff `name` is an argument-taking Layer-3 proof tactic (`intro(n)`, `rewrite(ih)`, etc.).
-pub pure fn d85_is_arg_tactic(name Text) Bool {
+pub pure fn d85_is_arg_tactic(name Text) bool {
     name.match(
         "intro" | "intros" | "induction" | "cases" | "rewrite" | "rw"
-        | "rewrite_back" | "rw_rev" | "apply" | "exact" | "have" | "calc" | "reveal"
+            | "rewrite_back" | "rw_rev" | "apply" | "exact" | "have" | "calc" | "reveal"
     )
 }
 
 /// Returns `true` iff `name` belongs to the canonical `D-85` proof tactic repertoire.
-pub pure fn d85_is_tactic_name(name Text) Bool {
+pub pure fn d85_is_tactic_name(name Text) bool {
     d85_is_zero_arg_tactic(name) || d85_is_arg_tactic(name)
 }
 
@@ -922,7 +928,8 @@ pub pure fn d85_parse_raw_tactic_lines(raw Text) List[(Text, List[Text])]
 /// Formats a single `(tactic_name, args)` pair into canonical `D-85` call syntax (`intro(n)`, `refl()`).
 pub pure fn d85_format_canonical_call(head Text, args List[Text]) Text {
     let b = text.TextBuilder.new()
-    b.push(head); b.push("(")
+    b.push(head)
+    b.push("(")
     var i = 0
     while i < args.len() {
         if i > 0 { b.push(", ") }
@@ -971,7 +978,7 @@ impl D85TacticPolicy {
         D85TacticPolicy { strict_call_syntax = D85_STRICT_TACTICS_DEFAULT }
     }
 
-    pure fn check_proof_block(self, arena AstArena, st StmtNode, inout errs List[SyntaxError], depth Int) {
+    pure fn check_proof_block(self, arena AstArena, st StmtNode, inout errs List[SyntaxError], depth int) {
         if !self.strict_call_syntax || depth > 32 { return }
         if st.label != "calc" && st.label != "calc_step" && st.body.len() == 0 && !st.name.trim().is_empty() {
             let hint = d85_canonical_call_hint(st.name)
@@ -983,7 +990,8 @@ impl D85TacticPolicy {
         }
         var i = 0
         while i < st.body.len() {
-            let sid = st.body[i]; let sidx = sid.raw() - 1
+            let sid = st.body[i]
+            let sidx = sid.raw() - 1
             if sid.is_some() && sidx >= 0 && sidx < arena.stmts.len() {
                 let inner = arena.stmts[sidx]
                 if inner.kind.tag() == StmtKind.StExpr.tag() && inner.expr.is_some() {
@@ -999,7 +1007,8 @@ impl D85TacticPolicy {
                     self.check_proof_block(arena, inner, errs, step_inc(depth))
                 } else if inner.kind.tag() == StmtKind.StAssert.tag() && inner.name != "assert_block"
                     && inner.body.len() > 0 {
-                    let bsid = inner.body[0]; let bidx = bsid.raw() - 1
+                    let bsid = inner.body[0]
+                    let bidx = bsid.raw() - 1
                     if bsid.is_some() && bidx >= 0 && bidx < arena.stmts.len()
                         && arena.stmts[bidx].kind.tag() == StmtKind.StProof.tag() {
                         self.check_proof_block(arena, arena.stmts[bidx], errs, step_inc(depth))
@@ -1010,7 +1019,7 @@ impl D85TacticPolicy {
         }
     }
 
-    pure fn check_expr_walk(self, arena AstArena, eid ExprId, inout errs List[SyntaxError], depth Int) {
+    pure fn check_expr_walk(self, arena AstArena, eid ExprId, inout errs List[SyntaxError], depth int) {
         if !eid.is_some() || depth > 32 { return }
         let idx = eid.raw() - 1
         if idx < 0 || idx >= arena.exprs.len() { return }
@@ -1032,11 +1041,12 @@ impl D85TacticPolicy {
         }
     }
 
-    pure fn check_stmts_walk(self, arena AstArena, stmts List[StmtId], inout errs List[SyntaxError], depth Int) {
+    pure fn check_stmts_walk(self, arena AstArena, stmts List[StmtId], inout errs List[SyntaxError], depth int) {
         if depth > 32 { return }
         var i = 0
         while i < stmts.len() {
-            let sid = stmts[i]; let sidx = sid.raw() - 1
+            let sid = stmts[i]
+            let sidx = sid.raw() - 1
             if sid.is_some() && sidx >= 0 && sidx < arena.stmts.len() {
                 let st = arena.stmts[sidx]
                 match st.kind {
@@ -1066,7 +1076,8 @@ impl D85TacticPolicy {
         if !self.strict_call_syntax { return errs }
         var di = 0
         while di < prog.decls.len() {
-            let did = prog.decls[di]; let didx = did.raw() - 1
+            let did = prog.decls[di]
+            let didx = did.raw() - 1
             if did.is_some() && didx >= 0 && didx < arena.decls.len() {
                 let d = arena.decls[didx]
                 if d.kind.tag() == DeclKind.DkFn.tag() {
@@ -1079,7 +1090,8 @@ impl D85TacticPolicy {
                 else if d.kind.tag() == DeclKind.DkImpl.tag() || d.kind.tag() == DeclKind.DkTrait.tag() {
                     var mi = 0
                     while mi < d.methods.len() {
-                        let mdid = d.methods[mi]; let midx = mdid.raw() - 1
+                        let mdid = d.methods[mi]
+                        let midx = mdid.raw() - 1
                         if mdid.is_some() && midx >= 0 && midx < arena.decls.len() {
                             let md = arena.decls[midx]
                             self.check_flat_proof_fn_stmts(arena, md, errs)
@@ -1095,14 +1107,14 @@ impl D85TacticPolicy {
     }
 }
 
-pub pure fn d85_slice(s Text, lo Int, hi Int) Text
+pub pure fn d85_slice(s Text, lo int, hi int) Text
     ensures s.len() == 0 => result.len() == 0
 {
     if s.len() == 0 { return s }
     if lo >= 0 && lo <= hi && hi <= s.len() { s.slice(lo, hi) } else { "" }
 }
 
-pub pure fn d85_is_ident_ch(c Int) Bool {
+pub pure fn d85_is_ident_ch(c int) bool {
     (c >= b'a' && c <= b'z') || (c >= b'A' && c <= b'Z') || (c >= b'0' && c <= b'9') || c == b'_'
 }
 
@@ -1141,7 +1153,7 @@ pub pure fn d85_strip_parens(raw Text) Text
 }
 
 /// Splits `raw` at depth-0 binary operator `op` (`right_assoc` controls scan order).
-pub pure fn d85_split_binop(raw Text, op Text, right_assoc Bool) Option[(Text, Text)]
+pub pure fn d85_split_binop(raw Text, op Text, right_assoc bool) Option[(Text, Text)]
     ensures match result { Some(_) => op.len() > 0, None => true }
 {
     if op.len() == 0 { return None }

@@ -47,17 +47,28 @@ impl LeanPkgReceiptAuditor {
                 return Err(KernelErr.new(DigestMismatch, "`lean_pkg_bindings` entry has malformed SHA-256 digest"))
             }
             b.push_byte(123)
-            serde_push_key(b, "pkg_name", true); serde_push_str(b, pkg_nm)
-            serde_push_key(b, "module_path", false); serde_push_str(b, mod_p)
-            serde_push_key(b, "lean_name", false); serde_push_str(b, lean_nm)
-            serde_push_key(b, "taut_name", false); serde_push_str(b, taut_nm)
-            serde_push_key(b, "taut_sig", false); serde_push_str(b, taut_sig)
-            serde_push_key(b, "axioms", false); serde_push_str_list(b, axs)
-            serde_push_key(b, "decl_sha256", false); serde_push_str(b, dsha)
-            serde_push_key(b, "bundle_sha256", false); serde_push_str(b, bsha)
-            serde_push_key(b, "export_sha256", false); serde_push_str(b, esha)
-            serde_push_key(b, "stubs_sha256", false); serde_push_str(b, ssha)
-            serde_push_key(b, "used_by", false); serde_push_str_list(b, used_by)
+            serde_push_key(b, "pkg_name", true)
+            serde_push_str(b, pkg_nm)
+            serde_push_key(b, "module_path", false)
+            serde_push_str(b, mod_p)
+            serde_push_key(b, "lean_name", false)
+            serde_push_str(b, lean_nm)
+            serde_push_key(b, "taut_name", false)
+            serde_push_str(b, taut_nm)
+            serde_push_key(b, "taut_sig", false)
+            serde_push_str(b, taut_sig)
+            serde_push_key(b, "axioms", false)
+            serde_push_str_list(b, axs)
+            serde_push_key(b, "decl_sha256", false)
+            serde_push_str(b, dsha)
+            serde_push_key(b, "bundle_sha256", false)
+            serde_push_str(b, bsha)
+            serde_push_key(b, "export_sha256", false)
+            serde_push_str(b, esha)
+            serde_push_key(b, "stubs_sha256", false)
+            serde_push_str(b, ssha)
+            serde_push_key(b, "used_by", false)
+            serde_push_str_list(b, used_by)
             b.push_byte(125)
             i = step_inc(i)
         }
@@ -163,7 +174,7 @@ impl LeanPkgReceiptAuditor {
         }
     }
 
-    pure fn push_outer_lean_pkg_fields(b text.TextBuilder, root json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_outer_lean_pkg_fields(b text.TextBuilder, root json.JsonValue) Result[bool, KernelErr] {
         match root.get("lean_pkg_bindings_sha256") {
             Some(sv) => {
                 let s = sv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`lean_pkg_bindings_sha256` must be string"))

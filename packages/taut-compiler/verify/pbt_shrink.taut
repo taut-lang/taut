@@ -17,30 +17,30 @@ import std.ffi
 import std.text
 import taut_compiler.syntax
 
-pub const PBT_DEFAULT_SEED Int = 42
-pub const PBT_MAX_TRIALS Int = 128
-pub const PBT_MAX_REJECT_DRAWS Int = 512
-pub const PBT_MAX_SHRINK_STEPS Int = 256
+pub const PBT_DEFAULT_SEED int = 42
+pub const PBT_MAX_TRIALS int = 128
+pub const PBT_MAX_REJECT_DRAWS int = 512
+pub const PBT_MAX_SHRINK_STEPS int = 256
 
 /// Canonical SplitMix64 64-bit mixing constants (two's-complement signed `Int64`).
-pub const SM64_GAMMA Int = -7046029254386353131
-pub const SM64_MUL1 Int = -4658895280553007687
-pub const SM64_MUL2 Int = -7723592293110705685
+pub const SM64_GAMMA int = -7046029254386353131
+pub const SM64_MUL1 int = -4658895280553007687
+pub const SM64_MUL2 int = -7723592293110705685
 
 // ============================================================================
 // 1. Nominal IDs, Closed `@ffi.repr(UInt8)` Enums & Absolute Soundness Barrier
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type PbtSeed = Int where self >= 0
+pub type PbtSeed = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type PbtStepBudget = Int where self >= 1 && self <= 1024
+pub type PbtStepBudget = int where self >= 1 && self <= 1024
 
 @derive(Eq, Ord, Hash, Display)
-pub type PbtTrialBudget = Int where self >= 1 && self <= 512
+pub type PbtTrialBudget = int where self >= 1 && self <= 512
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum PbtStatus {
     PbtSkipped             = 0
@@ -51,7 +51,7 @@ pub enum PbtStatus {
 impl PbtStatus {
     /// ABSOLUTE SOUNDNESS BARRIER: PBT NEVER promotes ANY obligation to `Proved`.
     @deny(wildcard_match)
-    pub pure fn may_promote_to_proved(self) Bool
+    pub pure fn may_promote_to_proved(self) bool
         ensures !result
     {
         match self {
@@ -86,14 +86,14 @@ impl ClauseStatus {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum PbtSlotKind {
     SlotInt  = 0
     SlotBool = 1
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum PbtValKind {
     ValInt    = 0
@@ -102,7 +102,7 @@ pub enum PbtValKind {
     ValUnit   = 3
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum PbtExecStatus {
     ExecOk         = 0
@@ -116,7 +116,7 @@ pub enum PbtExecStatus {
 // ============================================================================
 
 pub record SplitMix64 {
-    pub state Int
+    pub state int
 }
 
 impl SplitMix64 {
@@ -126,7 +126,7 @@ impl SplitMix64 {
         SplitMix64 { state = seed.raw() }
     }
 
-    pure fn next_word(inout self) Int {
+    pure fn next_word(inout self) int {
         self.state = wrapping { self.state + SM64_GAMMA }
         var z = self.state
         z = wrapping { (z ^ syntax.FastHash64.lshr64(z, 30)) * SM64_MUL1 }
@@ -135,7 +135,7 @@ impl SplitMix64 {
     }
 
     /// Generates a deterministic integer in `[lo, hi]` with boundary & small-value bias.
-    pub pure fn next_biased_int(inout self, lo Int, hi Int, trial_idx Int) Int
+    pub pure fn next_biased_int(inout self, lo int, hi int, trial_idx int) int
         requires lo <= hi
         ensures result >= lo && result <= hi
     {
@@ -177,7 +177,7 @@ impl SplitMix64 {
 // ============================================================================
 
 /// Overflow-safe non-negative magnitude of a 64-bit integer (`|I64_MIN|` clamped to `I64_MAX`).
-pure fn pbt_safe_abs(v Int) Int
+pure fn pbt_safe_abs(v int) int
     ensures result >= 0
 {
     if v >= 0 {
@@ -191,7 +191,7 @@ pure fn pbt_safe_abs(v Int) Int
 
 /// Strict lexicographic shrink comparator (`a` strictly smaller than `b` under `(sum_abs, neg_count)`).
 /// Guarantees well-founded termination of every accepted shrink chain!
-pub pure fn pbt_vec_strictly_smaller(a List[Int], b List[Int]) Bool
+pub pure fn pbt_vec_strictly_smaller(a List[int], b List[int]) bool
     ensures (a.len() != b.len()) => !result
 {
     var ans = false
@@ -229,8 +229,8 @@ pub pure fn pbt_vec_strictly_smaller(a List[Int], b List[Int]) Bool
     ans
 }
 
-pure fn pbt_slot_shrink_candidates(v Int, sk PbtSlotKind, lo Int, hi Int) List[Int] {
-    var raw List[Int] = []
+pure fn pbt_slot_shrink_candidates(v int, sk PbtSlotKind, lo int, hi int) List[int] {
+    var raw List[int] = []
     match sk {
         PbtSlotKind.SlotBool => {
             if v != 0 { raw.push(0) }
@@ -248,7 +248,7 @@ pure fn pbt_slot_shrink_candidates(v Int, sk PbtSlotKind, lo Int, hi Int) List[I
             if v < 0 { raw.push(v + 1) }
         }
     }
-    var out List[Int] = []
+    var out List[int] = []
     var i = 0
     while i < raw.len() {
         let c = raw[i]
@@ -266,7 +266,7 @@ pure fn pbt_slot_shrink_candidates(v Int, sk PbtSlotKind, lo Int, hi Int) List[I
     out
 }
 
-pure fn pbt_build_param_env(schema PbtFnSchema, vals List[Int]) List[PbtEnvBinding] {
+pure fn pbt_build_param_env(schema PbtFnSchema, vals List[int]) List[PbtEnvBinding] {
     var env List[PbtEnvBinding] = []
     var pi = 0
     while pi < schema.params.len() {
@@ -305,7 +305,7 @@ pure fn pbt_build_param_env(schema PbtFnSchema, vals List[Int]) List[PbtEnvBindi
     env
 }
 
-pure fn pbt_format_bindings(schema PbtFnSchema, vals List[Int]) Text {
+pure fn pbt_format_bindings(schema PbtFnSchema, vals List[int]) Text {
     let env = pbt_build_param_env(schema, vals)
     let b = text.TextBuilder.new()
     var i = 0
@@ -320,11 +320,11 @@ pure fn pbt_format_bindings(schema PbtFnSchema, vals List[Int]) Text {
 }
 
 record PbtTestOutcome {
-    pre_ok       Bool
-    falsified    Bool
+    pre_ok       bool
+    falsified    bool
     return_text  Text
     pred_text    Text
-    fail_line    Int
+    fail_line    int
 }
 
 /// Evaluates `requires`, type/record `where`s, function body, and target `ensures`/`assert`
@@ -337,8 +337,8 @@ pure fn pbt_eval_candidate(
     req_clauses List[syntax.ExprId],
     target_kind ClauseKind,
     target_ens syntax.ExprId,
-    target_line Int,
-    vals List[Int]
+    target_line int,
+    vals List[int]
 ) PbtTestOutcome {
     let reject = PbtTestOutcome { pre_ok = false, falsified = false, return_text = "", pred_text = "", fail_line = 0 }
     if vals.len() != schema.slots.len() { return reject }
@@ -460,11 +460,11 @@ pure fn pbt_eval_candidate(
 
 pub record PbtObligResult {
     pub fn_name      Text
-    pub line         Int
+    pub line         int
     pub status       PbtStatus
     pub seed         PbtSeed
-    pub trials_run   Int
-    pub shrink_steps Int
+    pub trials_run   int
+    pub shrink_steps int
     pub bindings     Text
     pub return_val   Text
     pub predicate    Text
@@ -493,10 +493,10 @@ impl PbtObligResult {
 
 pub record PbtProgramReport {
     pub seed              PbtSeed
-    pub obligations_tried Int
-    pub counterexamples   Int
-    pub passed_not_proved Int
-    pub skipped           Int
+    pub obligations_tried int
+    pub counterexamples   int
+    pub passed_not_proved int
+    pub skipped           int
     pub results           List[PbtObligResult]
 }
 
@@ -583,10 +583,10 @@ pure fn pbt_shrink_witness(
     req_clauses List[syntax.ExprId],
     target_kind ClauseKind,
     target_ens syntax.ExprId,
-    target_line Int,
-    init_vals List[Int],
+    target_line int,
+    init_vals List[int],
     init_out PbtTestOutcome
-) (List[Int], PbtTestOutcome, Int) {
+) (List[int], PbtTestOutcome, int) {
     var cur = init_vals
     var cur_out = init_out
     var steps = 0
@@ -626,9 +626,9 @@ pure fn pbt_shrink_witness(
     (cur, cur_out, steps)
 }
 
-pure fn pbt_corner_vector(schema PbtFnSchema, idx Int) List[Int] {
+pure fn pbt_corner_vector(schema PbtFnSchema, idx int) List[int] {
     let corners = [0, 1, -1, 2, -2, 255, -255, 10, -10]
-    var out List[Int] = []
+    var out List[int] = []
     var k = idx
     var si = 0
     while si < schema.slots.len() {
@@ -651,8 +651,8 @@ pure fn pbt_corner_vector(schema PbtFnSchema, idx Int) List[Int] {
 pub record PbtRunOutcome {
     pub report         VerifyReport
     pub pbt            PbtProgramReport
-    pub clauses_proved Int
-    pub ok             Bool
+    pub clauses_proved int
+    pub ok             bool
 }
 
 impl PbtShrinkRunner {
@@ -664,7 +664,7 @@ impl PbtShrinkRunner {
         types TypeTable,
         fn_name Text,
         kind ClauseKind,
-        clause_line Int,
+        clause_line int,
         seed PbtSeed,
         target_path Text
     ) PbtObligResult
@@ -735,7 +735,7 @@ impl PbtShrinkRunner {
         while draws < PBT_MAX_REJECT_DRAWS && trials_ok < PBT_MAX_TRIALS
             invariant draws >= 0 && trials_ok >= 0 && cex_steps >= 0
         {
-            var cand List[Int] = []
+            var cand List[int] = []
             if draws < 36 {
                 cand = pbt_corner_vector(schema, draws)
             } else {
@@ -836,7 +836,7 @@ impl PbtShrinkRunner {
             let co = out_cos[i]
             if co.status.tag() == ClauseStatus.Unsupported.tag()
                 && (co.kind.tag() == ClauseKind.ClauseEnsures.tag()
-                || co.kind.tag() == ClauseKind.ClauseAssert.tag()) {
+                    || co.kind.tag() == ClauseKind.ClauseAssert.tag()) {
                 let res = PbtShrinkRunner.run_for_obligation(
                     parsed, src, rep.hir.types, co.fn_name, co.kind, co.line, seed, target_path
                 )
@@ -878,8 +878,8 @@ impl PbtShrinkRunner {
                             out_diags.push(Diag {
                                     code = DiagCode.E0414
                                     message = "PBT shrunk counterexample disproves `" ++ res.predicate ++ "` on `"
-                                    ++ co.fn_name ++ "` (" ++ text.from_int(res.shrink_steps)
-                                    ++ " shrink steps): " ++ res.bindings ++ " => result = " ++ res.return_val
+                                        ++ co.fn_name ++ "` (" ++ text.from_int(res.shrink_steps)
+                                        ++ " shrink steps): " ++ res.bindings ++ " => result = " ++ res.return_val
                                     hint = res.replay_cmd
                                     line = res.line
                                     col = 1

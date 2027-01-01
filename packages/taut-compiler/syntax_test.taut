@@ -116,15 +116,15 @@ fn test_pratt_precedence_and_associativity() {
         }
     }
     // Pinned Pratt precedence monotonicity checks
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinMul.tag().as(Int)) == 9
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinAdd.tag().as(Int)) == 8
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinShl.tag().as(Int)) == 7
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinEq.tag().as(Int)) == 6
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinBitAnd.tag().as(Int)) == 5
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinBitXor.tag().as(Int)) == 4
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinBitOr.tag().as(Int)) == 3
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinAnd.tag().as(Int)) == 2
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinOr.tag().as(Int)) == 1
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinMul.tag().as(int)) == 9
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinAdd.tag().as(int)) == 8
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinShl.tag().as(int)) == 7
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinEq.tag().as(int)) == 6
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinBitAnd.tag().as(int)) == 5
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinBitXor.tag().as(int)) == 4
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinBitOr.tag().as(int)) == 3
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinAnd.tag().as(int)) == 2
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinOr.tag().as(int)) == 1
     assert syntax.pratt_binop_prec(0) == 0
     assert syntax.pratt_should_bind(9, 8)
     assert !syntax.pratt_should_bind(7, 8)
@@ -1298,7 +1298,7 @@ fn corpus_collect_taut_files(root_dir Text, inout out List[Text]) {
         return
     }
     var stack List[Text] = [root_dir]
-    var depths List[Int] = [0]
+    var depths List[int] = [0]
     var head = 0
     while head < stack.len() && head < depths.len() {
         let dir = stack[head]
@@ -1363,7 +1363,7 @@ fn test_pure_parser_corpus_100pct_std_and_packages() {
     }
     io.println(
         "PURE_PARSER_CORPUS: " ++ text.from_int(ok_count) ++ "/" ++ text.from_int(total)
-        ++ " (std=" ++ text.from_int(std_count) ++ ", failed=" ++ text.from_int(fail_count) ++ ")"
+            ++ " (std=" ++ text.from_int(std_count) ++ ", failed=" ++ text.from_int(fail_count) ++ ")"
     )
     if fail_count != 0 {
         io.println("FIRST_FAIL: " ++ first_err)

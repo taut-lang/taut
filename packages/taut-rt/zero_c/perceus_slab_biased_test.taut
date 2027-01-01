@@ -13,23 +13,23 @@ import std.time
 @target(os = "macos")
 extern "C" {
     fn pthread_create(
-        out_tid MutPtr[UInt64],
+        out_tid MutPtr[u64],
         attr Ptr[CVoid],
         start Ptr[CVoid],
         arg MutPtr[CVoid],
     ) CInt
-    fn pthread_join(tid UInt64, out_ret MutPtr[MutPtr[CVoid]]) CInt
+    fn pthread_join(tid u64, out_ret MutPtr[MutPtr[CVoid]]) CInt
 }
 
 @target(os = "linux")
 extern "C" {
     fn pthread_create(
-        out_tid MutPtr[UInt64],
+        out_tid MutPtr[u64],
         attr Ptr[CVoid],
         start Ptr[CVoid],
         arg MutPtr[CVoid],
     ) CInt
-    fn pthread_join(tid UInt64, out_ret MutPtr[MutPtr[CVoid]]) CInt
+    fn pthread_join(tid u64, out_ret MutPtr[MutPtr[CVoid]]) CInt
 }
 
 // =========================================================================
@@ -57,17 +57,17 @@ fn test_1bit_slab_header_flag_encoding_and_abi_preservation() {
     testing.assert_true(rc_is_slab_word(w_slab), "slab word decodes is_slab == true")
     testing.assert_false(rc_is_slab_word(w_heap), "heap word decodes is_slab == false")
     testing.assert_true(rc_is_slab_word(w_max), "max-tid slab word decodes is_slab == true")
-    testing.assert_eq_int(rc_biased_owner(w_slab).as(Int), 42, "slab word preserves owner_tid")
-    testing.assert_eq_int(rc_biased_owner(w_max).as(Int), RC_MAX_OWNER_TID - 1, "max 29-bit tid exact")
-    testing.assert_eq_int(rc_biased_count(w_slab).as(Int), 1, "slab word count == 1")
+    testing.assert_eq_int(rc_biased_owner(w_slab).as(int), 42, "slab word preserves owner_tid")
+    testing.assert_eq_int(rc_biased_owner(w_max).as(int), RC_MAX_OWNER_TID - 1, "max 29-bit tid exact")
+    testing.assert_eq_int(rc_biased_count(w_slab).as(int), 1, "slab word count == 1")
 
     // `rc_word_make_shared` clears ONLY owner_tid while preserving bit 62 (`RC_FLAG_SLAB_BIT`) & count!
     let w_slab7 = w_slab.wrapping_add(7)
     testing.assert_true(w_slab7 > 0, "w_slab + 7 strictly positive")
     let w_shared = if w_slab7 > 0 { rc_word_make_shared(w_slab7) } else { 0 }
     testing.assert_true(rc_is_slab_word(w_shared), "mark_shared preserves 1-bit IS_SLAB flag")
-    testing.assert_eq_int(rc_biased_owner(w_shared).as(Int), 0, "mark_shared clears owner_tid to 0")
-    testing.assert_eq_int(rc_biased_count(w_shared).as(Int), 8, "mark_shared preserves refcount")
+    testing.assert_eq_int(rc_biased_owner(w_shared).as(int), 0, "mark_shared clears owner_tid to 0")
+    testing.assert_eq_int(rc_biased_count(w_shared).as(int), 8, "mark_shared preserves refcount")
     testing.assert_true(w_shared > 0, "shared slab word strictly positive")
     if w_shared > 0 {
         testing.assert_eq_int(rc_word_make_shared(w_shared), w_shared, "mark_shared is idempotent")
@@ -77,14 +77,14 @@ fn test_1bit_slab_header_flag_encoding_and_abi_preservation() {
     let w_zero_cnt = rc_word_make_shared(w_slab).wrapping_sub(1)
     testing.assert_true(w_zero_cnt > 0, "shared slab word stays > 0 even at count == 0")
     testing.assert_true(rc_is_slab_word(w_zero_cnt), "is_slab bit remains readable at count == 0")
-    testing.assert_eq_int(rc_biased_count(w_zero_cnt).as(Int), 0, "count == 0")
+    testing.assert_eq_int(rc_biased_count(w_zero_cnt).as(int), 0, "count == 0")
 
     // 3. Negative controls: sentinels, naive mask wipe bug witness, TID wraparound
     testing.assert_false(rc_is_slab_word(0), "zero word is not slab")
     testing.assert_false(rc_is_slab_word(-1), "immortal (-1) is not slab")
     testing.assert_false(rc_is_slab_word(-2), "arena (-2) is not slab")
     testing.assert_false(rc_is_slab_word(-3), "frozen immortal (-3) is not slab")
-    let naive_wiped = (w_slab.wrapping_as(UInt64) & RC_COUNT_MASK).wrapping_as(Int)
+    let naive_wiped = (w_slab.wrapping_as(u64) & RC_COUNT_MASK).wrapping_as(int)
     testing.assert_false(rc_is_slab_word(naive_wiped), "negative control: naive low-32 mask wipes IS_SLAB")
     testing.assert_eq_int(rc_next_owner_tid(0), 1, "tid 0 wraps to 1")
     testing.assert_eq_int(rc_next_owner_tid(RC_MAX_OWNER_TID - 1), 1, "max tid wraps to 1 (never hits bit 62)")
@@ -101,16 +101,16 @@ fn test_1bit_slab_header_flag_encoding_and_abi_preservation() {
         testing.assert_eq_int(zc_rc_is_mt_mode_abi(), 1, "C-ABI mt_mode == 1 after prior threads")
     }
 
-    let obj_slab = br.rc_alloc_raw(PerceusTag.List.tag().as(Int), 3, 8)
-    let obj_simd = br.rc_alloc_raw(PerceusTag.Flat16.tag().as(Int), 4, 4)
-    let obj_large = br.rc_alloc_raw(PerceusTag.Bytes.tag().as(Int), 4096, 512)
+    let obj_slab = br.rc_alloc_raw(PerceusTag.List.tag().as(int), 3, 8)
+    let obj_simd = br.rc_alloc_raw(PerceusTag.Flat16.tag().as(int), 4, 4)
+    let obj_large = br.rc_alloc_raw(PerceusTag.Bytes.tag().as(int), 4096, 512)
     let sv = VirtAddr.from_mut_cvoid(obj_slab.raw())
     let lv = VirtAddr.from_mut_cvoid(obj_large.raw())
 
     // Verify 100% untouched `tag`, `len`, `cap`, `rc_mask` fields!
     testing.assert_eq_int(
         sv.add_offset(TautObjHdr.type.offset_of(tag)).read_i64(),
-        PerceusTag.List.tag().as(Int),
+        PerceusTag.List.tag().as(int),
         "slab obj tag 100% bit-identical (unmodified)",
     )
     testing.assert_eq_int(sv.add_offset(TautObjHdr.type.offset_of(len)).read_i64(), 3, "slab obj len intact")
@@ -137,7 +137,7 @@ fn test_1bit_slab_header_flag_encoding_and_abi_preservation() {
     testing.assert_true(br.rc_is_unique(obj_slab), "ST unique restored after dec")
     br.rc_mark_shared(obj_slab)
     testing.assert_true(br.is_slab_obj(obj_slab), "mark_shared preserves IS_SLAB bit on live slab obj")
-    testing.assert_eq_int(rc_biased_owner(sv.read_i64()).as(Int), 0, "owner cleared to 0")
+    testing.assert_eq_int(rc_biased_owner(sv.read_i64()).as(int), 0, "owner cleared to 0")
 
     br.rc_dec(obj_slab)
     br.rc_dec(obj_simd)
@@ -162,8 +162,8 @@ fn test_unbounded_slab_pages_exceed_4096_256mib_ceiling() {
     let blocks_per_page = slab_blocks_per_page(2048)
     testing.assert_eq_int(blocks_per_page, 31, "2048B class holds 31 blocks per 64 KiB page")
     let total_objs = target_pages * blocks_per_page
-    let tbl_raw = pal_heap_calloc(total_objs.wrapping_as(USize), 8usize)
-    testing.assert_false((tbl_raw.as(USize)) == 0usize, "alloc pointer table for 130,200 objs")
+    let tbl_raw = pal_heap_calloc(total_objs.wrapping_as(usize), 8usize)
+    testing.assert_false((tbl_raw.as(usize)) == 0usize, "alloc pointer table for 130,200 objs")
     let tbl = VirtAddr.from_mut_cvoid(tbl_raw)
 
     var i = 0
@@ -171,8 +171,8 @@ fn test_unbounded_slab_pages_exceed_4096_256mib_ceiling() {
         invariant 0 <= i && i <= total_objs
     {
         // cap = 200 -> rc_header_size_bytes(0, 200) = 1640B -> class 19 (2048B)
-        let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 1, 200)
-        tbl.add_offset(i * 8).write_i64(o.raw().as(USize).wrapping_as(Int))
+        let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 1, 200)
+        tbl.add_offset(i * 8).write_i64(o.raw().as(usize).wrapping_as(int))
         i += 1
     }
 
@@ -182,8 +182,8 @@ fn test_unbounded_slab_pages_exceed_4096_256mib_ceiling() {
         "allocated >= 4,200 simultaneous 64 KiB slab pages (> 256 MiB, breaking 4,096 ceiling!)",
     )
     // Verify BOTH first and very last (page #4,200+) objects carry 1-bit IS_SLAB flag with ZERO global dir!
-    let first_obj = ObjPtr.from(tbl.read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
-    let last_obj = ObjPtr.from(tbl.add_offset((total_objs - 1) * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+    let first_obj = ObjPtr.from(tbl.read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
+    let last_obj = ObjPtr.from(tbl.add_offset((total_objs - 1) * 8).read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
     testing.assert_true(br.is_slab_obj(first_obj), "first object has 1-bit IS_SLAB")
     testing.assert_true(br.is_slab_obj(last_obj), "page #4200+ object has 1-bit IS_SLAB (not heap fallback!)")
     testing.assert_eq_int(zc_slab_is_slab_ptr_abi(last_obj.raw()), 1, "C-ABI is_slab_ptr == 1 past 256 MiB")
@@ -194,7 +194,7 @@ fn test_unbounded_slab_pages_exceed_4096_256mib_ceiling() {
     while j < total_objs
         invariant 0 <= j && j <= total_objs
     {
-        let p = ObjPtr.from(tbl.add_offset(j * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+        let p = ObjPtr.from(tbl.add_offset(j * 8).read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
         br.rc_dec_owner_local(p)
         j += 1
     }
@@ -219,7 +219,7 @@ fn zc_probe_second_thread(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
     let mt_flag = if PerceusTlsBridge.is_mt_mode() { 1 } else { 0 }
     if !arg.is_null() {
         arg.write_i64(mt_flag)
-        arg.add_offset(8).write_i64(br.owner_tid().as(Int))
+        arg.add_offset(8).write_i64(br.owner_tid().as(int))
     }
     null_cvoid()
 }
@@ -232,24 +232,24 @@ fn test_owner_local_biased_rc_lifecycle_and_monotonic_mt_latch() {
     // 1. Spawn a 2nd thread -> automatically latches monotonic `g_zc_mt_atomic_mode = 1`!
     var probe_buf = CovLineScratch48 { w0 = 0u64, w1 = 0u64, w2 = 0u64, w3 = 0u64, w4 = 0u64, w5 = 0u64 }
     let pp = unsafe { MutPtr.of(probe_buf).as(MutPtr[CVoid]) }
-    var tid UInt64 = 0u64
+    var tid u64 = 0u64
     testing.assert_eq_int(
-        unsafe { pthread_create(MutPtr.of(tid), null_const_cvoid(), c_fn_ptr(zc_probe_second_thread), pp) }.as(Int),
+        unsafe { pthread_create(MutPtr.of(tid), null_const_cvoid(), c_fn_ptr(zc_probe_second_thread), pp) }.as(int),
         0,
         "spawn 2nd thread",
     )
     var ret = null_cvoid()
-    testing.assert_eq_int(unsafe { pthread_join(tid, MutPtr.of(ret)) }.as(Int), 0, "join 2nd thread")
+    testing.assert_eq_int(unsafe { pthread_join(tid, MutPtr.of(ret)) }.as(int), 0, "join 2nd thread")
     let pv = VirtAddr.from_mut_cvoid(pp)
     testing.assert_eq_int(pv.read_i64(), 1, "2nd thread observed MT atomic mode latched == 1")
-    testing.assert_true(pv.add_offset(8).read_i64() != br.owner_tid().as(Int), "distinct owner_tid")
+    testing.assert_true(pv.add_offset(8).read_i64() != br.owner_tid().as(int), "distinct owner_tid")
     // Monotonicity: EVEN AFTER 2nd thread exits (active_threads back to 1), MT mode stays latched == 1!
     testing.assert_true(PerceusTlsBridge.is_mt_mode(), "MT mode stays permanently latched after 2nd thread exits")
     testing.assert_eq_int(zc_rc_is_mt_mode_abi(), 1, "C-ABI mt_mode == 1 permanently")
 
     // 2. EVEN WITH MT MODE ACTIVE, owner-local fast path works non-atomically while `owner == my_tid`,
     //    and transitions seamlessly to atomic RMW after `rc_mark_shared` (`owner == 0`)!
-    let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 2, 2)
+    let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 2, 2)
     let ov = VirtAddr.from_mut_cvoid(o.raw())
     testing.assert_true(br.rc_is_unique_owner_local(o), "fresh obj unique on owner-local fast path")
     testing.assert_eq_int(zc_rc_is_unique_owner_local(o), 1, "C-ABI owner_local unique == 1")
@@ -261,8 +261,8 @@ fn test_owner_local_biased_rc_lifecycle_and_monotonic_mt_latch() {
         discard br.rc_inc_owner_local(o)
         k += 1
     }
-    testing.assert_eq_int(rc_biased_count(ov.read_i64()).as(Int), 6, "5x owner_local inc -> count == 6")
-    testing.assert_eq_int(rc_biased_owner(ov.read_i64()).as(Int), br.owner_tid().as(Int), "owner_tid preserved")
+    testing.assert_eq_int(rc_biased_count(ov.read_i64()).as(int), 6, "5x owner_local inc -> count == 6")
+    testing.assert_eq_int(rc_biased_owner(ov.read_i64()).as(int), br.owner_tid().as(int), "owner_tid preserved")
     testing.assert_true(br.is_slab_obj(o), "IS_SLAB preserved across 5x owner_local inc")
     testing.assert_false(br.rc_is_unique_owner_local(o), "count == 6 -> not unique")
 
@@ -277,24 +277,24 @@ fn test_owner_local_biased_rc_lifecycle_and_monotonic_mt_latch() {
 
     // Promote to shared -> owner_tid == 0, IS_SLAB still == true; owner_local methods take atomic path!
     br.rc_mark_shared(o)
-    testing.assert_eq_int(rc_biased_owner(ov.read_i64()).as(Int), 0, "promoted to shared (owner=0)")
+    testing.assert_eq_int(rc_biased_owner(ov.read_i64()).as(int), 0, "promoted to shared (owner=0)")
     testing.assert_true(br.is_slab_obj(o), "IS_SLAB preserved after mark_shared")
     discard zc_rc_inc_owner_local(o)
-    testing.assert_eq_int(rc_biased_count(ov.read_i64()).as(Int), 2, "shared fallback atomic inc -> count == 2")
+    testing.assert_eq_int(rc_biased_count(ov.read_i64()).as(int), 2, "shared fallback atomic inc -> count == 2")
     testing.assert_eq_int(zc_rc_is_unique_owner_local(o), 0, "shared unique == 0 at count == 2")
     zc_rc_dec_owner_local(o)
     testing.assert_eq_int(zc_rc_is_unique_owner_local(o), 1, "shared unique == 1 at count == 1")
     zc_rc_dec_owner_local(o)
 
     // 3. Mixed graph drain: owner-local parent owning BOTH an owner-local child AND a shared child!
-    let ch_local = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 0, 0)
-    let ch_shared = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 0, 0)
+    let ch_local = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 0, 0)
+    let ch_shared = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 0, 0)
     br.rc_mark_shared(ch_shared)
-    let parent = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 2, 2)
+    let parent = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 2, 2)
     let par_v = VirtAddr.from_mut_cvoid(parent.raw())
     par_v.add_offset(TautObjHdr.type.offset_of(rc_mask)).write_u64(3u64)
-    par_v.add_offset(OBJ_HDR_BYTES).write_i64(ch_local.raw().as(USize).wrapping_as(Int))
-    par_v.add_offset(OBJ_HDR_BYTES + 8).write_i64(ch_shared.raw().as(USize).wrapping_as(Int))
+    par_v.add_offset(OBJ_HDR_BYTES).write_i64(ch_local.raw().as(usize).wrapping_as(int))
+    par_v.add_offset(OBJ_HDR_BYTES + 8).write_i64(ch_shared.raw().as(usize).wrapping_as(int))
     testing.assert_eq_int(zc_rt_live_objects(), 3, "parent + local child + shared child live")
     br.rc_dec_owner_local(parent)
     testing.assert_eq_int(zc_rt_live_objects(), 0, "mixed local/shared drain freed all 3 objs")
@@ -321,10 +321,10 @@ fn zc_stress_16_thread_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
         return null_cvoid()
     }
     let wid = arg.read_i64()
-    let marked_tbl = VirtAddr.from(arg.add_offset(8).read_i64().wrapping_as(USize))
-    let unmarked_tbl = VirtAddr.from(arg.add_offset(16).read_i64().wrapping_as(USize))
-    let p1_p = VirtAddr.from(arg.add_offset(24).read_i64().wrapping_as(USize)).as_mut_i64()
-    let p2_p = VirtAddr.from(arg.add_offset(32).read_i64().wrapping_as(USize)).as_mut_i64()
+    let marked_tbl = VirtAddr.from(arg.add_offset(8).read_i64().wrapping_as(usize))
+    let unmarked_tbl = VirtAddr.from(arg.add_offset(16).read_i64().wrapping_as(usize))
+    let p1_p = VirtAddr.from(arg.add_offset(24).read_i64().wrapping_as(usize)).as_mut_i64()
+    let p2_p = VirtAddr.from(arg.add_offset(32).read_i64().wrapping_as(usize)).as_mut_i64()
 
     let br = PerceusTlsBridge.current()
     var ok = if br.is_valid() && PerceusTlsBridge.is_mt_mode() { 1 } else { 0 }
@@ -336,7 +336,7 @@ fn zc_stress_16_thread_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
         invariant 0 <= i && i <= 2000
     {
         let cap = if (i & 3) == 0 { 2 } else if (i & 3) == 1 { 8 } else if (i & 3) == 2 { 24 } else { 64 }
-        let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 1, cap)
+        let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 1, cap)
         let ov = VirtAddr.from_mut_cvoid(o.raw())
         ov.add_offset(OBJ_HDR_BYTES).write_i64(wid * 100000 + i)
         if !br.is_slab_obj(o) || !br.rc_is_unique_owner_local(o) {
@@ -360,7 +360,7 @@ fn zc_stress_16_thread_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
     while m < 128
         invariant 0 <= m && m <= 128
     {
-        let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 1, 4)
+        let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 1, 4)
         let ov = VirtAddr.from_mut_cvoid(o.raw())
         ov.add_offset(OBJ_HDR_BYTES).write_i64(0x77000000 + wid * 1000 + m)
         discard br.rc_inc_owner_local(o)
@@ -368,18 +368,18 @@ fn zc_stress_16_thread_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
         if !br.is_slab_obj(o) || rc_biased_owner(ov.read_i64()) != 0u32 {
             ok = 0
         }
-        marked_tbl.add_offset((wid * 128 + m) * 8).write_i64(o.raw().as(USize).wrapping_as(Int))
+        marked_tbl.add_offset((wid * 128 + m) * 8).write_i64(o.raw().as(usize).wrapping_as(int))
         m += 1
     }
     var u = 0
     while u < 64
         invariant 0 <= u && u <= 64
     {
-        let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 1, 4)
+        let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 1, 4)
         let ov = VirtAddr.from_mut_cvoid(o.raw())
         ov.add_offset(OBJ_HDR_BYTES).write_i64(0x88000000 + wid * 1000 + u)
         discard zc_rc_inc(o)
-        unmarked_tbl.add_offset((wid * 64 + u) * 8).write_i64(o.raw().as(USize).wrapping_as(Int))
+        unmarked_tbl.add_offset((wid * 64 + u) * 8).write_i64(o.raw().as(usize).wrapping_as(int))
         u += 1
     }
 
@@ -393,8 +393,8 @@ fn zc_stress_16_thread_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
     while k < 128
         invariant 0 <= k && k <= 128
     {
-        let own_o = ObjPtr.from(marked_tbl.add_offset((wid * 128 + k) * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
-        let peer_o = ObjPtr.from(marked_tbl.add_offset((peer * 128 + k) * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+        let own_o = ObjPtr.from(marked_tbl.add_offset((wid * 128 + k) * 8).read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
+        let peer_o = ObjPtr.from(marked_tbl.add_offset((peer * 128 + k) * 8).read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
         // Verify payload intact & slab flag intact before concurrent inc+dec+drop
         let pv_peer = VirtAddr.from_mut_cvoid(peer_o.raw())
         if pv_peer.add_offset(OBJ_HDR_BYTES).read_i64() != 0x77000000 + peer * 1000 + k || !br.is_slab_obj(peer_o) {
@@ -415,8 +415,8 @@ fn zc_stress_16_thread_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
     while r < 64
         invariant 0 <= r && r <= 64
     {
-        let own_u = ObjPtr.from(unmarked_tbl.add_offset((wid * 64 + r) * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
-        let peer_u = ObjPtr.from(unmarked_tbl.add_offset((peer * 64 + r) * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+        let own_u = ObjPtr.from(unmarked_tbl.add_offset((wid * 64 + r) * 8).read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
+        let peer_u = ObjPtr.from(unmarked_tbl.add_offset((peer * 64 + r) * 8).read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
         zc_rc_dec(own_u)
         zc_rc_dec(peer_u)
         r += 1
@@ -435,22 +435,22 @@ fn test_adversarial_16_thread_biased_rc_share_drop_stress() {
     let active_base = PerceusTlsBridge.active_threads()
 
     let n_threads = 16
-    let marked_raw = pal_heap_calloc((n_threads * 128).wrapping_as(USize), 8usize)
-    let unmarked_raw = pal_heap_calloc((n_threads * 64).wrapping_as(USize), 8usize)
-    let args_raw = pal_heap_calloc((n_threads * 6).wrapping_as(USize), 8usize)
-    let tids_raw = pal_heap_calloc(n_threads.wrapping_as(USize), 8usize)
+    let marked_raw = pal_heap_calloc((n_threads * 128).wrapping_as(usize), 8usize)
+    let unmarked_raw = pal_heap_calloc((n_threads * 64).wrapping_as(usize), 8usize)
+    let args_raw = pal_heap_calloc((n_threads * 6).wrapping_as(usize), 8usize)
+    let tids_raw = pal_heap_calloc(n_threads.wrapping_as(usize), 8usize)
     testing.assert_false(
-        (marked_raw.as(USize)) == 0usize
-        || (unmarked_raw.as(USize)) == 0usize
-        || (args_raw.as(USize)) == 0usize
-        || (tids_raw.as(USize)) == 0usize,
+        (marked_raw.as(usize)) == 0usize
+            || (unmarked_raw.as(usize)) == 0usize
+            || (args_raw.as(usize)) == 0usize
+            || (tids_raw.as(usize)) == 0usize,
         "alloc 16-thread stress tables",
     )
 
-    var p1_bar Int = 0
-    var p2_bar Int = 0
-    let p1_u = unsafe { MutPtr.of(p1_bar).as(USize) }
-    let p2_u = unsafe { MutPtr.of(p2_bar).as(USize) }
+    var p1_bar int = 0
+    var p2_bar int = 0
+    let p1_u = unsafe { MutPtr.of(p1_bar).as(usize) }
+    let p2_u = unsafe { MutPtr.of(p2_bar).as(usize) }
     let args_base = VirtAddr.from_mut_cvoid(args_raw)
     let tids_base = VirtAddr.from_mut_cvoid(tids_raw)
     let entry = unsafe { c_fn_ptr(zc_stress_16_thread_worker) }
@@ -461,14 +461,14 @@ fn test_adversarial_16_thread_biased_rc_share_drop_stress() {
     {
         let cell = args_base.add_offset(t * 48)
         cell.write_i64(t)
-        cell.add_offset(8).write_i64(marked_raw.as(USize).wrapping_as(Int))
-        cell.add_offset(16).write_i64(unmarked_raw.as(USize).wrapping_as(Int))
-        cell.add_offset(24).write_i64(p1_u.wrapping_as(Int))
-        cell.add_offset(32).write_i64(p2_u.wrapping_as(Int))
+        cell.add_offset(8).write_i64(marked_raw.as(usize).wrapping_as(int))
+        cell.add_offset(16).write_i64(unmarked_raw.as(usize).wrapping_as(int))
+        cell.add_offset(24).write_i64(p1_u.wrapping_as(int))
+        cell.add_offset(32).write_i64(p2_u.wrapping_as(int))
         cell.add_offset(40).write_i64(0)
-        var tid UInt64 = 0u64
+        var tid u64 = 0u64
         let rc = unsafe { pthread_create(MutPtr.of(tid), null_const_cvoid(), entry, cell.as_mut_cvoid()) }
-        testing.assert_eq_int(rc.as(Int), 0, "spawn 16-thread stress worker")
+        testing.assert_eq_int(rc.as(int), 0, "spawn 16-thread stress worker")
         tids_base.add_offset(t * 8).write_u64(tid)
         t += 1
     }
@@ -479,7 +479,7 @@ fn test_adversarial_16_thread_biased_rc_share_drop_stress() {
     {
         let tid = tids_base.add_offset(j * 8).read_u64()
         var ret = null_cvoid()
-        testing.assert_eq_int(unsafe { pthread_join(tid, MutPtr.of(ret)) }.as(Int), 0, "join stress worker")
+        testing.assert_eq_int(unsafe { pthread_join(tid, MutPtr.of(ret)) }.as(int), 0, "join stress worker")
         let cell = args_base.add_offset(j * 48)
         testing.assert_eq_int(cell.add_offset(40).read_i64(), 1, "worker passed all 16-thread checks")
         j += 1
@@ -518,7 +518,7 @@ fn test_alloc_free_and_biased_rc_hotpath_microbench_smoke() {
     while i < 50000
         invariant 0 <= i && i <= 50000
     {
-        let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 4, 4)
+        let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 4, 4)
         discard br.rc_inc_owner_local(o)
         br.rc_dec_owner_local(o)
         br.rc_dec_owner_local(o)

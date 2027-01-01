@@ -5,7 +5,7 @@ import std.mem
 
 impl Bytes {
     @mem.no_heap
-    pub pure fn cmpeq_mask16(self, off Int, target Int) Int
+    pub pure fn cmpeq_mask16(self, off int, target int) int
         ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
     {
         if off < 0 {
@@ -15,7 +15,7 @@ impl Bytes {
     }
 
     @mem.no_heap
-    pub pure fn cmplt_mask16(self, off Int, bound Int) Int
+    pub pure fn cmplt_mask16(self, off int, bound int) int
         ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
     {
         if off < 0 {
@@ -25,7 +25,7 @@ impl Bytes {
     }
 
     @mem.no_heap
-    pub pure fn cmpgt_mask16(self, off Int, bound Int) Int
+    pub pure fn cmpgt_mask16(self, off int, bound int) int
         ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
     {
         if off < 0 {
@@ -37,7 +37,7 @@ impl Bytes {
 
 impl Text {
     @mem.no_heap
-    pub pure fn cmpeq_mask16(self, off Int, target Int) Int
+    pub pure fn cmpeq_mask16(self, off int, target int) int
         ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
     {
         if off < 0 {
@@ -47,7 +47,7 @@ impl Text {
     }
 
     @mem.no_heap
-    pub pure fn cmplt_mask16(self, off Int, bound Int) Int
+    pub pure fn cmplt_mask16(self, off int, bound int) int
         ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
     {
         if off < 0 {
@@ -57,7 +57,7 @@ impl Text {
     }
 
     @mem.no_heap
-    pub pure fn cmpgt_mask16(self, off Int, bound Int) Int
+    pub pure fn cmpgt_mask16(self, off int, bound int) int
         ensures 0 <= result && result <= 65535 && (off >= 0 || result == 0)
     {
         if off < 0 {
@@ -69,22 +69,22 @@ impl Text {
 
 impl Float32x4 {
     @mem.no_heap
-    pub pure fn new(a Float32, b Float32, c Float32, d Float32) Float32x4 {
+    pub pure fn new(a f32, b f32, c f32, d f32) Float32x4 {
         simd_f32x4_new(a, b, c, d)
     }
 
     @mem.no_heap
-    pub pure fn splat(v Float32) Float32x4 {
+    pub pure fn splat(v f32) Float32x4 {
         simd_f32x4_splat(v)
     }
 
     @mem.no_heap
-    pub pure fn load(xs List[Float32], off Int) Float32x4 {
+    pub pure fn load(xs List[f32], off int) Float32x4 {
         simd_f32x4_load(xs, off)
     }
 
     @mem.no_heap
-    pub pure fn lane(self, idx Int) Float32
+    pub pure fn lane(self, idx int) f32
         ensures (idx >= 0 && idx < 4) || is_finite(result)
     {
         if idx < 0 || idx >= 4 {
@@ -129,24 +129,24 @@ impl Float32x4 {
     }
 
     @mem.no_heap
-    pub pure fn select(self, mask Int, other Float32x4) Float32x4 {
+    pub pure fn select(self, mask int, other Float32x4) Float32x4 {
         simd_f32x4_select(mask, self, other)
     }
 
     @mem.no_heap
-    pub pure fn reduce_sum(self) Float32 {
+    pub pure fn reduce_sum(self) f32 {
         simd_f32x4_reduce_sum(self)
     }
 
     @mem.no_heap
-    pub pure fn dot(self, other Float32x4) Float32 {
+    pub pure fn dot(self, other Float32x4) f32 {
         simd_f32x4_dot(self, other)
     }
 }
 
 impl Float32x8 {
     @mem.no_heap
-    pub pure fn splat(v Float32) Float32x8 {
+    pub pure fn splat(v f32) Float32x8 {
         simd_f32x8_splat(v)
     }
 
@@ -156,12 +156,12 @@ impl Float32x8 {
     }
 
     @mem.no_heap
-    pub pure fn load(xs List[Float32], off Int) Float32x8 {
+    pub pure fn load(xs List[f32], off int) Float32x8 {
         simd_f32x8_load(xs, off)
     }
 
     @mem.no_heap
-    pub pure fn lane(self, idx Int) Float32
+    pub pure fn lane(self, idx int) f32
         ensures (idx >= 0 && idx < 8) || is_finite(result)
     {
         if idx < 0 || idx >= 8 {
@@ -206,39 +206,39 @@ impl Float32x8 {
     }
 
     @mem.no_heap
-    pub pure fn select(self, mask Int, other Float32x8) Float32x8 {
+    pub pure fn select(self, mask int, other Float32x8) Float32x8 {
         simd_f32x8_select(mask, self, other)
     }
 
     @mem.no_heap
-    pub pure fn reduce_sum(self) Float32 {
+    pub pure fn reduce_sum(self) f32 {
         simd_f32x8_reduce_sum(self)
     }
 
     @mem.no_heap
-    pub pure fn dot(self, other Float32x8) Float32 {
+    pub pure fn dot(self, other Float32x8) f32 {
         simd_f32x8_dot(self, other)
     }
 }
 
 impl Float64x4 {
     @mem.no_heap
-    pub pure fn new(a Float, b Float, c Float, d Float) Float64x4 {
+    pub pure fn new(a float, b float, c float, d float) Float64x4 {
         simd_f64x4_new(a, b, c, d)
     }
 
     @mem.no_heap
-    pub pure fn splat(v Float) Float64x4 {
+    pub pure fn splat(v float) Float64x4 {
         simd_f64x4_splat(v)
     }
 
     @mem.no_heap
-    pub pure fn load(xs List[Float], off Int) Float64x4 {
+    pub pure fn load(xs List[float], off int) Float64x4 {
         simd_f64x4_load(xs, off)
     }
 
     @mem.no_heap
-    pub pure fn lane(self, idx Int) Float
+    pub pure fn lane(self, idx int) float
         ensures (idx >= 0 && idx < 4) || is_finite(result)
     {
         if idx < 0 || idx >= 4 {
@@ -283,40 +283,40 @@ impl Float64x4 {
     }
 
     @mem.no_heap
-    pub pure fn select(self, mask Int, other Float64x4) Float64x4 {
+    pub pure fn select(self, mask int, other Float64x4) Float64x4 {
         simd_f64x4_select(mask, self, other)
     }
 
     @mem.no_heap
-    pub pure fn reduce_sum(self) Float {
+    pub pure fn reduce_sum(self) float {
         simd_f64x4_reduce_sum(self)
     }
 
     @mem.no_heap
-    pub pure fn dot(self, other Float64x4) Float {
+    pub pure fn dot(self, other Float64x4) float {
         simd_f64x4_dot(self, other)
     }
 }
 
 impl Int32x4 {
     @mem.no_heap
-    pub pure fn new(a Int32, b Int32, c Int32, d Int32) Int32x4 {
+    pub pure fn new(a i32, b i32, c i32, d i32) Int32x4 {
         simd_i32x4_new(a, b, c, d)
     }
 
     @mem.no_heap
-    pub pure fn splat(v Int32) Int32x4 {
+    pub pure fn splat(v i32) Int32x4 {
         simd_i32x4_splat(v)
     }
 
     @mem.no_heap
-    pub pure fn lane(self, idx Int) Int32
+    pub pure fn lane(self, idx int) i32
         ensures (idx >= 0 && idx < 4) || result == 0i32
     {
         if idx < 0 || idx >= 4 {
             return 0i32
         }
-        simd_i32x4_lane(self, idx).wrapping_as(Int32)
+        simd_i32x4_lane(self, idx).wrapping_as(i32)
     }
 
     @mem.no_heap
@@ -335,24 +335,24 @@ impl Int32x4 {
     }
 
     @mem.no_heap
-    pub pure fn reduce_sum(self) Int32 {
-        simd_i32x4_reduce_sum(self).wrapping_as(Int32)
+    pub pure fn reduce_sum(self) i32 {
+        simd_i32x4_reduce_sum(self).wrapping_as(i32)
     }
 }
 
 impl Int64x4 {
     @mem.no_heap
-    pub pure fn new(a Int, b Int, c Int, d Int) Int64x4 {
+    pub pure fn new(a int, b int, c int, d int) Int64x4 {
         simd_i64x4_new(a, b, c, d)
     }
 
     @mem.no_heap
-    pub pure fn splat(v Int) Int64x4 {
+    pub pure fn splat(v int) Int64x4 {
         simd_i64x4_splat(v)
     }
 
     @mem.no_heap
-    pub pure fn lane(self, idx Int) Int
+    pub pure fn lane(self, idx int) int
         ensures (idx >= 0 && idx < 4) || result == 0
     {
         if idx < 0 || idx >= 4 {
@@ -377,38 +377,38 @@ impl Int64x4 {
     }
 
     @mem.no_heap
-    pub pure fn reduce_sum(self) Int {
+    pub pure fn reduce_sum(self) int {
         simd_i64x4_reduce_sum(self)
     }
 }
 
 impl UInt8x16 {
     @mem.no_heap
-    pub pure fn splat(v UInt8) UInt8x16 {
+    pub pure fn splat(v u8) UInt8x16 {
         simd_u8x16_splat(v)
     }
 
     @mem.no_heap
-    pub pure fn load_bytes(buf Bytes, off Int) UInt8x16 {
+    pub pure fn load_bytes(buf Bytes, off int) UInt8x16 {
         simd_u8x16_load_bytes(buf, off)
     }
 
     @mem.no_heap
-    pub pure fn load_text(s Text, off Int) UInt8x16 {
+    pub pure fn load_text(s Text, off int) UInt8x16 {
         simd_u8x16_load_bytes(s, off)
     }
 
     @mem.no_heap
-    pub pure fn lane(self, idx Int) UInt8
+    pub pure fn lane(self, idx int) u8
         ensures (idx >= 0 && idx < 16) || result == 0u8
     {
         if idx < 0 || idx >= 16 {
             return 0u8
         }
-        simd_u8x16_lane(self, idx).wrapping_as(UInt8)
+        simd_u8x16_lane(self, idx).wrapping_as(u8)
     }
 
-    pub fn set_lane(inout self, idx Int, val UInt8) {
+    pub fn set_lane(inout self, idx int, val u8) {
         if idx < 0 || idx >= 16 {
             return
         }
@@ -431,21 +431,21 @@ impl UInt8x16 {
     }
 
     @mem.no_heap
-    pub pure fn cmpeq_mask(self, target Int) Int
+    pub pure fn cmpeq_mask(self, target int) int
         ensures 0 <= result && result <= 65535
     {
         simd_u8x16_cmpeq_mask(self, target) & 65535
     }
 
     @mem.no_heap
-    pub pure fn cmpeq_vec_mask(self, other UInt8x16) Int
+    pub pure fn cmpeq_vec_mask(self, other UInt8x16) int
         ensures 0 <= result && result <= 65535
     {
         simd_u8x16_cmpeq_vec_mask(self, other) & 65535
     }
 
     @mem.no_heap
-    pub pure fn cmplt_mask(self, bound Int) Int
+    pub pure fn cmplt_mask(self, bound int) int
         ensures 0 <= result && result <= 65535
     {
         simd_u8x16_cmplt_mask(self, bound) & 65535
@@ -457,10 +457,10 @@ impl UInt8x16 {
     }
 
     @mem.no_heap
-    pub pure fn reduce_sum(self) Int
+    pub pure fn reduce_sum(self) int
         ensures result >= 0 && result <= 4080
     {
-        let s Int = simd_u8x16_reduce_sum(self)
+        let s int = simd_u8x16_reduce_sum(self)
         if s < 0 {
             return 0
         }

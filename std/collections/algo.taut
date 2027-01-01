@@ -14,7 +14,7 @@ import std.core as ops
 import std.mem
 
 @mem.no_heap
-pure fn algo_max_depth(n Int) Int
+pure fn algo_max_depth(n int) int
     ensures result >= 0 && result <= 63
 {
     var d = 0
@@ -26,7 +26,7 @@ pure fn algo_max_depth(n Int) Int
     d
 }
 
-pure fn insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int)
+pure fn insertion_sort_range[T ops.Ord](inout xs List[T], lo int, hi int)
     ensures xs.len() == old(xs.len())
 {
     let n = len(xs)
@@ -481,7 +481,7 @@ pure fn insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int)
 }
 
 /// Attempts insertion sort with a strict budget of 8 element shifts; returns `true` iff sorted.
-pure fn partial_insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int) Bool
+pure fn partial_insertion_sort_range[T ops.Ord](inout xs List[T], lo int, hi int) bool
     ensures xs.len() == old(xs.len())
 {
     let n = len(xs)
@@ -524,7 +524,7 @@ pure fn partial_insertion_sort_range[T ops.Ord](inout xs List[T], lo Int, hi Int
     true
 }
 
-pure fn heapsort_sift_down[T ops.Ord](inout xs List[T], base Int, start Int, count Int)
+pure fn heapsort_sift_down[T ops.Ord](inout xs List[T], base int, start int, count int)
     ensures xs.len() == old(xs.len())
 {
     let n = len(xs)
@@ -568,7 +568,7 @@ pure fn heapsort_sift_down[T ops.Ord](inout xs List[T], base Int, start Int, cou
     }
 }
 
-pure fn heapsort_range[T ops.Ord](inout xs List[T], lo Int, hi Int)
+pure fn heapsort_range[T ops.Ord](inout xs List[T], lo int, hi int)
     ensures xs.len() == old(xs.len())
 {
     let n = len(xs)
@@ -602,7 +602,7 @@ pure fn heapsort_range[T ops.Ord](inout xs List[T], lo Int, hi Int)
 }
 
 /// Partition putting all elements `<= pivot` (`xs[lo]`) on the left (used when many duplicates exist).
-pure fn pdq_partition_left[T ops.Ord](inout xs List[T], lo Int, hi Int) Int
+pure fn pdq_partition_left[T ops.Ord](inout xs List[T], lo int, hi int) int
     ensures xs.len() == old(xs.len())
 {
     let n = len(xs)
@@ -649,9 +649,9 @@ pure fn pdq_partition_left[T ops.Ord](inout xs List[T], lo Int, hi Int) Int
 @inline
 pure fn pdq_partition_block[T ops.Ord](
     inout xs List[T],
-    lo Int,
-    hi Int
-) Int
+    lo int,
+    hi int
+) int
     ensures xs.len() == old(xs.len())
 {
     let n_xs = len(xs)
@@ -720,7 +720,7 @@ pure fn pdq_partition_block[T ops.Ord](
 }
 
 @inline
-pure fn algo_sort3[T ops.Ord](inout xs List[T], a Int, b Int, c Int)
+pure fn algo_sort3[T ops.Ord](inout xs List[T], a int, b int, c int)
     ensures xs.len() == old(xs.len())
 {
     let n = len(xs)
@@ -751,7 +751,7 @@ pure fn algo_sort3[T ops.Ord](inout xs List[T], a Int, b Int, c Int)
 }
 
 @inline
-pure fn algo_select_pivot[T ops.Ord](inout xs List[T], lo Int, hi Int)
+pure fn algo_select_pivot[T ops.Ord](inout xs List[T], lo int, hi int)
     ensures xs.len() == old(xs.len())
 {
     let n = len(xs)

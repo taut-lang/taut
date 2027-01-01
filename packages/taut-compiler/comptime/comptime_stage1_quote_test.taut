@@ -291,7 +291,7 @@ fn test_stage1_ast_rebind_capture_avoiding_and_oop_methods() {
     // 1. Free `self` rebound to `v`, while `"self"`, `obj.self`, and `.self(...)` method name stay intact!
     testing.assert_true(
         out.contains("(v > 0)") && out.contains("(label != \\\"self\\\")")
-        && out.contains("(obj.self == 1)") && out.contains("obj.self(v)"),
+            && out.contains("(obj.self == 1)") && out.contains("obj.self(v)"),
         "field/method/literal immunity failed:\n" ++ out
     )
     // 2. Capture-avoidance on un-hygienized parsed AST `{ let x = 10; self > x }` with `self -> x`:

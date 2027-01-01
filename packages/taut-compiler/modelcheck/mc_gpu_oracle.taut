@@ -16,7 +16,7 @@ import std.ffi
 import std.text
 
 /// Closed contract predicate family enum for batch counterexample evaluation (`0` `_ =>` wildcards).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum ContractKind {
     CkLinearI64Le = 0
@@ -29,7 +29,7 @@ pub enum ContractKind {
 
 impl ContractKind {
     @deny(wildcard_match)
-    pub pure fn is_float(self) Bool {
+    pub pure fn is_float(self) bool {
         match self {
             CkFloatFiniteRange | CkFloatAffineBound => true
             CkLinearI64Le | CkIntervalI64 | CkBitwiseDisjointI64 | CkAddNoOverflowI64 => false
@@ -51,15 +51,15 @@ impl ContractKind {
 
 /// Concrete failing input witness returned on the first counterexample in a batch.
 pub record BatchWitness {
-    pub index Int
-    pub x_i64 Int
-    pub y_i64 Int
-    pub x_f64 Float
-    pub y_f64 Float
+    pub index int
+    pub x_i64 int
+    pub y_i64 int
+    pub x_f64 float
+    pub y_f64 float
 }
 
 impl BatchWitness {
-    pub pure fn of_i64(idx Int, x Int, y Int) BatchWitness
+    pub pure fn of_i64(idx int, x int, y int) BatchWitness
         ensures result.index == idx
     {
         BatchWitness {
@@ -71,7 +71,7 @@ impl BatchWitness {
         }
     }
 
-    pub pure fn of_f64(idx Int, x Float, y Float) BatchWitness
+    pub pure fn of_f64(idx int, x float, y float) BatchWitness
         ensures result.index == idx
     {
         BatchWitness {
@@ -88,16 +88,16 @@ impl BatchWitness {
 /// Invariant: `all_ok == (fail_count == 0)`, and whenever `!all_ok`, `first_fail_idx = Some(idx)`
 /// is the exact minimal failing index `0 <= idx < checked_count`.
 pub record BatchEvalResult {
-    pub all_ok         Bool
-    pub checked_count  Int
-    pub fail_count     Int
-    pub first_fail_idx Option[Int]
+    pub all_ok         bool
+    pub checked_count  int
+    pub fail_count     int
+    pub first_fail_idx Option[int]
     pub witness        Option[BatchWitness]
     pub backend        McBatchBackend
 }
 
 impl BatchEvalResult {
-    pub pure fn passed(checked Int, backend McBatchBackend) BatchEvalResult
+    pub pure fn passed(checked int, backend McBatchBackend) BatchEvalResult
         ensures result.all_ok && result.fail_count == 0 && result.checked_count >= 0
     {
         let n = if checked < 0 { 0 } else { checked }
@@ -112,9 +112,9 @@ impl BatchEvalResult {
     }
 
     pub pure fn failed(
-        checked Int,
-        fail_count Int,
-        first_idx Int,
+        checked int,
+        fail_count int,
+        first_idx int,
         witness Option[BatchWitness],
         backend McBatchBackend
     ) BatchEvalResult
@@ -137,20 +137,20 @@ impl BatchEvalResult {
 /// Batch Formal Counterexample & Interval Evaluator supporting Scalar, SIMD (`Int64x4`/`Float64x4`/`Float32x8`),
 /// and cross-platform Metal MSL / Vulkan GLSL 460 GPU shader emission.
 pub record BatchContractOracle {
-    pub version Int
+    pub version int
 }
 
 impl BatchContractOracle {
     @deny(wildcard_match)
     pure fn check_i64_one_impl(
         kind ContractKind,
-        x Int,
-        y Int,
-        p0 Int,
-        p1 Int,
-        p2 Int,
-        bound Int
-    ) Bool {
+        x int,
+        y int,
+        p0 int,
+        p1 int,
+        p2 int,
+        bound int
+    ) bool {
         match kind {
             CkLinearI64Le => {
                 let lhs = x.wrapping_mul(p0).wrapping_add(y.wrapping_mul(p1)).wrapping_add(p2)
@@ -166,26 +166,26 @@ impl BatchContractOracle {
     /// Evaluates a single integer contract predicate on `(x, y)` fail-closed.
     pub pure fn check_i64_one(
         kind ContractKind,
-        x Int,
-        y Int,
-        p0 Int,
-        p1 Int,
-        p2 Int,
-        bound Int
-    ) Bool {
+        x int,
+        y int,
+        p0 int,
+        p1 int,
+        p2 int,
+        bound int
+    ) bool {
         BatchContractOracle.check_i64_one_impl(kind, x, y, p0, p1, p2, bound)
     }
 
     @deny(wildcard_match)
     pure fn check_f64_one_impl(
         kind ContractKind,
-        x Float,
-        y Float,
-        a Float,
-        b Float,
-        lo Float,
-        hi Float
-    ) Bool {
+        x float,
+        y float,
+        a float,
+        b float,
+        lo float,
+        hi float
+    ) bool {
         if !x.is_finite() || !y.is_finite() {
             return false
         }
@@ -208,22 +208,22 @@ impl BatchContractOracle {
     /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_float_finite_range_rejects_nan_inf`.
     pub pure fn check_f64_one(
         kind ContractKind,
-        x Float,
-        y Float,
-        a Float,
-        b Float,
-        lo Float,
-        hi Float
-    ) Bool {
+        x float,
+        y float,
+        a float,
+        b float,
+        lo float,
+        hi float
+    ) bool {
         BatchContractOracle.check_f64_one_impl(kind, x, y, a, b, lo, hi)
     }
 
-    pure fn check_f32_range_one_impl(x Float32, y Float32, lo Float32, hi Float32) Bool {
+    pure fn check_f32_range_one_impl(x f32, y f32, lo f32, hi f32) bool {
         x.is_finite() && y.is_finite() && x >= lo && x <= hi && y >= lo && y <= hi
     }
 
     /// Evaluates a single IEEE-754 float32 finite-range predicate strictly fail-closed on NaN/Inf.
-    pub pure fn check_f32_range_one(x Float32, y Float32, lo Float32, hi Float32) Bool {
+    pub pure fn check_f32_range_one(x f32, y f32, lo f32, hi f32) bool {
         BatchContractOracle.check_f32_range_one_impl(x, y, lo, hi)
     }
 
@@ -231,12 +231,12 @@ impl BatchContractOracle {
     /// Lean 4 proofs: `thm_batch_all_ok_iff_forall`, `thm_batch_first_witness_sound_and_minimal`.
     pub pure fn eval_i64_scalar(
         kind ContractKind,
-        xs List[Int],
-        ys List[Int],
-        p0 Int,
-        p1 Int,
-        p2 Int,
-        bound Int
+        xs List[int],
+        ys List[int],
+        p0 int,
+        p1 int,
+        p2 int,
+        bound int
     ) BatchEvalResult
         ensures result.checked_count >= 0 && result.fail_count >= 0
     {
@@ -282,12 +282,12 @@ impl BatchContractOracle {
     @deny(wildcard_match)
     pub pure fn eval_i64_simd(
         kind ContractKind,
-        xs List[Int],
-        ys List[Int],
-        p0 Int,
-        p1 Int,
-        p2 Int,
-        bound Int
+        xs List[int],
+        ys List[int],
+        p0 int,
+        p1 int,
+        p2 int,
+        bound int
     ) BatchEvalResult
         ensures result.checked_count >= 0 && result.fail_count >= 0
     {
@@ -547,12 +547,12 @@ impl BatchContractOracle {
     /// Reference scalar IEEE-754 float64 batch contract evaluator (fail-closed on NaN/Inf).
     pub pure fn eval_f64_scalar(
         kind ContractKind,
-        xs List[Float],
-        ys List[Float],
-        a Float,
-        b Float,
-        lo Float,
-        hi Float
+        xs List[float],
+        ys List[float],
+        a float,
+        b float,
+        lo float,
+        hi float
     ) BatchEvalResult
         ensures result.checked_count >= 0 && result.fail_count >= 0
     {
@@ -599,12 +599,12 @@ impl BatchContractOracle {
     /// 100% bit-exact with `eval_f64_scalar`.
     pub pure fn eval_f64_simd(
         kind ContractKind,
-        xs List[Float],
-        ys List[Float],
-        a Float,
-        b Float,
-        lo Float,
-        hi Float
+        xs List[float],
+        ys List[float],
+        a float,
+        b float,
+        lo float,
+        hi float
     ) BatchEvalResult
         ensures result.checked_count >= 0 && result.fail_count >= 0
     {
@@ -763,10 +763,10 @@ impl BatchContractOracle {
 
     /// Reference scalar IEEE-754 float32 finite-range evaluator.
     pub pure fn eval_f32_range_scalar(
-        xs List[Float32],
-        ys List[Float32],
-        lo Float32,
-        hi Float32
+        xs List[f32],
+        ys List[f32],
+        lo f32,
+        hi f32
     ) BatchEvalResult
         ensures result.checked_count >= 0 && result.fail_count >= 0
     {
@@ -786,8 +786,8 @@ impl BatchContractOracle {
             if !BatchContractOracle.check_f32_range_one(x, y, lo, hi) {
                 if first_idx < 0 {
                     first_idx = i
-                    wx = x.as(Float)
-                    wy = y.as(Float)
+                    wx = x.as(float)
+                    wy = y.as(float)
                 }
                 fail_count = mc_step_inc(fail_count)
             }
@@ -808,10 +808,10 @@ impl BatchContractOracle {
 
     /// 8-wide SIMD (`Float32x8`) IEEE-754 float32 finite-range evaluator (fail-closed on NaN/Inf).
     pub pure fn eval_f32_range_simd8(
-        xs List[Float32],
-        ys List[Float32],
-        lo Float32,
-        hi Float32
+        xs List[f32],
+        ys List[f32],
+        lo f32,
+        hi f32
     ) BatchEvalResult
         ensures result.checked_count >= 0 && result.fail_count >= 0
     {
@@ -845,8 +845,8 @@ impl BatchContractOracle {
                     if !BatchContractOracle.check_f32_range_one(x, y, lo, hi) {
                         if first_idx < 0 {
                             first_idx = idx
-                            wx = x.as(Float)
-                            wy = y.as(Float)
+                            wx = x.as(float)
+                            wy = y.as(float)
                         }
                         fail_count = mc_step_inc(fail_count)
                     }
@@ -863,8 +863,8 @@ impl BatchContractOracle {
             if !BatchContractOracle.check_f32_range_one(x, y, lo, hi) {
                 if first_idx < 0 {
                     first_idx = i
-                    wx = x.as(Float)
-                    wy = y.as(Float)
+                    wx = x.as(float)
+                    wy = y.as(float)
                 }
                 fail_count = mc_step_inc(fail_count)
             }
@@ -887,9 +887,9 @@ impl BatchContractOracle {
     /// into a fail-closed `BatchEvalResult`.
     /// Lean 4 proof: `proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_gpu_offload_dispatch_contract`.
     pub pure fn reduce_gpu_witness(
-        n Int,
-        fail_count Int,
-        raw_min_idx Int,
+        n int,
+        fail_count int,
+        raw_min_idx int,
         backend McBatchBackend
     ) BatchEvalResult
         ensures result.checked_count >= 0 && result.fail_count >= 0

@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks loops/sum01.
 // License: MIT
 
-pub pure fn coupled_counters(n Int) Int
+pub pure fn coupled_counters(n int) int
     requires 0 <= n && n <= 1000000
     ensures result == n
 {
@@ -21,7 +21,7 @@ pub pure fn coupled_counters(n Int) Int
     x
 }
 
-pub fn main() Int {
+pub fn main() int {
     assert coupled_counters(50) == 50
     0
 }

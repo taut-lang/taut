@@ -3,7 +3,7 @@
 
 import "./multi_lib.taut"
 
-pub fn main() Int {
+pub fn main() int {
     let a = square_plus_one(6)
     let b = square_plus_one(2)
     // a = 37, b = 5 -> 42

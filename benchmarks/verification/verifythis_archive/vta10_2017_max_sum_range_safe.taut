@@ -2,9 +2,9 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2017 Challenge 2 (`max_subarray_range`).
 // License: MIT
 
-pub alias BoundedElem = Int where -1000000 <= self && self <= 1000000
+pub alias BoundedElem = int where -1000000 <= self && self <= 1000000
 
-pub pure fn max_subarray_range(xs List[BoundedElem]) (Int, Int, Int)
+pub pure fn max_subarray_range(xs List[BoundedElem]) (int, int, int)
     requires len(xs) <= 10000
     ensures 0 <= result.0 && result.0 <= result.1 && result.1 <= len(xs)
     ensures result.2 >= 0
@@ -41,7 +41,7 @@ pub pure fn max_subarray_range(xs List[BoundedElem]) (Int, Int, Int)
     (best_lo, best_hi, best_sum)
 }
 
-pub fn main() Int {
+pub fn main() int {
     let xs List[BoundedElem] = [-2, 1, -3, 4, -1, 2, 1, -5, 4]
     let r = max_subarray_range(xs)
     assert r.0 == 3 && r.1 == 7 && r.2 == 6

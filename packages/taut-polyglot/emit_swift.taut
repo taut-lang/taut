@@ -3,7 +3,7 @@
 
 import std.text
 
-pure fn swift_public_type_rec(ty AbiType, mod AbiModule, depth Int) Text {
+pure fn swift_public_type_rec(ty AbiType, mod AbiModule, depth int) Text {
     if depth >= 32 { return "Int64" }
     match ty.kind {
         TyVoid => "Void"
@@ -70,7 +70,7 @@ pure fn swift_raw_abi_type(ty AbiType) Text {
     }
 }
 
-pure fn swift_enum_is_unit(en AbiEnum) Bool {
+pure fn swift_enum_is_unit(en AbiEnum) bool {
     for v in en.variants {
         if v.payload_types.len() > 0 {
             return false

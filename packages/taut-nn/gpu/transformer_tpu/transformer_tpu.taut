@@ -14,7 +14,7 @@ attr lean_model(pin Text)
 /// Emits a StableHLO MLIR module for TPU BF16 MXU Matrix Multiply `C[M, N] = A[M, K] @ B[K, N]`
 /// (with FP32 accumulation inside TPU MXU systolic array for exact numerical stability!).
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
-pub fn shlo_bf16_matmul(m Int, k Int, n Int) Text {
+pub fn shlo_bf16_matmul(m int, k int, n int) Text {
     let ms = text.from_int(m)
     let ks = text.from_int(k)
     let ns = text.from_int(n)
@@ -33,7 +33,7 @@ module @taut_tpu_mm {{
 /// Emits a StableHLO MLIR module for TPU INT8 Weight-Only Quantized GEMV (`y[M, N] = x[M, K] @ (dequant(w_s8[K, N]) * scale[N])`)
 /// — cuts HBM traffic by 2x vs BF16 during autoregressive LLM decode!
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
-pub fn shlo_w8a16_matmul(m Int, k Int, n Int) Text {
+pub fn shlo_w8a16_matmul(m int, k int, n int) Text {
     let ms = text.from_int(m)
     let ks = text.from_int(k)
     let ns = text.from_int(n)
@@ -56,7 +56,7 @@ module @taut_tpu_w8a16 {{
 /// Emits a StableHLO MLIR module for TPU INT8 MXU Systolic Array Matmul (`C[M, N] = A_i8[M, K] @ B_i8[K, N] -> i32`)
 /// — taps TPU v5e-1's 394 TOPS INT8 MXU (2x the 197 TFLOPS BF16 MXU ceiling!).
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
-pub fn shlo_int8_matmul(m Int, k Int, n Int) Text {
+pub fn shlo_int8_matmul(m int, k int, n int) Text {
     let ms = text.from_int(m)
     let ks = text.from_int(k)
     let ns = text.from_int(n)
@@ -75,7 +75,7 @@ module @taut_tpu_int8_mm {{
 /// Weight tensor `%wq: tensor<K x N x i4>` is stored natively 4-bit packed in TPU HBM (`PJRT_Buffer_Type_S4`, 4x less HBM!).
 /// XLA lowers `stablehlo.convert i4 -> bf16` directly into hardware TPU v5e sub-byte DMA + VPU unpack fused into MXU!
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
-pub fn shlo_w4a16_matmul(m Int, k Int, n Int) Text {
+pub fn shlo_w4a16_matmul(m int, k int, n int) Text {
     let ms = text.from_int(m)
     let ks = text.from_int(k)
     let ns = text.from_int(n)
@@ -100,7 +100,7 @@ module @taut_tpu_w4a16 {{
 ///   2. Pure integer sub-byte unpack `wq: i4 -> i8` (NO VPU `i4 -> bf16` float conversion!)
 ///   3. Hardware 394 TOPS INT8 MXU systolic `dot_general(x_i8, w_i8) -> i32` + fused de-scale!
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
-pub fn shlo_w4a8_matmul(m Int, k Int, n Int) Text {
+pub fn shlo_w4a8_matmul(m int, k int, n int) Text {
     let ms = text.from_int(m)
     let ks = text.from_int(k)
     let ns = text.from_int(n)
@@ -146,7 +146,7 @@ module @taut_tpu_w4a8 {{
 /// `use_concat == false`: split-dot `dot(x_lo, w_lo) + dot(x_hi, w_hi)` (ZERO concat copy in VMEM!).
 /// `use_concat == true`:  concat `concat(w_lo, w_hi, dim=0)` -> single wide MXU `dot_general`.
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
-pub fn shlo_w4a8_packed_matmul(m Int, k Int, n Int, use_concat Bool) Text {
+pub fn shlo_w4a8_packed_matmul(m int, k int, n int, use_concat bool) Text {
     let ms = text.from_int(m)
     let ks = text.from_int(k)
     let k2 = k / 2
@@ -210,9 +210,9 @@ fn shlo_emit_int8_dot_core(
     w_src Text,
     rsc_1d Text,
     s Text,
-    k Int,
-    n Int,
-    mode Int,
+    k int,
+    n int,
+    mode int,
     out_f32 Text,
 ) Text {
     let ks = text.from_int(k)
@@ -257,9 +257,9 @@ fn shlo_emit_rmsnorm_int8_proj(
     nw_bf16 Text,
     w_src Text,
     s Text,
-    k Int,
-    n Int,
-    mode Int,
+    k int,
+    n int,
+    mode int,
     out_f32 Text,
 ) Text {
     let ks = text.from_int(k)
@@ -310,9 +310,9 @@ fn shlo_emit_int8_proj(
     x_f32 Text,
     w_src Text,
     s Text,
-    k Int,
-    n Int,
-    mode Int,
+    k int,
+    n int,
+    mode int,
     out_f32 Text,
 ) Text {
     let ks = text.from_int(k)
@@ -349,13 +349,13 @@ fn shlo_emit_int8_proj(
 ///   - `mode == 16`:  **BF16** (`197 TFLOPS` MXU baseline!)
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
 pub fn shlo_llama3_gqa_int8mxu_unrolled(
-    n_layers Int where self > 0,
-    seq Int where self > 0,
-    d Int where self > 0,
-    n_heads Int where self > 0,
-    n_kv Int where self > 0,
-    dff Int where self > 0,
-    mode Int,
+    n_layers int where self > 0,
+    seq int where self > 0,
+    d int where self > 0,
+    n_heads int where self > 0,
+    n_kv int where self > 0,
+    dff int where self > 0,
+    mode int,
 ) Text {
     let ls = text.from_int(n_layers)
     let s = text.from_int(seq)
@@ -380,8 +380,8 @@ pub fn shlo_llama3_gqa_int8mxu_unrolled(
     let wdks = text.from_int(wd_k_in)
     let wfks = text.from_int(wf_k_in)
     let wt = if mode == 16 { "bf16" } else if mode == 88 || mode == 488 { "i8" } else { "i4" }
-    let inv_d = Text.from_float(1.0 / (d.as(Float)))
-    let inv_sqrt_dh = Text.from_float(1.0 / (gpu_sqrt((dh.as(Float)).as!(Float32)).as(Float)))
+    let inv_d = Text.from_float(1.0 / (d.as(float)))
+    let inv_sqrt_dh = Text.from_float(1.0 / (gpu_sqrt((dh.as(float)).as!(f32)).as(float)))
 
     let out = buf_new()
     discard buf_push_str(out, f"""
@@ -404,26 +404,26 @@ module @taut_tpu_llama3_gqa_int8mxu {{
     %x0_f32 = stablehlo.convert %x0 : (tensor<{s}x{ds}xbf16>) -> tensor<{s}x{ds}xf32>
 
 """)
-        if mode != 16 {
-            discard buf_push_str(out, f"""
+    if mode != 16 {
+        discard buf_push_str(out, f"""
     %c_qeps = stablehlo.constant dense<1.0e-6> : tensor<{s}xf32>
     %c_inv127 = stablehlo.constant dense<0.00787401575> : tensor<{s}xf32>
     %c_127 = stablehlo.constant dense<127.0> : tensor<{s}xf32>
 
 """)
-            }
+    }
 
-            var l = 0
-            while l < n_layers
-                invariant 0 <= l && l <= n_layers
-            {
-                let li = text.from_int(l)
-                let l1 = text.from_int(l + 1)
-                let p = f"L{l}"
-                let xin_f32 = if l == 0 { "%x0_f32" } else { f"%xf_L{l - 1}" }
-                let xout_f32 = f"%xf_L{l}"
+    var l = 0
+    while l < n_layers
+        invariant 0 <= l && l <= n_layers
+    {
+        let li = text.from_int(l)
+        let l1 = text.from_int(l + 1)
+        let p = f"L{l}"
+        let xin_f32 = if l == 0 { "%x0_f32" } else { f"%xf_L{l - 1}" }
+        let xout_f32 = f"%xf_L{l}"
 
-                discard buf_push_str(out, f"""
+        discard buf_push_str(out, f"""
     %{p}_n1s = stablehlo.slice %n1_all [{li}:{l1}, 0:{ds}] : (tensor<{ls}x{ds}xbf16>) -> tensor<1x{ds}xbf16>
     %{p}_n1 = stablehlo.reshape %{p}_n1s : (tensor<1x{ds}xbf16>) -> tensor<{ds}xbf16>
     %{p}_qkvs = stablehlo.slice %wqkv_all [{li}:{l1}, 0:{wdks}, 0:{qkv_s}] : (tensor<{ls}x{wdks}x{qkv_s}x{wt}>) -> tensor<1x{wdks}x{qkv_s}x{wt}>
@@ -432,8 +432,8 @@ module @taut_tpu_llama3_gqa_int8mxu {{
     %{p}_wor = stablehlo.reshape %{p}_wos : (tensor<1x{wdks}x{ds}x{wt}>) -> tensor<{wdks}x{ds}x{wt}>
 
 """)
-                    discard buf_push_str(out, shlo_emit_rmsnorm_int8_proj(f"{p}_qkv", xin_f32, f"%p_n1", f"%p_qkvr", s, d, qkv_dim, mode, f"%p_qkvf"))
-                    discard buf_push_str(out, f"""
+        discard buf_push_str(out, shlo_emit_rmsnorm_int8_proj(f"{p}_qkv", xin_f32, f"%p_n1", f"%p_qkvr", s, d, qkv_dim, mode, f"%p_qkvf"))
+        discard buf_push_str(out, f"""
     %{p}_qkvb = stablehlo.convert %{p}_qkvf : (tensor<{s}x{qkv_s}xf32>) -> tensor<{s}x{qkv_s}xbf16>
     %{p}_qb = stablehlo.slice %{p}_qkvb [0:{s}, 0:{q_end}] : (tensor<{s}x{qkv_s}xbf16>) -> tensor<{s}x{ds}xbf16>
     %{p}_kb = stablehlo.slice %{p}_qkvb [0:{s}, {q_end}:{k_end}] : (tensor<{s}x{qkv_s}xbf16>) -> tensor<{s}x{kv_s}xbf16>
@@ -456,8 +456,8 @@ module @taut_tpu_llama3_gqa_int8mxu {{
     %{p}_ctxf = stablehlo.reshape %{p}_ctx4t : (tensor<{s}x{nkvs}x{grps}x{dhs}xf32>) -> tensor<{s}x{ds}xf32>
 
 """)
-                        discard buf_push_str(out, shlo_emit_int8_proj(f"{p}_wo", f"%p_ctxf", f"%p_wor", s, d, d, mode, f"%p_ao"))
-                        discard buf_push_str(out, f"""
+        discard buf_push_str(out, shlo_emit_int8_proj(f"{p}_wo", f"%p_ctxf", f"%p_wor", s, d, d, mode, f"%p_ao"))
+        discard buf_push_str(out, f"""
     %{p}_h1 = stablehlo.add {xin_f32}, %{p}_ao : tensor<{s}x{ds}xf32>
     %{p}_n2s = stablehlo.slice %n2_all [{li}:{l1}, 0:{ds}] : (tensor<{ls}x{ds}xbf16>) -> tensor<1x{ds}xbf16>
     %{p}_n2 = stablehlo.reshape %{p}_n2s : (tensor<1x{ds}xbf16>) -> tensor<{ds}xbf16>
@@ -467,8 +467,8 @@ module @taut_tpu_llama3_gqa_int8mxu {{
     %{p}_wdr = stablehlo.reshape %{p}_wds : (tensor<1x{wfks}x{ds}x{wt}>) -> tensor<{wfks}x{ds}x{wt}>
 
 """)
-                            discard buf_push_str(out, shlo_emit_rmsnorm_int8_proj(f"{p}_gu", f"%p_h1", f"%p_n2", f"%p_gur", s, d, dff * 2, mode, f"%p_guf"))
-                            discard buf_push_str(out, f"""
+        discard buf_push_str(out, shlo_emit_rmsnorm_int8_proj(f"{p}_gu", f"%p_h1", f"%p_n2", f"%p_gur", s, d, dff * 2, mode, f"%p_guf"))
+        discard buf_push_str(out, f"""
     %{p}_gate = stablehlo.slice %{p}_guf [0:{s}, 0:{fs}] : (tensor<{s}x{f2s}xf32>) -> tensor<{s}x{fs}xf32>
     %{p}_up = stablehlo.slice %{p}_guf [0:{s}, {fs}:{f2s}] : (tensor<{s}x{f2s}xf32>) -> tensor<{s}x{fs}xf32>
     %{p}_ng = stablehlo.negate %{p}_gate : tensor<{s}x{fs}xf32>
@@ -478,76 +478,76 @@ module @taut_tpu_llama3_gqa_int8mxu {{
     %{p}_act = stablehlo.multiply %{p}_silu, %{p}_up : tensor<{s}x{fs}xf32>
 
 """)
-                                discard buf_push_str(out, shlo_emit_int8_proj(f"{p}_wd", f"%p_act", f"%p_wdr", s, dff, d, mode, f"%p_down"))
-                                discard buf_push_str(out, f"""
+        discard buf_push_str(out, shlo_emit_int8_proj(f"{p}_wd", f"%p_act", f"%p_wdr", s, dff, d, mode, f"%p_down"))
+        discard buf_push_str(out, f"""
     {xout_f32} = stablehlo.add %{p}_h1, %{p}_down : tensor<{s}x{ds}xf32>
 
 """)
-                                    l += 1
-                                }
-                                let last_xf = f"%xf_L{n_layers - 1}"
-                                discard buf_push_str(out, f"""
+        l += 1
+    }
+    let last_xf = f"%xf_L{n_layers - 1}"
+    discard buf_push_str(out, f"""
     %x_final = stablehlo.convert {last_xf} : (tensor<{s}x{ds}xf32>) -> tensor<{s}x{ds}xbf16>
     return %x_final : tensor<{s}x{ds}xbf16>
   }}
 }}
 
 """)
-                                    buf_finish(out)
-                                }
+    buf_finish(out)
+}
 
-                                fn shlo_emit_unpack_2d(
-                                    pfx Text,
-                                    src Text,
-                                    k Int,
-                                    n Int,
-                                    quant_bits Int,
-                                    out_var Text
-                                ) Text {
-                                    let ks = text.from_int(k)
-                                    let ns = text.from_int(n)
-                                    if quant_bits == 4 {
-                                        f"    {out_var} = stablehlo.convert {src} : (tensor<{ks}x{ns}xi4>) -> tensor<{ks}x{ns}xbf16>\n"
-                                    } else if quant_bits == 8 {
-                                        f"    {out_var} = stablehlo.convert {src} : (tensor<{ks}x{ns}xi8>) -> tensor<{ks}x{ns}xbf16>\n"
-                                    } else {
-                                        f"    {out_var} = stablehlo.reshape {src} : (tensor<{ks}x{ns}xbf16>) -> tensor<{ks}x{ns}xbf16>\n"
-                                    }
-                                }
+fn shlo_emit_unpack_2d(
+    pfx Text,
+    src Text,
+    k int,
+    n int,
+    quant_bits int,
+    out_var Text
+) Text {
+    let ks = text.from_int(k)
+    let ns = text.from_int(n)
+    if quant_bits == 4 {
+        f"    {out_var} = stablehlo.convert {src} : (tensor<{ks}x{ns}xi4>) -> tensor<{ks}x{ns}xbf16>\n"
+    } else if quant_bits == 8 {
+        f"    {out_var} = stablehlo.convert {src} : (tensor<{ks}x{ns}xi8>) -> tensor<{ks}x{ns}xbf16>\n"
+    } else {
+        f"    {out_var} = stablehlo.reshape {src} : (tensor<{ks}x{ns}xbf16>) -> tensor<{ks}x{ns}xbf16>\n"
+    }
+}
 
-                                /// Roofline-Optimal Statically-Unrolled + Horizontally-Fused All-N-Layer Llama-3 StableHLO Pipeline!
-                                ///   - Horizontally fuses `W_qkv [L, D, 3D]` (1 MXU dot -> VMEM slice Q,K,V) & `W_gate_up [L, D, 2F]` (1 MXU dot -> SwiGLU)!
-                                ///   - Statically unrolls all `n_layers` with static `stablehlo.slice` (ZERO `while` loop barrier -> full XLA HBM DMA prefetch overlap!)
-                                ///   - Supports BF16 (`quant_bits=16`), W8A16 (`quant_bits=8`, 2x less HBM), and Native Hardware `i4` W4A16 (`quant_bits=4`, 4x less HBM!)
-                                @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
-                                pub fn shlo_llama3_fused_unrolled(
-                                    n_layers Int where self > 0,
-                                    seq Int where self > 0,
-                                    d Int where self > 0,
-                                    dff Int where self > 0,
-                                    quant_bits Int,
-                                ) Text {
-                                    let ls = text.from_int(n_layers)
-                                    let s = text.from_int(seq)
-                                    let ds = text.from_int(d)
-                                    let d2s = text.from_int(d * 2)
-                                    let d3s = text.from_int(d * 3)
-                                    let fs = text.from_int(dff)
-                                    let f2s = text.from_int(dff * 2)
-                                    let wt = if quant_bits == 16 { "bf16" } else if quant_bits == 8 { "i8" } else { "i4" }
-                                    let qkv_c = d * 3
-                                    let wo_c = d
-                                    let gu_c = dff * 2
-                                    let wd_c = d
-                                    let qkv_cs = text.from_int(qkv_c)
-                                    let wo_cs = text.from_int(wo_c)
-                                    let gu_cs = text.from_int(gu_c)
-                                    let wd_cs = text.from_int(wd_c)
-                                    let inv_d = Text.from_float(1.0 / (d.as(Float)))
-                                    let inv_sqrt_d = Text.from_float(1.0 / (gpu_sqrt((d.as(Float)).as!(Float32)).as(Float)))
+/// Roofline-Optimal Statically-Unrolled + Horizontally-Fused All-N-Layer Llama-3 StableHLO Pipeline!
+///   - Horizontally fuses `W_qkv [L, D, 3D]` (1 MXU dot -> VMEM slice Q,K,V) & `W_gate_up [L, D, 2F]` (1 MXU dot -> SwiGLU)!
+///   - Statically unrolls all `n_layers` with static `stablehlo.slice` (ZERO `while` loop barrier -> full XLA HBM DMA prefetch overlap!)
+///   - Supports BF16 (`quant_bits=16`), W8A16 (`quant_bits=8`, 2x less HBM), and Native Hardware `i4` W4A16 (`quant_bits=4`, 4x less HBM!)
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
+pub fn shlo_llama3_fused_unrolled(
+    n_layers int where self > 0,
+    seq int where self > 0,
+    d int where self > 0,
+    dff int where self > 0,
+    quant_bits int,
+) Text {
+    let ls = text.from_int(n_layers)
+    let s = text.from_int(seq)
+    let ds = text.from_int(d)
+    let d2s = text.from_int(d * 2)
+    let d3s = text.from_int(d * 3)
+    let fs = text.from_int(dff)
+    let f2s = text.from_int(dff * 2)
+    let wt = if quant_bits == 16 { "bf16" } else if quant_bits == 8 { "i8" } else { "i4" }
+    let qkv_c = d * 3
+    let wo_c = d
+    let gu_c = dff * 2
+    let wd_c = d
+    let qkv_cs = text.from_int(qkv_c)
+    let wo_cs = text.from_int(wo_c)
+    let gu_cs = text.from_int(gu_c)
+    let wd_cs = text.from_int(wd_c)
+    let inv_d = Text.from_float(1.0 / (d.as(float)))
+    let inv_sqrt_d = Text.from_float(1.0 / (gpu_sqrt((d.as(float)).as!(f32)).as(float)))
 
-                                    let out = buf_new()
-                                    discard buf_push_str(out, f"""
+    let out = buf_new()
+    discard buf_push_str(out, f"""
 module @taut_tpu_llama3_fused_unrolled {{
   func.func public @main(
     %x0: tensor<{s}x{ds}xbf16>,
@@ -567,32 +567,32 @@ module @taut_tpu_llama3_fused_unrolled {{
 
 """)
 
-                                        var l = 0
-                                        while l < n_layers
-                                            invariant 0 <= l && l <= n_layers
-                                        {
-                                            let li = text.from_int(l)
-                                            let l1 = text.from_int(l + 1)
-                                            let p = f"L{l}"
-                                            let xin = if l == 0 { "%x0" } else { f"%x_L{l - 1}" }
-                                            let xout = f"%x_L{l}"
+    var l = 0
+    while l < n_layers
+        invariant 0 <= l && l <= n_layers
+    {
+        let li = text.from_int(l)
+        let l1 = text.from_int(l + 1)
+        let p = f"L{l}"
+        let xin = if l == 0 { "%x0" } else { f"%x_L{l - 1}" }
+        let xout = f"%x_L{l}"
 
-                                            // Slice static layer weights (ZERO while loop barrier!)
-                                            discard buf_push_str(out, f"""
+        // Slice static layer weights (ZERO while loop barrier!)
+        discard buf_push_str(out, f"""
     %{p}_n1s = stablehlo.slice %n1_all [{li}:{l1}, 0:{ds}] : (tensor<{ls}x{ds}xbf16>) -> tensor<1x{ds}xbf16>
     %{p}_n1 = stablehlo.reshape %{p}_n1s : (tensor<1x{ds}xbf16>) -> tensor<{ds}xbf16>
     %{p}_qkvs = stablehlo.slice %wqkv_all [{li}:{l1}, 0:{ds}, 0:{qkv_cs}] : (tensor<{ls}x{ds}x{qkv_cs}x{wt}>) -> tensor<1x{ds}x{qkv_cs}x{wt}>
     %{p}_qkvr = stablehlo.reshape %{p}_qkvs : (tensor<1x{ds}x{qkv_cs}x{wt}>) -> tensor<{ds}x{qkv_cs}x{wt}>
 
 """)
-                                                discard buf_push_str(out, shlo_emit_unpack_2d(f"{p}_qkv", f"%p_qkvr", d, d * 3, quant_bits, f"%p_wqkv"))
-                                                discard buf_push_str(out, f"""
+        discard buf_push_str(out, shlo_emit_unpack_2d(f"{p}_qkv", f"%p_qkvr", d, d * 3, quant_bits, f"%p_wqkv"))
+        discard buf_push_str(out, f"""
     %{p}_wos = stablehlo.slice %wo_all [{li}:{l1}, 0:{ds}, 0:{wo_cs}] : (tensor<{ls}x{ds}x{wo_cs}x{wt}>) -> tensor<1x{ds}x{wo_cs}x{wt}>
     %{p}_wor = stablehlo.reshape %{p}_wos : (tensor<1x{ds}x{wo_cs}x{wt}>) -> tensor<{ds}x{wo_cs}x{wt}>
 
 """)
-                                                    discard buf_push_str(out, shlo_emit_unpack_2d(f"{p}_wo", f"%p_wor", d, d, quant_bits, f"%p_wo"))
-                                                    discard buf_push_str(out, f"""
+        discard buf_push_str(out, shlo_emit_unpack_2d(f"{p}_wo", f"%p_wor", d, d, quant_bits, f"%p_wo"))
+        discard buf_push_str(out, f"""
     %{p}_xf = stablehlo.convert {xin} : (tensor<{s}x{ds}xbf16>) -> tensor<{s}x{ds}xf32>
     %{p}_xsq = stablehlo.multiply %{p}_xf, %{p}_xf : tensor<{s}x{ds}xf32>
     %{p}_ss1 = stablehlo.reduce(%{p}_xsq init: %c0) applies stablehlo.add across dimensions = [1] : (tensor<{s}x{ds}xf32>, tensor<f32>) -> tensor<{s}xf32>
@@ -630,14 +630,14 @@ module @taut_tpu_llama3_fused_unrolled {{
     %{p}_gur = stablehlo.reshape %{p}_gus : (tensor<1x{ds}x{gu_cs}x{wt}>) -> tensor<{ds}x{gu_cs}x{wt}>
 
 """)
-                                                        discard buf_push_str(out, shlo_emit_unpack_2d(f"{p}_gu", f"%p_gur", d, dff * 2, quant_bits, f"%p_wgu"))
-                                                        discard buf_push_str(out, f"""
+        discard buf_push_str(out, shlo_emit_unpack_2d(f"{p}_gu", f"%p_gur", d, dff * 2, quant_bits, f"%p_wgu"))
+        discard buf_push_str(out, f"""
     %{p}_wds = stablehlo.slice %wd_all [{li}:{l1}, 0:{fs}, 0:{wd_cs}] : (tensor<{ls}x{fs}x{wd_cs}x{wt}>) -> tensor<1x{fs}x{wd_cs}x{wt}>
     %{p}_wdr = stablehlo.reshape %{p}_wds : (tensor<1x{fs}x{wd_cs}x{wt}>) -> tensor<{fs}x{wd_cs}x{wt}>
 
 """)
-                                                            discard buf_push_str(out, shlo_emit_unpack_2d(f"{p}_wd", f"%p_wdr", dff, d, quant_bits, f"%p_wd"))
-                                                            discard buf_push_str(out, f"""
+        discard buf_push_str(out, shlo_emit_unpack_2d(f"{p}_wd", f"%p_wdr", dff, d, quant_bits, f"%p_wd"))
+        discard buf_push_str(out, f"""
     %{p}_h1sq = stablehlo.multiply %{p}_h1, %{p}_h1 : tensor<{s}x{ds}xf32>
     %{p}_ss2 = stablehlo.reduce(%{p}_h1sq init: %c0) applies stablehlo.add across dimensions = [1] : (tensor<{s}x{ds}xf32>, tensor<f32>) -> tensor<{s}xf32>
     %{p}_m2 = stablehlo.multiply %{p}_ss2, %c_inv_d : tensor<{s}xf32>
@@ -663,28 +663,28 @@ module @taut_tpu_llama3_fused_unrolled {{
     {xout} = stablehlo.convert %{p}_h2 : (tensor<{s}x{ds}xf32>) -> tensor<{s}x{ds}xbf16>
 
 """)
-                                                                l += 1
-                                                            }
-                                                            let last_x = f"%x_L{n_layers - 1}"
-                                                            discard buf_push_str(out, f"    return {last_x} : tensor<{s}x{ds}xbf16>\n  }}\n}}\n")
-                                                            buf_finish(out)
-                                                        }
+        l += 1
+    }
+    let last_x = f"%x_L{n_layers - 1}"
+    discard buf_push_str(out, f"    return {last_x} : tensor<{s}x{ds}xbf16>\n  }}\n}}\n")
+    buf_finish(out)
+}
 
-                                                        /// Emits a COMPLETE XLA-Fused Llama-3 Transformer Layer (`RMSNorm + Q/K/V + Causal Attention + Wo + Residual + RMSNorm + SwiGLU FFN + Wdown + Residual`)
-                                                        /// in StableHLO MLIR! XLA fuses ALL elementwise + norm + SiLU ops directly into TPU VMEM around MXU matmuls!
-                                                        /// Inputs: (%x[S, D], %n1[D], %wq[D, D], %wk[D, D], %wv[D, D], %wo[D, D], %n2[D], %wg[D, F], %wu[D, F], %wd[F, D]) -> tensor<SxDxbf16>
-                                                        @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
-                                                        pub fn shlo_llama3_block_bf16(
-                                                            seq Int where self > 0,
-                                                            d Int where self > 0,
-                                                            dff Int where self > 0
-                                                        ) Text {
-                                                            let s = text.from_int(seq)
-                                                            let ds = text.from_int(d)
-                                                            let fs = text.from_int(dff)
-                                                            let inv_d = Text.from_float(1.0 / (d.as(Float)))
-                                                            let inv_sqrt_d = Text.from_float(1.0 / (gpu_sqrt((d.as(Float)).as!(Float32)).as(Float)))
-                                                            f"""
+/// Emits a COMPLETE XLA-Fused Llama-3 Transformer Layer (`RMSNorm + Q/K/V + Causal Attention + Wo + Residual + RMSNorm + SwiGLU FFN + Wdown + Residual`)
+/// in StableHLO MLIR! XLA fuses ALL elementwise + norm + SiLU ops directly into TPU VMEM around MXU matmuls!
+/// Inputs: (%x[S, D], %n1[D], %wq[D, D], %wk[D, D], %wv[D, D], %wo[D, D], %n2[D], %wg[D, F], %wu[D, F], %wd[F, D]) -> tensor<SxDxbf16>
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
+pub fn shlo_llama3_block_bf16(
+    seq int where self > 0,
+    d int where self > 0,
+    dff int where self > 0
+) Text {
+    let s = text.from_int(seq)
+    let ds = text.from_int(d)
+    let fs = text.from_int(dff)
+    let inv_d = Text.from_float(1.0 / (d.as(float)))
+    let inv_sqrt_d = Text.from_float(1.0 / (gpu_sqrt((d.as(float)).as!(f32)).as(float)))
+    f"""
 module @taut_tpu_llama3_block {{
   func.func public @main(
     %x: tensor<{s}x{ds}xbf16>,
@@ -763,59 +763,59 @@ module @taut_tpu_llama3_block {{
 }}
 
 """
-                                                        }
+}
 
-                                                        /// Emits a SINGLE-GRAPH ALL-N-LAYERS Fused Llama-3 StableHLO Module (`stablehlo.while` scan over stacked 3D weights)
-                                                        /// — executes ALL 16 Transformer layers + Final RMSNorm inside ONE single `PJRT_LoadedExecutable_Execute` call
-                                                        /// with ZERO intermediate Host<->TPU round-trips! Supports BOTH BF16 (`w8=false`) and W8A16 INT8 (`w8=true`)!
-                                                        @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
-                                                        pub fn shlo_llama3_full_model(
-                                                            n_layers Int where self > 0,
-                                                            seq Int where self > 0,
-                                                            d Int where self > 0,
-                                                            dff Int where self > 0,
-                                                            w8 Bool
-                                                        ) Text {
-                                                            let ls = text.from_int(n_layers)
-                                                            let s = text.from_int(seq)
-                                                            let ds = text.from_int(d)
-                                                            let fs = text.from_int(dff)
-                                                            let wt = if w8 { "i8" } else { "bf16" }
-                                                            let inv_d = Text.from_float(1.0 / (d.as(Float)))
-                                                            let inv_sqrt_d = Text.from_float(1.0 / (gpu_sqrt((d.as(Float)).as!(Float32)).as(Float)))
-                                                            let conv_q = if w8 {
-                                                                f"""
+/// Emits a SINGLE-GRAPH ALL-N-LAYERS Fused Llama-3 StableHLO Module (`stablehlo.while` scan over stacked 3D weights)
+/// — executes ALL 16 Transformer layers + Final RMSNorm inside ONE single `PJRT_LoadedExecutable_Execute` call
+/// with ZERO intermediate Host<->TPU round-trips! Supports BOTH BF16 (`w8=false`) and W8A16 INT8 (`w8=true`)!
+@lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_tpu_shlo_emit_contract")
+pub fn shlo_llama3_full_model(
+    n_layers int where self > 0,
+    seq int where self > 0,
+    d int where self > 0,
+    dff int where self > 0,
+    w8 bool
+) Text {
+    let ls = text.from_int(n_layers)
+    let s = text.from_int(seq)
+    let ds = text.from_int(d)
+    let fs = text.from_int(dff)
+    let wt = if w8 { "i8" } else { "bf16" }
+    let inv_d = Text.from_float(1.0 / (d.as(float)))
+    let inv_sqrt_d = Text.from_float(1.0 / (gpu_sqrt((d.as(float)).as!(f32)).as(float)))
+    let conv_q = if w8 {
+        f"""
       %wq = stablehlo.convert %wq_r : (tensor<{ds}x{ds}xi8>) -> tensor<{ds}x{ds}xbf16>
       %wk = stablehlo.convert %wk_r : (tensor<{ds}x{ds}xi8>) -> tensor<{ds}x{ds}xbf16>
       %wv = stablehlo.convert %wv_r : (tensor<{ds}x{ds}xi8>) -> tensor<{ds}x{ds}xbf16>
       %wo = stablehlo.convert %wo_r : (tensor<{ds}x{ds}xi8>) -> tensor<{ds}x{ds}xbf16>
 
 """
-                                                            } else {
-                                                                f"""
+    } else {
+        f"""
       %wq = stablehlo.reshape %wq_r : (tensor<{ds}x{ds}xbf16>) -> tensor<{ds}x{ds}xbf16>
       %wk = stablehlo.reshape %wk_r : (tensor<{ds}x{ds}xbf16>) -> tensor<{ds}x{ds}xbf16>
       %wv = stablehlo.reshape %wv_r : (tensor<{ds}x{ds}xbf16>) -> tensor<{ds}x{ds}xbf16>
       %wo = stablehlo.reshape %wo_r : (tensor<{ds}x{ds}xbf16>) -> tensor<{ds}x{ds}xbf16>
 
 """
-                                                            }
-                                                            let conv_ff = if w8 {
-                                                                f"""
+    }
+    let conv_ff = if w8 {
+        f"""
       %wg = stablehlo.convert %wg_r : (tensor<{ds}x{fs}xi8>) -> tensor<{ds}x{fs}xbf16>
       %wu = stablehlo.convert %wu_r : (tensor<{ds}x{fs}xi8>) -> tensor<{ds}x{fs}xbf16>
       %wd = stablehlo.convert %wd_r : (tensor<{fs}x{ds}xi8>) -> tensor<{fs}x{ds}xbf16>
 
 """
-                                                            } else {
-                                                                f"""
+    } else {
+        f"""
       %wg = stablehlo.reshape %wg_r : (tensor<{ds}x{fs}xbf16>) -> tensor<{ds}x{fs}xbf16>
       %wu = stablehlo.reshape %wu_r : (tensor<{ds}x{fs}xbf16>) -> tensor<{ds}x{fs}xbf16>
       %wd = stablehlo.reshape %wd_r : (tensor<{fs}x{ds}xbf16>) -> tensor<{fs}x{ds}xbf16>
 
 """
-                                                            }
-                                                            f"""
+    }
+    f"""
 module @taut_tpu_llama3_full {{
   func.func public @main(
     %x0: tensor<{s}x{ds}xbf16>,
@@ -925,4 +925,4 @@ module @taut_tpu_llama3_full {{
 }}
 
 """
-                                                        }
+}

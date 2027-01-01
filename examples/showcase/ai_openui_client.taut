@@ -46,11 +46,11 @@ fn stream_openui_from_llm(base_url Text, model Text, api_key Text, sys_prompt Te
     let usr_msg = json.JsonValue.object().set("role", JStr("user")).set("content", JStr(user_prompt))
     let msgs = json.JsonValue.array().push(sys_msg).push(usr_msg)
     let payload = json.JsonValue.object()
-        .set("model", JStr(model))
-        .set("stream", JBool(true))
-        .set("temperature", JFloat(0.2))
-        .set("messages", msgs)
-        .stringify()
+    .set("model", JStr(model))
+    .set("stream", JBool(true))
+    .set("temperature", JFloat(0.2))
+    .set("messages", msgs)
+    .stringify()
 
     var headers = "Content-Type: application/json\nAccept: text/event-stream\n"
     if len(api_key) > 0 {
@@ -100,7 +100,7 @@ fn stream_openui_from_llm(base_url Text, model Text, api_key Text, sys_prompt Te
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let schemas = openui.openui_default_schemas()
     let sys_prompt = openui.openui_generate_system_prompt(schemas)
     let env_prompt = env.Env.get("TAUT_AI_PROMPT").unwrap_or("")

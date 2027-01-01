@@ -12,7 +12,7 @@ import std.text
 import taut_compiler.syntax
 
 pub record BuiltinDeriveKit {
-    pub version Int
+    pub version int
 }
 
 impl BuiltinDeriveKit {
@@ -91,7 +91,7 @@ impl BuiltinDeriveKit {
         }
     }
 
-    pure fn reject_generics(d syntax.DeclNode, trait_name Text) Result[Bool, ComptimeError] {
+    pure fn reject_generics(d syntax.DeclNode, trait_name Text) Result[bool, ComptimeError] {
         if d.type_params.len() > 0 || d.generic_params.len() > 0 {
             return Err(ComptimeError.eval_err(
                     "built-in `@derive(" ++ trait_name ++ ")` does not support generic type parameters on `" ++ d.name ++ "`",
@@ -105,7 +105,7 @@ impl BuiltinDeriveKit {
         ctx ComptimeContext,
         d syntax.DeclNode,
         trait_name Text
-    ) Result[Bool, ComptimeError] {
+    ) Result[bool, ComptimeError] {
         if d.kind.tag() != syntax.DeclKind.DkEnum.tag() {
             return Err(ComptimeError.eval_err(
                     "built-in `@derive(" ++ trait_name ++ ")` is only supported on `enum` declarations, not `" ++ d.name ++ "`",
@@ -120,7 +120,7 @@ impl BuiltinDeriveKit {
             ))
         }
         var seen_names List[Text] = []
-        var seen_discrs List[Int] = []
+        var seen_discrs List[int] = []
         var next_disc = 0
         var vi = 0
         while vi < d.variants.len() {
@@ -154,7 +154,7 @@ impl BuiltinDeriveKit {
         Ok(true)
     }
 
-    pure fn enum_is_unit_only(d syntax.DeclNode) Bool {
+    pure fn enum_is_unit_only(d syntax.DeclNode) bool {
         var vi = 0
         while vi < d.variants.len() {
             if d.variants[vi].payload.len() > 0 || d.variants[vi].fields.len() > 0 {
@@ -303,7 +303,7 @@ impl BuiltinDeriveKit {
         }
         let m_ord = b.ex_match_self(ctx.arena, ord_arms)
         let st_ord = b.st_expr(ctx.arena, m_ord)
-        let ret_int = b.ty_named(ctx.arena, "Int")
+        let ret_int = b.ty_named(ctx.arena, "int")
         let ge0 = b.ex_ident_cmp_int(ctx.arena, "result", syntax.BinOpKind.BinGe, ">=", 0)
         let lt_n = b.ex_ident_cmp_int(ctx.arena, "result", syntax.BinOpKind.BinLt, "<", vcount)
         let ord_ens = b.ex_bin(ctx.arena, syntax.BinOpKind.BinAnd, "&&", ge0, lt_n)
@@ -314,7 +314,7 @@ impl BuiltinDeriveKit {
         let vc_expr = b.ex_int(ctx.arena, vcount)
         let vc_body = b.st_expr(ctx.arena, vc_expr)
         let vc_ens = b.ex_ident_cmp_int(ctx.arena, "result", syntax.BinOpKind.BinEq, "==", vcount)
-        let ret_int2 = b.ty_named(ctx.arena, "Int")
+        let ret_int2 = b.ty_named(ctx.arena, "int")
         let fn_vc = b.mk_pure_fn(ctx.arena, vis, "variant_count", [], [], ret_int2, [vc_ens], [vc_body])
         methods.push(fn_vc)
 
@@ -334,7 +334,7 @@ impl BuiltinDeriveKit {
                 let then_st = b.st_expr(ctx.arena, some_v)
                 ord_chain = b.ex_if(ctx.arena, cond, [then_st], ord_chain)
             }
-            let int_t1 = b.ty_named(ctx.arena, "Int")
+            let int_t1 = b.ty_named(ctx.arena, "int")
             let p_ord = b.mk_param(ord_p, int_t1, false)
             let opt_e1 = b.ty_generic1(ctx.arena, "Option", d.name)
             let ord_st = b.st_expr(ctx.arena, ord_chain)
@@ -464,7 +464,7 @@ impl BuiltinDeriveKit {
         let fc_ens = b.ex_ident_cmp_int(ctx.arena, "result", syntax.BinOpKind.BinEq, "==", fcount)
         let fc_val = b.ex_int(ctx.arena, fcount)
         let fc_st = b.st_expr(ctx.arena, fc_val)
-        let fc_ret = b.ty_named(ctx.arena, "Int")
+        let fc_ret = b.ty_named(ctx.arena, "int")
         let fn_fc = b.mk_pure_fn(ctx.arena, vis, "field_count", [], [], fc_ret, [fc_ens], [fc_st])
         methods.push(fn_fc)
 
@@ -582,7 +582,7 @@ impl BuiltinDeriveKit {
         let cc_ens = b.ex_bin(ctx.arena, syntax.BinOpKind.BinAnd, "&&", cc_ge0, cc_le)
         let cc_match = b.ex_match_self(ctx.arena, cc_arms)
         let cc_st = b.st_expr(ctx.arena, cc_match)
-        let cc_ret = b.ty_named(ctx.arena, "Int")
+        let cc_ret = b.ty_named(ctx.arena, "int")
         let fn_cc = b.mk_pure_fn(ctx.arena, vis, "child_count", [], [self_param], cc_ret, [cc_ens], [cc_st])
         methods.push(fn_cc)
 
@@ -714,8 +714,7 @@ impl BuiltinDeriveKit {
         ty syntax.TypeId
     ) syntax.ExprId {
         let tname = ctx.type_to_str(ty).trim()
-        if ct_canonical_prim_name(tname).match("UInt8" | "Byte" | "Int8" | "UInt16" | "Int16" | "UInt32" | "Int32" |
-            "UInt64" | "USize" | "ISize") {
+        if ct_canonical_prim_name(tname).match("UInt8" | "Byte" | "Int8" | "UInt16" | "Int16" | "UInt32" | "Int32" | "UInt64" | "USize" | "ISize") {
             b.ex_cast(ctx.arena, call_e, ".wrapping_as", tname)
         } else {
             call_e
@@ -937,7 +936,7 @@ impl BuiltinDeriveKit {
 
     /// Returns true iff any declaration across `modules` carries a built-in kit derive
     /// (`@derive(Visitor | Folder | BinaryCodec | TagMap)`).
-    pure fn modules_have_builtin_derives(ctx ComptimeContext, modules List[ExpandedModule]) Bool {
+    pure fn modules_have_builtin_derives(ctx ComptimeContext, modules List[ExpandedModule]) bool {
         var mi = 0
         while mi < modules.len() {
             var di = 0
@@ -1023,7 +1022,7 @@ impl BuiltinDeriveKit {
         }
     }
 
-    pure fn module_has_import_pkg(imps List[ImportBinding], pkg Text) Bool {
+    pure fn module_has_import_pkg(imps List[ImportBinding], pkg Text) bool {
         var i = 0
         while i < imps.len() {
             if imps[i].pkg_path == pkg {
@@ -1038,7 +1037,7 @@ impl BuiltinDeriveKit {
         inout ctx ComptimeContext,
         inout cur_mod3 ExpandedModule,
         d syntax.DeclNode
-    ) Result[(List[syntax.DeclId], List[syntax.DeclId], Bool), ComptimeError]
+    ) Result[(List[syntax.DeclId], List[syntax.DeclId], bool), ComptimeError]
         ensures match result { Ok(_) => true, Err(_) => d.attrs.len() > 0 }
     {
         if d.attrs.len() == 0 {

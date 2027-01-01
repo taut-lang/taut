@@ -54,12 +54,12 @@ impl GpuModule {
 }
 
 pub record GpuCliConfig {
-    pub show_help   Bool
+    pub show_help   bool
     pub ir_path     Text
     pub target      GpuTargetKind
     pub out_dir     Text
-    pub verify_only Bool
-    pub as_json     Bool
+    pub verify_only bool
+    pub as_json     bool
 }
 
 pub record GpuCodegenCli {
@@ -133,7 +133,7 @@ impl GpuCodegenCli {
 
     /// Executes parsing, fail-closed static safety verification, and shader emission.
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
-    pub fn execute(self, cfg GpuCliConfig) Int {
+    pub fn execute(self, cfg GpuCliConfig) int {
         if cfg.show_help {
             io.Console.println(GpuCodegenCli.usage())
             return 0
@@ -170,10 +170,10 @@ impl GpuCodegenCli {
             } else {
                 io.Console.println(
                     "PASS: verified "
-                    ++ safety.kernels_checked.to_text()
-                    ++ " GPU kernel(s) (max shared="
-                    ++ safety.shared_bytes.to_text()
-                    ++ " bytes)"
+                        ++ safety.kernels_checked.to_text()
+                        ++ " GPU kernel(s) (max shared="
+                        ++ safety.shared_bytes.to_text()
+                        ++ " bytes)"
                 )
             }
             return 0
@@ -204,7 +204,7 @@ impl GpuCodegenCli {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let cli = GpuCodegenCli.new()
     let raw_argv = args.argv()
     var cli_args List[Text] = []

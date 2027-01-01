@@ -9,39 +9,39 @@ import std.mem
 
 @derive(Eq, Hash)
 pub record Handle {
-    pub index Int
-    pub gen   Int
+    pub index int
+    pub gen   int
 }
 
 pub record Store[T] {
     /// Sparse slot -> dense item index (`>= 0` when alive, `-1` when free)
-    sparse        List[Int32]
+    sparse        List[i32]
     /// Sparse slot generation counter (monotonically increasing, ABA-safe)
-    gens          List[Int]
+    gens          List[int]
     /// Tightly-packed live items (`len(items) == count` always; immediate RC drop on remove/clear)
     items         List[T]
     /// Back-pointer from dense index -> sparse slot index
-    dense_to_slot List[Int32]
+    dense_to_slot List[i32]
     /// Reusable free sparse slot indices
-    free_list     List[Int32]
-    count         Int
-    epoch         Int
-    max_gen       Int
-    where count >= 0
-    where len(items) == count
-    where len(dense_to_slot) == count
-    where len(sparse) == len(gens)
-    where epoch >= 1
-    where max_gen >= epoch
+    free_list     List[i32]
+    count         int
+    epoch         int
+    max_gen       int
+        where count >= 0
+        where len(items) == count
+        where len(dense_to_slot) == count
+        where len(sparse) == len(gens)
+        where epoch >= 1
+        where max_gen >= epoch
 }
 
 impl[T] Store[T] {
     pub pure fn new() Store[T] {
-        let es List[Int32] = []
-        let eg List[Int] = []
+        let es List[i32] = []
+        let eg List[int] = []
         let ei List[T] = []
-        let ed List[Int32] = []
-        let ef List[Int32] = []
+        let ed List[i32] = []
+        let ef List[i32] = []
         Store {
             sparse = es,
             gens = eg,
@@ -55,31 +55,31 @@ impl[T] Store[T] {
     }
 
     @mem.no_cow
-    pub pure fn len(self) Int
+    pub pure fn len(self) int
         ensures result >= 0
     {
         self.count
     }
 
     @mem.no_cow
-    pub pure fn is_empty(self) Bool
+    pub pure fn is_empty(self) bool
         ensures result == (self.count == 0)
     {
         self.count == 0
     }
 
     @mem.no_cow
-    pub pure fn is_valid(self, h Handle) Bool
+    pub pure fn is_valid(self, h Handle) bool
         ensures !result || (h.index >= 0 && h.index < self.sparse.len() && h.index < self.gens.len())
     {
         if h.index < 0 || h.index >= self.sparse.len() || h.index >= self.gens.len() {
             return false
         }
-        (self.sparse[h.index].as(Int)) >= 0 && self.gens[h.index] == h.gen
+        (self.sparse[h.index].as(int)) >= 0 && self.gens[h.index] == h.gen
     }
 
     @mem.no_cow
-    pub pure fn contains(self, h Handle) Bool {
+    pub pure fn contains(self, h Handle) bool {
         self.is_valid(h)
     }
 
@@ -90,22 +90,22 @@ impl[T] Store[T] {
         let d = len(self.items)
         let fl_len = len(self.free_list)
         if fl_len > 0 {
-            let slot = self.free_list[fl_len - 1].as(Int)
+            let slot = self.free_list[fl_len - 1].as(int)
             discard self.free_list.pop()
             if slot >= 0 && slot < self.sparse.len() && slot < self.gens.len() {
                 self.items.push(val)
-                self.dense_to_slot.push(slot.as!(Int32))
-                self.sparse[slot] = d.as!(Int32)
+                self.dense_to_slot.push(slot.as!(i32))
+                self.sparse[slot] = d.as!(i32)
                 self.count = self.items.len()
                 return Handle { index = slot, gen = self.gens[slot] }
             }
         }
         let slot = len(self.sparse)
         let g = self.epoch
-        self.sparse.push(d.as!(Int32))
+        self.sparse.push(d.as!(i32))
         self.gens.push(g)
         self.items.push(val)
-        self.dense_to_slot.push(slot.as!(Int32))
+        self.dense_to_slot.push(slot.as!(i32))
         self.count = len(self.items)
         Handle { index = slot, gen = g }
     }
@@ -122,7 +122,7 @@ impl[T] Store[T] {
         if self.gens[h.index] != h.gen {
             return None
         }
-        let d = self.sparse[h.index].as(Int)
+        let d = self.sparse[h.index].as(int)
         if d < 0 || d >= self.items.len() {
             return None
         }
@@ -139,7 +139,7 @@ impl[T] Store[T] {
         if self.gens[h.index] != h.gen {
             return fallback
         }
-        let d = self.sparse[h.index].as(Int)
+        let d = self.sparse[h.index].as(int)
         if d < 0 || d >= self.items.len() {
             return fallback
         }
@@ -149,13 +149,13 @@ impl[T] Store[T] {
     /// Resolves a generational handle to its dense index (`-1` if invalid/stale).
     @inline
     @mem.no_cow
-    pub pure fn resolve_dense(self, h Handle) Int
+    pub pure fn resolve_dense(self, h Handle) int
         ensures result >= -1
     {
         if h.index < 0 || h.index >= self.sparse.len() || h.index >= self.gens.len() {
             return -1
         }
-        let d = self.sparse[h.index].as(Int)
+        let d = self.sparse[h.index].as(int)
         if d >= 0 && self.gens[h.index] == h.gen {
             return d
         }
@@ -164,7 +164,7 @@ impl[T] Store[T] {
 
     @inline
     @mem.no_cow
-    pub pure fn get_dense(self, dense_idx Int) T
+    pub pure fn get_dense(self, dense_idx int) T
         ensures 0 <= dense_idx && dense_idx < self.items.len()
     {
         if dense_idx < 0 || dense_idx >= self.items.len() {
@@ -175,7 +175,7 @@ impl[T] Store[T] {
     }
 
     @inline
-    pub fn set_dense(inout self, dense_idx Int, val T)
+    pub fn set_dense(inout self, dense_idx int, val T)
         ensures self.items.len() == old(self.items.len()) && self.count == old(self.count)
     {
         if dense_idx >= 0 && dense_idx < self.items.len() {
@@ -183,7 +183,7 @@ impl[T] Store[T] {
         }
     }
 
-    pub fn set(inout self, h Handle, val T) Bool
+    pub fn set(inout self, h Handle, val T) bool
         ensures self.items.len() == old(self.items.len()) && self.count == old(self.count)
     {
         if h.index < 0 || h.index >= self.sparse.len() || h.index >= self.gens.len() {
@@ -192,7 +192,7 @@ impl[T] Store[T] {
         if self.gens[h.index] != h.gen {
             return false
         }
-        let d = self.sparse[h.index].as(Int)
+        let d = self.sparse[h.index].as(int)
         if d < 0 || d >= self.items.len() {
             return false
         }
@@ -201,7 +201,7 @@ impl[T] Store[T] {
     }
 
     /// O(1) swap-remove: immediately drops the removed element's RC reference and bumps generation.
-    pub fn remove(inout self, h Handle) Bool
+    pub fn remove(inout self, h Handle) bool
         ensures !result || self.count == self.items.len()
     {
         if h.index < 0 || h.index >= self.sparse.len() || h.index >= self.gens.len() {
@@ -210,30 +210,30 @@ impl[T] Store[T] {
         if self.gens[h.index] != h.gen {
             return false
         }
-        let d = self.sparse[h.index].as(Int)
+        let d = self.sparse[h.index].as(int)
         let n = self.items.len()
         if d < 0 || d >= n || n != self.dense_to_slot.len() {
             return false
         }
         let last = n - 1
         if d != last {
-            let moved_slot = self.dense_to_slot[last].as(Int)
+            let moved_slot = self.dense_to_slot[last].as(int)
             self.items[d] = self.items[last]
-            self.dense_to_slot[d] = moved_slot.as!(Int32)
+            self.dense_to_slot[d] = moved_slot.as!(i32)
             if moved_slot >= 0 && moved_slot < self.sparse.len() {
-                self.sparse[moved_slot] = d.as!(Int32)
+                self.sparse[moved_slot] = d.as!(i32)
             }
         }
         discard self.items.pop()
         discard self.dense_to_slot.pop()
-        self.sparse[h.index] = (-1).as(Int32)
+        self.sparse[h.index] = (-1).as(i32)
         let cur_g = self.gens[h.index]
         let next_g = if cur_g < 9223372036854775807 { cur_g + 1 } else { cur_g }
         self.gens[h.index] = next_g
         if next_g > self.max_gen {
             self.max_gen = next_g
         }
-        self.free_list.push(h.index.as!(Int32))
+        self.free_list.push(h.index.as!(i32))
         self.count = len(self.items)
         true
     }
@@ -250,11 +250,11 @@ impl[T] Store[T] {
         let next_epoch = if self.max_gen < 1 { 1 } else if self.max_gen < 9223372036854775807 { self.max_gen + 1 } else { self.max_gen }
         self.epoch = next_epoch
         self.max_gen = next_epoch
-        let empty_sparse List[Int32] = []
-        let empty_gens List[Int] = []
+        let empty_sparse List[i32] = []
+        let empty_gens List[int] = []
         let empty_items List[T] = []
-        let empty_d2s List[Int32] = []
-        let empty_fl List[Int32] = []
+        let empty_d2s List[i32] = []
+        let empty_fl List[i32] = []
         self.sparse = empty_sparse
         self.gens = empty_gens
         self.items = empty_items

@@ -214,12 +214,32 @@ fn test_rolling_upgrade_state_machine_positive_and_negative() {
     testing.assert_eq_int(s_rb.n0_ver, 1, "n0 downgraded cleanly to V1")
 
     // Complete full rolling upgrade while v1 packet stays in-flight: n0 -> n1 -> n2 -> atomic cutover.
-    let r1 = match s_rb.step(UpgradeCanaryN0) { Ok(st) => st Err(_) => { assert false; s0 } }
-    let r2 = match r1.step(UpgradeNodeN1) { Ok(st) => st Err(_) => { assert false; s0 } }
-    let r3 = match r2.step(UpgradeNodeN2) { Ok(st) => st Err(_) => { assert false; s0 } }
+    let r1 = match s_rb.step(UpgradeCanaryN0) {
+        Ok(st) => st Err(_) => {
+            assert false
+            s0
+        }
+    }
+    let r2 = match r1.step(UpgradeNodeN1) {
+        Ok(st) => st Err(_) => {
+            assert false
+            s0
+        }
+    }
+    let r3 = match r2.step(UpgradeNodeN2) {
+        Ok(st) => st Err(_) => {
+            assert false
+            s0
+        }
+    }
     testing.assert_true(r3.can_cutover_to_v2(), "all nodes v2 permits cutover")
 
-    let r4 = match r3.step(NegotiateCutoverV2) { Ok(st) => st Err(_) => { assert false; s0 } }
+    let r4 = match r3.step(NegotiateCutoverV2) {
+        Ok(st) => st Err(_) => {
+            assert false
+            s0
+        }
+    }
     testing.assert_true(witness_dual_read_drain_reached(r4), "dual-read drain state reached after commit")
     testing.assert_true(inv_no_unreadable_wire_packet(r4), "no unreadable wire packet")
     testing.assert_true(inv_no_split_brain_epoch(r4), "no split-brain epoch")
@@ -232,10 +252,25 @@ fn test_rolling_upgrade_state_machine_positive_and_negative() {
     }
 
     // Positive control: V2 node drains in-flight v1 packet (dual-read), then emits & delivers wire_v2.
-    let r5 = match r4.step(DeliverV1ToN0) { Ok(st) => st Err(_) => { assert false; s0 } }
-    let r6 = match r5.step(EmitWirePacket) { Ok(st) => st Err(_) => { assert false; s0 } }
+    let r5 = match r4.step(DeliverV1ToN0) {
+        Ok(st) => st Err(_) => {
+            assert false
+            s0
+        }
+    }
+    let r6 = match r5.step(EmitWirePacket) {
+        Ok(st) => st Err(_) => {
+            assert false
+            s0
+        }
+    }
     testing.assert_true(witness_committed_v2_reached(r6), "committed V2 serving wire_v2")
-    let r7 = match r6.step(DeliverV2ToN2) { Ok(st) => st Err(_) => { assert false; s0 } }
+    let r7 = match r6.step(DeliverV2ToN2) {
+        Ok(st) => st Err(_) => {
+            assert false
+            s0
+        }
+    }
     testing.assert_true(inv_no_unreadable_wire_packet(r7) && inv_no_split_brain_epoch(r7), "steady V2 RPC safe")
 }
 
@@ -371,7 +406,12 @@ fn test_evolve_cli_and_dual_write_backfill_protocol() {
 
     // 6. Dual-write backfill negative control: cannot enable canary V2 read or contract before backfill!
     let bf0 = BackfillUpgradeState.initial()
-    let bf1 = match bf0.step(BfExpandDualWrite) { Ok(s) => s Err(_) => { assert false; bf0 } }
+    let bf1 = match bf0.step(BfExpandDualWrite) {
+        Ok(s) => s Err(_) => {
+            assert false
+            bf0
+        }
+    }
     match bf1.step(BfEnableCanaryReadV2) {
         Ok(_) => { assert false }
         Err(_) => {}

@@ -16,7 +16,7 @@ import taut_gpu.tile
 
 attr lean_model(pin Text)
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum GraphCliCmd {
     GccEmitMsl       = 0
     GccEmitCuda      = 1
@@ -86,7 +86,7 @@ pub record GraphCliConfig {
     pub opt_spec  Text
     pub opt_mode  GraphOptMode
     pub out_path  Text
-    pub as_json   Bool
+    pub as_json   bool
 }
 
 pub record GraphCli {
@@ -254,13 +254,13 @@ impl GraphCli {
 
         Ok(
             "PASS: Pure-Taut GPU Graph & Tile IR self-test ("
-            ++ vrep.verified_kernels.to_text()
-            ++ " tile kernels verified, QKV/SwiGLU/GQA+RoPE fused, MSL/CUDA/WGSL/GLSL/StableHLO OK)"
+                ++ vrep.verified_kernels.to_text()
+                ++ " tile kernels verified, QKV/SwiGLU/GQA+RoPE fused, MSL/CUDA/WGSL/GLSL/StableHLO OK)"
         )
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
-    pub fn execute(self, cfg GraphCliConfig) Int {
+    pub fn execute(self, cfg GraphCliConfig) int {
         match cfg.cmd {
             GccHelp => {
                 io.Console.println(GraphCli.usage())
@@ -354,7 +354,7 @@ impl GraphCli {
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
-    fn write_or_print(self, emitted Result[Text, Text], out_path Text) Int {
+    fn write_or_print(self, emitted Result[Text, Text], out_path Text) int {
         match emitted {
             Err(e) => {
                 io.Console.eprintln("error: " ++ e)
@@ -378,7 +378,7 @@ impl GraphCli {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let cli = GraphCli.new()
     let raw_argv = args.argv()
     var cli_args List[Text] = []

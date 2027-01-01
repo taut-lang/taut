@@ -9,7 +9,7 @@ import std.text as builder
 // 5. Full Recursive-Descent Parser (backing `JsonValue.parse`)
 // =========================================================================
 
-pure fn _codepoint_to_utf8_impl(cp types.NonNegative[Int]) Text {
+pure fn _codepoint_to_utf8_impl(cp types.NonNegative[int]) Text {
     let b = builder.TextBuilder.new()
     if cp < 128 {
         b.push_byte(cp)
@@ -29,11 +29,11 @@ pure fn _codepoint_to_utf8_impl(cp types.NonNegative[Int]) Text {
     b.finish()
 }
 
-pub pure fn codepoint_to_utf8(cp types.NonNegative[Int]) Text {
+pub pure fn codepoint_to_utf8(cp types.NonNegative[int]) Text {
     _codepoint_to_utf8_impl(cp)
 }
 
-pure fn json_push_codepoint_utf8(b builder.TextBuilder, cp types.NonNegative[Int]) {
+pure fn json_push_codepoint_utf8(b builder.TextBuilder, cp types.NonNegative[int]) {
     if cp < 128 {
         b.push_byte(cp)
         return
@@ -58,7 +58,7 @@ pure fn json_push_codepoint_utf8(b builder.TextBuilder, cp types.NonNegative[Int
 }
 
 @cold
-pure fn json_unescape_range(raw Text, start Int, end Int) Text {
+pure fn json_unescape_range(raw Text, start int, end int) Text {
     if raw.len() == 0 {
         return ""
     }
@@ -213,7 +213,7 @@ pure fn json_unescape(raw Text) Text
 }
 
 @inline
-pure fn json_skip_ws_cursor(src Text, n Int, inout pos Int) {
+pure fn json_skip_ws_cursor(src Text, n int, inout pos int) {
     if n < 0 || pos < 0 || pos >= n {
         return
     }
@@ -249,9 +249,9 @@ pure fn json_skip_ws_cursor(src Text, n Int, inout pos Int) {
     }
 }
 
-const JSON_MAX_DEPTH Int = 512
+const JSON_MAX_DEPTH int = 512
 
-pure fn json_parse_string_cursor(src Text, n Int, inout pos Int, inout err_pos Int, inout err_msg Text) Text
+pure fn json_parse_string_cursor(src Text, n int, inout pos int, inout err_pos int, inout err_msg Text) Text
     ensures err_pos >= 0 || pos >= 1
 {
     if pos < 0 {
@@ -348,7 +348,7 @@ pure fn json_parse_string_cursor(src Text, n Int, inout pos Int, inout err_pos I
     ""
 }
 
-pure fn json_parse_number_cursor(src Text, n Int, inout pos Int, inout err_pos Int, inout err_msg Text) JsonValue
+pure fn json_parse_number_cursor(src Text, n int, inout pos int, inout err_pos int, inout err_msg Text) JsonValue
     ensures err_pos >= 0 || pos >= 1
 {
     if pos < 0 {
@@ -484,11 +484,11 @@ pure fn json_parse_number_cursor(src Text, n Int, inout pos Int, inout err_pos I
 
 pure fn json_parse_array_cursor(
     src Text,
-    n Int,
-    inout pos Int,
-    inout err_pos Int,
+    n int,
+    inout pos int,
+    inout err_pos int,
     inout err_msg Text,
-    depth Int
+    depth int
 ) JsonValue
     ensures depth < JSON_MAX_DEPTH || err_pos >= 0
 {
@@ -559,11 +559,11 @@ pure fn json_parse_array_cursor(
 
 pure fn json_parse_object_cursor(
     src Text,
-    n Int,
-    inout pos Int,
-    inout err_pos Int,
+    n int,
+    inout pos int,
+    inout err_pos int,
     inout err_msg Text,
-    depth Int
+    depth int
 ) JsonValue
     ensures depth < JSON_MAX_DEPTH || err_pos >= 0
 {
@@ -648,7 +648,7 @@ pure fn json_parse_object_cursor(
     JNull
 }
 
-pure fn json_parse_value_cursor(src Text, n Int, inout pos Int, inout err_pos Int, inout err_msg Text) JsonValue
+pure fn json_parse_value_cursor(src Text, n int, inout pos int, inout err_pos int, inout err_msg Text) JsonValue
     ensures n > 0 || err_pos >= 0
 {
     if n <= 0 {
@@ -661,11 +661,11 @@ pure fn json_parse_value_cursor(src Text, n Int, inout pos Int, inout err_pos In
 
 pure fn json_parse_value_depth(
     src Text,
-    n Int,
-    inout pos Int,
-    inout err_pos Int,
+    n int,
+    inout pos int,
+    inout err_pos int,
     inout err_msg Text,
-    depth Int
+    depth int
 ) JsonValue
     ensures depth < JSON_MAX_DEPTH || err_pos >= 0
 {

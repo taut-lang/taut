@@ -9,13 +9,13 @@ import std.mem.{Span, MutSpan}
 // Test helper: reader that yields at most `max_chunk` bytes per `read` call to exercise `read_exact` / `copy_all` loops.
 record ChunkedReader {
     data      Bytes
-    pos       Int
-    max_chunk Int
-    where pos >= 0 && max_chunk >= 1
+    pos       int
+    max_chunk int
+        where pos >= 0 && max_chunk >= 1
 }
 
 impl ChunkedReader {
-    pure fn new(data Bytes, max_chunk Int) ChunkedReader
+    pure fn new(data Bytes, max_chunk int) ChunkedReader
         requires max_chunk >= 1
     {
         ChunkedReader { data = data, pos = 0, max_chunk = max_chunk }
@@ -23,7 +23,7 @@ impl ChunkedReader {
 }
 
 impl Reader for ChunkedReader {
-    fn read(inout self, inout dst MutSpan[UInt8]) Result[Int, IoError] {
+    fn read(inout self, inout dst MutSpan[u8]) Result[int, IoError] {
         let total = self.data.len()
         let start = self.pos
         let dlen = dst.len()
@@ -48,14 +48,14 @@ impl Reader for ChunkedReader {
 // Test helper: writer that accepts at most `max_chunk` bytes per `write` call and counts flushes/writes.
 record ShortWriter {
     buf         Bytes
-    max_chunk   Int
-    write_calls Int
-    flush_calls Int
-    where max_chunk >= 1
+    max_chunk   int
+    write_calls int
+    flush_calls int
+        where max_chunk >= 1
 }
 
 impl ShortWriter {
-    pure fn new(max_chunk Int) ShortWriter
+    pure fn new(max_chunk int) ShortWriter
         requires max_chunk >= 1
     {
         ShortWriter { buf = bytes_new(0), max_chunk = max_chunk, write_calls = 0, flush_calls = 0 }
@@ -65,17 +65,17 @@ impl ShortWriter {
         bytes_to_text(self.buf)
     }
 
-    pure fn writes(self) Int {
+    pure fn writes(self) int {
         self.write_calls
     }
 
-    pure fn flushes(self) Int {
+    pure fn flushes(self) int {
         self.flush_calls
     }
 }
 
 impl Writer for ShortWriter {
-    fn write(inout self, src Span[UInt8]) Result[Int, IoError] {
+    fn write(inout self, src Span[u8]) Result[int, IoError] {
         self.write_calls = wrapping_add(self.write_calls, 1)
         let n = src.len()
         if n == 0 {
@@ -100,11 +100,11 @@ impl Writer for ShortWriter {
 
 // Test helper: writer that always returns 0 on non-empty writes to test `IoError.WriteZero`.
 record ZeroWriter {
-    dummy Int
+    dummy int
 }
 
 impl Writer for ZeroWriter {
-    fn write(inout self, src Span[UInt8]) Result[Int, IoError] {
+    fn write(inout self, src Span[u8]) Result[int, IoError] {
         discard src.len()
         Ok(0)
     }
@@ -123,8 +123,8 @@ fn test_cursor_span_cursor_and_read_exact() {
     assert !cur.is_empty()
 
     let raw = unsafe { raw_alloc(8) }
-    assert (raw.as(Int)) != 0
-    var buf = unsafe { MutSpan[UInt8].from_raw(raw, 8) }
+    assert (raw.as(int)) != 0
+    var buf = unsafe { MutSpan[u8].from_raw(raw, 8) }
 
     // First read fills 8 bytes ("hello-ta")
     match cur.read(buf) {
@@ -175,7 +175,7 @@ fn test_cursor_span_cursor_and_read_exact() {
 
     // SpanCursor zero-heap reader + reset
     let payload = text_to_bytes("SPAN-OK!")
-    var sc = SpanCursor.new(Span[UInt8].from_bytes(payload))
+    var sc = SpanCursor.new(Span[u8].from_bytes(payload))
     assert sc.remaining() == 8
     match read_exact(sc, buf) {
         Ok(_) => {
@@ -195,7 +195,7 @@ fn test_cursor_span_cursor_and_read_exact() {
     // Slice offset preservation: Span.slice + Cursor.as_span + SpanCursor.{read, seek, reset, as_span}
     // `reset()` MUST reset cursor position to `0` within the slice (offset 5), NOT underlying buffer index 0!
     let full_bytes = text_to_bytes("0123456789ABCDEF")
-    let full_sp = Span[UInt8].from_bytes(full_bytes)
+    let full_sp = Span[u8].from_bytes(full_bytes)
     if full_sp.len() == 16 {
         let mid_sp = full_sp.slice(4, 10)
         assert mid_sp.len() == 6
@@ -321,8 +321,8 @@ fn test_buf_reader_and_copy_alias() {
     assert br.capacity() == 8 && br.buffered() == 0
 
     let raw = unsafe { raw_alloc(12) }
-    assert (raw.as(Int)) != 0
-    var scratch = unsafe { MutSpan[UInt8].from_raw(raw, 12) }
+    assert (raw.as(int)) != 0
+    var scratch = unsafe { MutSpan[u8].from_raw(raw, 12) }
 
     // 2-byte read refills 5 bytes from ChunkedReader (max_chunk=5), returns 2, leaves 3 buffered
     if scratch.len() == 12 {
@@ -385,15 +385,15 @@ fn test_buf_writer_coalescing_flush_and_write_all() {
     let p1 = text_to_bytes("hi")
     let p2 = text_to_bytes(" ")
     let p3 = text_to_bytes("taut")
-    match write_all(bw, Span[UInt8].from_bytes(p1)) {
+    match write_all(bw, Span[u8].from_bytes(p1)) {
         Ok(_) => {}
         Err(_) => { assert false }
     }
-    match write_all(bw, Span[UInt8].from_bytes(p2)) {
+    match write_all(bw, Span[u8].from_bytes(p2)) {
         Ok(_) => {}
         Err(_) => { assert false }
     }
-    match write_all(bw, Span[UInt8].from_bytes(p3)) {
+    match write_all(bw, Span[u8].from_bytes(p3)) {
         Ok(_) => {}
         Err(_) => { assert false }
     }
@@ -402,7 +402,7 @@ fn test_buf_writer_coalescing_flush_and_write_all() {
 
     // Writing a 10-byte chunk (> cap=8) flushes buffer (7 bytes) and bypasses buffer for the 10-byte chunk
     let big = text_to_bytes("-012345678")
-    match bw.write(Span[UInt8].from_bytes(big)) {
+    match bw.write(Span[u8].from_bytes(big)) {
         Ok(n) => { assert n == 10 }
         Err(_) => { assert false }
     }
@@ -410,7 +410,7 @@ fn test_buf_writer_coalescing_flush_and_write_all() {
 
     // Buffer one more small suffix ("!") and test into_inner auto-flush
     let bang = text_to_bytes("!")
-    match bw.write(Span[UInt8].from_bytes(bang)) {
+    match bw.write(Span[u8].from_bytes(bang)) {
         Ok(n) => { assert n == 1 }
         Err(_) => { assert false }
     }
@@ -429,7 +429,7 @@ fn test_buf_writer_coalescing_flush_and_write_all() {
     // Negative control: ZeroWriter triggers IoError.WriteZero
     var zw = ZeroWriter { dummy = 0 }
     let data = text_to_bytes("abc")
-    match write_all(zw, Span[UInt8].from_bytes(data)) {
+    match write_all(zw, Span[u8].from_bytes(data)) {
         Err(WriteZero(_)) => {}
         _ => { assert false }
     }

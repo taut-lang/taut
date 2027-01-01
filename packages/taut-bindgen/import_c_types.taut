@@ -2,7 +2,7 @@
 // C99/C11 Base Type Specifier & Pointer-Star Declarator Parsers.
 // Extracted from `import_c.taut` to enforce `--yellow-file-loc 1300` modularity (`S062`).
 
-pure fn scalar_from_opts(kind CScalarKind, is_const Bool, opts CImportOptions) CType {
+pure fn scalar_from_opts(kind CScalarKind, is_const bool, opts CImportOptions) CType {
     if opts.ptr_width_bits == 32 {
         CType.from_scalar(kind, is_const, 32)
     } else {
@@ -10,7 +10,7 @@ pure fn scalar_from_opts(kind CScalarKind, is_const Bool, opts CImportOptions) C
     }
 }
 
-pure fn parse_c_base_type(st CParseState, start Int) Result[CBaseTypeOut, Text]
+pure fn parse_c_base_type(st CParseState, start int) Result[CBaseTypeOut, Text]
     ensures match result { Ok(o) => o.next_pos >= 0 && o.next_pos <= st.toks.len(), Err(_) => true }
 {
     let toks = st.toks
@@ -297,7 +297,7 @@ pure fn parse_c_base_type(st CParseState, start Int) Result[CBaseTypeOut, Text]
 }
 
 /// Parses pointer prefixes (`* [const|volatile|restrict]`) onto `base`.
-pure fn parse_c_ptr_stars(toks List[CToken], start Int, base CType, use_cstr Bool) (CType, Int) {
+pure fn parse_c_ptr_stars(toks List[CToken], start int, base CType, use_cstr bool) (CType, int) {
     let n = toks.len()
     var pos = clamp_pos(start, n)
     var cur = base

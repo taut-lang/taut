@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks array-examples.
 // License: MIT
 
-pub pure fn array_oob_off_by_one(xs List[Int]) Int
+pub pure fn array_oob_off_by_one(xs List[int]) int
     requires len(xs) >= 1 && len(xs) <= 1000
 {
     let n = len(xs)

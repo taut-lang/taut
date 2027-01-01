@@ -41,7 +41,7 @@ pure fn bin_ext() Text { "" }
 pure fn bin_ext() Text { "" }
 
 pub record BenchFixtures {
-    pub unit Int
+    pub unit int
 }
 
 impl BenchFixtures {
@@ -97,11 +97,11 @@ impl BenchFixtures {
 pub record DevLoopRunner {
     pub root_dir Text
     pub taut_bin Text
-    pub trials   Int where self >= 1
+    pub trials   int where self >= 1
 }
 
 impl DevLoopRunner {
-    pub pure fn new(root_dir Text, taut_bin Text, trials Int where self >= 1) DevLoopRunner {
+    pub pure fn new(root_dir Text, taut_bin Text, trials int where self >= 1) DevLoopRunner {
         DevLoopRunner { root_dir, taut_bin, trials }
     }
 
@@ -109,7 +109,7 @@ impl DevLoopRunner {
         env.Env.get("TMPDIR") ?? (env.Env.get("TEMP") ?? (env.Env.get("TMP") ?? "."))
     }
 
-    fn make_trial_dir(prefix Text, trial_idx Int) Result[Text, Text] {
+    fn make_trial_dir(prefix Text, trial_idx int) Result[Text, Text] {
         let dir = path.Path.join(
             DevLoopRunner.temp_base(),
             prefix ++ time.monotonic_ns().to_text() ++ "_" ++ trial_idx.to_text()
@@ -120,21 +120,21 @@ impl DevLoopRunner {
         Ok(dir)
     }
 
-    fn run_timed(prog Text, argv List[Text]) Result[(Int, Text), Text] {
+    fn run_timed(prog Text, argv List[Text]) Result[(int, Text), Text] {
         let t0 = time.Instant.now()
         let res = process.Process.spawn_capture(prog, argv)
         let elapsed_ns = t0.elapsed_ns()
         if !res.is_ok() {
             return Err(
                 "Command failed (" ++ res.exit_code.to_text() ++ "): " ++ prog ++ "\nstdout:\n"
-                ++ res.stdout ++ "\nstderr:\n" ++ res.stderr
+                    ++ res.stdout ++ "\nstderr:\n" ++ res.stderr
             )
         }
         Ok((elapsed_ns, res.stdout))
     }
 
     @deny(wildcard_match)
-    fn exec_fib_once(self, mode BenchMode, src Text, out_bin Text, expected_out Text) Result[Int, Text] {
+    fn exec_fib_once(self, mode BenchMode, src Text, out_bin Text, expected_out Text) Result[int, Text] {
         match mode {
             BenchMode.JitRun => {
                 let (dt, out) = DevLoopRunner.run_timed(self.taut_bin, ["run", src])?
@@ -190,9 +190,9 @@ impl DevLoopRunner {
     }
 
     fn bench_fib_cycle(self, mode BenchMode) Result[BenchResult, Text] {
-        var cold_ns List[Int] = []
-        var warm_ns List[Int] = []
-        var edit_ns List[Int] = []
+        var cold_ns List[int] = []
+        var warm_ns List[int] = []
+        var edit_ns List[int] = []
         let prev_cache = env.Env.get("TAUT_CACHE_DIR") ?? ""
         var t = 0
         while t < self.trials
@@ -265,9 +265,9 @@ impl DevLoopRunner {
     }
 
     fn bench_test_cycle(self, name Text, extra_args List[Text]) Result[BenchResult, Text] {
-        var cold_ns List[Int] = []
-        var warm_ns List[Int] = []
-        var edit_ns List[Int] = []
+        var cold_ns List[int] = []
+        var warm_ns List[int] = []
+        var edit_ns List[int] = []
         let prev_cache = env.Env.get("TAUT_CACHE_DIR") ?? ""
         var t = 0
         while t < self.trials
@@ -344,7 +344,7 @@ impl DevLoopRunner {
         )
     }
 
-    pub fn supports_backend_flag(self) Bool {
+    pub fn supports_backend_flag(self) bool {
         let r = process.Process.spawn_capture(self.taut_bin, ["run", "--help"])
         (r.stdout ++ r.stderr).contains("--backend")
     }

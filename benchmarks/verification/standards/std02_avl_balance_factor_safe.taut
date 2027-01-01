@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of Adelson-Velsky & Landis (1962) AVL balance factor & right rotation.
 // License: MIT
 
-pub pure fn max_h(a Int, b Int) Int
+pub pure fn max_h(a int, b int) int
     requires 0 <= a && a <= 64
     requires 0 <= b && b <= 64
     ensures result >= a && result >= b && result <= 64
@@ -12,10 +12,10 @@ pub pure fn max_h(a Int, b Int) Int
 }
 
 pub record AvlNode {
-    lh Int
-    rh Int
-    height Int
-    where 0 <= lh && lh <= 60
+    lh int
+    rh int
+    height int
+        where 0 <= lh && lh <= 60
         && 0 <= rh && rh <= 60
         && lh - rh >= -1 && lh - rh <= 1
         && height == 1 + (if lh >= rh { lh } else { rh })
@@ -23,7 +23,7 @@ pub record AvlNode {
 
 // Right-rotate a left-heavy (lh == rh + 2) subtree `(ll, lr)` over `r` where `ll == lr + 1` or `ll == lr`:
 // produces two valid balanced `AvlNode`s (`new_right`, `new_root`)!
-pub pure fn avl_rotate_right_balanced(ll Int, lr Int, r Int) (AvlNode, AvlNode)
+pub pure fn avl_rotate_right_balanced(ll int, lr int, r int) (AvlNode, AvlNode)
     requires 0 <= r && r <= 50
     requires lr == r || lr == r + 1
     requires ll == r + 1
@@ -35,7 +35,7 @@ pub pure fn avl_rotate_right_balanced(ll Int, lr Int, r Int) (AvlNode, AvlNode)
     (new_right, new_root)
 }
 
-pub fn main() Int {
+pub fn main() int {
     let (nr, root) = avl_rotate_right_balanced(2, 1, 1)
     assert nr.height == 2 && root.height == 3
     assert root.lh - root.rh >= -1 && root.lh - root.rh <= 1

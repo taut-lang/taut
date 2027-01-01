@@ -4,12 +4,12 @@
 attr lean_model(pin Text)
 
 pub record ExecOutput {
-    pub exit_code Int
+    pub exit_code int
     pub output    Text
 }
 
 impl ExecOutput {
-    pub pure fn is_ok(self) Bool
+    pub pure fn is_ok(self) bool
         ensures result == (self.exit_code == 0)
     {
         self.exit_code == 0
@@ -18,13 +18,13 @@ impl ExecOutput {
 
 /// Separate stdout/stderr output from direct (non-shell) subprocess execution.
 pub record CommandOutput {
-    pub exit_code Int
+    pub exit_code int
     pub stdout    Text
     pub stderr    Text
 }
 
 impl CommandOutput {
-    pub pure fn is_ok(self) Bool
+    pub pure fn is_ok(self) bool
         ensures result == (self.exit_code == 0)
     {
         self.exit_code == 0
@@ -33,7 +33,7 @@ impl CommandOutput {
 
 /// Positive OS process identifier (`> 0`), nominally distinct from bare `Int`.
 @derive(Eq, Ord, Hash, Display)
-pub type ProcessId = Int where self > 0
+pub type ProcessId = int where self > 0
 
 pub record Process {
     pid ProcessId
@@ -86,7 +86,7 @@ impl Process {
 /// Cross-platform graceful-shutdown OS signal controller (`SIGINT`/`SIGTERM` on POSIX,
 /// `SetConsoleCtrlHandler` on Windows, no-op stub returning `false` on Wasm32).
 pub record ShutdownSignals {
-    installed Bool
+    installed bool
 }
 
 impl ShutdownSignals {
@@ -105,14 +105,14 @@ impl ShutdownSignals {
         }
     }
 
-    pub pure fn is_installed(self) Bool
+    pub pure fn is_installed(self) bool
         ensures result == self.installed
     {
         self.installed
     }
 
     /// Returns `true` once a shutdown signal has been delivered to this process.
-    pub fn is_requested(self) Bool
+    pub fn is_requested(self) bool
         ensures !result || self.installed
     {
         if !self.installed {
@@ -129,7 +129,7 @@ impl ShutdownSignals {
 
     /// Queries the process-wide shutdown signal flag directly.
     @lean_model("proofs/lean4/StdWave3Soundness.lean#shutdown_signals_requested_contract")
-    pub fn requested() Bool {
+    pub fn requested() bool {
         sys_shutdown_requested()
     }
 

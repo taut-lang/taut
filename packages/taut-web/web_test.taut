@@ -14,7 +14,7 @@ import std.os.net as os_net
 import std.sync
 import std.core as types
 
-fn borrow_and_auto_return(pool dbpool.ConnPool[Int]) Int {
+fn borrow_and_auto_return(pool dbpool.ConnPool[int]) int {
     match pool.acquire_guard() {
         Some(guard) => {
             let v = guard.get()
@@ -83,7 +83,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
     assert spec.contains("3.1.0") && spec.contains("GET /health") && spec.contains("POST /v1/orders")
 
     // 7. RAII `PooledConn[T]` automatically returns connection on scope exit + health check
-    let pool = dbpool.ConnPool[Int].new([10, 20])
+    let pool = dbpool.ConnPool[int].new([10, 20])
     assert borrow_and_auto_return(pool) == 10
     assert pool.active_count() == 0
     match pool.acquire_healthy(|c| c >= 20) {
@@ -98,7 +98,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
 
     // 8. PostgreSQL v3.0 `SSLRequest` wire packet encoding & SCRAM-SHA-256 auth handshake
     let ssl_pkt = postgres.pg_encode_ssl_request()
-    assert ssl_pkt.len() == 8 && (ssl_pkt[3].as(Int)) == 8 && (ssl_pkt[4].as(Int)) == 4
+    assert ssl_pkt.len() == 8 && (ssl_pkt[3].as(int)) == 8 && (ssl_pkt[4].as(int)) == 4
     let scram_c1 = postgres.pg_scram_client_first("postgres", "rOprNGfwEbeRWgbNEkqO")
     assert scram_c1.contains("n=postgres") && scram_c1.contains("r=rOprNGfwEbeRWgbNEkqO")
     let c1_bare = "n=postgres,r=rOprNGfwEbeRWgbNEkqO"
@@ -194,8 +194,8 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
     match tls.tls_encode_alpn_wire(["h2", "http/1.1"]) {
         Ok(wire) => {
             assert wire.len() == 12
-            assert (wire[0].as(Int)) == 2 && (wire[1].as(Int)) == 104
-            assert (wire[3].as(Int)) == 8 && (wire[4].as(Int)) == 104
+            assert (wire[0].as(int)) == 2 && (wire[1].as(int)) == 104
+            assert (wire[3].as(int)) == 8 && (wire[4].as(int)) == 104
         }
         Err(_) => { assert false }
     }
@@ -261,7 +261,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
     // Multiplex 32 concurrent streams (interleaved HEADERS + DATA + flow-control WINDOW_UPDATE + responses)
     var s_idx = 0
     while s_idx < 32 {
-        let sid types.Positive[Int] = 1 + s_idx * 2
+        let sid types.Positive[int] = 1 + s_idx * 2
         let he = http2.hpack_encode_headers(cli_hpack, [
                 http2.H2Header { name = ":method", value = "GET" },
                 http2.H2Header { name = ":path", value = "/health" }

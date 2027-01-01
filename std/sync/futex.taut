@@ -15,7 +15,7 @@ pub enum FutexStatus {
 }
 
 impl FutexStatus {
-    pub pure fn from_code(code Int) FutexStatus {
+    pub pure fn from_code(code int) FutexStatus {
         if code == WAIT_OK {
             FutexStatus.Woken
         } else if code == WAIT_NOT_EQUAL {
@@ -25,7 +25,7 @@ impl FutexStatus {
         }
     }
 
-    pub pure fn to_code(self) Int
+    pub pure fn to_code(self) int
         ensures 0 <= result && result <= 2
     {
         match self {
@@ -37,7 +37,7 @@ impl FutexStatus {
 }
 
 @inline
-pure fn _norm_futex_code(raw Int) Int
+pure fn _norm_futex_code(raw int) int
     ensures 0 <= result && result <= 2
 {
     if raw == 0 { 0 } else if raw == 1 { 1 } else { 2 }
@@ -46,7 +46,7 @@ pure fn _norm_futex_code(raw Int) Int
 /// Blocks if the 32-bit word at `addr` equals `expected`, waiting up to `timeout_ns` nanoseconds
 /// (`timeout_ns < 0` waits indefinitely; `timeout_ns == 0` polls without blocking).
 /// Returns `WAIT_OK` (0), `WAIT_NOT_EQUAL` (1), or `WAIT_TIMED_OUT` (2).
-pub unsafe fn futex_wait32(addr MutPtr[UInt8], expected Int, timeout_ns Int) Int
+pub unsafe fn futex_wait32(addr MutPtr[u8], expected int, timeout_ns int) int
     ensures 0 <= result && result <= 2
 {
     _norm_futex_code(sys_atomic_wait32(addr, expected, timeout_ns))
@@ -55,25 +55,25 @@ pub unsafe fn futex_wait32(addr MutPtr[UInt8], expected Int, timeout_ns Int) Int
 /// Blocks if the 64-bit word at `addr` equals `expected`, waiting up to `timeout_ns` nanoseconds
 /// (`timeout_ns < 0` waits indefinitely; `timeout_ns == 0` polls without blocking).
 /// Returns `WAIT_OK` (0), `WAIT_NOT_EQUAL` (1), or `WAIT_TIMED_OUT` (2).
-pub unsafe fn futex_wait64(addr MutPtr[UInt8], expected Int, timeout_ns Int) Int
+pub unsafe fn futex_wait64(addr MutPtr[u8], expected int, timeout_ns int) int
     ensures 0 <= result && result <= 2
 {
     _norm_futex_code(sys_atomic_wait64(addr, expected, timeout_ns))
 }
 
 /// Typed `FutexStatus` wrapper around `futex_wait32`.
-pub unsafe fn futex_wait32_status(addr MutPtr[UInt8], expected Int, timeout_ns Int) FutexStatus {
+pub unsafe fn futex_wait32_status(addr MutPtr[u8], expected int, timeout_ns int) FutexStatus {
     FutexStatus.from_code(futex_wait32(addr, expected, timeout_ns))
 }
 
 /// Typed `FutexStatus` wrapper around `futex_wait64`.
-pub unsafe fn futex_wait64_status(addr MutPtr[UInt8], expected Int, timeout_ns Int) FutexStatus {
+pub unsafe fn futex_wait64_status(addr MutPtr[u8], expected int, timeout_ns int) FutexStatus {
     FutexStatus.from_code(futex_wait64(addr, expected, timeout_ns))
 }
 
 /// Wakes up to `max_count` waiters parked on `addr` (`max_count < 0` wakes all waiters).
 /// Returns the exact number of waiters woken (`>= 0`).
-pub unsafe fn futex_wake(addr MutPtr[UInt8], max_count Int) Int
+pub unsafe fn futex_wake(addr MutPtr[u8], max_count int) int
     ensures result >= 0
 {
     let n = sys_atomic_notify(addr, max_count)
@@ -81,14 +81,14 @@ pub unsafe fn futex_wake(addr MutPtr[UInt8], max_count Int) Int
 }
 
 /// Wakes at most one waiter parked on `addr`. Returns `1` if a waiter was woken, else `0`.
-pub unsafe fn futex_wake_one(addr MutPtr[UInt8]) Int
+pub unsafe fn futex_wake_one(addr MutPtr[u8]) int
     ensures result >= 0
 {
     futex_wake(addr, 1)
 }
 
 /// Wakes all waiters parked on `addr`. Returns the exact number of waiters woken.
-pub unsafe fn futex_wake_all(addr MutPtr[UInt8]) Int
+pub unsafe fn futex_wake_all(addr MutPtr[u8]) int
     ensures result >= 0
 {
     futex_wake(addr, -1)

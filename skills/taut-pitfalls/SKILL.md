@@ -24,7 +24,7 @@ Fast error-code-to-fix lookup (inspired by Marmot `explain`) covering the top mi
 
 ### 1. Algebraic `Option`/`Result` + `??`/`?` Instead of `-1` Sentinels
 ```taut
-pub pure fn find_index(xs List[Int], target Int) Option[Int] {
+pub pure fn find_index(xs List[int], target int) Option[int] {
     var i = 0
     while i < len(xs)
         invariant i >= 0 && i <= len(xs)
@@ -38,7 +38,7 @@ pub pure fn find_index(xs List[Int], target Int) Option[Int] {
     None
 }
 
-pub pure fn index_or_default(xs List[Int], target Int, fallback Int) Int {
+pub pure fn index_or_default(xs List[int], target int, fallback int) int {
     find_index(xs, target) ?? fallback
 }
 ```
@@ -46,7 +46,7 @@ pub pure fn index_or_default(xs List[Int], target Int, fallback Int) Int {
 ### 2. OOP `impl` + `Wrapping[UInt32]` Instead of `S020` Mirrors & `W0460` `wrapping { ... }`
 ```taut
 pub record RollingHash {
-    state Wrapping[UInt32]
+    state Wrapping[u32]
 }
 
 impl RollingHash {
@@ -55,11 +55,11 @@ impl RollingHash {
     }
 
     @verify.checkfree
-    pub fn push_u32(inout self, word Wrapping[UInt32]) {
+    pub fn push_u32(inout self, word Wrapping[u32]) {
         self.state = (self.state ^ word) * 16777619
     }
 
-    pub pure fn digest(self) Wrapping[UInt32] {
+    pub pure fn digest(self) Wrapping[u32] {
         self.state
     }
 }
@@ -68,7 +68,7 @@ impl RollingHash {
 ### 3. Annotated Loop + Non-Vacuous Relational `ensures` (Kills `--spec-mutate` Mutants)
 ```taut
 @verify.checkfree
-pub pure fn max_pair(a Int, b Int) Int
+pub pure fn max_pair(a int, b int) int
     ensures result >= a && result >= b
     ensures result == a || result == b
 {
@@ -76,7 +76,7 @@ pub pure fn max_pair(a Int, b Int) Int
 }
 
 @verify.checkfree
-pub pure fn bounded_steps(n Int) Int
+pub pure fn bounded_steps(n int) int
     requires n >= 0 && n <= 100
     ensures result >= 0 && result <= 10000
 {

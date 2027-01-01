@@ -27,7 +27,7 @@ pub enum CScalarKind {
 /// Single-source compile-time C-to-Taut scalar type mapping table (matching `abi.taut`'s `ABI_SCALAR_TABLE`).
 /// Tuple layout:
 ///   0: VariantName   1: CanonicalCType   2: TautType64   3: TautType32   4: Align64   5: Align32
-pub const C_TO_TAUT_SCALAR_TABLE List[(Text, Text, Text, Text, Int, Int)] = [
+pub const C_TO_TAUT_SCALAR_TABLE List[(Text, Text, Text, Text, int, int)] = [
     ("CVoid", "void", "Unit", "Unit", 1, 1),
     ("CBool", "bool", "Bool", "Bool", 1, 1),
     ("CChar", "char", "UInt8", "UInt8", 1, 1),
@@ -49,29 +49,29 @@ pub const C_TO_TAUT_SCALAR_TABLE List[(Text, Text, Text, Text, Int, Int)] = [
 pub record CType {
     taut_type Text
     c_repr    Text
-    is_void   Bool
-    is_char   Bool
-    is_fn_ptr Bool
-    is_const  Bool
-    ptr_depth Int
-    array_len Int
-    where ptr_depth >= 0 && array_len >= -1
+    is_void   bool
+    is_char   bool
+    is_fn_ptr bool
+    is_const  bool
+    ptr_depth int
+    array_len int
+        where ptr_depth >= 0 && array_len >= -1
 }
 
 /// Single `enum` constant entry.
 pub record CEnumConst {
     name  Text
-    value Int
-    line  Int
-    where line >= 1
+    value int
+    line  int
+        where line >= 1
 }
 
 /// Parsed C `enum` declaration.
 pub record CEnumDecl {
     name   Text
     values List[CEnumConst]
-    line   Int
-    where line >= 1
+    line   int
+        where line >= 1
 }
 
 /// Single field inside a C `struct` or `union`.
@@ -79,35 +79,35 @@ pub record CFieldDecl {
     name      Text
     c_name    Text
     ty        CType
-    bit_width Int
-    line      Int
-    where bit_width >= 0 && line >= 1
+    bit_width int
+    line      int
+        where bit_width >= 0 && line >= 1
 }
 
 /// Parsed C `struct` declaration.
 pub record CStructDecl {
     name      Text
-    is_packed Bool
-    is_opaque Bool
+    is_packed bool
+    is_opaque bool
     fields    List[CFieldDecl]
-    line      Int
-    where line >= 1
+    line      int
+        where line >= 1
 }
 
 /// Parsed C `union` declaration.
 pub record CUnionDecl {
     name   Text
     fields List[CFieldDecl]
-    line   Int
-    where line >= 1
+    line   int
+        where line >= 1
 }
 
 /// Parsed non-aggregate `typedef` alias (`pub type Alias = Target`).
 pub record CTypedefDecl {
     name   Text
     target CType
-    line   Int
-    where line >= 1
+    line   int
+        where line >= 1
 }
 
 /// Single C function prototype parameter.
@@ -122,17 +122,17 @@ pub record CFuncDecl {
     name        Text
     ret_ty      CType
     params      List[CParamDecl]
-    is_variadic Bool
-    line        Int
-    where line >= 1
+    is_variadic bool
+    line        int
+        where line >= 1
 }
 
 /// Structured fail-closed diagnostic emitted during C header import.
 pub record CImportDiagnostic {
     severity Text
-    line     Int
+    line     int
     message  Text
-    where line >= 1
+        where line >= 1
 }
 
 /// Configuration options for `CImporter` / `import-c`.
@@ -141,9 +141,9 @@ pub record CImportOptions {
     header_name    Text
     link_lib       Text
     c_src          Text
-    ptr_width_bits Int
-    use_cstr       Bool
-    where ptr_width_bits == 32 || ptr_width_bits == 64
+    ptr_width_bits int
+    use_cstr       bool
+        where ptr_width_bits == 32 || ptr_width_bits == 64
 }
 
 /// Parsed C99/C11 header AST ready for Taut FFI code generation.
@@ -161,7 +161,7 @@ pub record CHeaderModule {
 
 /// Complete result of `CImporter.import_header`.
 pub record CImportResult {
-    ok          Bool
+    ok          bool
     taut_source Text
     module      CHeaderModule
     diagnostics List[CImportDiagnostic]
@@ -177,7 +177,7 @@ pub record CImporter {
 // =========================================================================
 
 /// Maps a `CScalarKind` to its Taut type name for `ptr_bits` (`64` or `32`) via `C_TO_TAUT_SCALAR_TABLE`.
-pub pure fn c_scalar_to_taut(kind CScalarKind, ptr_bits Int) Text
+pub pure fn c_scalar_to_taut(kind CScalarKind, ptr_bits int) Text
     requires ptr_bits == 32 || ptr_bits == 64
 {
     if ptr_bits == 32 {
@@ -205,7 +205,7 @@ pub pure fn c_scalar_canonical_c(kind CScalarKind) Text {
 }
 
 /// Returns the required power-of-two alignment in bytes (`1`, `2`, `4`, or `8`) for `kind`.
-pub pure fn c_scalar_align_bytes(kind CScalarKind, ptr_bits Int) Int
+pub pure fn c_scalar_align_bytes(kind CScalarKind, ptr_bits int) int
     requires ptr_bits == 32 || ptr_bits == 64
     ensures result >= 1 && result <= 8
     ensures result == 1 || result == 2 || result == 4 || result == 8
@@ -226,7 +226,7 @@ pub pure fn c_scalar_align_bytes(kind CScalarKind, ptr_bits Int) Int
 }
 
 /// Returns the pointer byte size (`4` for 32-bit, `8` for 64-bit) for target pointer width.
-pub pure fn c_ptr_byte_size(ptr_bits Int) Int
+pub pure fn c_ptr_byte_size(ptr_bits int) int
     requires ptr_bits == 32 || ptr_bits == 64
     ensures result == 4 || result == 8
     ensures result * 8 == ptr_bits
@@ -235,7 +235,7 @@ pub pure fn c_ptr_byte_size(ptr_bits Int) Int
 }
 
 /// Proves pointer-width alignment scaling (`size_t`/`ssize_t` align matches target pointer byte width).
-pub ghost pure fn theorem_c_ptr_width_alignment(ptr_bits Int) Bool
+pub ghost pure fn theorem_c_ptr_width_alignment(ptr_bits Int) bool
     requires ptr_bits == 32 || ptr_bits == 64
     ensures result
 {
@@ -246,7 +246,7 @@ pub ghost pure fn theorem_c_ptr_width_alignment(ptr_bits Int) Bool
 }
 
 /// Proves fixed-width C integer/float scalar alignments remain target-independent across 32/64-bit ABIs.
-pub ghost pure fn theorem_c_fixed_width_target_invariant() Bool
+pub ghost pure fn theorem_c_fixed_width_target_invariant() bool
     ensures result
 {
     c_scalar_align_bytes(CScalarKind.CI8, 32) == c_scalar_align_bytes(CScalarKind.CI8, 64)
@@ -258,7 +258,7 @@ pub ghost pure fn theorem_c_fixed_width_target_invariant() Bool
 }
 
 impl CType {
-    pub pure fn from_scalar(kind CScalarKind, is_const Bool, ptr_bits Int) CType
+    pub pure fn from_scalar(kind CScalarKind, is_const bool, ptr_bits int) CType
         requires ptr_bits == 32 || ptr_bits == 64
         ensures result.ptr_depth == 0 && result.array_len == -1 && result.is_const == is_const
     {
@@ -283,7 +283,7 @@ impl CType {
         }
     }
 
-    pub pure fn named(name Text, c_repr Text, is_const Bool) CType
+    pub pure fn named(name Text, c_repr Text, is_const bool) CType
         ensures result.ptr_depth == 0 && result.array_len == -1 && result.is_const == is_const
     {
         let repr = if is_const && !c_repr.starts_with("const ") {
@@ -318,7 +318,7 @@ impl CType {
 
     /// Wraps `self` in one pointer indirection (`*`), honoring `const` pointee qualifiers,
     /// `void*` -> `MutPtr[UInt8]` / `const void*` -> `Ptr[UInt8]`, and `const char*` -> `Ptr[UInt8]` (or `CStr`).
-    pub pure fn wrap_ptr(self, ptr_is_const Bool, use_cstr Bool) CType
+    pub pure fn wrap_ptr(self, ptr_is_const bool, use_cstr bool) CType
         ensures result.ptr_depth == self.ptr_depth + 1
     {
         let next_depth = self.ptr_depth + 1
@@ -371,7 +371,7 @@ impl CType {
     }
 
     /// Wraps `self` as a fixed-size C array `[T; N]` for struct/union fields.
-    pub pure fn wrap_fixed_array(self, count Int) CType
+    pub pure fn wrap_fixed_array(self, count int) CType
         requires count >= 1
         ensures result.array_len == count
     {
@@ -490,7 +490,7 @@ impl CImportOptions {
         }
     }
 
-    pub pure fn with_ptr_width(self, bits Int) CImportOptions
+    pub pure fn with_ptr_width(self, bits int) CImportOptions
         requires bits == 32 || bits == 64
         ensures result.ptr_width_bits >= 32 && result.ptr_width_bits <= 64
     {
@@ -515,7 +515,7 @@ impl CImportOptions {
         }
     }
 
-    pub pure fn with_cstr(self, enabled Bool) CImportOptions
+    pub pure fn with_cstr(self, enabled bool) CImportOptions
         ensures result.use_cstr == enabled
     {
         if self.ptr_width_bits == 32 {
@@ -545,7 +545,7 @@ impl CImportOptions {
 // =========================================================================
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_is_taut_keyword_contract")
-pub pure fn is_taut_keyword(name Text) Bool {
+pub pure fn is_taut_keyword(name Text) bool {
     name == "fn" || name == "pure" || name == "ghost" || name == "let" || name == "var"
         || name == "if" || name == "else" || name == "match" || name == "while" || name == "for"
         || name == "in" || name == "return" || name == "break" || name == "continue"
@@ -562,7 +562,7 @@ pub pure fn is_taut_keyword(name Text) Bool {
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_sanitize_ident_contract")
-pub pure fn sanitize_c_param_name(raw Text, idx Int) Text
+pub pure fn sanitize_c_param_name(raw Text, idx int) Text
     requires idx >= 0
 {
     if raw.len() == 0 {
@@ -575,7 +575,7 @@ pub pure fn sanitize_c_param_name(raw Text, idx Int) Text
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_sanitize_ident_contract")
-pub pure fn sanitize_c_field_name(raw Text, idx Int) Text
+pub pure fn sanitize_c_field_name(raw Text, idx int) Text
     requires idx >= 0
 {
     if raw.len() == 0 {
@@ -628,7 +628,7 @@ pub pure fn derive_module_from_header(header_path Text) Text {
 // 3. `taut fmt`-Compliant Taut FFI Binding Emitter & Importer Facade
 // =========================================================================
 
-pub pure fn has_error_diagnostics(diags List[CImportDiagnostic]) Bool {
+pub pure fn has_error_diagnostics(diags List[CImportDiagnostic]) bool {
     let n = diags.len()
     var i = 0
     while i < n
@@ -643,11 +643,11 @@ pub pure fn has_error_diagnostics(diags List[CImportDiagnostic]) Bool {
 }
 
 impl CHeaderModule {
-    pub pure fn has_errors(self) Bool {
+    pub pure fn has_errors(self) bool {
         has_error_diagnostics(self.diagnostics)
     }
 
-    pub pure fn const_count(self) Int
+    pub pure fn const_count(self) int
         ensures result >= 0
     {
         var total = self.defines.len()
@@ -902,12 +902,12 @@ impl CImporter {
 // =========================================================================
 
 pub record CAttrOut {
-    is_packed Bool
-    next_pos  Int
-    where next_pos >= 0
+    is_packed bool
+    next_pos  int
+        where next_pos >= 0
 }
 
-pub pure fn tok_at(toks List[CToken], pos Int) CToken {
+pub pure fn tok_at(toks List[CToken], pos int) CToken {
     let n = toks.len()
     if n == 0 {
         return CToken { kind = CTokenKind.TokEof, text = "", int_val = 0, line = 1 }
@@ -916,19 +916,19 @@ pub pure fn tok_at(toks List[CToken], pos Int) CToken {
     toks[idx]
 }
 
-pub pure fn tok_line_at(toks List[CToken], pos Int) Int
+pub pure fn tok_line_at(toks List[CToken], pos int) int
     ensures result >= 1
 {
     safe_line(tok_at(toks, pos).line)
 }
 
-pub pure fn is_ident_text(toks List[CToken], pos Int, expected Text) Bool {
+pub pure fn is_ident_text(toks List[CToken], pos int, expected Text) bool {
     let t = tok_at(toks, pos)
     c_token_kind_eq(t.kind, CTokenKind.TokIdent) && t.text == expected
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_is_c_qualifier_kw_contract")
-pub pure fn is_c_qualifier_kw(w Text) Bool {
+pub pure fn is_c_qualifier_kw(w Text) bool {
     w == "const" || w == "__const" || w == "volatile" || w == "__volatile"
         || w == "restrict" || w == "__restrict" || w == "__restrict__"
         || w == "extern" || w == "static" || w == "inline" || w == "__inline" || w == "__inline__"
@@ -954,14 +954,14 @@ pub pure fn lookup_builtin_scalar(name Text) Option[CScalarKind] {
     None
 }
 
-pub pure fn is_unsupported_c_scalar(name Text) Bool {
+pub pure fn is_unsupported_c_scalar(name Text) bool {
     name == "__int128" || name == "__uint128_t" || name == "__int128_t"
         || name == "_Complex" || name == "__float128" || name == "_Float128"
 }
 
 /// Skips zero or more `__attribute__((...))`, `__declspec(...)`, or `_Alignas(...)` annotations,
 /// returning whether `packed` / `__packed__` was observed.
-pub pure fn parse_c_attributes(toks List[CToken], start Int) CAttrOut
+pub pure fn parse_c_attributes(toks List[CToken], start int) CAttrOut
     ensures 0 <= result.next_pos && result.next_pos <= toks.len()
 {
     let n = toks.len()
@@ -973,7 +973,7 @@ pub pure fn parse_c_attributes(toks List[CToken], start Int) CAttrOut
         let t = toks[pos]
         if c_token_kind_eq(t.kind, CTokenKind.TokIdent)
             && (t.text == "__attribute__" || t.text == "__attribute"
-            || t.text == "__declspec" || t.text == "_Alignas")
+                || t.text == "__declspec" || t.text == "_Alignas")
         {
             pos += 1
             if pos < n && c_token_kind_eq(toks[pos].kind, CTokenKind.TokLParen) {
@@ -1014,7 +1014,7 @@ pub pure fn parse_c_attributes(toks List[CToken], start Int) CAttrOut
 }
 
 /// Skips balanced `{ ... }` block (starting on `{`).
-pub pure fn skip_balanced_braces(toks List[CToken], start Int) Int
+pub pure fn skip_balanced_braces(toks List[CToken], start int) int
     ensures 0 <= result && result <= toks.len()
 {
     let n = toks.len()
@@ -1048,7 +1048,7 @@ pub pure fn skip_balanced_braces(toks List[CToken], start Int) Int
 }
 
 /// Advances to the next top-level `;` or `}` for fail-closed error recovery.
-pub pure fn skip_to_sync(toks List[CToken], start Int) Int
+pub pure fn skip_to_sync(toks List[CToken], start int) int
     ensures 0 <= result && result <= toks.len()
 {
     let n = toks.len()
@@ -1086,7 +1086,7 @@ pub pure fn skip_to_sync(toks List[CToken], start Int) Int
 }
 
 /// Finds the end token index of a constant expression terminated by `,`, `}`, `]`, or `;` at paren depth 0.
-pub pure fn scan_const_expr_end(toks List[CToken], start Int) Int
+pub pure fn scan_const_expr_end(toks List[CToken], start int) int
     ensures 0 <= result && result <= toks.len()
 {
     let n = toks.len()
@@ -1115,9 +1115,9 @@ pub pure fn scan_const_expr_end(toks List[CToken], start Int) Int
         }
         if pdepth == 0
             && (c_token_kind_eq(k, CTokenKind.TokComma)
-            || c_token_kind_eq(k, CTokenKind.TokRBrace)
-            || c_token_kind_eq(k, CTokenKind.TokRBracket)
-            || c_token_kind_eq(k, CTokenKind.TokSemi))
+                || c_token_kind_eq(k, CTokenKind.TokRBrace)
+                || c_token_kind_eq(k, CTokenKind.TokRBracket)
+                || c_token_kind_eq(k, CTokenKind.TokSemi))
         {
             return pos
         }

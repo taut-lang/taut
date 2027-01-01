@@ -11,7 +11,7 @@ import taut_compiler.syntax
 pub record MatMulImplInfo {
     pub impl_decl_id   syntax.DeclId
     pub method_decl_id syntax.DeclId
-    pub is_trait_impl  Bool
+    pub is_trait_impl  bool
     pub owner_name     Text
     pub generic_params List[syntax.GenericParamNode]
     pub self_ty        syntax.TypeId
@@ -21,7 +21,7 @@ pub record MatMulImplInfo {
 }
 
 record MatMulUnifyResult {
-    pub matched  Bool
+    pub matched  bool
     pub conflict Text
 }
 
@@ -35,11 +35,11 @@ impl MatMulUnifyResult {
     }
 }
 
-pure fn matmul_is_trait_name(name Text) Bool {
+pure fn matmul_is_trait_name(name Text) bool {
     name == "MatMul" || name.ends_with(".MatMul")
 }
 
-pure fn matmul_type_is_self_ref(arena syntax.AstArena, tid syntax.TypeId) Bool {
+pure fn matmul_type_is_self_ref(arena syntax.AstArena, tid syntax.TypeId) bool {
     if !tid.is_some() {
         return false
     }
@@ -52,7 +52,7 @@ pure fn matmul_type_is_self_ref(arena syntax.AstArena, tid syntax.TypeId) Bool {
         && len(tn.args) == 0 && len(tn.generic_args) == 0
 }
 
-pure fn matmul_type_is_self_output(arena syntax.AstArena, tid syntax.TypeId) Bool {
+pure fn matmul_type_is_self_output(arena syntax.AstArena, tid syntax.TypeId) bool {
     if !tid.is_some() {
         return false
     }
@@ -238,7 +238,7 @@ impl Resolver {
         arena syntax.AstArena,
         impl_gparams List[syntax.GenericParamNode],
         decl_gp syntax.GenericParamNode,
-        has_explicit Bool,
+        has_explicit bool,
         pat_arg syntax.GenericArgNode,
         actual_part Text,
         inout subst GenericSubst
@@ -273,7 +273,7 @@ impl Resolver {
                                 if prev.canon_key != actual_part {
                                     return MatMulUnifyResult.fail(
                                         "matmul `@` mismatch for `" ++ igp.name ++ "`: left has `"
-                                        ++ prev.canon_key ++ "`, right has `" ++ actual_part ++ "`"
+                                            ++ prev.canon_key ++ "`, right has `" ++ actual_part ++ "`"
                                     )
                                 }
                                 return MatMulUnifyResult.ok()
@@ -297,7 +297,7 @@ impl Resolver {
                 syntax.GenericParamKind.GpConst => {
                     if pat_arg.kind.tag() == syntax.GenericArgKind.GaConst.tag() {
                         self.eval_const_generic_arg_key(arena, pat_arg.const_expr, subst)
-                            ?? syntax.SyntaxFmt.type_to_text(arena, pat_arg.ty)
+                        ?? syntax.SyntaxFmt.type_to_text(arena, pat_arg.ty)
                     } else if pat_arg.ty.is_some() {
                         let tidx = pat_arg.ty.raw() - 1
                         if tidx >= 0 && tidx < len(arena.types) {
@@ -321,7 +321,7 @@ impl Resolver {
             if exp_key != actual_part {
                 return MatMulUnifyResult.fail(
                     "matmul `@` parameter `" ++ decl_gp.name ++ "` expects `"
-                    ++ exp_key ++ "`, found `" ++ actual_part ++ "`"
+                        ++ exp_key ++ "`, found `" ++ actual_part ++ "`"
                 )
             }
             return MatMulUnifyResult.ok()
@@ -340,7 +340,7 @@ impl Resolver {
             if def_key != actual_part {
                 return MatMulUnifyResult.fail(
                     "matmul `@` parameter `" ++ decl_gp.name ++ "` expects `"
-                    ++ def_key ++ "`, found `" ++ actual_part ++ "`"
+                        ++ def_key ++ "`, found `" ++ actual_part ++ "`"
                 )
             }
         }
@@ -356,7 +356,7 @@ impl Resolver {
         pat_tid syntax.TypeId,
         actual_tid SemTypeId,
         inout subst GenericSubst,
-        depth Int
+        depth int
     ) MatMulUnifyResult {
         if depth > 16 || !pat_tid.is_some() {
             return MatMulUnifyResult.fail("missing pattern type")
@@ -388,7 +388,7 @@ impl Resolver {
                             if !self.generic_inferred_types_match(prev.canon_key, prev.ty_id, cur_key, actual_tid) {
                                 return MatMulUnifyResult.fail(
                                     "matmul `@` mismatch for `" ++ igp.name ++ "`: left has `"
-                                    ++ prev.canon_key ++ "`, right has `" ++ cur_key ++ "`"
+                                        ++ prev.canon_key ++ "`, right has `" ++ cur_key ++ "`"
                                 )
                             }
                             return MatMulUnifyResult.ok()
@@ -413,7 +413,7 @@ impl Resolver {
             }
             return MatMulUnifyResult.fail(
                 "matmul `@` expects `" ++ syntax.SyntaxFmt.type_to_text(arena, pat_tid)
-                ++ "`, found `" ++ at.display_name() ++ "`"
+                    ++ "`, found `" ++ at.display_name() ++ "`"
             )
         }
         // Generic type pattern (`Matrix[M, K, DType]` or `Matrix[M, K]` with default `DType = Float32`)
@@ -517,7 +517,7 @@ impl Resolver {
                 let cand = self.matmul_impls[ci]
                 if cand.is_trait_impl == want_trait
                     && (cand.owner_name == lhs_head
-                    || (!unfolded_lhs_head.is_empty() && cand.owner_name == unfolded_lhs_head)) {
+                        || (!unfolded_lhs_head.is_empty() && cand.owner_name == unfolded_lhs_head)) {
                     var subst = GenericSubst.empty()
                     let l_res = self.unify_matmul_pattern_ty(arena, cand.generic_params, cand.self_ty, lt, subst, 0)
                     if l_res.matched {

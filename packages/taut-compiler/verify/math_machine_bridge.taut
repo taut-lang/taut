@@ -11,7 +11,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Closed canonical machine scalar classification (16 concrete machine types + `MsNone`).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum MachineScalarKind {
     MsNone  = 0
@@ -34,7 +34,7 @@ pub enum MachineScalarKind {
 }
 
 /// Closed 0-byte mathematical ghost type classification (`D-90` Rule 4).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum MathGhostKind {
     MgNone    = 0
@@ -46,36 +46,61 @@ pub enum MathGhostKind {
 }
 
 impl MachineScalarKind {
-    /// Classifies any `D-90` lowercase or legacy PascalCase machine scalar name (0 `_ =>`).
+    /// Classifies strictly the 19 active `D-90` lowercase machine scalar names (`0` legacy bypasses, `0` `_ =>`).
     pub pure fn from_name(name Text) MachineScalarKind
         ensures result.tag() <= 16u8
     {
-        if name == "i8" || name == "Int8" { return MachineScalarKind.MsI8 }
-        if name == "i16" || name == "Int16" { return MachineScalarKind.MsI16 }
-        if name == "i32" || name == "Int32" { return MachineScalarKind.MsI32 }
-        if name.match("int" | "i64" | "Int" | "Int64") { return MachineScalarKind.MsI64 }
-        if name == "isize" || name == "ISize" { return MachineScalarKind.MsISize }
-        if name.match("u8" | "byte" | "UInt8" | "Byte") { return MachineScalarKind.MsU8 }
-        if name == "u16" || name == "UInt16" { return MachineScalarKind.MsU16 }
-        if name == "u32" || name == "UInt32" { return MachineScalarKind.MsU32 }
-        if name == "u64" || name == "UInt64" { return MachineScalarKind.MsU64 }
-        if name == "usize" || name == "USize" { return MachineScalarKind.MsUSize }
-        if name == "f16" || name == "Float16" { return MachineScalarKind.MsF16 }
-        if name == "bf16" || name == "BFloat16" { return MachineScalarKind.MsBF16 }
-        if name == "f32" || name == "Float32" { return MachineScalarKind.MsF32 }
-        if name.match("float" | "f64" | "Float" | "Float64") { return MachineScalarKind.MsF64 }
-        if name == "bool" || name == "Bool" { return MachineScalarKind.MsBool }
-        if name == "char" || name == "Char" { return MachineScalarKind.MsChar }
+        if name == "i8" { return MachineScalarKind.MsI8 }
+        if name == "i16" { return MachineScalarKind.MsI16 }
+        if name == "i32" { return MachineScalarKind.MsI32 }
+        if name == "int" || name == "i64" { return MachineScalarKind.MsI64 }
+        if name == "isize" { return MachineScalarKind.MsISize }
+        if name == "u8" || name == "byte" { return MachineScalarKind.MsU8 }
+        if name == "u16" { return MachineScalarKind.MsU16 }
+        if name == "u32" { return MachineScalarKind.MsU32 }
+        if name == "u64" { return MachineScalarKind.MsU64 }
+        if name == "usize" { return MachineScalarKind.MsUSize }
+        if name == "f16" { return MachineScalarKind.MsF16 }
+        if name == "bf16" { return MachineScalarKind.MsBF16 }
+        if name == "f32" { return MachineScalarKind.MsF32 }
+        if name == "float" || name == "f64" { return MachineScalarKind.MsF64 }
+        if name == "bool" { return MachineScalarKind.MsBool }
+        if name == "char" { return MachineScalarKind.MsChar }
         MachineScalarKind.MsNone
     }
 
-    pub pure fn is_scalar(self) Bool
+    /// Internal-only L0 helper classifying canonicalized internal primitive names (`"Int8"`..`"Char"` or lowercase).
+    pure fn from_internal_canon_name(name Text) MachineScalarKind
+        ensures result.tag() <= 16u8
+    {
+        let direct = MachineScalarKind.from_name(name)
+        if direct.is_scalar() { return direct }
+        if name == "Int8" { return MachineScalarKind.MsI8 }
+        if name == "Int16" { return MachineScalarKind.MsI16 }
+        if name == "Int32" { return MachineScalarKind.MsI32 }
+        if name == "Int" || name == "Int64" { return MachineScalarKind.MsI64 }
+        if name == "ISize" { return MachineScalarKind.MsISize }
+        if name == "UInt8" || name == "Byte" { return MachineScalarKind.MsU8 }
+        if name == "UInt16" { return MachineScalarKind.MsU16 }
+        if name == "UInt32" { return MachineScalarKind.MsU32 }
+        if name == "UInt64" { return MachineScalarKind.MsU64 }
+        if name == "USize" { return MachineScalarKind.MsUSize }
+        if name == "Float16" { return MachineScalarKind.MsF16 }
+        if name == "BFloat16" { return MachineScalarKind.MsBF16 }
+        if name == "Float32" { return MachineScalarKind.MsF32 }
+        if name == "Float" || name == "Float64" { return MachineScalarKind.MsF64 }
+        if name == "Bool" { return MachineScalarKind.MsBool }
+        if name == "Char" { return MachineScalarKind.MsChar }
+        MachineScalarKind.MsNone
+    }
+
+    pub pure fn is_scalar(self) bool
         ensures result == (self.tag() >= 1u8)
     {
         self.tag() >= 1u8
     }
 
-    pub pure fn is_signed_int(self) Bool {
+    pub pure fn is_signed_int(self) bool {
         match self {
             MachineScalarKind.MsI8 | MachineScalarKind.MsI16 | MachineScalarKind.MsI32
                 | MachineScalarKind.MsI64 | MachineScalarKind.MsISize => true
@@ -86,7 +111,7 @@ impl MachineScalarKind {
         }
     }
 
-    pub pure fn is_unsigned_int(self) Bool {
+    pub pure fn is_unsigned_int(self) bool {
         match self {
             MachineScalarKind.MsU8 | MachineScalarKind.MsU16 | MachineScalarKind.MsU32
                 | MachineScalarKind.MsU64 | MachineScalarKind.MsUSize => true
@@ -97,11 +122,11 @@ impl MachineScalarKind {
         }
     }
 
-    pub pure fn is_int(self) Bool {
+    pub pure fn is_int(self) bool {
         self.is_signed_int() || self.is_unsigned_int()
     }
 
-    pub pure fn is_float(self) Bool {
+    pub pure fn is_float(self) bool {
         match self {
             MachineScalarKind.MsF16 | MachineScalarKind.MsBF16 | MachineScalarKind.MsF32
                 | MachineScalarKind.MsF64 => true
@@ -113,7 +138,7 @@ impl MachineScalarKind {
         }
     }
 
-    pub pure fn bit_width(self, ptr_bits Int) Int
+    pub pure fn bit_width(self, ptr_bits int) int
         ensures result >= 0 && result <= 64
     {
         let pw = if ptr_bits == 32 { 32 } else { 64 }
@@ -130,7 +155,7 @@ impl MachineScalarKind {
     }
 
     /// Rule 1: Exact signed/unsigned bit-width range interval injected into L0.
-    pub pure fn rule1_interval(self, ptr_bits Int) Interval {
+    pub pure fn rule1_interval(self, ptr_bits int) Interval {
         match self {
             MachineScalarKind.MsI8 => Interval.range(-128, 127)
             MachineScalarKind.MsI16 => Interval.range(-32768, 32767)
@@ -163,20 +188,20 @@ impl MathGhostKind {
         ensures result.tag() <= 5u8
     {
         if name == "Nat" { return MathGhostKind.MgNat }
-        if name == "MathInt" { return MathGhostKind.MgMathInt }
+        if name == "Int" || name == "MathInt" { return MathGhostKind.MgMathInt }
         if name == "Rat" { return MathGhostKind.MgRat }
         if name == "Real" { return MathGhostKind.MgReal }
         if name == "Prop" { return MathGhostKind.MgProp }
         MathGhostKind.MgNone
     }
 
-    pub pure fn is_math_ghost(self) Bool
+    pub pure fn is_math_ghost(self) bool
         ensures result == (self.tag() >= 1u8)
     {
         self.tag() >= 1u8
     }
 
-    pub pure fn is_nonneg(self) Bool {
+    pub pure fn is_nonneg(self) bool {
         match self {
             MathGhostKind.MgNat => true
             MathGhostKind.MgNone | MathGhostKind.MgMathInt | MathGhostKind.MgRat
@@ -185,7 +210,7 @@ impl MathGhostKind {
     }
 
     /// Rule 4: One-way lossless promotion from machine scalar into 0-byte mathematical type.
-    pub pure fn allows_promotion_from(self, src MachineScalarKind, proved_nonneg Bool) Bool
+    pub pure fn allows_promotion_from(self, src MachineScalarKind, proved_nonneg bool) bool
         ensures self.tag() == 0u8 => !result
     {
         match self {
@@ -198,7 +223,7 @@ impl MathGhostKind {
     }
 
     /// Fail-closed runtime barrier predicate (`E0703` when false).
-    pub pure fn allows_in_context(self, in_ghost_ctx Bool) Bool
+    pub pure fn allows_in_context(self, in_ghost_ctx bool) bool
         ensures in_ghost_ctx => result
     {
         in_ghost_ctx || !self.is_math_ghost()
@@ -230,17 +255,17 @@ pub pure fn canonical_prim_type_name(name Text) Text {
 }
 
 /// True iff `name` is one of the 19 `D-90` lowercase machine primitive spellings.
-pub pure fn is_d90_lowercase_prim_name(name Text) Bool {
+pub pure fn is_d90_lowercase_prim_name(name Text) bool {
     name.match(
         "int" | "i8" | "i16" | "i32" | "i64" | "isize"
-        | "u8" | "byte" | "u16" | "u32" | "u64" | "usize"
-        | "float" | "f16" | "bf16" | "f32" | "f64"
-        | "bool" | "char"
+            | "u8" | "byte" | "u16" | "u32" | "u64" | "usize"
+            | "float" | "f16" | "bf16" | "f32" | "f64"
+            | "bool" | "char"
     )
 }
 
 /// True iff `name` is a built-in 0-byte mathematical ghost type name (`Nat`/`MathInt`/`Rat`/`Real`/`Prop`).
-pub pure fn is_builtin_math_ghost_name(name Text) Bool {
+pub pure fn is_builtin_math_ghost_name(name Text) bool {
     MathGhostKind.from_name(name).is_math_ghost()
 }
 
@@ -263,8 +288,8 @@ impl MathMachineBarrierChecker {
                 Some(d) => {
                     if is_builtin_math_ghost_name(d.name)
                         && (d.kind.tag() == syntax.DeclKind.DkRecord.tag()
-                        || d.kind.tag() == syntax.DeclKind.DkEnum.tag()
-                        || d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag())
+                            || d.kind.tag() == syntax.DeclKind.DkEnum.tag()
+                            || d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag())
                         && !d.is_ghost && !d.is_proof && !attrs_has(d.attrs, "proof.inductive") {
                         if !list_has_text(out, d.name) {
                             out.push(d.name)
@@ -278,9 +303,10 @@ impl MathMachineBarrierChecker {
         out
     }
 
-    pure fn is_active_math_ghost_name(name Text, user_declared List[Text]) Bool {
+    pure fn is_active_math_ghost_name(name Text, user_declared List[Text]) bool {
         let leaf = strip_mod_qual_name(name)
-        is_builtin_math_ghost_name(leaf) && !list_has_text(user_declared, leaf)
+        // Runtime `Int` is already rejected with dedicated `E0460` by `ZeroLegacyPrimGuard`.
+        leaf != "Int" && is_builtin_math_ghost_name(leaf) && !list_has_text(user_declared, leaf)
     }
 
     /// Recursively checks whether AST type `tid` contains any active 0-byte math ghost type.
@@ -288,7 +314,7 @@ impl MathMachineBarrierChecker {
         arena syntax.AstArena,
         tid syntax.TypeId,
         user_declared List[Text],
-        depth Int
+        depth int
     ) Text {
         if depth > 16 || !tid.is_some() {
             return ""
@@ -338,7 +364,7 @@ impl MathMachineBarrierChecker {
         user_declared List[Text],
         math_vars List[Text],
         inout diags List[Diag],
-        depth Int
+        depth int
     ) {
         if depth > VERIFY_MAX_DEPTH {
             return
@@ -365,9 +391,9 @@ impl MathMachineBarrierChecker {
                                 diags.push(Diag.new(
                                         DiagCode.E0703,
                                         "0-byte mathematical ghost type `" ++ ann_mg
-                                        ++ "` cannot be bound in runtime variable `" ++ st.name ++ "` (D-90 Rule 4)",
+                                            ++ "` cannot be bound in runtime variable `" ++ st.name ++ "` (D-90 Rule 4)",
                                         "move `" ++ st.name
-                                        ++ "` inside a `ghost { ... }` / `proof { ... }` block or use a machine scalar (`int`, `u64`, `f64`)",
+                                            ++ "` inside a `ghost { ... }` / `proof { ... }` block or use a machine scalar (`int`, `u64`, `f64`)",
                                         st.span
                                 ))
                                 if !st.name.is_empty() && !list_has_text(cur_mvars, st.name) {
@@ -383,7 +409,7 @@ impl MathMachineBarrierChecker {
                                 diags.push(Diag.new(
                                         DiagCode.E0703,
                                         "mathematical ghost value cannot flow into runtime binding `" ++ st.name
-                                        ++ "` (D-90 Rule 4)",
+                                            ++ "` (D-90 Rule 4)",
                                         "keep `Nat`/`MathInt`/`Rat`/`Real`/`Prop` strictly inside `ghost`/`proof`/contract contexts",
                                         st.span
                                 ))
@@ -483,7 +509,7 @@ impl MathMachineBarrierChecker {
         user_declared List[Text],
         math_vars List[Text],
         inout diags List[Diag],
-        depth Int
+        depth int
     ) {
         if depth > VERIFY_MAX_DEPTH || !eid.is_some() {
             return
@@ -540,8 +566,8 @@ impl MathMachineBarrierChecker {
         eid syntax.ExprId,
         user_declared List[Text],
         math_vars List[Text],
-        depth Int
-    ) Bool {
+        depth int
+    ) bool {
         if depth > 24 || !eid.is_some() {
             return false
         }
@@ -655,7 +681,7 @@ impl MathMachineBarrierChecker {
             diags.push(Diag.new(
                     DiagCode.E0703,
                     "runtime function `" ++ d.name ++ "` cannot return 0-byte mathematical ghost type `" ++ rmg
-                    ++ "` (D-90 Rule 4)",
+                        ++ "` (D-90 Rule 4)",
                     "mark `" ++ d.name ++ "` as `ghost fn` or `proof fn`, or return a machine scalar (`int`, `u64`, `f64`)",
                     d.span
             ))
@@ -670,7 +696,7 @@ impl MathMachineBarrierChecker {
                 diags.push(Diag.new(
                         DiagCode.E0703,
                         "runtime function `" ++ d.name ++ "` cannot take 0-byte mathematical ghost parameter `"
-                        ++ pm.name ++ " " ++ pmg ++ "` (D-90 Rule 4)",
+                            ++ pm.name ++ " " ++ pmg ++ "` (D-90 Rule 4)",
                         "mark `" ++ d.name ++ "` as `ghost fn` / `proof fn` or accept a bounded machine scalar",
                         pm.span
                 ))
@@ -745,8 +771,8 @@ impl MathMachineBarrierChecker {
                                     diags.push(Diag.new(
                                             DiagCode.E0703,
                                             "runtime enum `" ++ d.name ++ "." ++ v.name
-                                            ++ "` cannot carry 0-byte mathematical ghost payload `" ++ pmg
-                                            ++ "` (D-90 Rule 4)",
+                                                ++ "` cannot carry 0-byte mathematical ghost payload `" ++ pmg
+                                                ++ "` (D-90 Rule 4)",
                                             "mark the enum `ghost enum` or store a bounded machine scalar",
                                             v.span
                                     ))
@@ -766,8 +792,8 @@ impl MathMachineBarrierChecker {
                                         diags.push(Diag.new(
                                                 DiagCode.E0703,
                                                 "runtime enum `" ++ d.name ++ "." ++ v.name ++ "` field `" ++ vf.name
-                                                ++ "` cannot hold 0-byte mathematical ghost type `" ++ fmg
-                                                ++ "` (D-90 Rule 4)",
+                                                    ++ "` cannot hold 0-byte mathematical ghost type `" ++ fmg
+                                                    ++ "` (D-90 Rule 4)",
                                                 "mark field `ghost` or mark enum `ghost enum`",
                                                 vf.span
                                         ))
@@ -792,8 +818,8 @@ impl MathMachineBarrierChecker {
                                     diags.push(Diag.new(
                                             DiagCode.E0703,
                                             "runtime record `" ++ d.name ++ "` field `" ++ f.name
-                                            ++ "` cannot hold 0-byte mathematical ghost type `" ++ fmg
-                                            ++ "` (D-90 Rule 4)",
+                                                ++ "` cannot hold 0-byte mathematical ghost type `" ++ fmg
+                                                ++ "` (D-90 Rule 4)",
                                             "mark field `ghost " ++ f.name ++ " " ++ fmg ++ "` or mark record `ghost record`",
                                             f.span
                                     ))
@@ -815,7 +841,7 @@ impl MathMachineBarrierChecker {
 // ============================================================================
 
 impl TyKind {
-    pub pure fn is_unsigned_int_scalar(self) Bool {
+    pub pure fn is_unsigned_int_scalar(self) bool {
         match self {
             TyUInt8 | TyUInt16 | TyUInt32 | TyUInt64 => true
             TyUnknown | TyUnit | TyBool | TyInt | TyInt8 | TyInt16 | TyInt32 | TyInt64 | TyFloat | TyFloat32
@@ -826,20 +852,20 @@ impl TyKind {
 }
 
 impl Ty {
-    pub pure fn is_unsigned_int(self) Bool {
+    pub pure fn is_unsigned_int(self) bool {
         self.kind.is_unsigned_int_scalar()
     }
 
-    pure fn is_nat_ghost_kind(self) Bool {
+    pure fn is_nat_ghost_kind(self) bool {
         self.kind.tag() == TyKind.TyEnum.tag() || self.kind.tag() == TyKind.TyRecord.tag()
     }
 }
 
-pure fn is_d90_no_heap_prim_name(name Text) Bool {
+pure fn is_d90_no_heap_prim_name(name Text) bool {
     canonical_prim_type_name(name).match(
         "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
-        | "USize" | "Byte" | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
-        | "Unit" | "Ptr" | "MutPtr" | "CStr" | "CVoid"
+            | "USize" | "Byte" | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
+            | "Unit" | "Ptr" | "MutPtr" | "CStr" | "CVoid"
     )
 }
 
@@ -868,7 +894,7 @@ impl TypeTable {
         SemTypeId.from(0)
     }
 
-    pure fn is_math_ghost_enum(self, name Text) Bool {
+    pure fn is_math_ghost_enum(self, name Text) bool {
         match self.find_enum(name) {
             Some(e) => e.is_proof_inductive && is_builtin_math_ghost_name(e.name)
             None => false
@@ -900,14 +926,38 @@ impl Resolver {
         }
     }
 
-    pure fn d90_math_promotion_allows(et Ty, at Ty) Bool {
+    pure fn d90_math_promotion_allows(et Ty, at Ty) bool {
+        if et.kind.tag() != TyKind.TyRecord.tag() {
+            return false
+        }
         let et_mg = MathGhostKind.from_name(et.name)
-        et_mg.is_math_ghost() && et_mg.allows_promotion_from(MachineScalarKind.from_name(at.name), true)
+        if !et_mg.is_math_ghost() {
+            return false
+        }
+        if at.kind.tag() == TyKind.TyRecord.tag() {
+            let at_mg = MathGhostKind.from_name(at.name)
+            if at_mg.is_math_ghost() {
+                if et_mg.tag() == at_mg.tag() { return true }
+                if et_mg.tag() == MathGhostKind.MgMathInt.tag() && at_mg.tag() == MathGhostKind.MgNat.tag() { return true }
+                if et_mg.tag() == MathGhostKind.MgRat.tag()
+                    && (at_mg.tag() == MathGhostKind.MgNat.tag() || at_mg.tag() == MathGhostKind.MgMathInt.tag()) {
+                    return true
+                }
+                if et_mg.tag() == MathGhostKind.MgReal.tag()
+                    && (at_mg.tag() == MathGhostKind.MgNat.tag()
+                        || at_mg.tag() == MathGhostKind.MgMathInt.tag()
+                        || at_mg.tag() == MathGhostKind.MgRat.tag()) {
+                    return true
+                }
+            }
+        }
+        et_mg.allows_promotion_from(MachineScalarKind.from_internal_canon_name(at.name), true)
     }
 
     pure fn check_d90_int_lit_or_alg(inout self, en syntax.ExprNode, outer_expected_ty SemTypeId) SemTypeId {
-        let exp_name = self.types.get(outer_expected_ty).name
-        if is_builtin_math_ghost_name(exp_name) && exp_name != "Prop"
+        let exp_ty = self.types.get(outer_expected_ty)
+        let exp_name = exp_ty.name
+        if exp_ty.kind.tag() == TyKind.TyRecord.tag() && is_builtin_math_ghost_name(exp_name) && exp_name != "Prop"
             && int_lit_suffix_type_head(en.text).is_empty() {
             return outer_expected_ty
         }
@@ -926,51 +976,62 @@ impl Resolver {
         self,
         lt_info Ty,
         rt_info Ty,
-        l_enum Bool,
-        r_enum Bool,
-        lhs_is_nonneg_lit Bool,
-        rhs_is_nonneg_lit Bool
-    ) Bool {
-        let math_cmp_ok = (is_builtin_math_ghost_name(lt_info.name)
-            && (is_builtin_math_ghost_name(rt_info.name) || rt_info.is_int_scalar() || rhs_is_nonneg_lit))
-            || (is_builtin_math_ghost_name(rt_info.name)
-            && (is_builtin_math_ghost_name(lt_info.name) || lt_info.is_int_scalar() || lhs_is_nonneg_lit))
+        l_enum bool,
+        r_enum bool,
+        lhs_is_nonneg_lit bool,
+        rhs_is_nonneg_lit bool
+    ) bool {
+        let lt_mg = lt_info.kind.tag() == TyKind.TyRecord.tag() && is_builtin_math_ghost_name(lt_info.name)
+        let rt_mg = rt_info.kind.tag() == TyKind.TyRecord.tag() && is_builtin_math_ghost_name(rt_info.name)
+        let math_cmp_ok = (lt_mg && (rt_mg || rt_info.is_int_scalar() || rhs_is_nonneg_lit))
+            || (rt_mg && (lt_mg || lt_info.is_int_scalar() || lhs_is_nonneg_lit))
         math_cmp_ok || (self.has_std_proof && (
                 (l_enum && lt_info.name == "Nat" && ((r_enum && rt_info.name == "Nat") || rhs_is_nonneg_lit))
-                || (r_enum && rt_info.name == "Nat" && ((l_enum && lt_info.name == "Nat") || lhs_is_nonneg_lit))
+                    || (r_enum && rt_info.name == "Nat" && ((l_enum && lt_info.name == "Nat") || lhs_is_nonneg_lit))
         ))
     }
 
     pure fn try_d90_math_binary(
         self,
-        op UInt8,
+        op u8,
         lt_info Ty,
         rt_info Ty,
-        lhs_is_unsuffixed_lit Bool,
-        rhs_is_unsuffixed_lit Bool
+        lhs_is_unsuffixed_lit bool,
+        rhs_is_unsuffixed_lit bool
     ) SemTypeId {
         let is_math_arith_op = op == syntax.BinOpKind.BinAdd.tag() || op == syntax.BinOpKind.BinSub.tag()
             || op == syntax.BinOpKind.BinMul.tag()
+            || op == syntax.BinOpKind.BinDiv.tag() || op == syntax.BinOpKind.BinRem.tag()
+        let lt_is_rec = lt_info.kind.tag() == TyKind.TyRecord.tag()
+        let rt_is_rec = rt_info.kind.tag() == TyKind.TyRecord.tag()
+        let lt_nat = lt_is_rec && lt_info.name == "Nat"
+        let rt_nat = rt_is_rec && rt_info.name == "Nat"
+        let lt_mi = lt_is_rec && lt_info.name == "MathInt"
+        let rt_mi = rt_is_rec && rt_info.name == "MathInt"
+        let lt_rr = lt_is_rec && lt_info.name.match("Rat" | "Real")
+        let rt_rr = rt_is_rec && rt_info.name.match("Rat" | "Real")
+        let lt_mg = lt_is_rec && is_builtin_math_ghost_name(lt_info.name)
+        let rt_mg = rt_is_rec && is_builtin_math_ghost_name(rt_info.name)
         if is_math_arith_op
-            && ((lt_info.name == "Nat" && (rt_info.name == "Nat" || rhs_is_unsuffixed_lit || rt_info.is_unsigned_int()))
-            || (rt_info.name == "Nat" && (lt_info.name == "Nat" || lhs_is_unsuffixed_lit || lt_info.is_unsigned_int()))) {
+            && ((lt_nat && (rt_nat || rhs_is_unsuffixed_lit || rt_info.is_unsigned_int()))
+                || (rt_nat && (lt_nat || lhs_is_unsuffixed_lit || lt_info.is_unsigned_int()))) {
             return self.types.lookup_named_type("Nat")
         }
         if is_math_arith_op
-            && ((lt_info.name == "MathInt" && (rt_info.name.match("MathInt" | "Nat") || rt_info.is_int_scalar() || rhs_is_unsuffixed_lit))
-            || (rt_info.name == "MathInt" && (lt_info.name.match("MathInt" | "Nat") || lt_info.is_int_scalar() || lhs_is_unsuffixed_lit))) {
+            && ((lt_mi && (rt_mi || rt_nat || rt_info.is_int_scalar() || rhs_is_unsuffixed_lit))
+                || (rt_mi && (lt_mi || lt_nat || lt_info.is_int_scalar() || lhs_is_unsuffixed_lit))) {
             return self.types.lookup_named_type("MathInt")
         }
-        if (is_math_arith_op || op == syntax.BinOpKind.BinDiv.tag())
-            && ((lt_info.name.match("Rat" | "Real") && (is_builtin_math_ghost_name(rt_info.name) || rt_info.is_int_scalar() || rt_info.kind.is_float_scalar()))
-            || (rt_info.name.match("Rat" | "Real") && (is_builtin_math_ghost_name(lt_info.name) || lt_info.is_int_scalar() || lt_info.kind.is_float_scalar()))) {
+        if is_math_arith_op
+            && ((lt_rr && (rt_mg || rt_info.is_int_scalar() || rt_info.kind.is_float_scalar()))
+                || (rt_rr && (lt_mg || lt_info.is_int_scalar() || lt_info.kind.is_float_scalar()))) {
             return self.types.lookup_named_type(if lt_info.name == "Real" || rt_info.name == "Real" { "Real" } else { "Rat" })
         }
         SemTypeId.from(0)
     }
 }
 
-pure fn d90_alg_int_scalar_info(name Text) (Bool, Int, Bool) {
+pure fn d90_alg_int_scalar_info(name Text) (bool, int, bool) {
     let cn = canonical_prim_type_name(name)
     if cn == "Int8" { return (true, 8, true) }
     if cn == "Int16" { return (true, 16, true) }
@@ -983,7 +1044,7 @@ pure fn d90_alg_int_scalar_info(name Text) (Bool, Int, Bool) {
     (false, 0, false)
 }
 
-pure fn d90_ag_scalar_bounds_for_head(head Text, ptr_bits Int) Option[Interval] {
+pure fn d90_ag_scalar_bounds_for_head(head Text, ptr_bits int) Option[Interval] {
     let ch = canonical_prim_type_name(head)
     if ch == "Int8" { return Some(Interval.range(-128, 127)) }
     if ch == "UInt8" || ch == "Byte" { return Some(Interval.range(0, 255)) }
@@ -998,7 +1059,7 @@ pure fn d90_ag_scalar_bounds_for_head(head Text, ptr_bits Int) Option[Interval] 
     None
 }
 
-pure fn d90_exact_int_bits_for_proof(head Text) Int {
+pure fn d90_exact_int_bits_for_proof(head Text) int {
     let ch = canonical_prim_type_name(head)
     if ch.match("Int8" | "UInt8" | "Byte") { return 8 }
     if ch.match("Int16" | "UInt16") { return 16 }
@@ -1007,7 +1068,7 @@ pure fn d90_exact_int_bits_for_proof(head Text) Int {
     0
 }
 
-pure fn is_d90_repr_discr_int_name(name Text) Bool {
+pure fn is_d90_repr_discr_int_name(name Text) bool {
     canonical_prim_type_name(name).match(
         "Int" | "Int64" | "UInt64" | "Int32" | "UInt32" | "Int16" | "UInt16" | "UInt8" | "Byte" | "Char"
     )
@@ -1046,7 +1107,7 @@ pure fn resolve_scalar_assoc_const_type(types TypeTable, raw_type Text, member T
 }
 
 /// Exact L0 interval for built-in scalar associated constants (`u8.MAX` -> `[255, 255]`, `u64.MAX` -> `[0, +inf)`, ...).
-pure fn eval_scalar_assoc_const_interval(raw_type Text, member Text, ptr_bits Int) Option[Interval] {
+pure fn eval_scalar_assoc_const_interval(raw_type Text, member Text, ptr_bits int) Option[Interval] {
     let ms = MachineScalarKind.from_name(raw_type)
     if !ms.is_scalar() {
         return None
@@ -1107,37 +1168,4 @@ pure fn eval_scalar_assoc_const_interval(raw_type Text, member Text, ptr_bits In
         return Some(Interval.top())
     }
     None
-}
-
-pure fn is_canon_bool_ty(name Text) Bool {
-    canonical_prim_type_name(name) == "Bool"
-}
-
-pure fn is_canon_i64_ty(name Text) Bool {
-    canonical_prim_type_name(name).match("Int" | "Int64")
-}
-
-pure fn is_canon_u64_ty(name Text) Bool {
-    canonical_prim_type_name(name).match("UInt64" | "USize")
-}
-
-pure fn is_canon_uint_ty(name Text) Bool {
-    canonical_prim_type_name(name).match("UInt64" | "USize" | "UInt32" | "UInt16" | "UInt8" | "Byte")
-}
-
-pure fn resolve_scalar_assoc_const_lhs(
-    types TypeTable,
-    syms SymTable,
-    arena syntax.AstArena,
-    lhs syntax.ExprId,
-    member Text
-) Option[SemTypeId] {
-    match arena_get_expr(arena, lhs) {
-        Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && syms.lookup(ln.text).is_none() {
-            resolve_scalar_assoc_const_type(types, ln.text, member)
-        } else {
-            None
-        }
-        None => None
-    }
 }

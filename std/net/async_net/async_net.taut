@@ -11,50 +11,50 @@ attr lean_model(pin Text)
 // 1. Structured Wait Hints (Packed into `yield_val(hint)` for AsyncExecutor)
 // =========================================================================
 
-pub const WAIT_KIND_YIELD    Int = 0
-pub const WAIT_KIND_READ     Int = 1
-pub const WAIT_KIND_WRITE    Int = 2
-pub const WAIT_KIND_TIMER    Int = 3
-pub const WAIT_KIND_BLOCKING Int = 4
+pub const WAIT_KIND_YIELD    int = 0
+pub const WAIT_KIND_READ     int = 1
+pub const WAIT_KIND_WRITE    int = 2
+pub const WAIT_KIND_TIMER    int = 3
+pub const WAIT_KIND_BLOCKING int = 4
 
-const WAIT_TAG_SHIFT Int = 56
-const WAIT_VAL_MASK  Int = 72057594037927935 // (1 << 56) - 1
+const WAIT_TAG_SHIFT int = 56
+const WAIT_VAL_MASK  int = 72057594037927935 // (1 << 56) - 1
 
-pub pure fn wait_yield() Int
+pub pure fn wait_yield() int
     ensures result == 0
 { 0 }
 
-pub pure fn wait_read(fd Int) Int
+pub pure fn wait_read(fd int) int
     ensures result >= 0 && (fd >= 0 || result == 0)
 {
     if fd < 0 { 0 } else { (WAIT_KIND_READ << WAIT_TAG_SHIFT) | (fd & WAIT_VAL_MASK) }
 }
 
-pub pure fn wait_write(fd Int) Int
+pub pure fn wait_write(fd int) int
     ensures result >= 0 && (fd >= 0 || result == 0)
 {
     if fd < 0 { 0 } else { (WAIT_KIND_WRITE << WAIT_TAG_SHIFT) | (fd & WAIT_VAL_MASK) }
 }
 
-pub pure fn wait_timer(deadline_ms Int) Int
+pub pure fn wait_timer(deadline_ms int) int
     ensures result >= 0 && (deadline_ms > 0 || result == 0)
 {
     if deadline_ms <= 0 { 0 } else { (WAIT_KIND_TIMER << WAIT_TAG_SHIFT) | (deadline_ms & WAIT_VAL_MASK) }
 }
 
-pub pure fn wait_blocking(req Int) Int
+pub pure fn wait_blocking(req int) int
     ensures result >= 0 && (req > 0 || result == 0)
 {
     if req <= 0 { 0 } else { (WAIT_KIND_BLOCKING << WAIT_TAG_SHIFT) | (req & WAIT_VAL_MASK) }
 }
 
-pub pure fn wait_hint_kind(hint Int) Int
+pub pure fn wait_hint_kind(hint int) int
     ensures result >= 0 && result <= 7
 {
     (hint >> WAIT_TAG_SHIFT) & 7
 }
 
-pub pure fn wait_hint_payload(hint Int) Int
+pub pure fn wait_hint_payload(hint int) int
     ensures result >= 0 && result <= WAIT_VAL_MASK
 {
     hint & WAIT_VAL_MASK
@@ -91,7 +91,7 @@ impl CancelToken {
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#async_net_is_cancelled_contract")
-    pub fn is_cancelled(self) Bool {
+    pub fn is_cancelled(self) bool {
         if atomic_load(self.flag, 1) != 0 {
             return true
         }
@@ -113,7 +113,7 @@ impl CancelToken {
 // 3. Non-Blocking Coroutine I/O & Timer Primitives
 // =========================================================================
 
-fn poll_fd_ready(rfd Int, fd Int, events Int, timeout_ms Int) Int
+fn poll_fd_ready(rfd int, fd int, events int, timeout_ms int) int
     ensures result >= 0
 {
     reactor_add(rfd, fd, events, fd)
@@ -122,7 +122,7 @@ fn poll_fd_ready(rfd Int, fd Int, events Int, timeout_ms Int) Int
     len(evs)
 }
 
-pure fn sat_deadline(now Int, ms Int) Int
+pure fn sat_deadline(now int, ms int) int
     ensures ms > 0 || result == now
     ensures ms <= 0 || result >= now
 {
@@ -138,7 +138,7 @@ pure fn sat_deadline(now Int, ms Int) Int
     }
 }
 
-pure fn sat_rem(dl Int, now Int) Int
+pure fn sat_rem(dl int, now int) int
     ensures result >= 0 && (dl > now || result == 0)
 {
     if dl <= now {
@@ -154,10 +154,10 @@ pure fn sat_rem(dl Int, now Int) Int
 }
 
 /// Non-blocking Reactor-multiplexed timer sleep (ZERO `thread_sleep_ms` blocking in `AsyncExecutor`!).
-pub async fn async_sleep_ms(ms Int) Int
+pub async fn async_sleep_ms(ms int) int
     ensures result == ms
 {
-    let t0 Int = time_now_ms()
+    let t0 int = time_now_ms()
     let deadline = sat_deadline(t0, ms)
     while time_now_ms() < deadline
         invariant ms <= 0 || deadline >= t0
@@ -170,7 +170,7 @@ pub async fn async_sleep_ms(ms Int) Int
 /// Non-blocking Reactor-multiplexed timer sleep with bounded cancellation latency.
 /// Returns `true` if the full sleep elapsed, or `false` if `tok` was cancelled early.
 @lean_model("proofs/lean4/StdWave3Soundness.lean#async_sleep_cancellable_contract")
-pub async fn async_sleep_cancellable(ms Int, tok CancelToken) Bool {
+pub async fn async_sleep_cancellable(ms int, tok CancelToken) bool {
     if ms <= 0 {
         return !tok.is_cancelled()
     }
@@ -190,7 +190,7 @@ pub async fn async_sleep_cancellable(ms Int, tok CancelToken) Bool {
 }
 
 /// Pure Reactor-driven non-blocking TCP accept (suspends on `wait_read(listen_fd)`).
-pub async fn async_accept_nb(listen_fd Int, timeout_ms Int) Int
+pub async fn async_accept_nb(listen_fd int, timeout_ms int) int
     ensures result >= -1
 {
     if listen_fd < 0 {
@@ -198,7 +198,7 @@ pub async fn async_accept_nb(listen_fd Int, timeout_ms Int) Int
     }
     net_set_nonblocking(listen_fd, true)
     let deadline = sat_deadline(time_now_ms(), timeout_ms)
-    var client_fd Int = net_tcp_accept(listen_fd)
+    var client_fd int = net_tcp_accept(listen_fd)
     while client_fd < 0 && time_now_ms() < deadline
         invariant listen_fd >= 0
     {
@@ -215,7 +215,7 @@ pub async fn async_accept_nb(listen_fd Int, timeout_ms Int) Int
 }
 
 /// Pure Reactor-driven non-blocking TCP read (suspends on `wait_read(fd)` until bytes arrive or timeout).
-pub async fn async_tcp_read(fd Int, max_bytes Int, timeout_ms Int) Bytes
+pub async fn async_tcp_read(fd int, max_bytes int, timeout_ms int) Bytes
     ensures fd >= 0 || result.len() == 0
     ensures max_bytes > 0 || result.len() == 0
 {
@@ -236,7 +236,7 @@ pub async fn async_tcp_read(fd Int, max_bytes Int, timeout_ms Int) Bytes
 }
 
 /// Pure Reactor-driven non-blocking TCP write (suspends on `wait_write(fd)` if socket buffer is full).
-pub async fn async_tcp_write(fd Int, data Bytes, timeout_ms Int) Int
+pub async fn async_tcp_write(fd int, data Bytes, timeout_ms int) int
     ensures result >= -2
 {
     if fd < 0 {
@@ -244,7 +244,7 @@ pub async fn async_tcp_write(fd Int, data Bytes, timeout_ms Int) Int
     }
     net_set_nonblocking(fd, true)
     let deadline = sat_deadline(time_now_ms(), timeout_ms)
-    var n Int = net_write(fd, data)
+    var n int = net_write(fd, data)
     while n < 0 && time_now_ms() < deadline
         invariant fd >= 0
     {
@@ -276,7 +276,7 @@ pub async fn async_dns_lookup(host Text) List[Text]
 
 /// Non-blocking TCP connect: resolves `host` via `async_dns_lookup` and tries each resolved IP
 /// (IPv4/IPv6 fallback) with a non-blocking socket suspended on `wait_write(fd)` via the shared Netpoller.
-pub async fn async_tcp_connect(host Text, port Int, timeout_ms Int) Int
+pub async fn async_tcp_connect(host Text, port int, timeout_ms int) int
     ensures result >= -1
 {
     if port < 0 || port > 65535 {
@@ -292,7 +292,7 @@ pub async fn async_tcp_connect(host Text, port Int, timeout_ms Int) Int
     while idx < n
         invariant 0 <= idx && idx <= n
     {
-        let fd Int = net_tcp_connect_nb(ips[idx], port)
+        let fd int = net_tcp_connect_nb(ips[idx], port)
         if fd >= 0 {
             if !net_last_would_block() {
                 return fd
@@ -309,7 +309,7 @@ pub async fn async_tcp_connect(host Text, port Int, timeout_ms Int) Int
 }
 
 /// Backwards-compatible Reactor-coupled TCP accept.
-pub async fn async_accept(rfd Int, listen_fd Int, timeout_ms Int) Int
+pub async fn async_accept(rfd int, listen_fd int, timeout_ms int) int
     ensures result >= -1
 {
     if listen_fd < 0 {
@@ -317,7 +317,7 @@ pub async fn async_accept(rfd Int, listen_fd Int, timeout_ms Int) Int
     }
     net_set_nonblocking(listen_fd, true)
     let deadline = sat_deadline(time_now_ms(), timeout_ms)
-    var client_fd Int = net_tcp_accept(listen_fd)
+    var client_fd int = net_tcp_accept(listen_fd)
     while client_fd < 0 && time_now_ms() < deadline
         invariant listen_fd >= 0
     {
@@ -334,7 +334,7 @@ pub async fn async_accept(rfd Int, listen_fd Int, timeout_ms Int) Int
     }
 }
 
-pub async fn async_wait_readable(rfd Int, fd Int, timeout_ms Int) Int
+pub async fn async_wait_readable(rfd int, fd int, timeout_ms int) int
     ensures result >= 0
 {
     let y = yield_val(wait_read(fd)).await
@@ -342,7 +342,7 @@ pub async fn async_wait_readable(rfd Int, fd Int, timeout_ms Int) Int
     poll_fd_ready(rfd, fd, rct.EVENT_READ, timeout_ms)
 }
 
-pub async fn async_wait_writable(rfd Int, fd Int, timeout_ms Int) Int
+pub async fn async_wait_writable(rfd int, fd int, timeout_ms int) int
     ensures result >= 0
 {
     let y = yield_val(wait_write(fd)).await
@@ -352,7 +352,7 @@ pub async fn async_wait_writable(rfd Int, fd Int, timeout_ms Int) Int
 
 /// Multiplexes readiness across two descriptors in a single OS `kqueue`/`epoll`/`WSAPoll` wait.
 /// Returns the ready `fd`, or `-1` on timeout.
-pub async fn async_select_readable2(rfd Int, fd1 Int, fd2 Int, timeout_ms Int) Int
+pub async fn async_select_readable2(rfd int, fd1 int, fd2 int, timeout_ms int) int
     ensures result == -1 || result == fd1 || result == fd2
 {
     let y = yield_val(wait_read(fd1)).await
@@ -363,7 +363,7 @@ pub async fn async_select_readable2(rfd Int, fd1 Int, fd2 Int, timeout_ms Int) I
     reactor_del(rfd, fd1)
     reactor_del(rfd, fd2)
     if len(evs) > 0 {
-        let tok Int = rct.event_token(evs[0])
+        let tok int = rct.event_token(evs[0])
         if tok == fd1 || tok == fd2 { tok } else { -1 }
     } else {
         -1
@@ -378,14 +378,14 @@ pub record AsyncExecutor {
     reactor rct.Reactor
 }
 
-fn park_on_hints(reactor rct.Reactor, hints List[Int]) Int
+fn park_on_hints(reactor rct.Reactor, hints List[int]) int
     ensures result >= 0 && (hints.len() > 0 || result == 0)
 {
     let nh = hints.len()
     if nh == 0 {
         return 0
     }
-    var reg_fds List[Int] = []
+    var reg_fds List[int] = []
     var min_wait = 50
     var has_yield = false
     var has_timer = false
@@ -458,7 +458,7 @@ impl AsyncExecutor {
     /// Runs `N` concurrent `Future[Int]` tasks to completion on a single OS Reactor with
     /// O(1) persistent fd registration, rotating round-robin fairness cursor (preventing
     /// index-0 starvation), and non-spinning `WAIT_KIND_BLOCKING` wakeup checks.
-    pub fn run_all(self, tasks List[Future[Int]]) List[Int]
+    pub fn run_all(self, tasks List[Future[int]]) List[int]
         ensures result.len() == tasks.len()
     {
         let n = len(tasks)
@@ -611,7 +611,7 @@ impl AsyncExecutor {
                     while ei < nev
                         invariant 0 <= ei && ei <= nev && evs.len() == nev && done.len() == n && ready.len() == n
                     {
-                        let tid Int = rct.event_token(evs[ei])
+                        let tid int = rct.event_token(evs[ei])
                         if tid >= 0 && tid < n {
                             if done[tid] == 0 {
                                 ready[tid] = 1
@@ -680,7 +680,7 @@ impl AsyncExecutor {
         while !done_a || !done_b
             invariant steps >= 0
         {
-            var hints List[Int] = []
+            var hints List[int] = []
             if !done_a {
                 if future_poll(fa) {
                     res_a = Some(future_result(fa))
@@ -718,7 +718,7 @@ impl AsyncExecutor {
         while true
             invariant turn == 0 || turn == 1
         {
-            var hints List[Int] = []
+            var hints List[int] = []
             if (turn & 1) == 0 {
                 if future_poll(fa) {
                     return Ok(future_result(fa))
@@ -747,7 +747,7 @@ impl AsyncExecutor {
     /// Races a future against a non-blocking Reactor deadline timer.
     /// Returns `Some(val)` if `fut` completes in time, or `None` (cleanly dropping `fut`) on timeout.
     @lean_model("proofs/lean4/StdWave3Soundness.lean#async_executor_with_timeout_contract")
-    pub fn with_timeout[T](self, fut Future[T], timeout_ms Int) Option[T] {
+    pub fn with_timeout[T](self, fut Future[T], timeout_ms int) Option[T] {
         let timer = async_task(async_sleep_ms(timeout_ms))
         match self.select2(fut, timer) {
             Ok(v) => Some(v)
@@ -758,7 +758,7 @@ impl AsyncExecutor {
     /// Runs `N` concurrent `Future[Int]` tasks on the persistent OS Reactor until all finish
     /// or `tok` is cancelled. Completed tasks produce `Some(val)`; cancelled/unfinished tasks
     /// produce `None` with all registered fds cleanly unregistered (`live_objects == 0`).
-    pub fn run_all_cancellable(self, tasks List[Future[Int]], tok CancelToken) List[Option[Int]]
+    pub fn run_all_cancellable(self, tasks List[Future[int]], tok CancelToken) List[Option[int]]
         ensures result.len() == tasks.len()
     {
         let n = len(tasks)
@@ -766,7 +766,7 @@ impl AsyncExecutor {
             return []
         }
         var done = list_filled(n, 0)
-        var results List[Option[Int]] = list_filled(n, None)
+        var results List[Option[int]] = list_filled(n, None)
         var ready = list_filled(n, 1)
         var reg_fd = list_filled(n, -1)
         var reg_ev = list_filled(n, 0)
@@ -911,7 +911,7 @@ impl AsyncExecutor {
                     while ei < nev
                         invariant 0 <= ei && ei <= nev && evs.len() == nev && done.len() == n && ready.len() == n
                     {
-                        let tid Int = rct.event_token(evs[ei])
+                        let tid int = rct.event_token(evs[ei])
                         if tid >= 0 && tid < n {
                             if done[tid] == 0 {
                                 ready[tid] = 1
@@ -972,7 +972,7 @@ impl AsyncExecutor {
 /// Dispatches each spawned coroutine factory onto Taut's M:N work-stealing scheduler (`task_spawn`),
 /// backed by a per-task non-blocking OS Reactor and shared hierarchical `CancelToken`.
 @lean_model("proofs/lean4/StdWave3Soundness.lean#thm__mn_scoped_run_contract")
-async fn _mn_scoped_run(f fn() Future[Int], tok CancelToken) Int {
+async fn _mn_scoped_run(f fn() Future[int], tok CancelToken) int {
     if tok.is_cancelled() {
         return -1
     }
@@ -1007,7 +1007,7 @@ async fn _mn_scoped_run(f fn() Future[Int], tok CancelToken) Int {
 /// Dispatches stackless `AsyncFrame` coroutines directly onto the unified M:N scheduler
 /// with shared Netpoller, Timer wheel, and `AsyncBlockingPool` (zero per-task reactor fds!).
 pub record AsyncScope {
-    handles List[Int]
+    handles List[int]
     tok CancelToken
 }
 
@@ -1034,11 +1034,11 @@ impl AsyncScope {
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#async_scope_is_cancelled_contract")
-    pub fn is_cancelled(self) Bool {
+    pub fn is_cancelled(self) bool {
         self.tok.is_cancelled()
     }
 
-    pub fn len(self) Int
+    pub fn len(self) int
         ensures result >= 0
     {
         len(self.handles)
@@ -1046,7 +1046,7 @@ impl AsyncScope {
 
     /// Dispatches an async coroutine factory directly onto the unified M:N work-stealing pool
     /// (zero per-task `kqueue`/`epoll` reactor creation, zero OS stack growth on suspend).
-    pub fn spawn_async(inout self, f fn() Future[Int])
+    pub fn spawn_async(inout self, f fn() Future[int])
         ensures self.handles.len() == old(self.handles.len()) + 1
     {
         let tok = self.tok
@@ -1055,10 +1055,10 @@ impl AsyncScope {
     }
 
     /// Joins all work-stealing async tasks in submission order (with calling-thread work-helping).
-    pub fn join_all(inout self) List[Int]
+    pub fn join_all(inout self) List[int]
         ensures self.handles.len() == 0
     {
-        var results List[Int] = []
+        var results List[int] = []
         var i = 0
         let n = len(self.handles)
         while i < n
@@ -1073,7 +1073,7 @@ impl AsyncScope {
     }
 
     /// Signals cooperative cancellation to all child tasks and deterministically joins every handle.
-    pub fn cancel_and_join(inout self) List[Int]
+    pub fn cancel_and_join(inout self) List[int]
         ensures self.handles.len() == 0
     {
         self.cancel()
@@ -1084,7 +1084,7 @@ impl AsyncScope {
 /// Runs a list of stackless `Future[Int]` coroutines directly across the unified M:N P/M
 /// work-stealing scheduler with shared Netpoller, Timer wheel, and `AsyncBlockingPool`
 /// (ZERO per-task `kqueue`/`epoll` creation and ZERO OS stack per coroutine!).
-pub fn spawn_all_mn(tasks List[Future[Int]]) List[Int]
+pub fn spawn_all_mn(tasks List[Future[int]]) List[int]
     ensures result.len() == tasks.len()
 {
     let n = len(tasks)
@@ -1109,7 +1109,7 @@ pub fn spawn_all_mn(tasks List[Future[Int]]) List[Int]
 
 /// Runs a batch of async coroutine factories across the multi-core M:N work-stealing pool
 /// and returns all results in submission order.
-pub fn run_all_parallel(factories List[fn() Future[Int]]) List[Int]
+pub fn run_all_parallel(factories List[fn() Future[int]]) List[int]
     ensures factories.len() > 0 || result.len() == 0
 {
     let n = factories.len()
@@ -1131,7 +1131,7 @@ pub fn run_all_parallel(factories List[fn() Future[Int]]) List[Int]
 /// Bridges an async coroutine onto an OS thread driving the unified M:N Netpoller via `block_on`.
 /// Returns a joinable thread handle (`thread_join(h)` returns the future's `Int` result).
 @lean_model("proofs/lean4/StdWave3Soundness.lean#spawn_async_int_contract")
-pub fn spawn_async_int(f fn() Future[Int]) Int {
+pub fn spawn_async_int(f fn() Future[int]) int {
     thread_spawn(|| {
             block_on(f())
     })

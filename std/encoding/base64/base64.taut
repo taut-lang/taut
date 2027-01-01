@@ -8,7 +8,7 @@ import std.core as types
 import std.core as ops
 import std.text as builder
 
-pure fn b64_enc_char(v Int, url_safe Bool) Int
+pure fn b64_enc_char(v int, url_safe bool) int
     requires 0 <= v && v <= 63
     ensures 43 <= result && result <= 122
 {
@@ -27,7 +27,7 @@ pure fn b64_enc_char(v Int, url_safe Bool) Int
     if url_safe { 95 } else { 47 }
 }
 
-pure fn b64_dec_val(ch Int, url_safe Bool) Int
+pure fn b64_dec_val(ch int, url_safe bool) int
     ensures -1 <= result && result <= 63
 {
     if ch >= 65 && ch <= 90 {
@@ -50,7 +50,7 @@ pure fn b64_dec_val(ch Int, url_safe Bool) Int
 }
 
 /// Bit-exact 3-byte -> 24-bit packer proved invertible via L0Fast `pack_bits`.
-pure fn b64_pack_triple(x0 Int, x1 Int, x2 Int) Int
+pure fn b64_pack_triple(x0 int, x1 int, x2 int) int
     requires 0 <= x0 && x0 <= 255
     requires 0 <= x1 && x1 <= 255
     requires 0 <= x2 && x2 <= 255
@@ -62,7 +62,7 @@ pure fn b64_pack_triple(x0 Int, x1 Int, x2 Int) Int
 }
 
 /// Bit-exact 4-sextet -> 24-bit packer proved invertible via L0Fast `pack_bits`.
-pure fn b64_pack_quad(v0 Int, v1 Int, v2 Int, v3 Int) Int
+pure fn b64_pack_quad(v0 int, v1 int, v2 int, v3 int) int
     requires 0 <= v0 && v0 <= 63
     requires 0 <= v1 && v1 <= 63
     requires 0 <= v2 && v2 <= 63
@@ -84,7 +84,7 @@ comptime {
     }
 }
 
-pure fn b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
+pure fn b64_encode_impl(data Bytes, url_safe bool, pad bool) Text {
     let n = data.len()
     if n == 0 {
         return ""
@@ -94,9 +94,9 @@ pure fn b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
     while i < n - 2
         invariant 0 <= i && i <= n
     {
-        let x0 = (bytes_get(data, i).as(Int)) & 255
-        let x1 = (bytes_get(data, i + 1).as(Int)) & 255
-        let x2 = (bytes_get(data, i + 2).as(Int)) & 255
+        let x0 = (bytes_get(data, i).as(int)) & 255
+        let x1 = (bytes_get(data, i + 1).as(int)) & 255
+        let x2 = (bytes_get(data, i + 2).as(int)) & 255
         let triple = b64_pack_triple(x0, x1, x2)
         b.push_byte(b64_enc_char((triple >> 18) & 63, url_safe))
         b.push_byte(b64_enc_char((triple >> 12) & 63, url_safe))
@@ -106,7 +106,7 @@ pure fn b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
     }
     let rem = n - i
     if rem == 1 {
-        let x0 = bytes_get(data, i).as(Int)
+        let x0 = bytes_get(data, i).as(int)
         b.push_byte(b64_enc_char((x0 >> 2) & 63, url_safe))
         b.push_byte(b64_enc_char((x0 & 3) << 4, url_safe))
         if pad {
@@ -114,8 +114,8 @@ pure fn b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
             b.push_byte(61)
         }
     } else if rem == 2 {
-        let x0 = bytes_get(data, i).as(Int)
-        let x1 = bytes_get(data, i + 1).as(Int)
+        let x0 = bytes_get(data, i).as(int)
+        let x1 = bytes_get(data, i + 1).as(int)
         b.push_byte(b64_enc_char((x0 >> 2) & 63, url_safe))
         b.push_byte(b64_enc_char(((x0 & 3) << 4) | ((x1 >> 4) & 15), url_safe))
         b.push_byte(b64_enc_char((x1 & 15) << 2, url_safe))
@@ -126,7 +126,7 @@ pure fn b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
     b.finish()
 }
 
-pure fn b64_decode_impl(s Text, url_safe Bool, require_pad Bool) Result[Bytes, Text]
+pure fn b64_decode_impl(s Text, url_safe bool, require_pad bool) Result[Bytes, Text]
     ensures match result { Ok(_) => true, Err(_) => len(s) > 0 }
 {
     let n = len(s)
@@ -171,9 +171,9 @@ pure fn b64_decode_impl(s Text, url_safe Bool, require_pad Bool) Result[Bytes, T
             return Err("invalid base64 character")
         }
         let triple = b64_pack_quad(v0, v1, v2, v3)
-        out = bytes_push(out, ((triple >> 16) & 255).as(UInt8))
-        out = bytes_push(out, ((triple >> 8) & 255).as(UInt8))
-        out = bytes_push(out, (triple & 255).as(UInt8))
+        out = bytes_push(out, ((triple >> 16) & 255).as(u8))
+        out = bytes_push(out, ((triple >> 8) & 255).as(u8))
+        out = bytes_push(out, (triple & 255).as(u8))
         i += 4
     }
     if tail == 2 {
@@ -185,7 +185,7 @@ pure fn b64_decode_impl(s Text, url_safe Bool, require_pad Bool) Result[Bytes, T
         if (v1 & 15) != 0 {
             return Err("non-canonical trailing bits in base64")
         }
-        out = bytes_push(out, ((v0 << 2) | (v1 >> 4)).as(UInt8))
+        out = bytes_push(out, ((v0 << 2) | (v1 >> 4)).as(u8))
     } else if tail == 3 {
         let v0 = b64_dec_val(byte_at(s, full), url_safe)
         let v1 = b64_dec_val(byte_at(s, full + 1), url_safe)
@@ -196,8 +196,8 @@ pure fn b64_decode_impl(s Text, url_safe Bool, require_pad Bool) Result[Bytes, T
         if (v2 & 3) != 0 {
             return Err("non-canonical trailing bits in base64")
         }
-        out = bytes_push(out, ((v0 << 2) | (v1 >> 4)).as(UInt8))
-        out = bytes_push(out, (((v1 & 15) << 4) | (v2 >> 2)).as(UInt8))
+        out = bytes_push(out, ((v0 << 2) | (v1 >> 4)).as(u8))
+        out = bytes_push(out, (((v1 & 15) << 4) | (v2 >> 2)).as(u8))
     }
     Ok(out)
 }

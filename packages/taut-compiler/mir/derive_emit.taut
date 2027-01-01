@@ -59,7 +59,7 @@ impl AstLowerer {
 
                 // Single-level O(N) TermSwitch on `ta` for payload-carrying variants only
                 var cases List[MirSwitchCase] = []
-                var case_vis List[Int] = []
+                var case_vis List[int] = []
                 var vi = 0
                 while vi < ed.variant_tags.len() && vi < ed.has_payload.len() {
                     if ed.has_payload[vi] {
@@ -153,7 +153,7 @@ impl AstLowerer {
                 self.emit_term(MirTerm.ret(z_ret))
 
                 var cases List[MirSwitchCase] = []
-                var case_vis List[Int] = []
+                var case_vis List[int] = []
                 var vi = 0
                 while vi < ed.variant_tags.len() && vi < ed.has_payload.len() {
                     if ed.has_payload[vi] {
@@ -235,7 +235,7 @@ impl AstLowerer {
                 self.cur_bb = MirBlockId.entry()
 
                 var cases List[MirSwitchCase] = []
-                var case_vis List[Int] = []
+                var case_vis List[int] = []
                 var vi = 0
                 while vi < ed.variant_tags.len() && vi < ed.has_payload.len() {
                     if ed.has_payload[vi] {
@@ -485,15 +485,15 @@ impl AstLowerer {
     pure fn emit_from_tag_bsearch_node(
         inout self,
         enum_name Text,
-        sorted List[Int],
-        lo_i Int,
-        hi_i Int,
+        sorted List[int],
+        lo_i int,
+        hi_i int,
         raw64 MirValId,
         opt_ty MirType,
         ety MirType,
         merge_bb MirBlockId,
         none_bb MirBlockId,
-        depth Int
+        depth int
     ) {
         if depth > 24 {
             self.emit_term(MirTerm.jump(none_bb, []))

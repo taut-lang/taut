@@ -9,9 +9,9 @@ import std.testing
 fn test_spec_mutator_generates_all_five_operators_and_skips_specs_and_tests() {
     let src = "// comment: a + b < 0\n"
         ++ "@test\n"
-        ++ "fn test_ignored(x Int) Int ensures result == x { x + 1 }\n\n"
-        ++ "pub pure fn no_ensures(x Int) Int { x + 1 }\n\n"
-        ++ "pub pure fn clamp_inc(x Int, limit Int) Int\n"
+        ++ "fn test_ignored(x int) int ensures result == x { x + 1 }\n\n"
+        ++ "pub pure fn no_ensures(x int) int { x + 1 }\n\n"
+        ++ "pub pure fn clamp_inc(x int, limit int) int\n"
         ++ "    requires x >= 0 && limit > 0\n"
         ++ "    ensures result >= 0\n"
         ++ "{\n"
@@ -226,7 +226,7 @@ fn test_spec_mutator_skips_braces_inside_ensures_if_else_contract() {
     // Line 3: {
     // Line 4:     if x > 0 { x } else { 0 }
     // Line 5: }
-    let src = "pub pure fn clamp_pos(x Int) Int\n"
+    let src = "pub pure fn clamp_pos(x int) int\n"
         ++ "    ensures if x > 0 { result > 0 } else { result == 0 }\n"
         ++ "{\n"
         ++ "    if x > 0 { x } else { 0 }\n"

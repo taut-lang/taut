@@ -43,10 +43,10 @@ pure fn subst_expr_is_closed_and_safe(
     arena syntax.AstArena,
     eid syntax.ExprId,
     snames List[Text],
-    is_callee_expr Bool,
+    is_callee_expr bool,
     env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if !is_callee_expr && snames.len() == 0 {
         return true
     }
@@ -106,7 +106,7 @@ pure fn resolve_subst_arr_key(
     snames List[Text],
     sexprs List[syntax.ExprId],
     env L0Env,
-    depth Int
+    depth int
 ) Option[Text] {
     if depth > 12 || !eid.is_some() {
         return None
@@ -215,8 +215,8 @@ pure fn eval_subst_const_int(
     snames List[Text],
     sexprs List[syntax.ExprId],
     env L0Env,
-    depth Int
-) Option[Int] {
+    depth int
+) Option[int] {
     if depth > 12 || !eid.is_some() {
         return None
     }
@@ -266,7 +266,7 @@ pure fn eval_subst_lin(
     snames List[Text],
     sexprs List[syntax.ExprId],
     env L0Env,
-    depth Int
+    depth int
 ) Option[LinExpr] {
     if depth > 12 || !eid.is_some() {
         return None
@@ -355,8 +355,8 @@ pure fn subst_expr_is_proven_int(
     snames List[Text],
     sexprs List[syntax.ExprId],
     env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 12 || !eid.is_some() {
         return false
     }
@@ -396,9 +396,9 @@ pure fn subst_expr_is_proven_int(
     if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
         && en.bin_op.match(
         syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
-        | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
-        | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
-        | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+            | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+            | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+            | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
     ) {
         return subst_expr_is_proven_int(arena, en.lhs, snames, sexprs, env, v_inc(depth))
             && subst_expr_is_proven_int(arena, en.rhs, snames, sexprs, env, v_inc(depth))
@@ -411,7 +411,7 @@ pure fn subst_expr_is_proven_int(
         if tidx >= 0 && tidx < arena.types.len()
             && canonical_prim_type_name(arena.types[tidx].name).match(
             "Int" | "Int64" | "Int32" | "Int16" | "Int8"
-            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "USize" | "ISize" | "Char"
+                | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "USize" | "ISize" | "Char"
         ) {
             return true
         }
@@ -425,8 +425,8 @@ pure fn expr_is_pure_subst_arg(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 12 || !eid.is_some() {
         return false
     }
@@ -519,9 +519,9 @@ pure fn eval_subst_interval_pure(
     eid syntax.ExprId,
     snames List[Text],
     sexprs List[syntax.ExprId],
-    is_callee_expr Bool,
+    is_callee_expr bool,
     env L0Env,
-    depth Int
+    depth int
 ) Interval {
     if depth > 12 || !eid.is_some() {
         return Interval.top()
@@ -582,7 +582,7 @@ pure fn helper_decl_requires_satisfied(
     p_names List[Text],
     a_exprs List[syntax.ExprId],
     env L0Env
-) Bool {
+) bool {
     var i = 0
     while i < pd.clauses.len() && i < pd.clause_kinds.len() {
         if pd.clause_kinds[i] == "requires" {
@@ -597,7 +597,7 @@ pure fn helper_decl_requires_satisfied(
 }
 
 /// Returns `true` iff `pd` has NO `requires` clauses.
-pure fn helper_decl_has_no_requires(pd syntax.DeclNode) Bool {
+pure fn helper_decl_has_no_requires(pd syntax.DeclNode) bool {
     var i = 0
     while i < pd.clause_kinds.len() {
         if pd.clause_kinds[i] == "requires" {
@@ -626,7 +626,8 @@ pure fn scope_sort_unique_texts(items List[Text]) List[Text] {
         passes = v_inc(passes)
         let clen = cur.len()
         var next List[Text] = []
-        var left = 0; var lsteps = 0
+        var left = 0
+        var lsteps = 0
         while left < clen && lsteps < clen {
             lsteps = v_inc(lsteps)
             let mid = if left <= clen - width { left + width } else { clen }
@@ -672,7 +673,7 @@ pure fn scope_sort_unique_texts(items List[Text]) List[Text] {
 }
 
 /// O(log N) binary search on a sorted `List[Text]`.
-pure fn sorted_text_contains(xs List[Text], target Text) Bool {
+pure fn sorted_text_contains(xs List[Text], target Text) bool {
     var lo = 0
     var hi = xs.len()
     var steps = 0
@@ -739,7 +740,7 @@ pure fn expr_only_depends_on_ident(
     eid syntax.ExprId,
     only_ident Text,
     env L0Env
-) Bool {
+) bool {
     var vars List[Text] = []
     if collect_expr_var_deps(arena, eid, vars, 0) {
         return false
@@ -784,8 +785,8 @@ pure fn project_assumed_disjs_to_call_env(
                                 Some(sl) => match sl.single_term() {
                                     Some(t) => t.coeff == 1 && sl.const_val == 0
                                         && (t.name == src_k
-                                        || (t.name == "old(" ++ src_k ++ ")"
-                                            && !env.is_path_mutated(src_root, src_k)))
+                                            || (t.name == "old(" ++ src_k ++ ")"
+                                                && !env.is_path_mutated(src_root, src_k)))
                                     None => false
                                 }
                                 None => false
@@ -859,8 +860,8 @@ pure fn project_assumed_disjs_to_call_env(
                         Some(sl) => match sl.single_term() {
                             Some(t) => t.coeff == 1 && sl.const_val == 0
                                 && (t.name == src_k
-                                || (t.name == "old(" ++ src_k ++ ")"
-                                    && !env.is_path_mutated(src_root, src_k)))
+                                    || (t.name == "old(" ++ src_k ++ ")"
+                                        && !env.is_path_mutated(src_root, src_k)))
                             None => false
                         }
                         None => false
@@ -895,10 +896,10 @@ impl L0Verifier {
         eid syntax.ExprId,
         snames List[Text],
         sexprs List[syntax.ExprId],
-        is_callee_expr Bool,
+        is_callee_expr bool,
         env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) Interval {
         if depth > 12 || !eid.is_some() {
             return Interval.top()
@@ -976,8 +977,8 @@ impl L0Verifier {
         eid syntax.ExprId,
         env L0Env,
         types TypeTable,
-        depth Int
-    ) Bool {
+        depth int
+    ) bool {
         if depth > 12 || !eid.is_some() {
             return false
         }
@@ -994,7 +995,7 @@ impl L0Verifier {
                     }
                     if en.bin_op.match(
                         syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
-                        | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                            | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
                     ) {
                         let lhs_ok = expr_is_pure_bool_operand(arena, en.lhs, env)
                             || self.expr_is_pure_zero_arg_method(arena, en.lhs, env, types)
@@ -1058,7 +1059,7 @@ impl L0Verifier {
         arg_ivs List[Interval],
         inout env L0Env,
         types TypeTable
-    ) Bool {
+    ) bool {
         match resolve_l0_method_overload(arena, types, owner_tn, en.text, en.args.len(), en.arg_names) {
             Some(mi) => {
                 let off = if mi.has_self { 1 } else { 0 }
@@ -1270,7 +1271,7 @@ impl L0Verifier {
         expr_id syntax.ExprId,
         env L0Env,
         types TypeTable
-    ) Bool {
+    ) bool {
         let res = self.verify_pred_expr(
             arena,
             expr_id,
@@ -1292,7 +1293,7 @@ impl L0Verifier {
         env L0Env,
         types TypeTable,
         sp syntax.Span
-    ) Bool {
+    ) bool {
         if self.suppress_diags {
             return true
         }

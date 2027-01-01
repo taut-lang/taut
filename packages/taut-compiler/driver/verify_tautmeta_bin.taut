@@ -18,24 +18,24 @@ import taut_compiler.loader
 import taut_compiler.syntax
 import taut_verify_pure as tv
 
-pub const TMBIN_VERSION Int = 1
+pub const TMBIN_VERSION int = 1
 pub const TMBIN_COV_SCHEMA Text = "taut-cov-bin-v1"
-pub const TMBIN_HEADER_LEN Int = 10
-pub const TMBIN_SEAL_LEN Int = 32
+pub const TMBIN_HEADER_LEN int = 10
+pub const TMBIN_SEAL_LEN int = 32
 
 pub record TautMetaCovEntry {
     pub root_id             Text
     pub fn_name             Text
     pub module              Text
     pub file                Text
-    pub line                Int
+    pub line                int
     pub bucket              ProofCoverageBucket
-    pub is_transparent_pure Bool
-    pub is_ffi              Bool
+    pub is_transparent_pure bool
+    pub is_ffi              bool
     pub proof_strength      ProofStrength
     pub gap_reason          CoverageGapReason
-    pub proved_clauses      Int
-    pub needs_proof_clauses Int
+    pub proved_clauses      int
+    pub needs_proof_clauses int
     pub endpoint            Text
     pub solvers             Text
     pub lean_pin_file       Text
@@ -48,7 +48,7 @@ pub record TautMetaCovEntry {
 
 pub record TautMetaBinBundle {
     pub rec             TautMetaCacheRecord
-    pub has_coverage    Bool
+    pub has_coverage    bool
     pub cov_report      ProofCoverageReport
     pub cov_entries     List[TautMetaCovEntry]
     pub tracked_paths   List[Text]
@@ -57,40 +57,40 @@ pub record TautMetaBinBundle {
 
 record TmbinCursor {
     buf Bytes
-    pos Int
-    end Int
+    pos int
+    end int
 }
 
 impl TmbinCursor {
-    pure fn new(buf Bytes, start Int, end Int) TmbinCursor
+    pure fn new(buf Bytes, start int, end int) TmbinCursor
         requires start >= 0 && end >= start && end <= buf.len()
         ensures result.pos == start && result.end == end
     {
         TmbinCursor { buf = buf, pos = start, end = end }
     }
 
-    pure fn remaining(self) Int
+    pure fn remaining(self) int
         ensures result >= 0
     {
         if self.end > self.pos { self.end - self.pos } else { 0 }
     }
 
-    pure fn read_u8(inout self) Option[Int] {
+    pure fn read_u8(inout self) Option[int] {
         if self.pos < 0 || self.pos >= self.end || self.pos >= self.buf.len() {
             return None
         }
-        let b = self.buf[self.pos].as(Int)
+        let b = self.buf[self.pos].as(int)
         self.pos = d_inc(self.pos)
         Some(b)
     }
 
-    pure fn read_u16_le(inout self) Option[Int] {
+    pure fn read_u16_le(inout self) Option[int] {
         let b0 = self.read_u8() ?? return None
         let b1 = self.read_u8() ?? return None
         Some(b0 | (b1 << 8))
     }
 
-    pure fn read_u32_le(inout self) Option[Int] {
+    pure fn read_u32_le(inout self) Option[int] {
         let b0 = self.read_u8() ?? return None
         let b1 = self.read_u8() ?? return None
         let b2 = self.read_u8() ?? return None
@@ -98,7 +98,7 @@ impl TmbinCursor {
         Some(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
     }
 
-    pure fn read_i64_le(inout self) Option[Int] {
+    pure fn read_i64_le(inout self) Option[int] {
         let b0 = self.read_u8() ?? return None
         let b1 = self.read_u8() ?? return None
         let b2 = self.read_u8() ?? return None
@@ -107,9 +107,9 @@ impl TmbinCursor {
         let b5 = self.read_u8() ?? return None
         let b6 = self.read_u8() ?? return None
         let b7 = self.read_u8() ?? return None
-        let lo = b0.wrapping_as(UInt64) | (b1.wrapping_as(UInt64) << 8u64) | (b2.wrapping_as(UInt64) << 16u64) | (b3.wrapping_as(UInt64) << 24u64)
-        let hi = (b4.wrapping_as(UInt64) << 32u64) | (b5.wrapping_as(UInt64) << 40u64) | (b6.wrapping_as(UInt64) << 48u64) | (b7.wrapping_as(UInt64) << 56u64)
-        Some((lo | hi).wrapping_as(Int))
+        let lo = b0.wrapping_as(u64) | (b1.wrapping_as(u64) << 8u64) | (b2.wrapping_as(u64) << 16u64) | (b3.wrapping_as(u64) << 24u64)
+        let hi = (b4.wrapping_as(u64) << 32u64) | (b5.wrapping_as(u64) << 40u64) | (b6.wrapping_as(u64) << 48u64) | (b7.wrapping_as(u64) << 56u64)
+        Some((lo | hi).wrapping_as(int))
     }
 
     pure fn read_str(inout self) Option[Text] {
@@ -130,12 +130,12 @@ impl TmbinCursor {
         Some(raw.to_text())
     }
 
-    pure fn read_i64_list(inout self) Option[List[Int]] {
+    pure fn read_i64_list(inout self) Option[List[int]] {
         let cnt = self.read_u32_le() ?? return None
         if cnt < 0 || cnt > 4194304 || cnt * 8 > self.remaining() {
             return None
         }
-        var out List[Int] = []
+        var out List[int] = []
         var i = 0
         while i < cnt
             invariant i >= 0
@@ -165,28 +165,28 @@ impl TmbinCursor {
     }
 }
 
-pure fn tmbin_push_u16_le(inout out Bytes, v Int) {
-    out.push((v & 255).wrapping_as(UInt8))
-    out.push(((v >> 8) & 255).wrapping_as(UInt8))
+pure fn tmbin_push_u16_le(inout out Bytes, v int) {
+    out.push((v & 255).wrapping_as(u8))
+    out.push(((v >> 8) & 255).wrapping_as(u8))
 }
 
-pure fn tmbin_push_u32_le(inout out Bytes, v Int) {
-    out.push((v & 255).wrapping_as(UInt8))
-    out.push(((v >> 8) & 255).wrapping_as(UInt8))
-    out.push(((v >> 16) & 255).wrapping_as(UInt8))
-    out.push(((v >> 24) & 255).wrapping_as(UInt8))
+pure fn tmbin_push_u32_le(inout out Bytes, v int) {
+    out.push((v & 255).wrapping_as(u8))
+    out.push(((v >> 8) & 255).wrapping_as(u8))
+    out.push(((v >> 16) & 255).wrapping_as(u8))
+    out.push(((v >> 24) & 255).wrapping_as(u8))
 }
 
-pure fn tmbin_push_i64_le(inout out Bytes, v Int) {
-    let u = v.wrapping_as(UInt64)
-    out.push((u & 255u64).wrapping_as(UInt8))
-    out.push(((u >> 8u64) & 255u64).wrapping_as(UInt8))
-    out.push(((u >> 16u64) & 255u64).wrapping_as(UInt8))
-    out.push(((u >> 24u64) & 255u64).wrapping_as(UInt8))
-    out.push(((u >> 32u64) & 255u64).wrapping_as(UInt8))
-    out.push(((u >> 40u64) & 255u64).wrapping_as(UInt8))
-    out.push(((u >> 48u64) & 255u64).wrapping_as(UInt8))
-    out.push(((u >> 56u64) & 255u64).wrapping_as(UInt8))
+pure fn tmbin_push_i64_le(inout out Bytes, v int) {
+    let u = v.wrapping_as(u64)
+    out.push((u & 255u64).wrapping_as(u8))
+    out.push(((u >> 8u64) & 255u64).wrapping_as(u8))
+    out.push(((u >> 16u64) & 255u64).wrapping_as(u8))
+    out.push(((u >> 24u64) & 255u64).wrapping_as(u8))
+    out.push(((u >> 32u64) & 255u64).wrapping_as(u8))
+    out.push(((u >> 40u64) & 255u64).wrapping_as(u8))
+    out.push(((u >> 48u64) & 255u64).wrapping_as(u8))
+    out.push(((u >> 56u64) & 255u64).wrapping_as(u8))
 }
 
 pure fn tmbin_push_str(inout out Bytes, s Text) {
@@ -195,7 +195,7 @@ pure fn tmbin_push_str(inout out Bytes, s Text) {
     out.append(bs)
 }
 
-pure fn tmbin_push_i64_list(inout out Bytes, xs List[Int]) {
+pure fn tmbin_push_i64_list(inout out Bytes, xs List[int]) {
     tmbin_push_u32_le(out, xs.len())
     var i = 0
     while i < xs.len()
@@ -217,7 +217,7 @@ pure fn tmbin_push_str_list(inout out Bytes, xs List[Text]) {
     }
 }
 
-pure fn tmbin_wrap_framed(m0 UInt8, m1 UInt8, m2 UInt8, m3 UInt8, body Bytes) Bytes
+pure fn tmbin_wrap_framed(m0 u8, m1 u8, m2 u8, m3 u8, body Bytes) Bytes
     ensures result.len() >= TMBIN_SEAL_LEN
 {
     var frame = Bytes.with_capacity(TMBIN_HEADER_LEN + body.len() + TMBIN_SEAL_LEN)
@@ -242,10 +242,10 @@ pure fn tmbin_wrap_framed(m0 UInt8, m1 UInt8, m2 UInt8, m3 UInt8, body Bytes) By
 
 pure fn tmbin_verify_frame(
     buf Bytes,
-    m0 UInt8,
-    m1 UInt8,
-    m2 UInt8,
-    m3 UInt8
+    m0 u8,
+    m1 u8,
+    m2 u8,
+    m3 u8
 ) Option[TmbinCursor] {
     if buf.len() < TMBIN_HEADER_LEN + TMBIN_SEAL_LEN {
         return None
@@ -253,11 +253,11 @@ pure fn tmbin_verify_frame(
     if buf[0] != m0 || buf[1] != m1 || buf[2] != m2 || buf[3] != m3 {
         return None
     }
-    let ver = buf[4].as(Int) | (buf[5].as(Int) << 8)
+    let ver = buf[4].as(int) | (buf[5].as(int) << 8)
     if ver != TMBIN_VERSION {
         return None
     }
-    let blen = buf[6].as(Int) | (buf[7].as(Int) << 8) | (buf[8].as(Int) << 16) | (buf[9].as(Int) << 24)
+    let blen = buf[6].as(int) | (buf[7].as(int) << 8) | (buf[8].as(int) << 16) | (buf[9].as(int) << 24)
     if blen < 0 || blen > 268435456 {
         return None
     }
@@ -296,8 +296,8 @@ pure fn tmbin_encode_seed(inout out Bytes, s tv.CachedFnProofSeed) {
     let f1 = if s.ensures_verified { 2 } else { 0 }
     let f2 = if s.has_safety_proof { 4 } else { 0 }
     let f3 = if s.auto_rec_proved { 8 } else { 0 }
-    out.push((f0 | f1 | f2 | f3).wrapping_as(UInt8))
-    out.push(s.best_tier_tag.wrapping_as(UInt8))
+    out.push((f0 | f1 | f2 | f3).wrapping_as(u8))
+    out.push(s.best_tier_tag.wrapping_as(u8))
     tmbin_push_i64_le(out, s.l0_proved)
     tmbin_push_i64_le(out, s.farkas_certified)
     tmbin_push_i64_le(out, s.bv_certified)
@@ -345,7 +345,7 @@ pure fn tmbin_decode_seed(inout c TmbinCursor) Option[tv.CachedFnProofSeed] {
     })
 }
 
-pure fn tmbin_bucket_from_tag(t Int) Option[ProofCoverageBucket] {
+pure fn tmbin_bucket_from_tag(t int) Option[ProofCoverageBucket] {
     if t == 0 {
         Some(ProofCoverageBucket.AutoProvedByKernel)
     } else if t == 1 {
@@ -357,7 +357,7 @@ pure fn tmbin_bucket_from_tag(t Int) Option[ProofCoverageBucket] {
     }
 }
 
-pure fn tmbin_strength_from_tag(t Int) Option[ProofStrength] {
+pure fn tmbin_strength_from_tag(t int) Option[ProofStrength] {
     if t == 0 {
         Some(ProofStrength.ExactAutoContract)
     } else if t == 1 {
@@ -373,7 +373,7 @@ pure fn tmbin_strength_from_tag(t Int) Option[ProofStrength] {
     }
 }
 
-pure fn tmbin_gap_from_tag(t Int) Option[CoverageGapReason] {
+pure fn tmbin_gap_from_tag(t int) Option[CoverageGapReason] {
     if t == 0 {
         Some(CoverageGapReason.GapNone)
     } else if t == 1 {
@@ -401,7 +401,7 @@ pure fn tmbin_encode_cov_entry(inout out Bytes, e TautMetaCovEntry) {
     out.push(e.proof_strength.tag())
     out.push(e.gap_reason.tag())
     let cfl = (if e.is_transparent_pure { 1 } else { 0 }) | (if e.is_ffi { 2 } else { 0 })
-    out.push(cfl.wrapping_as(UInt8))
+    out.push(cfl.wrapping_as(u8))
     tmbin_push_i64_le(out, e.proved_clauses)
     tmbin_push_i64_le(out, e.needs_proof_clauses)
     tmbin_push_str(out, e.endpoint)
@@ -538,7 +538,7 @@ impl TautMetaBinCodec {
         let hfl1 = if b.has_coverage { 2 } else { 0 }
         let hfl2 = if b.cov_report.full_coverage_ok { 4 } else { 0 }
         let hfl = hfl0 + hfl1 + hfl2
-        body.push(hfl.wrapping_as(UInt8))
+        body.push(hfl.wrapping_as(u8))
         tmbin_push_i64_le(body, b.rec.l0_proofs)
         tmbin_push_i64_le(body, b.rec.farkas_certified)
         tmbin_push_i64_le(body, b.rec.bv_certified)
@@ -660,7 +660,7 @@ impl TautMetaBinCodec {
             let eid_i = c.read_i64_le() ?? return None
             let ktag = c.read_u8() ?? return None
             let eid = syntax.ExprId.try_from(eid_i) ?? return None
-            let kt_u8 = ktag.as?(UInt8) ?? return None
+            let kt_u8 = ktag.as?(u8) ?? return None
             let kind = tv.ProvedSiteKind.from_tag(kt_u8) ?? return None
             psites.push(tv.ProvedSiteEntry { expr_id = eid, kind = kind })
             pi = d_inc(pi)
@@ -876,7 +876,7 @@ impl TautMetaBinCodec {
     }
 
     /// Atomically writes raw binary `.tautmeta.bin` / `.tautfn.bin` bytes via tmp + POSIX `rename`.
-    pub fn write_bytes_atomic(path Text, data Bytes) Bool
+    pub fn write_bytes_atomic(path Text, data Bytes) bool
         ensures path.len() == 0 => !result
     {
         if path.len() == 0 { return false }
@@ -908,10 +908,10 @@ pub record TautMetaCovCache {}
 
 fn tmbin_collect_taut_dep_files_rec(
     pkg_dir Text,
-    depth Int,
+    depth int,
     inout visited List[Text],
     inout out_files List[Text]
-) Int
+) int
     ensures result >= 0
 {
     if depth > 8 || pkg_dir.is_empty() || visited.len() >= 64 || out_files.len() >= 512 {
@@ -960,8 +960,8 @@ impl TautMetaCovCache {
     fn compute_cov_cache_key_and_tracks(
         target Text,
         primary_files List[Text],
-        is_dir_mode Bool,
-        allow_siblings Bool,
+        is_dir_mode bool,
+        allow_siblings bool,
         opts CompileOptions
     ) Option[(Text, List[Text], List[Text])]
         ensures match result { Some(_) => target.len() > 0, None => true }
@@ -998,14 +998,22 @@ impl TautMetaCovCache {
         var tshas List[Text] = []
         let kb = text.TextBuilder.new()
         kb.push(TMBIN_COV_SCHEMA)
-        kb.push("|c="); kb.push(VERIFY_CACHE_COMPILER_VER)
-        kb.push("|t="); kb.push(loader.PathUtil.normalize(target))
-        kb.push("|d="); kb.push(if is_dir_mode { "1" } else { "0" })
-        kb.push("|s="); kb.push(if allow_siblings { "1" } else { "0" })
-        kb.push("|tgt="); kb.push(opts.target_override)
-        kb.push("|so="); kb.push(if opts.strict_overflow { "1" } else { "0" })
-        kb.push("|z3="); kb.push_int(opts.max_z3_per_fn)
-        kb.push("|std="); kb.push(opts.std_override)
+        kb.push("|c=")
+        kb.push(VERIFY_CACHE_COMPILER_VER)
+        kb.push("|t=")
+        kb.push(loader.PathUtil.normalize(target))
+        kb.push("|d=")
+        kb.push(if is_dir_mode { "1" } else { "0" })
+        kb.push("|s=")
+        kb.push(if allow_siblings { "1" } else { "0" })
+        kb.push("|tgt=")
+        kb.push(opts.target_override)
+        kb.push("|so=")
+        kb.push(if opts.strict_overflow { "1" } else { "0" })
+        kb.push("|z3=")
+        kb.push_int(opts.max_z3_per_fn)
+        kb.push("|std=")
+        kb.push(opts.std_override)
         var i = 0
         while i < sorted.len()
             invariant i >= 0
@@ -1018,13 +1026,16 @@ impl TautMetaCovCache {
             let sh = CompilerPipeline.sha256_hex_bytes(raw)
             tpaths.push(fp)
             tshas.push(sh)
-            kb.push("\nF|"); kb.push(fp); kb.push("="); kb.push(sh)
+            kb.push("\nF|")
+            kb.push(fp)
+            kb.push("=")
+            kb.push(sh)
             i = d_inc(i)
         }
         Some((crypto.crypto_sha256_hex(kb.finish()), tpaths, tshas))
     }
 
-    fn verify_tracked_files_unchanged(paths List[Text], shas List[Text]) Bool
+    fn verify_tracked_files_unchanged(paths List[Text], shas List[Text]) bool
         ensures paths.len() != shas.len() => !result
     {
         if paths.len() != shas.len() { return false }
@@ -1050,8 +1061,8 @@ impl TautMetaCovCache {
     pub fn try_load_cov_report(
         target Text,
         primary_files List[Text],
-        is_dir_mode Bool,
-        allow_siblings Bool,
+        is_dir_mode bool,
+        allow_siblings bool,
         opts CompileOptions
     ) Option[ProofCoverageReport]
         ensures match result { Some(_) => !opts.no_cache, None => true }
@@ -1080,11 +1091,11 @@ impl TautMetaCovCache {
     pub fn store_cov_report(
         target Text,
         primary_files List[Text],
-        is_dir_mode Bool,
-        allow_siblings Bool,
+        is_dir_mode bool,
+        allow_siblings bool,
         opts CompileOptions,
         report ProofCoverageReport
-    ) Bool
+    ) bool
         ensures target.len() == 0 => !result
     {
         if target.len() == 0 { return false }
@@ -1147,7 +1158,7 @@ impl TautMetaCovCache {
         tautmeta_dir Text,
         pkg_key Text,
         target_key Text
-    ) (Option[TautMetaCacheRecord], Bool)
+    ) (Option[TautMetaCacheRecord], bool)
         ensures tautmeta_dir.len() == 0 => !result.1
     {
         if tautmeta_dir.len() == 0 { return (None, false) }
@@ -1216,7 +1227,7 @@ impl TautMetaCovCache {
         policy_scope Text,
         rec TautMetaCacheRecord,
         cov_entries List[TautMetaCovEntry]
-    ) Bool
+    ) bool
         ensures tautmeta_dir.len() == 0 => !result
     {
         if tautmeta_dir.len() == 0 { return false }
@@ -1240,7 +1251,7 @@ impl TautMetaCovCache {
         iface_sha Text,
         cone_sha Text,
         body_sha Text
-    ) (Option[tv.CachedFnProofSeed], Bool)
+    ) (Option[tv.CachedFnProofSeed], bool)
         ensures fns_dir.len() == 0 => !result.1
     {
         if fns_dir.len() == 0 { return (None, false) }
@@ -1286,7 +1297,7 @@ impl TautMetaCovCache {
         cone_sha Text,
         body_sha Text,
         seed tv.CachedFnProofSeed
-    ) Bool
+    ) bool
         ensures fns_dir.len() == 0 => !result
     {
         if fns_dir.len() == 0 { return false }

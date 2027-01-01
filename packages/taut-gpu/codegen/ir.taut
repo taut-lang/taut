@@ -14,31 +14,31 @@ import std.verify
 // =========================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type KernelIdx = Int where self >= 0
+pub type KernelIdx = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type BufferIdx = Int where self >= 0
+pub type BufferIdx = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type VarIdx = Int where self >= 0
+pub type VarIdx = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type StmtIdx = Int where self >= 0
+pub type StmtIdx = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type ExprIdx = Int where self >= 0
+pub type ExprIdx = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type SharedIdx = Int where self >= 0
+pub type SharedIdx = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type WorkgroupDim = Int where self >= 1 && self <= 1024
+pub type WorkgroupDim = int where self >= 1 && self <= 1024
 
-pub const GPU_DEFAULT_MAX_SHARED_BYTES Int = 32768
-pub const GPU_DEFAULT_MAX_WG_THREADS   Int = 1024
-pub const GPU_IR_SCHEMA_VERSION        Int = 1
+pub const GPU_DEFAULT_MAX_SHARED_BYTES int = 32768
+pub const GPU_DEFAULT_MAX_WG_THREADS   int = 1024
+pub const GPU_IR_SCHEMA_VERSION        int = 1
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum GpuTargetKind {
     GpuTargetMsl  = 0
     GpuTargetCuda = 1
@@ -85,7 +85,7 @@ impl GpuTargetKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum GpuScalarKind {
     ScalarF16  = 0
     ScalarBF16 = 1
@@ -130,7 +130,7 @@ impl GpuScalarKind {
         }
     }
 
-    pub pure fn byte_size(self) Int
+    pub pure fn byte_size(self) int
         ensures result >= 1 && result <= 4
     {
         match self {
@@ -144,7 +144,7 @@ impl GpuScalarKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum GpuAddrSpace {
     AddrDevice      = 0
     AddrThreadgroup = 1
@@ -181,7 +181,7 @@ impl GpuAddrSpace {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum GpuBinOp {
     BinAdd = 0
     BinSub = 1
@@ -262,7 +262,7 @@ impl GpuBinOp {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum GpuExprKind {
     ExprLitInt      = 0
     ExprLitFloat    = 1
@@ -279,7 +279,7 @@ pub enum GpuExprKind {
     ExprSelect      = 12
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum GpuStmtKind {
     StmtLet         = 0
     StmtAssign      = 1
@@ -291,7 +291,7 @@ pub enum GpuStmtKind {
     StmtReturn      = 7
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum GpuSafetyErrKind {
     ErrInvalidWorkgroup  = 0
     ErrDuplicateBinding  = 1
@@ -323,31 +323,31 @@ impl GpuSafetyErrKind {
 pub record GpuType {
     pub scalar     GpuScalarKind
     pub addr_space GpuAddrSpace
-    pub is_buffer  Bool
+    pub is_buffer  bool
 }
 
 pub record GpuBufferParam {
     pub idx       BufferIdx
     pub name      Text
-    pub binding   Int
+    pub binding   int
     pub ty        GpuType
-    pub read_only Bool
+    pub read_only bool
 }
 
 pub record GpuSharedMem {
     pub idx        SharedIdx
     pub name       Text
     pub elem_ty    GpuScalarKind
-    pub elem_count Int
+    pub elem_count int
 }
 
 pub record GpuExpr {
     pub idx       ExprIdx
     pub kind      GpuExprKind
     pub scalar    GpuScalarKind
-    pub int_val   Int
+    pub int_val   int
     pub float_lit Text
-    pub bool_val  Bool
+    pub bool_val  bool
     pub text_val  Text
     pub op        GpuBinOp
     pub a         ExprIdx
@@ -360,7 +360,7 @@ pub record GpuStmt {
     pub kind       GpuStmtKind
     pub name       Text
     pub scalar     GpuScalarKind
-    pub is_mut     Bool
+    pub is_mut     bool
     pub expr_a     ExprIdx
     pub expr_b     ExprIdx
     pub then_stmts List[StmtIdx]
@@ -370,9 +370,9 @@ pub record GpuStmt {
 pub record GpuKernel {
     pub idx       KernelIdx
     pub name      Text
-    pub wg_x      Int
-    pub wg_y      Int
-    pub wg_z      Int
+    pub wg_x      int
+    pub wg_y      int
+    pub wg_z      int
     pub params    List[GpuBufferParam]
     pub shared    List[GpuSharedMem]
     pub exprs     List[GpuExpr]
@@ -382,8 +382,8 @@ pub record GpuKernel {
 
 pub record GpuModule {
     pub name             Text
-    pub max_shared_bytes Int
-    pub max_wg_threads   Int
+    pub max_shared_bytes int
+    pub max_wg_threads   int
     pub kernels          List[GpuKernel]
 }
 
@@ -408,9 +408,9 @@ impl GpuSafetyViolation {
 }
 
 pub record GpuSafetyReport {
-    pub ok              Bool
-    pub kernels_checked Int
-    pub shared_bytes    Int
+    pub ok              bool
+    pub kernels_checked int
+    pub shared_bytes    int
     pub violations      List[GpuSafetyViolation]
 }
 

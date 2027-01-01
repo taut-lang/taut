@@ -8,7 +8,7 @@ import std.ffi
 import std.text
 import taut_compiler.syntax
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum TraitLawKind {
     TlCustom   = 0
@@ -25,31 +25,31 @@ pub enum TraitLawKind {
 /// Lean-4-pinned decision kernel: an impl witness is valid iff the trait DAG is acyclic,
 /// all inherited method contracts hold, and every inherited `@verify.law` obligation is proved.
 pure fn trait_law_witness_valid(
-    has_cycle Bool,
-    contracts_ok Bool,
-    laws_proved Int,
-    laws_checked Int
-) Bool {
+    has_cycle bool,
+    contracts_ok bool,
+    laws_proved int,
+    laws_checked int
+) bool {
     !has_cycle && contracts_ok && laws_checked >= 0 && laws_proved == laws_checked
 }
 
 /// Lean-4-pinned decision kernel: cross-module `.taut.sig` witness gate fails closed on
 /// missing interface, tampered SHA-256 hash, unverified impl witness, or trait cycle.
 pure fn trait_sig_witness_gate_ok(
-    sig_present Bool,
-    hash_ok Bool,
-    witness_verified Bool,
-    has_cycle Bool
-) Bool {
+    sig_present bool,
+    hash_ok bool,
+    witness_verified bool,
+    has_cycle bool
+) bool {
     sig_present && hash_ok && witness_verified && !has_cycle
 }
 
 /// Lean-4-pinned decision kernel: behavioral subtyping gate for `impl Trait for Type`.
 pure fn trait_impl_subtyping_ok(
-    req_contravariant Bool,
-    ens_covariant Bool,
-    all_laws_proved Bool
-) Bool {
+    req_contravariant bool,
+    ens_covariant bool,
+    all_laws_proved bool
+) bool {
     req_contravariant && ens_covariant && all_laws_proved
 }
 
@@ -69,32 +69,32 @@ pub record TraitMethodSpec {
     pub origin_trait  Text
     pub name          Text
     pub decl_id       syntax.DeclId
-    pub has_self      Bool
-    pub is_inout_self Bool
-    pub is_pure       Bool
-    pub is_law        Bool
+    pub has_self      bool
+    pub is_inout_self bool
+    pub is_pure       bool
+    pub is_law        bool
     pub param_names   List[Text]
     pub param_tys     List[SemTypeId]
-    pub param_inout   List[Bool]
+    pub param_inout   List[bool]
     pub ret_ty        SemTypeId
     pub ret_ast_ty    syntax.TypeId
     pub clauses       List[syntax.ExprId]
     pub clause_kinds  List[Text]
-    pub has_default   Bool
+    pub has_default   bool
     pub span          syntax.Span
 }
 
 pub record TraitDefEntry {
     pub name            Text
-    pub is_pub          Bool
-    pub is_prelude_seed Bool
+    pub is_pub          bool
+    pub is_prelude_seed bool
     pub decl_id         syntax.DeclId
     pub supertraits     List[Text]
     pub closure_traits  List[Text]
     pub methods         List[TraitMethodSpec]
     pub laws            List[TraitLawDecl]
     pub effective_laws  List[TraitLawDecl]
-    pub has_cycle       Bool
+    pub has_cycle       bool
     pub cycle_path      Text
     pub span            syntax.Span
 }
@@ -103,11 +103,11 @@ pub record VerifiedImplWitness {
     pub trait_name   Text
     pub target_type  Text
     pub decl_id      syntax.DeclId
-    pub laws_checked Int
-    pub laws_proved  Int
-    pub contracts_ok Bool
-    pub verified     Bool
-    pub from_sig     Bool
+    pub laws_checked int
+    pub laws_proved  int
+    pub contracts_ok bool
+    pub verified     bool
+    pub from_sig     bool
     pub span         syntax.Span
 }
 
@@ -120,7 +120,7 @@ pub record TraitLawRegistry {
     pub traits         List[TraitDefEntry]
     pub impl_witnesses List[VerifiedImplWitness]
     pub diagnostics    List[Diag]
-    pub built          Bool
+    pub built          bool
 }
 
 /// Compact trait-law & generic-call relational postcondition state embedded on `L0Verifier`.
@@ -135,7 +135,7 @@ pub record L0TraitState {
     pub last_ok_rels       List[RelDiffBound]
     pub last_ok_le_lens    List[Text]
     pub assumed_preds      List[syntax.ExprId]
-    pub in_law_check       Bool
+    pub in_law_check       bool
 }
 
 impl L0TraitState {
@@ -155,7 +155,7 @@ impl L0TraitState {
         }
     }
 
-    pure fn has_sig_verified_impl(self, trait_name Text, target_type Text) Bool {
+    pure fn has_sig_verified_impl(self, trait_name Text, target_type Text) bool {
         var i = 0
         while i < len(self.sig_verified_impls) {
             let w = self.sig_verified_impls[i]
@@ -268,7 +268,7 @@ pure fn trait_law_body_expr(arena syntax.AstArena, body List[syntax.StmtId]) syn
     }
 }
 
-pure fn expr_is_eq_call_pair(arena syntax.AstArena, eid syntax.ExprId, a Text, b Text) Bool {
+pure fn expr_is_eq_call_pair(arena syntax.AstArena, eid syntax.ExprId, a Text, b Text) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
@@ -289,7 +289,7 @@ pure fn expr_is_eq_call_pair(arena syntax.AstArena, eid syntax.ExprId, a Text, b
     }
 }
 
-pure fn expr_is_zero_ref(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn expr_is_zero_ref(arena syntax.AstArena, eid syntax.ExprId) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() == syntax.ExprKind.ExInt.tag() && en.text == "0" {
@@ -305,7 +305,7 @@ pure fn expr_is_zero_ref(arena syntax.AstArena, eid syntax.ExprId) Bool {
     }
 }
 
-pure fn expr_is_cmp_zero(arena syntax.AstArena, eid syntax.ExprId, a Text, b Text) Bool {
+pure fn expr_is_cmp_zero(arena syntax.AstArena, eid syntax.ExprId, a Text, b Text) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
@@ -327,7 +327,7 @@ pure fn expr_is_cmp_zero(arena syntax.AstArena, eid syntax.ExprId, a Text, b Tex
     }
 }
 
-pure fn expr_is_bound_method_call(arena syntax.AstArena, eid syntax.ExprId, mname Text) Bool {
+pure fn expr_is_bound_method_call(arena syntax.AstArena, eid syntax.ExprId, mname Text) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
             && en.text == mname && len(en.args) == 0
@@ -335,7 +335,7 @@ pure fn expr_is_bound_method_call(arena syntax.AstArena, eid syntax.ExprId, mnam
     }
 }
 
-pure fn expr_is_hash_eq_pair(arena syntax.AstArena, eid syntax.ExprId, a Text, b Text) Bool {
+pure fn expr_is_hash_eq_pair(arena syntax.AstArena, eid syntax.ExprId, a Text, b Text) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() != syntax.ExprKind.ExBinary.tag()
@@ -360,7 +360,7 @@ pure fn expr_is_hash_eq_pair(arena syntax.AstArena, eid syntax.ExprId, a Text, b
     }
 }
 
-pure fn expr_is_cmp_le_pair(arena syntax.AstArena, eid syntax.ExprId, a Text, b Text) Bool {
+pure fn expr_is_cmp_le_pair(arena syntax.AstArena, eid syntax.ExprId, a Text, b Text) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
@@ -457,7 +457,7 @@ pure fn collect_and_conjuncts(
     arena syntax.AstArena,
     eid syntax.ExprId,
     inout out List[syntax.ExprId],
-    depth Int
+    depth int
 ) {
     if !eid.is_some() || depth > 12 {
         return
@@ -546,15 +546,15 @@ pure fn classify_trait_law_decl(arena syntax.AstArena, md syntax.DeclNode) Trait
                     if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
                         && en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
                         if (expr_is_eq_call_pair(arena, en.lhs, p0, p1)
-                            && expr_is_eq_call_pair(arena, en.rhs, p1, p0))
+                                && expr_is_eq_call_pair(arena, en.rhs, p1, p0))
                             || (expr_is_eq_call_pair(arena, en.lhs, p1, p0)
-                            && expr_is_eq_call_pair(arena, en.rhs, p0, p1)) {
+                                && expr_is_eq_call_pair(arena, en.rhs, p0, p1)) {
                             return TraitLawKind.TlEqSym
                         }
                         if (expr_is_cmp_zero(arena, en.lhs, p0, p1)
-                            && expr_is_eq_call_pair(arena, en.rhs, p0, p1))
+                                && expr_is_eq_call_pair(arena, en.rhs, p0, p1))
                             || (expr_is_eq_call_pair(arena, en.lhs, p0, p1)
-                            && expr_is_cmp_zero(arena, en.rhs, p0, p1)) {
+                                && expr_is_cmp_zero(arena, en.rhs, p0, p1)) {
                             return TraitLawKind.TlCmpEq
                         }
                     }
@@ -569,7 +569,7 @@ pure fn classify_trait_law_decl(arena syntax.AstArena, md syntax.DeclNode) Trait
             }
             let cons = split_law_implication(arena, pe, ants) ?? pe
             if len(ants) == 1 && (expr_is_eq_call_pair(arena, ants[0], p0, p1)
-                || expr_is_eq_call_pair(arena, ants[0], p1, p0)) {
+                    || expr_is_eq_call_pair(arena, ants[0], p1, p0)) {
                 if expr_is_hash_eq_pair(arena, cons, p0, p1) || expr_is_hash_eq_pair(arena, cons, p1, p0) {
                     return TraitLawKind.TlHashEq
                 }
@@ -591,16 +591,16 @@ pure fn classify_trait_law_decl(arena syntax.AstArena, md syntax.DeclNode) Trait
             let cons = split_law_implication(arena, pe, ants) ?? pe
             if len(ants) == 2 {
                 let eq_ant = (expr_is_eq_call_pair(arena, ants[0], p0, p1)
-                    && expr_is_eq_call_pair(arena, ants[1], p1, p2))
+                        && expr_is_eq_call_pair(arena, ants[1], p1, p2))
                     || (expr_is_eq_call_pair(arena, ants[1], p0, p1)
-                    && expr_is_eq_call_pair(arena, ants[0], p1, p2))
+                        && expr_is_eq_call_pair(arena, ants[0], p1, p2))
                 if eq_ant && expr_is_eq_call_pair(arena, cons, p0, p2) {
                     return TraitLawKind.TlEqTrans
                 }
                 let ord_ant = (expr_is_cmp_le_pair(arena, ants[0], p0, p1)
-                    && expr_is_cmp_le_pair(arena, ants[1], p1, p2))
+                        && expr_is_cmp_le_pair(arena, ants[1], p1, p2))
                     || (expr_is_cmp_le_pair(arena, ants[1], p0, p1)
-                    && expr_is_cmp_le_pair(arena, ants[0], p1, p2))
+                        && expr_is_cmp_le_pair(arena, ants[0], p1, p2))
                 if ord_ant && expr_is_cmp_le_pair(arena, cons, p0, p2) {
                     return TraitLawKind.TlOrdTrans
                 }
@@ -718,7 +718,7 @@ impl TraitLawRegistry {
         self.seed_prelude_trait("Drop", [], [])
     }
 
-    pure fn find_trait_idx(self, name Text) Int {
+    pure fn find_trait_idx(self, name Text) int {
         let norm = normalize_trait_ref_name(name)
         var i = 0
         while i < len(self.traits) {
@@ -779,7 +779,7 @@ impl TraitLawRegistry {
                                         let is_law = attrs_has(md.attrs, "verify.law")
                                         var pnames List[Text] = []
                                         var ptys List[SemTypeId] = []
-                                        var pinouts List[Bool] = []
+                                        var pinouts List[bool] = []
                                         var has_self = false
                                         var is_inout_self = false
                                         var pi = 0
@@ -870,8 +870,8 @@ impl TraitLawRegistry {
         inout stack List[Text],
         inout closure List[Text],
         inout cycle_path Text,
-        depth Int
-    ) Bool {
+        depth int
+    ) bool {
         if depth > 64 {
             cycle_path = tname ++ " -> ... (depth exceeded)"
             return true
@@ -1019,7 +1019,7 @@ impl TraitLawRegistry {
 
     /// Queries whether ANY trait in the transitive closure of `bounds` carries a verified `@verify.law` of `kind`.
     /// ZERO hardcoded trait-name whitelist!
-    pure fn bounds_have_law_kind(self, bounds Text, kind TraitLawKind) Bool {
+    pure fn bounds_have_law_kind(self, bounds Text, kind TraitLawKind) bool {
         let direct = split_trait_bound_names(bounds)
         var i = 0
         while i < len(direct) {
@@ -1150,7 +1150,7 @@ impl TraitLawRegistry {
         self.impl_witnesses.push(w)
     }
 
-    pure fn has_verified_impl(self, trait_name Text, target_type Text) Bool {
+    pure fn has_verified_impl(self, trait_name Text, target_type Text) bool {
         let tn = normalize_trait_ref_name(trait_name)
         var i = 0
         while i < len(self.impl_witnesses) {

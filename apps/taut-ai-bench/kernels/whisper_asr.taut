@@ -14,11 +14,11 @@ import taut_ai.kernels.{GpuParams}
 //      `p0 = n_frames (3000), p1 = hop (160), p2 = n_mels (80)`
 @gpu.kernel
 pub fn k_whisper_mel_s1(
-    sig List[Float32],
-    tbl List[Float32],
-    mel_filters List[Float32],
-    inout mel_f32 List[Float32],
-    inout frame_max List[Float32],
+    sig List[f32],
+    tbl List[f32],
+    mel_filters List[f32],
+    inout mel_f32 List[f32],
+    inout frame_max List[f32],
     p GpuParams,
 ) {
     var sh_x = gpu_shared_f32(400)
@@ -27,9 +27,9 @@ pub fn k_whisper_mel_s1(
     var sh_p = gpu_shared_f32(256)
     let frame = gpu_group_id_x()
     let tid = gpu_local_id_x()
-    let n_frames = p.p0.as(Int)
-    let hop = p.p1.as(Int)
-    let n_mels = p.p2.as(Int)
+    let n_frames = p.p0.as(int)
+    let hop = p.p1.as(int)
+    let n_mels = p.p2.as(int)
     if frame < n_frames {
         let fbase = frame * hop
         var n = tid
@@ -42,8 +42,8 @@ pub fn k_whisper_mel_s1(
         gpu_barrier()
 
         if tid < 201 {
-            var re Float32 = 0.0
-            var im Float32 = 0.0
+            var re f32 = 0.0
+            var im f32 = 0.0
             var rem = 0
             var j = 0
             while j < 400 {
@@ -61,7 +61,7 @@ pub fn k_whisper_mel_s1(
         // Reuse sh_x[0..79] for frame max reduction over n_mels
         if tid < n_mels {
             let foff = tid * 201
-            var acc Float32 = 0.0
+            var acc f32 = 0.0
             var k = 0
             while k < 201 {
                 acc = gpu_fma(mel_filters[foff + k], sh_p[k], acc)
@@ -89,7 +89,7 @@ pub fn k_whisper_mel_s1(
             let t = (m - 1.0f32) / (m + 1.0f32)
             let t2 = t * t
             let poly = 1.0f32 + t2 * (0.33333334f32 + t2 * (0.2f32 + t2 * (0.14285715f32 + t2 * 0.11111111f32)))
-            let ln_v = gpu_fma(ek.as(Float32), 0.69314718f32, 2.0f32 * t * poly)
+            let ln_v = gpu_fma(ek.as(f32), 0.69314718f32, 2.0f32 * t * poly)
             let lv = ln_v * 0.43429448
             mel_f32[frame * n_mels + tid] = lv
             sh_x[tid] = lv
@@ -97,7 +97,7 @@ pub fn k_whisper_mel_s1(
         gpu_barrier()
 
         if tid == 0 {
-            var mx Float32 = -1000.0
+            var mx f32 = -1000.0
             var mi = 0
             while mi < n_mels {
                 let v = sh_x[mi]
@@ -111,11 +111,11 @@ pub fn k_whisper_mel_s1(
 
 // 24b. Global max over `n_frames` (3000) -> `gmax[0]` (`grid=(1,1,1), tg=(256,1,1)`)
 @gpu.kernel
-pub fn k_whisper_mel_max(frame_max List[Float32], inout gmax List[Float32], p GpuParams) {
+pub fn k_whisper_mel_max(frame_max List[f32], inout gmax List[f32], p GpuParams) {
     var sh = gpu_shared_f32(256)
     let tid = gpu_local_id_x()
-    let n = p.p0.as(Int)
-    var mx Float32 = -1000.0
+    let n = p.p0.as(int)
+    var mx f32 = -1000.0
     var i = tid
     while i < n {
         let v = frame_max[i]
@@ -140,17 +140,17 @@ pub fn k_whisper_mel_max(frame_max List[Float32], inout gmax List[Float32], p Gp
 // 24c. Dynamic-range clamp `max(x, gmax - 8.0)` and scale `(x + 4.0) / 4.0` -> FP16 `[3000, 80]`!
 @gpu.kernel
 pub fn k_whisper_mel_norm(
-    mel_f32 List[Float32],
-    gmax List[Float32],
-    inout mel_f16 List[Float16],
+    mel_f32 List[f32],
+    gmax List[f32],
+    inout mel_f16 List[f16],
     p GpuParams,
 ) {
     let i = gpu_global_id_x()
-    if i < (p.p0.as(Int)) {
+    if i < (p.p0.as(int)) {
         let fl = gmax[0] - 8.0
         let v = mel_f32[i]
         let c = if v > fl { v } else { fl }
-        mel_f16[i] = ((c + 4.0f32) * 0.25f32).as!(Float16)
+        mel_f16[i] = ((c + 4.0f32) * 0.25f32).as!(f16)
     }
 }
 
@@ -161,18 +161,18 @@ pub fn k_whisper_mel_norm(
 //     `p0 = T_in, p1 = C_in, p2 = C_out, p3 = T_out, p4 = stride`
 @gpu.kernel
 pub fn k_conv1d_f16(
-    inp List[Float16],
-    w List[Float16],
-    bias List[Float16],
-    inout out List[Float16],
+    inp List[f16],
+    w List[f16],
+    bias List[f16],
+    inout out List[f16],
     p GpuParams,
 ) {
     let out_idx = gpu_group_id_x() * 4 + gpu_simdgroup_id()
-    let t_in = p.p0.as(Int)
-    let c_in = p.p1.as(Int)
-    let c_out = p.p2.as(Int)
-    let t_out = p.p3.as(Int)
-    let stride = p.p4.as(Int)
+    let t_in = p.p0.as(int)
+    let c_in = p.p1.as(int)
+    let c_out = p.p2.as(int)
+    let t_out = p.p3.as(int)
+    let stride = p.p4.as(int)
     let total = t_out * c_out
     if c_out > 0 && out_idx < total {
         let lane = gpu_lane_id()
@@ -189,34 +189,34 @@ pub fn k_conv1d_f16(
         let ib_r = ti_right * c_in
         let w_base = oc * c_in * 3
 
-        var acc Float32 = 0.0
+        var acc f32 = 0.0
         var ic = lane
         while ic < c_in {
             let wp = w_base + ic * 3
             if has_l {
-                acc = gpu_fma(inp[ib_l + ic].as(Float32), w[wp].as(Float32), acc)
+                acc = gpu_fma(inp[ib_l + ic].as(f32), w[wp].as(f32), acc)
             }
             if has_c {
-                acc = gpu_fma(inp[ib_c + ic].as(Float32), w[wp + 1].as(Float32), acc)
+                acc = gpu_fma(inp[ib_c + ic].as(f32), w[wp + 1].as(f32), acc)
             }
             if has_r {
-                acc = gpu_fma(inp[ib_r + ic].as(Float32), w[wp + 2].as(Float32), acc)
+                acc = gpu_fma(inp[ib_r + ic].as(f32), w[wp + 2].as(f32), acc)
             }
             ic += 32
         }
         let sum = gpu_simd_sum(acc)
         if lane == 0 {
-            out[out_idx] = (sum + (bias[oc].as(Float32))).as!(Float16)
+            out[out_idx] = (sum + (bias[oc].as(f32))).as!(f16)
         }
     }
 }
 
 // 26. Exact ERF GELU (`0.5 * x * (1 + erf(x / sqrt(2)))`, Abramowitz-Stegun < 1.5e-7 error, FP16 IO)!
 @gpu.kernel
-pub fn k_gelu_exact_f16(x List[Float16], inout out List[Float16], p GpuParams) {
+pub fn k_gelu_exact_f16(x List[f16], inout out List[f16], p GpuParams) {
     let i = gpu_global_id_x()
-    if i < (p.p0.as(Int)) {
-        let v = x[i].as(Float32)
+    if i < (p.p0.as(int)) {
+        let v = x[i].as(f32)
         let av = if v >= 0.0 { v } else { -v }
         let z = av * 0.70710678
         let t = 1.0f32 / gpu_fma(0.3275911f32, z, 1.0f32)
@@ -229,29 +229,29 @@ pub fn k_gelu_exact_f16(x List[Float16], inout out List[Float16], p GpuParams) {
         let exp_v = if neg_z2 < -40.0f32 { 0.0f32 } else { gpu_exp(neg_z2) }
         let erf_abs = 1.0 - poly * exp_v
         let erf_v = if v >= 0.0 { erf_abs } else { -erf_abs }
-        out[i] = (0.5f32 * v * (1.0f32 + erf_v)).as!(Float16)
+        out[i] = (0.5f32 * v * (1.0f32 + erf_v)).as!(f16)
     }
 }
 
 // 27. Whisper Token + Position Embedding Lookup with `pos_offset` (`p0=seq_len, p1=dim, p2=pos_offset`)
 @gpu.kernel
 pub fn k_whisper_embed_f16(
-    tok_emb List[Float16],
-    pos_emb List[Float16],
-    tok_ids List[Int32],
-    inout out List[Float16],
+    tok_emb List[f16],
+    pos_emb List[f16],
+    tok_ids List[i32],
+    inout out List[f16],
     p GpuParams,
 ) {
     let idx = gpu_global_id_x()
-    let seq_len = p.p0.as(Int)
-    let dim = p.p1.as(Int)
-    let pos_off = p.p2.as(Int)
+    let seq_len = p.p0.as(int)
+    let dim = p.p1.as(int)
+    let pos_off = p.p2.as(int)
     if dim > 0 && idx < seq_len * dim {
         let pos = idx / dim
         let d = idx - pos * dim
-        let tid = tok_ids[pos].as(Int)
-        let v = (tok_emb[tid * dim + d].as(Float32)) + (pos_emb[(pos_off + pos) * dim + d].as(Float32))
-        out[idx] = v.as!(Float16)
+        let tid = tok_ids[pos].as(int)
+        let v = (tok_emb[tid * dim + d].as(f32)) + (pos_emb[(pos_off + pos) * dim + d].as(f32))
+        out[idx] = v.as!(f16)
     }
 }
 
@@ -260,33 +260,33 @@ pub fn k_whisper_embed_f16(
 //         `k_gemv_f16_f32` Float32 logits for 51,865-vocab tied Whisper LM Head -> `k_argmax_stage1`).
 //      `p0 = N (out_dim), p1 = K (in_dim), p2 = has_bias (0/1), p3 = add_out (0/1, F16 only)`
 @gpu.kernel
-@gpu.specialize(k_gemv_f16 = Float16, k_gemv_f16_f32 = Float32)
+@gpu.specialize(k_gemv_f16 = f16, k_gemv_f16_f32 = f32)
 pub fn k_gemv_f16_impl[OutT](
-    x List[Float16],
-    w List[Float16],
-    bias List[Float16],
+    x List[f16],
+    w List[f16],
+    bias List[f16],
     inout out List[OutT],
     p GpuParams,
 ) {
     let row = gpu_group_id_x() * 4 + gpu_simdgroup_id()
-    let n_dim = p.p0.as(Int)
+    let n_dim = p.p0.as(int)
     if row < n_dim {
         let lane = gpu_lane_id()
-        let k_dim = p.p1.as(Int)
+        let k_dim = p.p1.as(int)
         let wbase = row * k_dim
-        var acc Float32 = 0.0
+        var acc f32 = 0.0
         var k = lane
         while k < k_dim {
-            acc = gpu_fma(w[wbase + k].as(Float32), x[k].as(Float32), acc)
+            acc = gpu_fma(w[wbase + k].as(f32), x[k].as(f32), acc)
             k += 32
         }
         let total = gpu_simd_sum(acc)
         if lane == 0 {
-            let b = if (p.p2.as(Int)) != 0 { bias[row].as(Float32) } else { 0.0 }
+            let b = if (p.p2.as(int)) != 0 { bias[row].as(f32) } else { 0.0 }
             let val = total + b
-            let supports_add = comptime if OutT.type.name == "Float16" { true } else { false }
-            if supports_add && (p.p3.as(Int)) != 0 {
-                out[row] = ((out[row].as(Float32)) + val).as!(OutT)
+            let supports_add = comptime if OutT.type.name == "f16" { true } else { false }
+            if supports_add && (p.p3.as(int)) != 0 {
+                out[row] = ((out[row].as(f32)) + val).as!(OutT)
             } else {
                 out[row] = val.as!(OutT)
             }

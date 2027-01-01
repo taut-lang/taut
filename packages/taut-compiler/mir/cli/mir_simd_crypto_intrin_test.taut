@@ -64,18 +64,18 @@ fn compile_kbc_and_disasm_arm64(tag Text, kbc Bytes) Text {
 @test
 fn test_simd_bytes_text_masks_and_oob_trap_vs_proved_bce() {
     let src = """
-pub fn scan_json_mask(buf Bytes, off Int) Int {
+pub fn scan_json_mask(buf Bytes, off int) int {
     let m_q = buf.cmpeq_mask16(off, 34)
     let m_bs = buf.cmpeq_mask16(off, 92)
     let m_ctrl = buf.cmplt_mask16(off, 32)
     m_q | m_bs | m_ctrl
 }
 
-pub fn scan_dynamic(buf Bytes, off Int, ch Int) Int {
+pub fn scan_dynamic(buf Bytes, off int, ch int) int {
     buf.cmpeq_mask16(off, ch)
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 20-byte buffer: tests aligned (off=0), unaligned (off=1, off=3), and exact tail (off=4)
     var b = Bytes.from_text("012345\"789\\bcdefABCD")
     // Byte 6 is '"'(34), byte 10 is '\\'(92)
@@ -211,7 +211,7 @@ pub fn main() Int {
     assert rc_bce == 0
 
     // 3. Free-function `simd_bytes_cmpeq_mask16` + Negative controls: unproved OOB MUST trap (never OOB read!)
-    let oob_src_1 = "pub fn main() Int {\n"
+    let oob_src_1 = "pub fn main() int {\n"
         ++ "    let b = Bytes.from_text(\"0123456789abcdef\")\n"
         ++ "    " ++ "simd_" ++ "bytes_cmpeq_mask16(b, 1, 97)\n"
         ++ "}\n"
@@ -236,7 +236,7 @@ pub fn main() Int {
 
     // Negative control: short buffer (< 16 bytes) MUST trap!
     let oob_src_short = """
-pub fn main() Int {
+pub fn main() int {
     let b = Bytes.from_text("short")
     b.cmpeq_mask16(0, 115)
 }
@@ -261,7 +261,7 @@ pub fn main() Int {
 
     // Negative control: negative offset AND INT64_MAX - 5 overflow offset MUST trap!
     let oob_src_neg = """
-pub fn main() Int {
+pub fn main() int {
     let b = Bytes.from_text("0123456789abcdef0123456789abcdef")
     b.cmplt_mask16(-1, 64)
 }
@@ -285,7 +285,7 @@ pub fn main() Int {
     assert rc_neg != 0
 
     let oob_src_ovf = """
-pub fn main() Int {
+pub fn main() int {
     let b = Bytes.from_text("0123456789abcdef0123456789abcdef")
     b.cmpgt_mask16(9223372036854775800, 64)
 }
@@ -312,7 +312,7 @@ pub fn main() Int {
 @test
 fn test_simd_f32x4_f64x2_i32x4_i64x2_u8x16_ieee754_parity() {
     let src = """
-pub fn f32x4_dot_loop(a List[Float32], b List[Float32], n Int) Float32 {
+pub fn f32x4_dot_loop(a List[f32], b List[f32], n int) f32 {
     var acc = Float32x4.splat(0.0f32)
     var i = 0
     while i + 4 <= n {
@@ -324,7 +324,7 @@ pub fn f32x4_dot_loop(a List[Float32], b List[Float32], n Int) Float32 {
     acc.reduce_sum()
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Float32x4 new/splat/add/sub/mul/div/min/max/fma/select/lane/reduce_sum/dot + operators
     let a = Float32x4.new(1.0f32, 2.0f32, 3.0f32, 4.0f32)
     let b = Float32x4.new(5.0f32, 6.0f32, 7.0f32, 8.0f32)
@@ -346,10 +346,10 @@ pub fn main() Int {
     // IEEE-754 single-rounding FMA proof (MUST use hardware FMLA, NOT unfused mul+add!):
     // x = 1.0 + 2^-12 (1.000244140625), x*x = 1 + 2^-11 + 2^-24 (exact in 25 bits, rounds to 1+2^-11 in f32!)
     // Unfused (x*x) - (1 + 2^-11) == 0.0f32; TRUE single-rounding FMA(x, x, -(1 + 2^-11)) == 2^-24 != 0.0f32!
-    let x_fma = Float32.from_bits(0x3F800800)
-    let neg_cancel = Float32.from_bits(0xBF801000)
+    let x_fma = f32.from_bits(0x3F800800)
+    let neg_cancel = f32.from_bits(0xBF801000)
     let fma_v = Float32x4.splat(x_fma).fma(Float32x4.splat(x_fma), Float32x4.splat(neg_cancel))
-    let expected_eps = Float32.from_bits(0x33800000)
+    let expected_eps = f32.from_bits(0x33800000)
     if !(fma_v.lane(0) == expected_eps && fma_v.lane(3) == expected_eps) { return 6 }
 
     // Select: mask 0b0101 (5) picks lanes 0,2 from a and 1,3 from b -> [1, 6, 3, 8] -> sum 18
@@ -437,11 +437,11 @@ pub fn main() Int {
 
     // Negative control: dynamic OOB lane index MUST trap cleanly!
     let lane_oob = """
-pub fn read_lane(i Int) Float32 {
+pub fn read_lane(i int) f32 {
     let v = Float32x4.splat(1.0f32)
     v.lane(i)
 }
-pub fn main() Int {
+pub fn main() int {
     let x = read_lane(4)
     if x == 0.0f32 { 0 } else { 0 }
 }
@@ -474,16 +474,16 @@ extern "C" {
     fn __mir_aes_dec(state V128, rkey V128) V128
     fn __mir_aes_dec_last(state V128, rkey V128) V128
     fn __mir_aes_imc(key V128) V128
-    fn __mir_clmul_lo(a UInt64, b UInt64) UInt64
-    fn __mir_clmul_hi(a UInt64, b UInt64) UInt64
-    fn __mir_bitrev64(x UInt64) UInt64
-    fn __mir_v128_from_u64x2(lo UInt64, hi UInt64) V128
-    fn __mir_v128_lane_u64(v V128, lane Int) UInt64
+    fn __mir_clmul_lo(a u64, b u64) u64
+    fn __mir_clmul_hi(a u64, b u64) u64
+    fn __mir_bitrev64(x u64) u64
+    fn __mir_v128_from_u64x2(lo u64, hi u64) V128
+    fn __mir_v128_lane_u64(v V128, lane int) u64
     fn __mir_v128_xor(a V128, b V128) V128
 }
 
 // Compute FIPS-197 AES S-Box byte via GF(2^8) inversion (used ONLY for key expansion!)
-pure fn gf256_mul(a_in Int, b_in Int) Int {
+pure fn gf256_mul(a_in int, b_in int) int {
     var a = a_in & 255
     var b = b_in & 255
     var p = 0
@@ -499,7 +499,7 @@ pure fn gf256_mul(a_in Int, b_in Int) Int {
     p & 255
 }
 
-pure fn sbox_byte(x Int) Int {
+pure fn sbox_byte(x int) int {
     let a = x & 255
     var r = 0
     if a != 0 {
@@ -520,7 +520,7 @@ pure fn sbox_byte(x Int) Int {
     (y ^ r1 ^ r2 ^ r3 ^ r4 ^ 0x63) & 255
 }
 
-pure fn sub_rot_word(w Int, rcon Int) Int {
+pure fn sub_rot_word(w int, rcon int) int {
     let b0 = sbox_byte((w >> 8) & 255) ^ rcon
     let b1 = sbox_byte((w >> 16) & 255)
     let b2 = sbox_byte((w >> 24) & 255)
@@ -529,12 +529,12 @@ pure fn sub_rot_word(w Int, rcon Int) Int {
 }
 
 // Expand 128-bit AES key (lo64, hi64 in little-endian memory order) into 44 32-bit words
-pure fn aes128_expand_words(k_lo UInt64, k_hi UInt64) List[Int] {
+pure fn aes128_expand_words(k_lo u64, k_hi u64) List[int] {
     var w = List.filled(44, 0)
-    w[0] = (k_lo & 0xFFFFFFFFu64).as(Int)
-    w[1] = ((k_lo >> 32u64) & 0xFFFFFFFFu64).as(Int)
-    w[2] = (k_hi & 0xFFFFFFFFu64).as(Int)
-    w[3] = ((k_hi >> 32u64) & 0xFFFFFFFFu64).as(Int)
+    w[0] = (k_lo & 0xFFFFFFFFu64).as(int)
+    w[1] = ((k_lo >> 32u64) & 0xFFFFFFFFu64).as(int)
+    w[2] = (k_hi & 0xFFFFFFFFu64).as(int)
+    w[3] = ((k_hi >> 32u64) & 0xFFFFFFFFu64).as(int)
     var rcon = 1
     var i = 4
     while i < 44 {
@@ -549,15 +549,15 @@ pure fn aes128_expand_words(k_lo UInt64, k_hi UInt64) List[Int] {
     w
 }
 
-pure fn rk_vec(w List[Int], r Int) V128 {
+pure fn rk_vec(w List[int], r int) V128 {
     let base = r * 4
-    let lo = (w[base].wrapping_as(UInt64) & 0xFFFFFFFFu64) | ((w[base + 1].wrapping_as(UInt64) & 0xFFFFFFFFu64) << 32u64)
-    let hi = (w[base + 2].wrapping_as(UInt64) & 0xFFFFFFFFu64) | ((w[base + 3].wrapping_as(UInt64) & 0xFFFFFFFFu64) << 32u64)
+    let lo = (w[base].wrapping_as(u64) & 0xFFFFFFFFu64) | ((w[base + 1].wrapping_as(u64) & 0xFFFFFFFFu64) << 32u64)
+    let hi = (w[base + 2].wrapping_as(u64) & 0xFFFFFFFFu64) | ((w[base + 3].wrapping_as(u64) & 0xFFFFFFFFu64) << 32u64)
     __mir_v128_from_u64x2(lo, hi)
 }
 
 // Full 10-round Hardware AES-128 block encryption (`aese` + `aesmc` / `aesenc` + `aesenclast`)
-pub fn aes128_encrypt_hw(pt V128, w List[Int]) V128 {
+pub fn aes128_encrypt_hw(pt V128, w List[int]) V128 {
     var s = __mir_v128_xor(pt, rk_vec(w, 0))
     s = __mir_aes_enc(s, rk_vec(w, 1))
     s = __mir_aes_enc(s, rk_vec(w, 2))
@@ -572,7 +572,7 @@ pub fn aes128_encrypt_hw(pt V128, w List[Int]) V128 {
 }
 
 // Full 10-round Hardware AES-128 block decryption (`aesimc` + `aesd` + `aesimc` / `aesdec` + `aesdeclast`)
-pub fn aes128_decrypt_hw(ct V128, w List[Int]) V128 {
+pub fn aes128_decrypt_hw(ct V128, w List[int]) V128 {
     var s = __mir_v128_xor(ct, rk_vec(w, 10))
     s = __mir_aes_dec(s, __mir_aes_imc(rk_vec(w, 9)))
     s = __mir_aes_dec(s, __mir_aes_imc(rk_vec(w, 8)))
@@ -587,7 +587,7 @@ pub fn aes128_decrypt_hw(ct V128, w List[Int]) V128 {
 }
 
 // Hardware NIST SP 800-38D GHASH GF(2^128) multiply via ARMv8 `pmull` / x86 `pclmulqdq`
-pub fn ghash_mul_hw(x_hi UInt64, x_lo UInt64, y_hi UInt64, y_lo UInt64) (UInt64, UInt64) {
+pub fn ghash_mul_hw(x_hi u64, x_lo u64, y_hi u64, y_lo u64) (u64, u64) {
     let a0 = __mir_bitrev64(x_hi)
     let a1 = __mir_bitrev64(x_lo)
     let b0 = __mir_bitrev64(y_hi)
@@ -614,7 +614,7 @@ pub fn ghash_mul_hw(x_hi UInt64, x_lo UInt64, y_hi UInt64, y_lo UInt64) (UInt64,
     (__mir_bitrev64(c0), __mir_bitrev64(c1))
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. FIPS-197 Appendix C.1 AES-128:
     //    Key = 000102030405060708090a0b0c0d0e0f
     //    PT  = 00112233445566778899aabbccddeeff
@@ -719,14 +719,14 @@ fn test_hw_aes_clmul_freestanding_no_runtime_zero_heap() {
     let src = """
 extern "C" {
     fn __mir_aes_enc(state V128, rkey V128) V128
-    fn __mir_clmul_lo(a UInt64, b UInt64) UInt64
+    fn __mir_clmul_lo(a u64, b u64) u64
 }
 
 pub fn aes_step(s V128, k V128) V128 {
     __mir_aes_enc(s, k)
 }
 
-pub fn clmul_step(a UInt64, b UInt64) UInt64 {
+pub fn clmul_step(a u64, b u64) u64 {
     __mir_clmul_lo(a, b)
 }
 """
@@ -798,7 +798,7 @@ fn test_mir_verify_op_intrin_fail_closed_negative_controls() {
     let eb2 = mir.MirBlockId.entry()
     let d2 = f2.alloc_val()
     var bad2 = mir.MirInst.make(d2, mir.MirOpKind.OpIntrin, mir.MirType.v128())
-    bad2.imm_int = mir.MirIntrinKind.MiAesEnc.tag().as(Int)
+    bad2.imm_int = mir.MirIntrinKind.MiAesEnc.tag().as(int)
     bad2.args = [p2]
     f2.push_inst(eb2, bad2)
     f2.set_term(eb2, mir.MirTerm.ret(d2))
@@ -816,7 +816,7 @@ fn test_mir_verify_op_intrin_fail_closed_negative_controls() {
     f3.push_inst(eb3, ci3)
     let d3 = f3.alloc_val()
     var bad3 = mir.MirInst.make(d3, mir.MirOpKind.OpIntrin, mir.MirType.v128())
-    bad3.imm_int = mir.MirIntrinKind.MiAesEnc.tag().as(Int)
+    bad3.imm_int = mir.MirIntrinKind.MiAesEnc.tag().as(int)
     bad3.args = [c3, c3]
     f3.push_inst(eb3, bad3)
     f3.set_term(eb3, mir.MirTerm.ret(d3))
@@ -832,7 +832,7 @@ fn test_mir_verify_op_intrin_fail_closed_negative_controls() {
     let eb4 = mir.MirBlockId.entry()
     let d4 = f4.alloc_val()
     var bad4 = mir.MirInst.make(d4, mir.MirOpKind.OpIntrin, mir.MirType.int64())
-    bad4.imm_int = mir.MirIntrinKind.MiSimdF32x4Add.tag().as(Int)
+    bad4.imm_int = mir.MirIntrinKind.MiSimdF32x4Add.tag().as(int)
     bad4.args = [p4, p4]
     f4.push_inst(eb4, bad4)
     f4.set_term(eb4, mir.MirTerm.ret(d4))
@@ -858,7 +858,7 @@ fn test_mir_verify_op_intrin_fail_closed_negative_controls() {
         mir.MirType.unit(),
         mir.MirCowGuard.CgUnguarded
     )
-    bad5.imm_int = mir.MirIntrinKind.MiSimdU8x16StoreBytes.tag().as(Int)
+    bad5.imm_int = mir.MirIntrinKind.MiSimdU8x16StoreBytes.tag().as(int)
     bad5.args = [p5_b, c5, p5_v]
     f5.push_inst(eb5, bad5)
     f5.set_term(eb5, mir.MirTerm.ret(mir.MirValId.none()))
@@ -876,7 +876,7 @@ fn test_mir_verify_op_intrin_fail_closed_negative_controls() {
     f6.push_inst(eb6, ci6)
     let d6 = f6.alloc_val()
     var bad6 = mir.MirInst.make(d6, mir.MirOpKind.OpIntrin, mir.MirType.int64())
-    bad6.imm_int = mir.MirIntrinKind.MiBitCtz.tag().as(Int)
+    bad6.imm_int = mir.MirIntrinKind.MiBitCtz.tag().as(int)
     bad6.a0 = c6
     bad6.args = [c6]
     f6.push_inst(eb6, bad6)

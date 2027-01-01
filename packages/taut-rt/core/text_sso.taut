@@ -15,7 +15,7 @@ import std.mem
 import std.verify
 
 /// Inline/Heap mode discriminant for 24-byte SSO strings (`D-60`).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum SsoTag {
     Inline = 0
@@ -26,7 +26,7 @@ impl SsoTag {
     @inline
     @mem.no_heap
     @verify.checkfree
-    pub pure fn is_inline(self) Bool
+    pub pure fn is_inline(self) bool
         ensures result == (self == SsoTag.Inline)
     {
         self == SsoTag.Inline
@@ -35,7 +35,7 @@ impl SsoTag {
     @inline
     @mem.no_heap
     @verify.checkfree
-    pub pure fn code(self) UInt8
+    pub pure fn code(self) u8
         ensures result == 0u8 || result == 1u8
     {
         match self {
@@ -48,20 +48,20 @@ impl SsoTag {
 /// 24-byte (`3 × UInt64`) tagged inline SSO word triple (`SsoWordPack.type.size == 24`).
 @ffi.repr(C)
 pub record SsoWordPack {
-    pub w0 UInt64
-    pub w1 UInt64
-    pub w2 UInt64
+    pub w0 u64
+    pub w1 u64
+    pub w2 u64
 }
 
-pub const SSO_MAX_INLINE_LEN Int = 23
-pub const SSO_PACK_BYTES Int = 24
-pub const SSO_HEAP_FLAG UInt64 = 0x8000_0000_0000_0000u64
-pub const SSO_PAYLOAD_MASK_W2 UInt64 = 0x00FF_FFFF_FFFF_FFFFu64
+pub const SSO_MAX_INLINE_LEN int = 23
+pub const SSO_PACK_BYTES int = 24
+pub const SSO_HEAP_FLAG u64 = 0x8000_0000_0000_0000u64
+pub const SSO_PAYLOAD_MASK_W2 u64 = 0x00FF_FFFF_FFFF_FFFFu64
 
-const TAG_LEN_MASK UInt64 = 0x7Fu64
-const MIX_K0 UInt64 = 0x9E37_79B9_7F4A_7C15u64
-const MIX_K1 UInt64 = 0xBF58_476D_1CE4_E5B9u64
-const MIX_K2 UInt64 = 0x94D0_49BB_1331_11EBu64
+const TAG_LEN_MASK u64 = 0x7Fu64
+const MIX_K0 u64 = 0x9E37_79B9_7F4A_7C15u64
+const MIX_K1 u64 = 0xBF58_476D_1CE4_E5B9u64
+const MIX_K2 u64 = 0x94D0_49BB_1331_11EBu64
 
 // =========================================================================
 // 1. Stateless Pure Bitmask & SplitMix64 Word Primitives (0 Heap, Checkfree)
@@ -70,7 +70,7 @@ const MIX_K2 UInt64 = 0x94D0_49BB_1331_11EBu64
 @inline
 @mem.no_heap
 @verify.checkfree
-pub pure fn sso_mask_low_bytes(k Int) UInt64
+pub pure fn sso_mask_low_bytes(k int) u64
     requires k >= 0 && k <= 8
     ensures k != 0 || result == 0u64
 {
@@ -92,7 +92,7 @@ pub pure fn sso_mask_low_bytes(k Int) UInt64
 @inline
 @mem.no_heap
 @verify.checkfree
-pub pure fn sso_prefix_mask_w0(n Int) UInt64
+pub pure fn sso_prefix_mask_w0(n int) u64
     requires n >= 0 && n <= 23
     ensures n != 0 || result == 0u64
 {
@@ -106,7 +106,7 @@ pub pure fn sso_prefix_mask_w0(n Int) UInt64
 @inline
 @mem.no_heap
 @verify.checkfree
-pub pure fn sso_prefix_mask_w1(n Int) UInt64
+pub pure fn sso_prefix_mask_w1(n int) u64
     requires n >= 0 && n <= 23
     ensures n > 8 || result == 0u64
 {
@@ -122,7 +122,7 @@ pub pure fn sso_prefix_mask_w1(n Int) UInt64
 @inline
 @mem.no_heap
 @verify.checkfree
-pub pure fn sso_prefix_mask_w2(n Int) UInt64
+pub pure fn sso_prefix_mask_w2(n int) u64
     requires n >= 0 && n <= 23
     ensures n > 16 || result == 0u64
     ensures n != 23 || result == SSO_PAYLOAD_MASK_W2
@@ -139,10 +139,10 @@ pub pure fn sso_prefix_mask_w2(n Int) UInt64
 @inline
 @mem.no_heap
 @verify.checkfree
-pure fn sso_decode_inline_len(w2 UInt64) Int
+pure fn sso_decode_inline_len(w2 u64) int
     ensures result >= 0 && result <= 23
 {
-    let raw = ((w2 >> 56u64) & TAG_LEN_MASK).wrapping_as(Int)
+    let raw = ((w2 >> 56u64) & TAG_LEN_MASK).wrapping_as(int)
     if raw < 0 { 0 } else if raw > 23 { 23 } else { raw }
 }
 
@@ -150,7 +150,7 @@ pure fn sso_decode_inline_len(w2 UInt64) Int
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/TextSsoRefinement.lean#thm_sso_splitmix64_step_contract")
-pub pure fn sso_splitmix64_step(x UInt64) UInt64 {
+pub pure fn sso_splitmix64_step(x u64) u64 {
     let z1 = (x ^ (x >> 30u64)).wrapping_mul(MIX_K1)
     let z2 = (z1 ^ (z1 >> 27u64)).wrapping_mul(MIX_K2)
     z2 ^ (z2 >> 31u64)
@@ -159,15 +159,15 @@ pub pure fn sso_splitmix64_step(x UInt64) UInt64 {
 @inline
 @mem.no_heap
 @verify.checkfree
-pure fn sso_shift_right_payload_raw(p0 UInt64, p1 UInt64, p2_raw UInt64, st Int) SsoWordPack
+pure fn sso_shift_right_payload_raw(p0 u64, p1 u64, p2_raw u64, st int) SsoWordPack
     requires st >= 0 && st <= 23
 {
     let p2 = p2_raw & SSO_PAYLOAD_MASK_W2
     if st == 0 {
         SsoWordPack { w0 = p0, w1 = p1, w2 = p2 }
     } else if st < 8 {
-        let s = (st * 8).as(UInt64)
-        let ls = (64 - st * 8).as(UInt64)
+        let s = (st * 8).as(u64)
+        let ls = (64 - st * 8).as(u64)
         wrapping {
             SsoWordPack {
                 w0 = (p0 >> s) | (p1 << ls),
@@ -178,8 +178,8 @@ pure fn sso_shift_right_payload_raw(p0 UInt64, p1 UInt64, p2_raw UInt64, st Int)
     } else if st == 8 {
         SsoWordPack { w0 = p1, w1 = p2, w2 = 0u64 }
     } else if st < 16 {
-        let s = ((st - 8) * 8).as(UInt64)
-        let ls = (64 - (st - 8) * 8).as(UInt64)
+        let s = ((st - 8) * 8).as(u64)
+        let ls = (64 - (st - 8) * 8).as(u64)
         wrapping {
             SsoWordPack {
                 w0 = (p1 >> s) | (p2 << ls),
@@ -190,7 +190,7 @@ pure fn sso_shift_right_payload_raw(p0 UInt64, p1 UInt64, p2_raw UInt64, st Int)
     } else if st == 16 {
         SsoWordPack { w0 = p2, w1 = 0u64, w2 = 0u64 }
     } else if st < 23 {
-        let s = ((st - 16) * 8).as(UInt64)
+        let s = ((st - 16) * 8).as(u64)
         wrapping {
             SsoWordPack { w0 = p2 >> s, w1 = 0u64, w2 = 0u64 }
         }
@@ -218,7 +218,7 @@ impl SsoWordPack {
     @inline
     @mem.no_heap
     @verify.checkfree
-    pub pure fn from_raw_parts(w0 UInt64, w1 UInt64, w2 UInt64) SsoWordPack
+    pub pure fn from_raw_parts(w0 u64, w1 u64, w2 u64) SsoWordPack
         ensures result.w0 == w0 && result.w1 == w1 && result.w2 == w2
     {
         SsoWordPack { w0, w1, w2 }
@@ -229,7 +229,7 @@ impl SsoWordPack {
     @mem.no_heap
     @verify.checkfree
     @verify.lean("proofs/lean4/TextSsoRefinement.lean#thm_sso_pack_heap_contract")
-    pub pure fn sso_pack_heap(byte_len UInt64, cap_or_hash UInt64, meta56 UInt64) SsoWordPack
+    pub pure fn sso_pack_heap(byte_len u64, cap_or_hash u64, meta56 u64) SsoWordPack
         requires byte_len >= 24u64
         ensures result.w0 == byte_len && result.w1 == cap_or_hash
     {
@@ -245,13 +245,13 @@ impl SsoWordPack {
     @mem.no_heap
     @verify.checkfree
     @verify.lean("proofs/lean4/TextSsoRefinement.lean#thm_sso_pack_inline_words_contract")
-    pub pure fn sso_pack_inline_words(w0 UInt64, w1 UInt64, w2_payload UInt64, byte_len Int) SsoWordPack
+    pub pure fn sso_pack_inline_words(w0 u64, w1 u64, w2_payload u64, byte_len int) SsoWordPack
         requires byte_len >= 0 && byte_len <= 23
     {
         let m0 = sso_prefix_mask_w0(byte_len)
         let m1 = sso_prefix_mask_w1(byte_len)
         let m2 = sso_prefix_mask_w2(byte_len)
-        let hdr = wrapping { byte_len.as(UInt64) << 56u64 }
+        let hdr = wrapping { byte_len.as(u64) << 56u64 }
         SsoWordPack {
             w0 = w0 & m0,
             w1 = w1 & m1,
@@ -261,7 +261,7 @@ impl SsoWordPack {
 
     /// Packs up to 23 bytes from `s[start..end)` directly into registers (0 heap allocs).
     @verify.lean("proofs/lean4/TextSsoRefinement.lean#thm_sso_pack_inline_range_contract")
-    pub pure fn sso_pack_inline_range(s Text, start Int, end Int) SsoWordPack {
+    pub pure fn sso_pack_inline_range(s Text, start int, end int) SsoWordPack {
         let slen = s.len()
         let st = if start <= 0 { 0 } else if start >= slen { slen } else { start }
         let en = if end <= st { st } else if end >= slen { slen } else { end }
@@ -278,20 +278,20 @@ impl SsoWordPack {
             invariant 0 <= i && i <= n && n <= 23 && 0 <= st && st + n <= slen
         {
             let b_raw = byte_at(s, st + i)
-            let b_u64 = (if b_raw < 0 { 0 } else { b_raw & 255 }).as(UInt64)
+            let b_u64 = (if b_raw < 0 { 0 } else { b_raw & 255 }).as(u64)
             if i < 8 {
-                let sh = (i * 8).as(UInt64)
+                let sh = (i * 8).as(u64)
                 w0 = w0 | wrapping { b_u64 << sh }
             } else if i < 16 {
-                let sh = ((i - 8) * 8).as(UInt64)
+                let sh = ((i - 8) * 8).as(u64)
                 w1 = w1 | wrapping { b_u64 << sh }
             } else {
-                let sh = ((i - 16) * 8).as(UInt64)
+                let sh = ((i - 16) * 8).as(u64)
                 w2 = w2 | wrapping { b_u64 << sh }
             }
             i += 1
         }
-        let hdr = wrapping { n.as(UInt64) << 56u64 }
+        let hdr = wrapping { n.as(u64) << 56u64 }
         SsoWordPack { w0, w1, w2 = (w2 & SSO_PAYLOAD_MASK_W2) | hdr }
     }
 
@@ -305,7 +305,7 @@ impl SsoWordPack {
     /// Packs up to 23 bytes from `b[start..end)` directly into registers (0 heap allocs).
     @mem.no_heap
     @verify.lean("proofs/lean4/TextSsoRefinement.lean#thm_sso_pack_inline_bytes_range_contract")
-    pub pure fn sso_pack_inline_bytes_range(b Bytes, start Int, end Int) SsoWordPack {
+    pub pure fn sso_pack_inline_bytes_range(b Bytes, start int, end int) SsoWordPack {
         let blen_raw = bytes_len(b)
         let blen = if blen_raw < 0 { 0 } else { blen_raw }
         let st = if start <= 0 { 0 } else if start >= blen { blen } else { start }
@@ -323,20 +323,20 @@ impl SsoWordPack {
             invariant 0 <= i && i <= n && n <= 23 && 0 <= st && st + n <= blen
         {
             let b_raw = bytes_get(b, st + i)
-            let b_u64 = (if b_raw < 0 { 0 } else { b_raw & 255 }).as(UInt64)
+            let b_u64 = (if b_raw < 0 { 0 } else { b_raw & 255 }).as(u64)
             if i < 8 {
-                let sh = (i * 8).as(UInt64)
+                let sh = (i * 8).as(u64)
                 w0 = w0 | wrapping { b_u64 << sh }
             } else if i < 16 {
-                let sh = ((i - 8) * 8).as(UInt64)
+                let sh = ((i - 8) * 8).as(u64)
                 w1 = w1 | wrapping { b_u64 << sh }
             } else {
-                let sh = ((i - 16) * 8).as(UInt64)
+                let sh = ((i - 16) * 8).as(u64)
                 w2 = w2 | wrapping { b_u64 << sh }
             }
             i += 1
         }
-        let hdr = wrapping { n.as(UInt64) << 56u64 }
+        let hdr = wrapping { n.as(u64) << 56u64 }
         SsoWordPack { w0, w1, w2 = (w2 & SSO_PAYLOAD_MASK_W2) | hdr }
     }
 
@@ -353,7 +353,7 @@ impl SsoWordPack {
     @inline
     @mem.no_heap
     @verify.checkfree
-    pub pure fn sso_is_inline(self) Bool
+    pub pure fn sso_is_inline(self) bool
         ensures result == ((self.w2 >> 63u64) == 0u64)
     {
         (self.w2 >> 63u64) == 0u64
@@ -377,13 +377,13 @@ impl SsoWordPack {
     @mem.no_heap
     @verify.checkfree
     @verify.lean("proofs/lean4/TextSsoRefinement.lean#thm_sso_len_contract")
-    pub pure fn sso_len(self) Int
+    pub pure fn sso_len(self) int
         ensures result >= 0
     {
         if (self.w2 & SSO_HEAP_FLAG) == 0u64 {
             sso_decode_inline_len(self.w2)
         } else {
-            let raw = self.w0.wrapping_as(Int)
+            let raw = self.w0.wrapping_as(int)
             if raw < 24 { 24 } else { raw }
         }
     }
@@ -393,7 +393,7 @@ impl SsoWordPack {
     @mem.no_heap
     @verify.checkfree
     @verify.lean("proofs/lean4/TextSsoRefinement.lean#thm_is_empty_contract")
-    pub pure fn is_empty(self) Bool {
+    pub pure fn is_empty(self) bool {
         self.sso_len() == 0
     }
 
@@ -402,11 +402,11 @@ impl SsoWordPack {
     @mem.no_heap
     @verify.checkfree
     @verify.lean("proofs/lean4/TextSsoRefinement.lean#thm_sso_is_canonical_contract")
-    pub pure fn sso_is_canonical(self) Bool {
+    pub pure fn sso_is_canonical(self) bool {
         if (self.w2 & SSO_HEAP_FLAG) != 0u64 {
             return false
         }
-        let raw_len = ((self.w2 >> 56u64) & TAG_LEN_MASK).wrapping_as(Int)
+        let raw_len = ((self.w2 >> 56u64) & TAG_LEN_MASK).wrapping_as(int)
         if raw_len < 0 || raw_len > 23 {
             return false
         }
@@ -430,7 +430,7 @@ impl SsoWordPack {
     /// Safe bounds-checked O(1) inline byte lookup (`Option[UInt8]`, no `-1` sentinel).
     @inline
     @verify.checkfree
-    pub pure fn sso_byte_at(self, idx Int) Option[UInt8]
+    pub pure fn sso_byte_at(self, idx int) Option[u8]
         ensures match result {
         Some(_) => idx >= 0 && idx < 23
         None => true
@@ -444,14 +444,14 @@ impl SsoWordPack {
             return None
         }
         if idx < 8 {
-            let sh = (idx * 8).as(UInt64)
-            Some(((self.w0 >> sh) & 0xFFu64).wrapping_as(UInt8))
+            let sh = (idx * 8).as(u64)
+            Some(((self.w0 >> sh) & 0xFFu64).wrapping_as(u8))
         } else if idx < 16 {
-            let sh = ((idx - 8) * 8).as(UInt64)
-            Some(((self.w1 >> sh) & 0xFFu64).wrapping_as(UInt8))
+            let sh = ((idx - 8) * 8).as(u64)
+            Some(((self.w1 >> sh) & 0xFFu64).wrapping_as(u8))
         } else {
-            let sh = ((idx - 16) * 8).as(UInt64)
-            Some(((self.w2 >> sh) & 0xFFu64).wrapping_as(UInt8))
+            let sh = ((idx - 16) * 8).as(u64)
+            Some(((self.w2 >> sh) & 0xFFu64).wrapping_as(u8))
         }
     }
 
@@ -459,7 +459,7 @@ impl SsoWordPack {
     @inline
     @mem.no_heap
     @verify.checkfree
-    pub pure fn sso_eq_inline(self, other SsoWordPack) Bool
+    pub pure fn sso_eq_inline(self, other SsoWordPack) bool
         ensures result == (((self.w0 ^ other.w0) | (self.w1 ^ other.w1) | (self.w2 ^ other.w2)) == 0u64)
     {
         ((self.w0 ^ other.w0) | (self.w1 ^ other.w1) | (self.w2 ^ other.w2)) == 0u64
@@ -490,10 +490,10 @@ impl SsoWordPack {
         let b0 = other.w0
         let b1 = other.w1
         let b2 = other.w2 & SSO_PAYLOAD_MASK_W2
-        let hdr = wrapping { total.as(UInt64) << 56u64 }
+        let hdr = wrapping { total.as(u64) << 56u64 }
         if la < 8 {
-            let s = (la * 8).as(UInt64)
-            let rs = (64 - la * 8).as(UInt64)
+            let s = (la * 8).as(u64)
+            let rs = (64 - la * 8).as(u64)
             let pack = wrapping {
                 SsoWordPack {
                     w0 = a0 | (b0 << s),
@@ -509,8 +509,8 @@ impl SsoWordPack {
                     w2 = (b1 & SSO_PAYLOAD_MASK_W2) | hdr
             })
         } else if la < 16 {
-            let s = ((la - 8) * 8).as(UInt64)
-            let rs = (64 - (la - 8) * 8).as(UInt64)
+            let s = ((la - 8) * 8).as(u64)
+            let rs = (64 - (la - 8) * 8).as(u64)
             let pack = wrapping {
                 SsoWordPack {
                     w0 = a0,
@@ -526,7 +526,7 @@ impl SsoWordPack {
                     w2 = (b0 & SSO_PAYLOAD_MASK_W2) | hdr
             })
         } else {
-            let s = ((la - 16) * 8).as(UInt64)
+            let s = ((la - 16) * 8).as(u64)
             let pack = wrapping {
                 SsoWordPack {
                     w0 = a0,
@@ -542,7 +542,7 @@ impl SsoWordPack {
     @mem.no_heap
     @verify.checkfree
     @verify.lean("proofs/lean4/TextSsoRefinement.lean#thm_sso_slice_inline_contract")
-    pub pure fn sso_slice_inline(self, start Int, end Int) SsoWordPack {
+    pub pure fn sso_slice_inline(self, start int, end int) SsoWordPack {
         if (self.w2 & SSO_HEAP_FLAG) != 0u64 {
             return SsoWordPack.empty()
         }
@@ -557,7 +557,7 @@ impl SsoWordPack {
         let m0 = sso_prefix_mask_w0(out_len)
         let m1 = sso_prefix_mask_w1(out_len)
         let m2 = sso_prefix_mask_w2(out_len)
-        let hdr = wrapping { out_len.as(UInt64) << 56u64 }
+        let hdr = wrapping { out_len.as(u64) << 56u64 }
         SsoWordPack {
             w0 = shifted.w0 & m0,
             w1 = shifted.w1 & m1,
@@ -569,7 +569,7 @@ impl SsoWordPack {
     @mem.no_heap
     @verify.checkfree
     @verify.lean("proofs/lean4/TextSsoRefinement.lean#thm_sso_starts_with_inline_contract")
-    pub pure fn sso_starts_with_inline(self, pfx SsoWordPack) Bool {
+    pub pure fn sso_starts_with_inline(self, pfx SsoWordPack) bool {
         if (self.w2 & SSO_HEAP_FLAG) != 0u64 || (pfx.w2 & SSO_HEAP_FLAG) != 0u64 {
             return false
         }
@@ -591,7 +591,7 @@ impl SsoWordPack {
     @mem.no_heap
     @verify.checkfree
     @verify.lean("proofs/lean4/TextSsoRefinement.lean#thm_sso_ends_with_inline_contract")
-    pub pure fn sso_ends_with_inline(self, sfx SsoWordPack) Bool {
+    pub pure fn sso_ends_with_inline(self, sfx SsoWordPack) bool {
         if (self.w2 & SSO_HEAP_FLAG) != 0u64 || (sfx.w2 & SSO_HEAP_FLAG) != 0u64 {
             return false
         }
@@ -612,7 +612,7 @@ impl SsoWordPack {
     @mem.no_heap
     @verify.checkfree
     @verify.lean("proofs/lean4/TextSsoRefinement.lean#thm_sso_hash64_inline_contract")
-    pub pure fn sso_hash64_inline(self) UInt64 {
+    pub pure fn sso_hash64_inline(self) u64 {
         let h0 = sso_splitmix64_step(self.w0 ^ MIX_K0)
         let h1 = sso_splitmix64_step((h0 ^ self.w1).wrapping_add(MIX_K0))
         sso_splitmix64_step((h1 ^ self.w2).wrapping_add(MIX_K1))

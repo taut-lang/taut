@@ -13,41 +13,41 @@ import std.math.bigint as bi
 
 /// Nominal variable index inside Farkas linear systems (`>= 0`).
 @derive(Eq, Ord, Hash, Display)
-pub type VarId = Int where self >= 0
+pub type VarId = int where self >= 0
 
 /// Nominal interned term handle inside EUF & De Bruijn arenas (`>= 0`).
 @derive(Eq, Ord, Hash, Display)
-pub type TermId = Int where self >= 0
+pub type TermId = int where self >= 0
 
 /// Nominal union-find equivalence class representative (`>= 0`).
 @derive(Eq, Ord, Hash, Display)
-pub type ClassId = Int where self >= 0
+pub type ClassId = int where self >= 0
 
 /// Nominal row index inside linear/clause proof matrices (`>= 0`).
 @derive(Eq, Ord, Hash, Display)
-pub type RowIdx = Int where self >= 0
+pub type RowIdx = int where self >= 0
 
 /// Nominal concrete universe level value (`>= 0`, `0 = Prop`, `1 = Type 0`, ...).
 @derive(Eq, Ord, Hash, Display)
-pub type LevelVal = Int where self >= 0
+pub type LevelVal = int where self >= 0
 
 /// Nominal interned universe level node handle (`>= 0`).
 @derive(Eq, Ord, Hash, Display)
-pub type LevelId = Int where self >= 0
+pub type LevelId = int where self >= 0
 
 /// Nominal local free-variable handle in dependent type checking (`>= 0`).
 @derive(Eq, Ord, Hash, Display)
-pub type FVarId = Int where self >= 0
+pub type FVarId = int where self >= 0
 
 /// Nominal fail-closed certificate verdict tag (`0 = Rejected`, `1 = Verified`, `2 = Tampered`).
 @derive(Eq, Ord, Display)
-pub type CertVerdict = UInt8 where self <= 2
+pub type CertVerdict = u8 where self <= 2
 
 // =========================================================================
 // 2. `@ffi.repr(UInt8)` Canonical Kernel Tag Enums (`D-60`)
 // =========================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum VerdictTag {
     Rejected = 0
@@ -55,7 +55,7 @@ pub enum VerdictTag {
     Tampered = 2
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum KernelErrCode {
     InvalidInput         = 0
@@ -85,7 +85,7 @@ pub enum KernelErrCode {
     NonPropTheorem       = 24
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum BvOpTag {
     Add    = 0
@@ -98,7 +98,7 @@ pub enum BvOpTag {
     Sext   = 7
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum LevelTag {
     Zero  = 0
@@ -108,7 +108,7 @@ pub enum LevelTag {
     Param = 4
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum TermTag {
     Sort  = 0
@@ -125,7 +125,7 @@ pub enum TermTag {
     Fix   = 11
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum CmpTag {
     Le = 0
@@ -186,17 +186,17 @@ impl KernelErr {
 
 pub record CheckResult {
     pub verdict CertVerdict
-    pub checks  Int
+    pub checks  int
     pub error   Option[KernelErr]
-    where checks >= 0
+        where checks >= 0
 }
 
 impl CheckResult {
-    pub pure fn verified(checks Int) CheckResult
+    pub pure fn verified(checks int) CheckResult
         requires checks >= 0
     {
         CheckResult {
-            verdict = CertVerdict.from(1.as(UInt8)),
+            verdict = CertVerdict.from(1.as(u8)),
             checks,
             error = None,
         }
@@ -204,7 +204,7 @@ impl CheckResult {
 
     pub pure fn rejected(code KernelErrCode, detail Text) CheckResult {
         CheckResult {
-            verdict = CertVerdict.from(0.as(UInt8)),
+            verdict = CertVerdict.from(0.as(u8)),
             checks = 0,
             error = Some(KernelErr.new(code, detail)),
         }
@@ -212,18 +212,18 @@ impl CheckResult {
 
     pub pure fn tampered(detail Text) CheckResult {
         CheckResult {
-            verdict = CertVerdict.from(2.as(UInt8)),
+            verdict = CertVerdict.from(2.as(u8)),
             checks = 0,
             error = Some(KernelErr.new(DigestMismatch, detail)),
         }
     }
 
-    pub pure fn is_verified(self) Bool {
-        self.verdict.raw() == (1.as(UInt8))
+    pub pure fn is_verified(self) bool {
+        self.verdict.raw() == (1.as(u8))
     }
 
-    pub pure fn is_tampered(self) Bool {
-        self.verdict.raw() == (2.as(UInt8))
+    pub pure fn is_tampered(self) bool {
+        self.verdict.raw() == (2.as(u8))
     }
 
     pub pure fn err_message(self) Text {
@@ -238,12 +238,12 @@ impl CheckResult {
 // 4. Overflow-Checked 64-bit Integer Arithmetic (`--strict-overflow` Clean)
 // =========================================================================
 
-pub const KERNEL_I64_MAX Int = 9223372036854775807
-pub const KERNEL_I64_MIN Int = -9223372036854775808
+pub const KERNEL_I64_MAX int = 9223372036854775807
+pub const KERNEL_I64_MIN int = -9223372036854775808
 
 /// Pinned pure predicate certifying signed 64-bit addition `a + b` cannot overflow.
 @verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_i64_add_safe_sound")
-pub pure fn kernel_i64_add_safe(a Int, b Int) Bool {
+pub pure fn kernel_i64_add_safe(a int, b int) bool {
     if b > 0 {
         a <= 9223372036854775807 - b
     } else if b < 0 {
@@ -255,7 +255,7 @@ pub pure fn kernel_i64_add_safe(a Int, b Int) Bool {
 
 /// Pinned pure predicate certifying signed 64-bit subtraction `a - b` cannot overflow.
 @verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_i64_sub_safe_sound")
-pub pure fn kernel_i64_sub_safe(a Int, b Int) Bool {
+pub pure fn kernel_i64_sub_safe(a int, b int) bool {
     if b < 0 {
         a <= 9223372036854775807 + b
     } else if b > 0 {
@@ -267,11 +267,11 @@ pub pure fn kernel_i64_sub_safe(a Int, b Int) Bool {
 
 /// Exact overflow-checked 64-bit arithmetic helpers (zero unchecked `+`/`-`/`*`).
 pub record I64Math {
-    pub dummy Int
+    pub dummy int
 }
 
 impl I64Math {
-    pub pure fn checked_add(a Int, b Int) Option[Int]
+    pub pure fn checked_add(a int, b int) Option[int]
         ensures !kernel_i64_add_safe(a, b) => result == None
     {
         if !kernel_i64_add_safe(a, b) {
@@ -280,7 +280,7 @@ impl I64Math {
         Some(wrapping { a + b })
     }
 
-    pub pure fn checked_sub(a Int, b Int) Option[Int]
+    pub pure fn checked_sub(a int, b int) Option[int]
         ensures !kernel_i64_sub_safe(a, b) => result == None
     {
         if !kernel_i64_sub_safe(a, b) {
@@ -289,7 +289,7 @@ impl I64Math {
         Some(wrapping { a - b })
     }
 
-    pub pure fn checked_mul(a Int, b Int) Option[Int]
+    pub pure fn checked_mul(a int, b int) Option[int]
         ensures (a == 0 || b == 0) => result == Some(0)
     {
         if a == 0 || b == 0 {
@@ -309,7 +309,7 @@ impl I64Math {
         bi.BigInt.from(2).pow(127).sub(bi.BigInt.one())
     }
 
-    pub pure fn fits_i128(v bi.BigInt) Bool {
+    pub pure fn fits_i128(v bi.BigInt) bool {
         let lo = I64Math.i128_min_bi()
         let hi = I64Math.i128_max_bi()
         v.cmp(lo) >= 0 && v.cmp(hi) <= 0
@@ -317,11 +317,11 @@ impl I64Math {
 }
 
 /// Safe OOP-compliant fixed-fill `List[Int]` builder (zero `list_filled` intrinsic).
-pub pure fn make_int_list(count Int, fill Int) List[Int]
+pub pure fn make_int_list(count int, fill int) List[int]
     requires count >= 0
     ensures result.len() == count
 {
-    var out List[Int] = []
+    var out List[int] = []
     var i = 0
     while i < count
         invariant i >= 0 && i <= count && out.len() == i
@@ -333,7 +333,7 @@ pub pure fn make_int_list(count Int, fill Int) List[Int]
 }
 
 /// Safe checked increment for loop counters (zero overflow, always returns `>= 0` and `>= i`).
-pub pure fn step_inc(i Int) Int
+pub pure fn step_inc(i int) int
     ensures result >= 0
     ensures result >= i
 {
@@ -341,7 +341,7 @@ pub pure fn step_inc(i Int) Int
 }
 
 /// Safe checked decrement for non-negative fuel/indices.
-pub pure fn step_dec(i Int) Int
+pub pure fn step_dec(i int) int
     requires i > 0
     ensures result >= 0 && result == i - 1
 {
@@ -349,7 +349,7 @@ pub pure fn step_dec(i Int) Int
 }
 
 /// Validates a non-negative integer as a `TermId`.
-pub pure fn to_term_id(raw Int) Option[TermId] {
+pub pure fn to_term_id(raw int) Option[TermId] {
     if raw < 0 {
         None
     } else {
@@ -358,7 +358,7 @@ pub pure fn to_term_id(raw Int) Option[TermId] {
 }
 
 /// Validates a non-negative integer as a `LevelId`.
-pub pure fn to_level_id(raw Int) Option[LevelId] {
+pub pure fn to_level_id(raw int) Option[LevelId] {
     if raw < 0 {
         None
     } else {
@@ -367,7 +367,7 @@ pub pure fn to_level_id(raw Int) Option[LevelId] {
 }
 
 /// Validates a non-negative integer as a `VarId`.
-pub pure fn to_var_id(raw Int) Option[VarId] {
+pub pure fn to_var_id(raw int) Option[VarId] {
     if raw < 0 {
         None
     } else {
@@ -376,7 +376,7 @@ pub pure fn to_var_id(raw Int) Option[VarId] {
 }
 
 /// Validates a non-negative integer as a `ClassId`.
-pub pure fn to_class_id(raw Int) Option[ClassId] {
+pub pure fn to_class_id(raw int) Option[ClassId] {
     if raw < 0 {
         None
     } else {
@@ -385,7 +385,7 @@ pub pure fn to_class_id(raw Int) Option[ClassId] {
 }
 
 /// Validates a non-negative integer as a `RowIdx`.
-pub pure fn to_row_idx(raw Int) Option[RowIdx] {
+pub pure fn to_row_idx(raw int) Option[RowIdx] {
     if raw < 0 {
         None
     } else {

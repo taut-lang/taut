@@ -13,71 +13,71 @@ import taut_kernel as tk
 import taut_verify_pure as tv
 
 /// Strictly curated pure `StdIntrinsic` calls whose semantics are total/checked pure primitives (`!io`).
-pure fn cov_is_pure_std_intrinsic_call(cname Text) Bool {
+pure fn cov_is_pure_std_intrinsic_call(cname Text) bool {
     cname.match(
         "bytes_new" | "bytes_filled" | "bytes_zeroed" | "bytes_len" | "bytes_get" | "bytes_set"
-        | "bytes_push" | "bytes_append" | "bytes_append_range" | "bytes_push_text" | "bytes_clear"
-        | "bytes_equals" | "bytes_eq_range" | "bytes_eq_text_range" | "bytes_find_byte"
-        | "bytes_read_u16_be" | "bytes_read_u16_le" | "bytes_read_u32_be" | "bytes_read_u32_le"
-        | "bytes_read_u64_be" | "bytes_read_u64_le"
-        | "bytes_write_u16_be" | "bytes_write_u16_le" | "bytes_write_u32_be" | "bytes_write_u32_le"
-        | "bytes_write_u64_be" | "bytes_write_u64_le"
-        | "bytes_push_u16_be" | "bytes_push_u16_le" | "bytes_push_u32_be" | "bytes_push_u32_le"
-        | "bytes_push_u64_be" | "bytes_push_u64_le"
-        | "bytes_slice" | "bytes_to_text" | "text_to_bytes" | "bytes_to_hex" | "bytes_ptr"
-        | "bytes_slice_to_text" | "slice_len" | "slice_get"
-        | "list_filled" | "list_clear" | "list_pop_shrink" | "list_extend" | "push"
-        | "int_to_text" | "float_to_text" | "f32_to_text" | "byte_to_text" | "str_len" | "str_slice"
-        | "buf_new" | "buf_push_str" | "buf_push_text" | "buf_push_byte" | "buf_push_int"
-        | "buf_push_slice" | "buf_push_bytes_range" | "buf_push_line" | "buf_push_char" | "buf_finish"
-        | "weak_upgrade" | "weak_is_alive" | "frozen_new" | "frozen_is_immortal"
-        | "rc_freeze_immortal" | "rc_is_immortal"
-        | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
-        | "saturating_add" | "saturating_sub" | "base64_encode" | "base64_decode" | "sha1_digest"
-        | "sha256_bytes" | "sha256_hex" | "popcnt" | "clz" | "ctz"
-        | "list_iter" | "zip_iter" | "map_iter" | "filter_iter" | "enumerate_iter" | "range_iter"
-        | "buf_push_u8_digits" | "map_mix_hash" | "simd_bytes_cmpeq_mask16" | "simd_bytes_cmplt_mask16"
+            | "bytes_push" | "bytes_append" | "bytes_append_range" | "bytes_push_text" | "bytes_clear"
+            | "bytes_equals" | "bytes_eq_range" | "bytes_eq_text_range" | "bytes_find_byte"
+            | "bytes_read_u16_be" | "bytes_read_u16_le" | "bytes_read_u32_be" | "bytes_read_u32_le"
+            | "bytes_read_u64_be" | "bytes_read_u64_le"
+            | "bytes_write_u16_be" | "bytes_write_u16_le" | "bytes_write_u32_be" | "bytes_write_u32_le"
+            | "bytes_write_u64_be" | "bytes_write_u64_le"
+            | "bytes_push_u16_be" | "bytes_push_u16_le" | "bytes_push_u32_be" | "bytes_push_u32_le"
+            | "bytes_push_u64_be" | "bytes_push_u64_le"
+            | "bytes_slice" | "bytes_to_text" | "text_to_bytes" | "bytes_to_hex" | "bytes_ptr"
+            | "bytes_slice_to_text" | "slice_len" | "slice_get"
+            | "list_filled" | "list_clear" | "list_pop_shrink" | "list_extend" | "push"
+            | "int_to_text" | "float_to_text" | "f32_to_text" | "byte_to_text" | "str_len" | "str_slice"
+            | "buf_new" | "buf_push_str" | "buf_push_text" | "buf_push_byte" | "buf_push_int"
+            | "buf_push_slice" | "buf_push_bytes_range" | "buf_push_line" | "buf_push_char" | "buf_finish"
+            | "weak_upgrade" | "weak_is_alive" | "frozen_new" | "frozen_is_immortal"
+            | "rc_freeze_immortal" | "rc_is_immortal"
+            | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
+            | "saturating_add" | "saturating_sub" | "base64_encode" | "base64_decode" | "sha1_digest"
+            | "sha256_bytes" | "sha256_hex" | "popcnt" | "clz" | "ctz"
+            | "list_iter" | "zip_iter" | "map_iter" | "filter_iter" | "enumerate_iter" | "range_iter"
+            | "buf_push_u8_digits" | "map_mix_hash" | "simd_bytes_cmpeq_mask16" | "simd_bytes_cmplt_mask16"
     )
 }
 
 /// Pure builtin/std container & scalar methods allowed inside verified transparent pure delegations
 /// (ONLY when the enclosing function already passed `!vs.has_io && !vs.has_diag && d.is_pure`).
-pure fn cov_is_pure_stdlib_method_call(mname Text) Bool {
+pure fn cov_is_pure_stdlib_method_call(mname Text) bool {
     mname.match(
         "new" | "with_capacity" | "zeroed" | "empty" | "finish" | "from_int" | "from_float" | "from_f32"
-        | "from_byte" | "from_text" | "from_bytes" | "from_int_lit" | "from_bits" | "try_from" | "from"
-        | "to_text" | "to_bytes" | "to_float" | "to_int" | "to_hex" | "stringify" | "display" | "format"
-        | "len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err" | "raw" | "tag"
-        | "get" | "get_or" | "set" | "put" | "push" | "push_byte" | "push_char" | "push_int" | "push_slice"
-        | "push_bytes_range" | "push_line" | "push_text" | "append" | "clear" | "contains" | "has"
-        | "insert" | "remove" | "to_list" | "front" | "back" | "keys" | "values" | "iter"
-        | "keys_iter" | "values_iter" | "into_iter" | "is_valid" | "format_record" | "format_record_impl"
-        | "list_iter" | "zip_iter" | "map_iter" | "filter_iter" | "enumerate_iter" | "range_iter"
-        | "unlink_node" | "push_front_node" | "hash" | "serde_err"
-        | "unwrap_or" | "parse_int" | "parse_float" | "trim" | "trim_start" | "trim_end"
-        | "rotate_left" | "rotate_right" | "rotl" | "rotr" | "bswap" | "shift_mask" | "bit_or" | "bit_and"
-        | "bit_xor" | "bit_not" | "shl" | "shr" | "wrapping_add" | "wrapping_sub"
-        | "wrapping_mul" | "wrapping_neg" | "saturating_add" | "saturating_sub" | "saturating_mul"
-        | "min_value" | "max_value" | "zero" | "one" | "eq" | "ne" | "cmp" | "default" | "next" | "step"
-        | "unix_secs_to_datetime" | "format_rfc3339" | "weekday" | "escape_string"
-        | "serialize" | "deserialize" | "to_json" | "from_json" | "json_schema"
-        | "emit_int" | "emit_i8" | "emit_i16" | "emit_i32" | "emit_i64"
-        | "emit_u8" | "emit_u16" | "emit_u32" | "emit_u64" | "emit_isize" | "emit_usize"
-        | "emit_byte" | "emit_f32" | "emit_f64" | "emit_float" | "emit_bool"
-        | "emit_text" | "emit_bytes" | "emit_null"
-        | "begin_seq" | "seq_elem" | "end_seq" | "begin_record" | "record_field" | "end_record"
-        | "begin_map" | "map_key" | "map_val" | "end_map" | "begin_variant" | "end_variant"
-        | "expect_int" | "expect_i8" | "expect_i16" | "expect_i32" | "expect_i64"
-        | "expect_u8" | "expect_u16" | "expect_u32" | "expect_u64" | "expect_isize" | "expect_usize"
-        | "expect_byte" | "expect_f32" | "expect_f64" | "expect_float" | "expect_bool"
-        | "expect_text" | "expect_bytes" | "is_next_null" | "next_seq_elem" | "next_record_field"
-        | "next_map_key" | "object" | "array" | "null" | "as_ptr" | "addr" | "is_null"
+            | "from_byte" | "from_text" | "from_bytes" | "from_int_lit" | "from_bits" | "try_from" | "from"
+            | "to_text" | "to_bytes" | "to_float" | "to_int" | "to_hex" | "stringify" | "display" | "format"
+            | "len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err" | "raw" | "tag"
+            | "get" | "get_or" | "set" | "put" | "push" | "push_byte" | "push_char" | "push_int" | "push_slice"
+            | "push_bytes_range" | "push_line" | "push_text" | "append" | "clear" | "contains" | "has"
+            | "insert" | "remove" | "to_list" | "front" | "back" | "keys" | "values" | "iter"
+            | "keys_iter" | "values_iter" | "into_iter" | "is_valid" | "format_record" | "format_record_impl"
+            | "list_iter" | "zip_iter" | "map_iter" | "filter_iter" | "enumerate_iter" | "range_iter"
+            | "unlink_node" | "push_front_node" | "hash" | "serde_err"
+            | "unwrap_or" | "parse_int" | "parse_float" | "trim" | "trim_start" | "trim_end"
+            | "rotate_left" | "rotate_right" | "rotl" | "rotr" | "bswap" | "shift_mask" | "bit_or" | "bit_and"
+            | "bit_xor" | "bit_not" | "shl" | "shr" | "wrapping_add" | "wrapping_sub"
+            | "wrapping_mul" | "wrapping_neg" | "saturating_add" | "saturating_sub" | "saturating_mul"
+            | "min_value" | "max_value" | "zero" | "one" | "eq" | "ne" | "cmp" | "default" | "next" | "step"
+            | "unix_secs_to_datetime" | "format_rfc3339" | "weekday" | "escape_string"
+            | "serialize" | "deserialize" | "to_json" | "from_json" | "json_schema"
+            | "emit_int" | "emit_i8" | "emit_i16" | "emit_i32" | "emit_i64"
+            | "emit_u8" | "emit_u16" | "emit_u32" | "emit_u64" | "emit_isize" | "emit_usize"
+            | "emit_byte" | "emit_f32" | "emit_f64" | "emit_float" | "emit_bool"
+            | "emit_text" | "emit_bytes" | "emit_null"
+            | "begin_seq" | "seq_elem" | "end_seq" | "begin_record" | "record_field" | "end_record"
+            | "begin_map" | "map_key" | "map_val" | "end_map" | "begin_variant" | "end_variant"
+            | "expect_int" | "expect_i8" | "expect_i16" | "expect_i32" | "expect_i64"
+            | "expect_u8" | "expect_u16" | "expect_u32" | "expect_u64" | "expect_isize" | "expect_usize"
+            | "expect_byte" | "expect_f32" | "expect_f64" | "expect_float" | "expect_bool"
+            | "expect_text" | "expect_bytes" | "is_next_null" | "next_seq_elem" | "next_record_field"
+            | "next_map_key" | "object" | "array" | "null" | "as_ptr" | "addr" | "is_null"
     )
 }
 
 /// Checks if an expression is a safe pure argument (literal, path, accessor, enum/record ctor,
 /// cast, concat, or recursive pure delegation call — NEVER arbitrary raw arithmetic `x + 1`).
-pure fn cov_deleg_arg(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_deleg_arg(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if !eid.is_some() || d > 12 { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     let nd = d_inc(d)
@@ -153,7 +153,7 @@ pure fn cov_deleg_arg(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Boo
 /// curated pure stdlib/trait method, or locally declared `pure` trait method).
 /// Explicitly rejects calls to unknown/unproved user functions (`unproved_helper`), `@verify.opaque`,
 /// and impure functions!
-pure fn cov_deleg_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_deleg_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if !eid.is_some() || d > 12 { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     let nd = d_inc(d)
@@ -217,7 +217,7 @@ pure fn cov_deleg_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bo
 }
 
 /// Checks total modular arithmetic inside `wrapping { ... }` (zero overflow traps!).
-pure fn cov_wrapping_total_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_wrapping_total_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if !eid.is_some() || d > 8 { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     let nd = d_inc(d)
@@ -233,7 +233,7 @@ pure fn cov_wrapping_total_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, 
 
 /// Checks if a single expression is a pure cast accessor (`self.ptr.as(Int)`, `self.as(Float)`,
 /// `bytes_get(self, idx).wrapping_as(UInt8)`, `self.ptr.as(Int) == 0`).
-pure fn cov_is_pure_cast_accessor(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex) Bool
+pure fn cov_is_pure_cast_accessor(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex) bool
     ensures eid.raw() <= 0 => !result
 {
     if eid.raw() <= 0 { return false }
@@ -251,7 +251,7 @@ pure fn cov_is_pure_cast_accessor(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex
 /// Checks if `eid` is a pure delegation expression (call, `match` over delegations/ctors,
 /// pure record lit wrapping a delegation/wrapping call, or string concat of pure args).
 /// Strictly rejects raw arithmetic (`x + 1`) and raw scalar branching (`if x < 0 { 0 } else { x }`)!
-pure fn cov_pure_deleg_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_pure_deleg_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if !eid.is_some() || d > 12 { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     let nd = d_inc(d)
@@ -293,7 +293,7 @@ pure fn cov_pure_deleg_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d In
             if cov_pure_deleg_expr(a, ab, pfns, nd) || ab_ok_blk {
                 has_call_arm = true
             } else if !(cov_elit(a, ab, 0) || cov_path(a, ab, 0) || cov_acc(a, ab, 0) || cov_ctor(a, ab, pfns, 0)
-                || cov_pred(a, ab, pfns, 0) || cov_deleg_arg(a, ab, pfns, nd)) {
+                    || cov_pred(a, ab, pfns, 0) || cov_deleg_arg(a, ab, pfns, nd)) {
                 return false
             }
             i = d_inc(i)
@@ -308,7 +308,7 @@ pure fn cov_pure_deleg_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d In
 
 /// Checks parametric generic value move/swap (`take[T](inout slot T, replacement T) T`, `swap[T](inout a T, inout b T)`):
 /// ALL params have an unconstrained generic type parameter `T` in `d.type_params`, and body has <= 4 pure ident moves!
-pure fn cov_is_parametric_generic_swap(a sx.AstArena, d sx.DeclNode) Bool {
+pure fn cov_is_parametric_generic_swap(a sx.AstArena, d sx.DeclNode) bool {
     if d.type_params.len() == 0 || d.params.len() < 2 || d.body.len() == 0 || d.body.len() > 4 {
         return false
     }
@@ -348,11 +348,11 @@ pure fn cov_pure_deleg_stmts(
     a sx.AstArena,
     stmts List[sx.StmtId],
     pfns tv.StrIndex,
-    allow_self_intrinsic_assign Bool,
-    allow_verified_while Bool,
-    require_call Bool,
-    d Int
-) Bool {
+    allow_self_intrinsic_assign bool,
+    allow_verified_while bool,
+    require_call bool,
+    d int
+) bool {
     if d > 10 || stmts.len() == 0 || stmts.len() > 16 { return false }
     let nd = d_inc(d)
     var saw_deleg_call = false
@@ -380,8 +380,8 @@ pure fn cov_pure_deleg_stmts(
             if (allow_self_intrinsic_assign || allow_verified_while)
                 && st.assign_op.tag() == sx.AssignOpKind.AssignEq.tag()
                 && ((cov_path(a, st.lhs, 0) && (cov_deleg_call(a, st.expr, pfns, nd)
-                        || (cov_ident(a, st.lhs) == "self" && (cov_ctor(a, st.expr, pfns, 0) || cov_is_upper_ident(a, st.expr)))))
-                || (allow_self_intrinsic_assign && cov_ek_id(a, st.lhs, sx.ExprKind.ExIndex) && (cov_ctor(a, st.expr, pfns, 0) || cov_deleg_arg(a, st.expr, pfns, nd)))) {
+                            || (cov_ident(a, st.lhs) == "self" && (cov_ctor(a, st.expr, pfns, 0) || cov_is_upper_ident(a, st.expr)))))
+                    || (allow_self_intrinsic_assign && cov_ek_id(a, st.lhs, sx.ExprKind.ExIndex) && (cov_ctor(a, st.expr, pfns, 0) || cov_deleg_arg(a, st.expr, pfns, nd)))) {
                 saw_deleg_call = true
                 true
             } else if allow_verified_while && st.assign_op.match(sx.AssignOpKind.AssignAdd | sx.AssignOpKind.AssignSub)
@@ -397,10 +397,10 @@ pure fn cov_pure_deleg_stmts(
             } else if cov_ek_id(a, st.expr, sx.ExprKind.ExIf) {
                 match tv.arena_get_expr(a, st.expr) {
                     Some(ie) => (cov_pred(a, ie.cond, pfns, 0) || cov_deleg_call(a, ie.cond, pfns, nd)
-                        || (cov_ek_id(a, ie.cond, sx.ExprKind.ExUnary) && cov_deleg_arg(a, ie.cond, pfns, nd))
-                        || (allow_verified_while && cov_ek_id(a, ie.cond, sx.ExprKind.ExBinary) && match tv.arena_get_expr(a, ie.cond) {
+                            || (cov_ek_id(a, ie.cond, sx.ExprKind.ExUnary) && cov_deleg_arg(a, ie.cond, pfns, nd))
+                            || (allow_verified_while && cov_ek_id(a, ie.cond, sx.ExprKind.ExBinary) && match tv.arena_get_expr(a, ie.cond) {
                                 Some(ce) => ce.bin_op.is_comparison()
-                                && cov_deleg_arg(a, ce.lhs, pfns, nd) && cov_deleg_arg(a, ce.rhs, pfns, nd)
+                                    && cov_deleg_arg(a, ce.lhs, pfns, nd) && cov_deleg_arg(a, ce.rhs, pfns, nd)
                                 None => false
                     }))
                         && cov_pure_deleg_stmts(
@@ -413,16 +413,16 @@ pure fn cov_pure_deleg_stmts(
                         nd
                     )
                         && (!ie.rhs.is_some() || cov_pure_deleg_expr(a, ie.rhs, pfns, nd)
-                        || cov_elit(a, ie.rhs, 0) || cov_ctor(a, ie.rhs, pfns, 0)
-                        || cov_ek_id(a, ie.rhs, sx.ExprKind.ExIf))
+                            || cov_elit(a, ie.rhs, 0) || cov_ctor(a, ie.rhs, pfns, 0)
+                            || cov_ek_id(a, ie.rhs, sx.ExprKind.ExIf))
                     None => false
                 }
             } else {
                 (i == stmts.len() - 1 || st.kind.tag() == sx.StmtKind.StReturn.tag())
                     && (cov_path(a, st.expr, 0) || cov_ctor(a, st.expr, pfns, 0)
-                    || cov_elit(a, st.expr, 0) || cov_acc(a, st.expr, 0)
-                    || cov_ek_id(a, st.expr, sx.ExprKind.ExIndex)
-                    || cov_ek_id(a, st.expr, sx.ExprKind.ExTuple) || !st.expr.is_some())
+                        || cov_elit(a, st.expr, 0) || cov_acc(a, st.expr, 0)
+                        || cov_ek_id(a, st.expr, sx.ExprKind.ExIndex)
+                        || cov_ek_id(a, st.expr, sx.ExprKind.ExTuple) || !st.expr.is_some())
             }
         } else if st.kind.tag() == sx.StmtKind.StFor.tag() {
             if cov_pure_deleg_stmts(a, st.body, pfns, allow_self_intrinsic_assign, allow_verified_while, false, nd) {
@@ -443,7 +443,7 @@ pure fn cov_pure_deleg_stmts(
 
 /// Checks if a single-stmt pure indexed getter (`requires` + `self.buf[i]` / `self.owner[self.start + idx]`)
 /// or structural enum `PartialEq.eq` is a transparent total pure definition (already proved zero-diag by L0!).
-pure fn cov_is_verified_pure_getter_or_eq(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) Bool {
+pure fn cov_is_verified_pure_getter_or_eq(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) bool {
     if d.body.len() != 1 { return false }
     let st = match tv.arena_get_stmt(a, d.body[0]) { Some(v) => v, None => { return false } }
     if !st.kind.match(sx.StmtKind.StExpr | sx.StmtKind.StReturn) || !st.expr.is_some() { return false }
@@ -458,7 +458,7 @@ pure fn cov_is_verified_pure_getter_or_eq(a sx.AstArena, d sx.DeclNode, pfns tv.
     false
 }
 
-pure fn cov_is_pure_struct_eq_match(a sx.AstArena, eid sx.ExprId, d Int) Bool {
+pure fn cov_is_pure_struct_eq_match(a sx.AstArena, eid sx.ExprId, d int) bool {
     if !eid.is_some() || d > 4 { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     if cov_ek(en, sx.ExprKind.ExBool) { return true }
@@ -486,7 +486,7 @@ pure fn cov_non_pure_kw_safe_wrapper(
     a sx.AstArena,
     d sx.DeclNode,
     pfns tv.StrIndex,
-    has_inout Bool,
+    has_inout bool,
     vs FnVerifyStatus,
     sc FnScan
 ) Option[Text] {
@@ -521,7 +521,7 @@ pure fn cov_non_pure_kw_safe_wrapper(
     None
 }
 
-pure fn cov_is_upper_ident(a sx.AstArena, eid sx.ExprId) Bool {
+pure fn cov_is_upper_ident(a sx.AstArena, eid sx.ExprId) bool {
     let nm = cov_ident(a, eid)
     !nm.is_empty() && nm.byte_at(0) >= b'A' && nm.byte_at(0) <= b'Z'
 }
@@ -529,7 +529,7 @@ pure fn cov_is_upper_ident(a sx.AstArena, eid sx.ExprId) Bool {
 /// Checks early-return bounds-checked indexed getter (`if oob { return fallback }; self.buf[idx]`)
 /// — exact early-return dual of Wave-5's `if in_bounds { self.buf[idx] } else { fallback }`!
 /// Only runs when `d.is_pure && !has_inout && !vs.has_diag && !sc.has_loop` (L0 already proved E0410 safe!).
-pure fn cov_is_early_return_checked_index_getter(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) Bool {
+pure fn cov_is_early_return_checked_index_getter(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) bool {
     let n = d.body.len()
     if n < 2 || n > 8 { return false }
     let last = match tv.arena_get_stmt(a, d.body[n - 1]) { Some(v) => v, None => { return false } }
@@ -566,7 +566,7 @@ pure fn cov_is_early_return_checked_index_getter(a sx.AstArena, d sx.DeclNode, p
 /// Checks pure `Unit`-returning `TextBuilder` buffer formatter (`buf_push_int`):
 /// `d.is_pure && !has_inout && !d.ret_ty.is_some() && !vs.has_io && !vs.has_diag`, calling ONLY
 /// `buf_push_*` / proved pure helpers (with local `var`/`let`/unary-neg/`if`/`else if` dispatch).
-pure fn cov_unit_buf_fmt_stmts(a sx.AstArena, stmts List[sx.StmtId], pfns tv.StrIndex, d Int) Bool
+pure fn cov_unit_buf_fmt_stmts(a sx.AstArena, stmts List[sx.StmtId], pfns tv.StrIndex, d int) bool
     ensures d > 8 => !result
 {
     if d > 8 || stmts.len() == 0 || stmts.len() > 16 { return false }
@@ -613,7 +613,7 @@ pure fn cov_unit_buf_fmt_stmts(a sx.AstArena, stmts List[sx.StmtId], pfns tv.Str
     saw_buf_call
 }
 
-pure fn cov_unit_buf_fmt_if(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d Int) Bool {
+pure fn cov_unit_buf_fmt_if(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d int) bool {
     if d > 8 || !eid.is_some() { return false }
     let ie = match tv.arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
     if !cov_ek(ie, sx.ExprKind.ExIf) { return false }
@@ -629,7 +629,7 @@ pure fn cov_unit_buf_fmt_if(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d In
     }
 }
 
-pure fn cov_is_buf_push_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex) Bool {
+pure fn cov_is_buf_push_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex) bool {
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     if cov_ek(en, sx.ExprKind.ExCall) {
         let cn = cov_ident(a, en.lhs)
@@ -638,7 +638,7 @@ pure fn cov_is_buf_push_call(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex) Boo
     false
 }
 
-pure fn cov_is_direct_pure_intrinsic_expr(a sx.AstArena, eid sx.ExprId) Bool
+pure fn cov_is_direct_pure_intrinsic_expr(a sx.AstArena, eid sx.ExprId) bool
     ensures a.exprs.len() == 0 => !result
 {
     if a.exprs.len() == 0 {
@@ -675,13 +675,13 @@ pure fn cov_is_direct_pure_intrinsic_expr(a sx.AstArena, eid sx.ExprId) Bool
     }
 }
 
-pure fn cov_ek_id(a sx.AstArena, eid sx.ExprId, k sx.ExprKind) Bool {
+pure fn cov_ek_id(a sx.AstArena, eid sx.ExprId, k sx.ExprKind) bool {
     match tv.arena_get_expr(a, eid) { Some(en) => en.kind.tag() == k.tag(), None => false }
 }
 
 /// Checks if a single-match `Option`/`Result` combinator (`map`, `and_then`, `filter`, `or_else`,
 /// `map_err`, `unwrap_or_else`) only forwards its callback parameter without any direct IO or loops.
-pure fn cov_is_pure_opt_res_combinator(a sx.AstArena, d sx.DeclNode, owner_nm Text) Bool {
+pure fn cov_is_pure_opt_res_combinator(a sx.AstArena, d sx.DeclNode, owner_nm Text) bool {
     if !owner_nm.match("Option" | "Result") || d.body.len() != 1 || d.params.len() < 2 {
         return false
     }
@@ -706,7 +706,7 @@ pure fn cov_is_pure_opt_res_combinator(a sx.AstArena, d sx.DeclNode, owner_nm Te
     true
 }
 
-pure fn cov_comb_arm_ok(a sx.AstArena, eid sx.ExprId, cb_names List[Text], d Int) Bool {
+pure fn cov_comb_arm_ok(a sx.AstArena, eid sx.ExprId, cb_names List[Text], d int) bool {
     if !eid.is_some() || d > 6 { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     let nd = d_inc(d)
@@ -737,8 +737,8 @@ pure fn cov_is_pure_match_comb_expr(
     eid sx.ExprId,
     pnames List[Text],
     pfns tv.StrIndex,
-    d Int
-) Bool {
+    d int
+) bool {
     if !eid.is_some() || d > 4 { return false }
     let me = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     if !cov_ek(me, sx.ExprKind.ExMatch) || me.arms.len() < 2 || !cov_deleg_call(a, me.lhs, pfns, 0) {
@@ -775,7 +775,7 @@ pure fn cov_is_pure_match_comb_expr(
 ///   1. Single-stmt `match <pure_deleg_call> { ... }` whose arms only forward a parameter or `self.<field>` callback
 ///   2. Pure left-fold `var acc = init; for x in seq { acc = cb(acc, x) }; acc` forwarding a parameter callback `cb`
 /// Strictly gated on `d.is_pure && !d.is_unsafe && !vs.has_diag && !vs.direct_has_io && !sc.has_io_call`.
-pure fn cov_is_pure_callback_combinator(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) Bool {
+pure fn cov_is_pure_callback_combinator(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) bool {
     var pnames List[Text] = []
     var pi = 0
     while pi < d.params.len() {
@@ -819,7 +819,7 @@ pure fn cov_is_pure_callback_combinator(a sx.AstArena, d sx.DeclNode, pfns tv.St
 
 /// Checks pure record-tuple split constructor (`let m = clamp; let l = Rec{...}; let r = Rec{...}; (l, r)`):
 /// ONLY pure non-`inout`, zero-loop, zero-diag bodies where every record literal's `where` was already verified by L0!
-pure fn cov_is_pure_record_tuple_ctor(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) Bool {
+pure fn cov_is_pure_record_tuple_ctor(a sx.AstArena, d sx.DeclNode, pfns tv.StrIndex) bool {
     let n = d.body.len()
     if n < 2 || n > 6 { return false }
     let last = match tv.arena_get_stmt(a, d.body[n - 1]) { Some(v) => v, None => { return false } }
@@ -849,7 +849,7 @@ pure fn cov_pub_transparent_ext(
     d sx.DeclNode,
     owner_nm Text,
     pfns tv.StrIndex,
-    has_inout Bool,
+    has_inout bool,
     vs FnVerifyStatus,
     sc FnScan
 ) Option[Text] {
@@ -915,8 +915,8 @@ pure fn cov_pub_transparent_ext(
         }
     }
     if !sc.has_loop && (cov_is_verified_pure_getter_or_eq(a, d, pfns)
-        || cov_is_early_return_checked_index_getter(a, d, pfns)
-        || cov_is_pure_record_tuple_ctor(a, d, pfns)) {
+            || cov_is_early_return_checked_index_getter(a, d, pfns)
+            || cov_is_pure_record_tuple_ctor(a, d, pfns)) {
         return Some("pure verified getter/eq")
     }
     if cov_pure_deleg_stmts(a, d.body, pfns, false, allow_while, true, 0) {
@@ -938,8 +938,8 @@ fn cov_collect_proved_fns_per_fn(
     vidx CovVerifyIdx,
     root Text,
     fdir Text,
-    off Int,
-    auto_loops List[Int],
+    off int,
+    auto_loops List[int],
     auto_recs List[Text]
 ) tv.StrIndex
     ensures (ds.len() == 0 && eps.len() == 0 && a.decls.len() == 0) => result.count == 0
@@ -960,8 +960,8 @@ fn cov_collect_proved_fns_per_fn_seeded(
     vidx CovVerifyIdx,
     root Text,
     fdir Text,
-    off Int,
-    auto_loops List[Int],
+    off int,
+    auto_loops List[int],
     auto_recs List[Text],
     seed_pfns List[Text]
 ) tv.StrIndex
@@ -1023,6 +1023,7 @@ fn cov_collect_proved_fns_per_fn_seeded(
     var done_fn_idx = tv.StrIndex.with_capacity(ds.len())
     var dead_fn_idx = tv.StrIndex.with_capacity(ds.len())
     var unproved_idx = tv.StrIndex.with_capacity(ds.len())
+    var lean_cache = LeanPinFileCache.empty()
     var pass = 0
     while pass < 8 {
         let prev_n = proved.len()
@@ -1066,7 +1067,7 @@ fn cov_collect_proved_fns_per_fn_seeded(
                                     match cov_lean_pin(a, d.attrs) {
                                         Some(Ok((pr, th))) => if vs.refuted_cl == 0 && !vs.has_refuted_diag
                                             && !vs.has_hard_safety_diag
-                                            && ProofCoverageReporter.audit_external_lean_pin(root, fdir, pr, th).is_ok() {
+                                            && lean_cache.audit_pin_with_strength(root, fdir, pr, th, "").is_ok() {
                                             ok = true
                                         }
                                         _ => {}
@@ -1076,7 +1077,7 @@ fn cov_collect_proved_fns_per_fn_seeded(
                                     match cov_lean_model_pin(a, d.attrs) {
                                         Some(Ok((pr, th))) => if !vs.has_diag && vs.bad_cl == 0
                                             && !psc.has_unproved_loop
-                                            && ProofCoverageReporter.audit_external_lean_pin(root, fdir, pr, th).is_ok() {
+                                            && lean_cache.audit_pin_with_strength(root, fdir, pr, th, "").is_ok() {
                                             ok = true
                                         }
                                         _ => {}
@@ -1085,8 +1086,8 @@ fn cov_collect_proved_fns_per_fn_seeded(
                                 if !ok && d.vis.tag() == sx.VisKind.VisPrivate.tag() && !vs.has_diag && vs.bad_cl == 0 {
                                     let is_rec_p = psc.has_io_or_rec || vs.is_rec_cycle
                                     if !psc.has_loop && !is_rec_p && (vs.synth_priv
-                                        || (!tv.attrs_has(d.attrs, "verify.opaque") && !has_io_p
-                                            && !psc.has_mut_io_rec && !vs.has_io)) {
+                                            || (!tv.attrs_has(d.attrs, "verify.opaque") && !has_io_p
+                                                && !psc.has_mut_io_rec && !vs.has_io)) {
                                         ok = true
                                     }
                                 }
@@ -1101,8 +1102,8 @@ fn cov_collect_proved_fns_per_fn_seeded(
                                         && (!is_rec || auto_recs_idx.get(d.name) >= 0)
                                     let pub_tr = d.vis.tag() != sx.VisKind.VisPrivate.tag() && !is_rec && (
                                         (!has_io_p && !vs.has_io && !psc.has_loop
-                                            && !psc.has_mut_io_rec && cov_pub_transparent(a, d, cur_pfns).is_some())
-                                        || cov_pub_transparent_ext(a, d, "", cur_pfns, has_io_p, vs, psc).is_some()
+                                                && !psc.has_mut_io_rec && cov_pub_transparent(a, d, cur_pfns).is_some())
+                                            || cov_pub_transparent_ext(a, d, "", cur_pfns, has_io_p, vs, psc).is_some()
                                     )
                                     if priv_ok || pub_tr { ok = true }
                                 }
@@ -1170,11 +1171,12 @@ fn cov_collect_proved_fns_per_fn_seeded(
                                                 match cov_lean_pin(a, md.attrs) {
                                                     Some(Ok((pr, th))) => if vs.refuted_cl == 0 && !vs.has_refuted_diag
                                                         && !vs.has_hard_safety_diag
-                                                        && ProofCoverageReporter.audit_external_lean_pin(
+                                                        && lean_cache.audit_pin_with_strength(
                                                         root,
                                                         fdir,
                                                         pr,
-                                                        th
+                                                        th,
+                                                        ""
                                                     ).is_ok() {
                                                         mok = true
                                                     }
@@ -1185,11 +1187,12 @@ fn cov_collect_proved_fns_per_fn_seeded(
                                                 match cov_lean_model_pin(a, md.attrs) {
                                                     Some(Ok((pr, th))) => if !vs.has_diag && vs.bad_cl == 0
                                                         && !msc.has_unproved_loop
-                                                        && ProofCoverageReporter.audit_external_lean_pin(
+                                                        && lean_cache.audit_pin_with_strength(
                                                         root,
                                                         fdir,
                                                         pr,
-                                                        th
+                                                        th,
+                                                        ""
                                                     ).is_ok() {
                                                         mok = true
                                                     }
@@ -1200,14 +1203,14 @@ fn cov_collect_proved_fns_per_fn_seeded(
                                                 && vs.bad_cl == 0 {
                                                 let is_rec_m = msc.has_io_or_rec || vs.is_rec_cycle
                                                 if !msc.has_loop && !is_rec_m && (vs.synth_priv
-                                                    || (!tv.attrs_has(md.attrs, "verify.opaque") && !has_io_p
-                                                        && !msc.has_mut_io_rec && !vs.has_io)) {
+                                                        || (!tv.attrs_has(md.attrs, "verify.opaque") && !has_io_p
+                                                            && !msc.has_mut_io_rec && !vs.has_io)) {
                                                     mok = true
                                                 }
                                             }
                                         }
                                         if !mok && (vs.has_diag || vs.bad_cl > 0
-                                            || tv.attrs_has(md.attrs, "verify.opaque")) {
+                                                || tv.attrs_has(md.attrs, "verify.opaque")) {
                                             dead_fn_idx.insert_if_absent(qn_tr, 1)
                                         } else {
                                             if !mok && md.is_pure {
@@ -1217,8 +1220,8 @@ fn cov_collect_proved_fns_per_fn_seeded(
                                                     && (!is_rec || auto_recs_idx.get(qn_dot) >= 0 || auto_recs_idx.get(md.name) >= 0)
                                                 let pub_tr = !is_rec && (
                                                     (!has_io_p && !vs.has_io && !msc.has_loop && !msc.has_mut_io_rec
-                                                        && cov_pub_transparent(a, md, cur_pfns).is_some())
-                                                    || cov_pub_transparent_ext(
+                                                            && cov_pub_transparent(a, md, cur_pfns).is_some())
+                                                        || cov_pub_transparent_ext(
                                                         a, md, d.name, cur_pfns, has_io_p, vs, msc
                                                     ).is_some()
                                                 )

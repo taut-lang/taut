@@ -8,27 +8,27 @@ import std.text
 import std.text as builder
 
 // Token kinds
-const TK_EOF    Int = 0
-const TK_IDENT  Int = 1
-const TK_INT    Int = 2
-const TK_LPAREN Int = 3
-const TK_RPAREN Int = 4
-const TK_LBRACE Int = 5
-const TK_RBRACE Int = 6
-const TK_COMMA  Int = 7
-const TK_OP     Int = 8
-const TK_EQ     Int = 9
+const TK_EOF    int = 0
+const TK_IDENT  int = 1
+const TK_INT    int = 2
+const TK_LPAREN int = 3
+const TK_RPAREN int = 4
+const TK_LBRACE int = 5
+const TK_RBRACE int = 6
+const TK_COMMA  int = 7
+const TK_OP     int = 8
+const TK_EQ     int = 9
 
 pub record Tok {
-    kind Int
+    kind int
     text Text
 }
 
-pure fn is_alpha_or_under(b Int) Bool {
+pure fn is_alpha_or_under(b int) bool {
     (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
 }
 
-pure fn is_digit_b(b Int) Bool {
+pure fn is_digit_b(b int) bool {
     b >= 48 && b <= 57
 }
 
@@ -109,14 +109,14 @@ pub enum AstExpr {
 }
 
 pub enum AstStmt {
-    SLet(Bool, Text, AstExpr)
+    SLet(bool, Text, AstExpr)
     SReturn(AstExpr)
     SExpr(AstExpr)
 }
 
 pub record AstFn {
-    is_pub  Bool
-    is_pure Bool
+    is_pub  bool
+    is_pure bool
     name    Text
     params  List[AstParam]
     ret_ty  Text
@@ -124,7 +124,7 @@ pub record AstFn {
 }
 
 pub record AstRecord {
-    is_pub Bool
+    is_pub bool
     name   Text
     fields List[AstField]
 }
@@ -136,7 +136,7 @@ pub record AstProgram {
 
 record Parser {
     toks List[Tok]
-    pos  Int
+    pos  int
     err  Text
 }
 
@@ -152,7 +152,7 @@ pure fn bump(inout p Parser) Tok {
     t
 }
 
-pure fn eat_text(inout p Parser, want Text) Bool {
+pure fn eat_text(inout p Parser, want Text) bool {
     if peek(p).text == want {
         bump(p)
         true
@@ -227,8 +227,8 @@ pure fn parse_add(inout p Parser) AstExpr {
 pure fn parse_expr(inout p Parser) AstExpr {
     var lhs = parse_add(p)
     while peek(p).text == "==" || peek(p).text == "!=" ||
-        peek(p).text == "<" || peek(p).text == "<=" ||
-        peek(p).text == ">" || peek(p).text == ">="
+    peek(p).text == "<" || peek(p).text == "<=" ||
+    peek(p).text == ">" || peek(p).text == ">="
     {
         let op = bump(p).text
         let rhs = parse_add(p)
@@ -237,7 +237,7 @@ pure fn parse_expr(inout p Parser) AstExpr {
     lhs
 }
 
-pure fn parse_fn_decl(inout p Parser, is_pub Bool, is_pure Bool) AstFn {
+pure fn parse_fn_decl(inout p Parser, is_pub bool, is_pure bool) AstFn {
     eat_text(p, "fn")
     let name = bump(p).text
     eat_text(p, "(")
@@ -276,7 +276,7 @@ pure fn parse_fn_decl(inout p Parser, is_pub Bool, is_pure Bool) AstFn {
     AstFn { is_pub = is_pub, is_pure = is_pure, name = name, params = params, ret_ty = ret_ty, stmts = stmts }
 }
 
-pure fn parse_record_decl(inout p Parser, is_pub Bool) AstRecord {
+pure fn parse_record_decl(inout p Parser, is_pub bool) AstRecord {
     eat_text(p, "record")
     let name = bump(p).text
     eat_text(p, "{")
@@ -387,7 +387,7 @@ pub pure fn pretty_print_ast(prog AstProgram) Text {
     tb.finish()
 }
 
-pub fn main() Int {
+pub fn main() int {
     let sample = "pub record Point { x Int y Int }\npub pure fn score(a Int, b Int) Int {\n    let base = a + b * 2\n    return if base > 10 { add(base, 1) } else { base }\n}\n"
     match parse_taut_program(sample) {
         Ok(ast) => {

@@ -53,7 +53,7 @@ impl Parser {
             self.paren_depth = step_inc(self.paren_depth)
             self.skip_newlines()
             var param_tys List[TypeId] = []
-            var param_inout List[Bool] = []
+            var param_inout List[bool] = []
             while !self.at(TokKind.RParen) && !self.at_eof()
                 invariant self.tokens.len() == old(self.tokens.len())
             {
@@ -204,7 +204,7 @@ impl Parser {
         self.parse_named_type(false, tok.span)
     }
 
-    pure fn parse_named_type(inout self, is_dyn Bool, start_sp Span) Result[TypeId, SyntaxError]
+    pure fn parse_named_type(inout self, is_dyn bool, start_sp Span) Result[TypeId, SyntaxError]
         ensures self.tokens.len() == old(self.tokens.len())
     {
         // Support `unquote_ident(...)` and `unquote_path(...)` inside quote contexts as a type name
@@ -386,7 +386,7 @@ impl Parser {
                 })
             } else if (self.at(TokKind.KwTrue) || self.at(TokKind.KwFalse))
                 && (self.peek_ahead_non_nl(1).is_kind(TokKind.Comma)
-                || self.peek_ahead_non_nl(1).is_kind(TokKind.RBracket)) {
+                    || self.peek_ahead_non_nl(1).is_kind(TokKind.RBracket)) {
                 let btok = self.bump()
                 let cnid = self.arena.alloc_node_id()
                 let ctid = self.arena.alloc_type(TypeNode.make(cnid, TypeKind.TyNamed, btok.text, btok.span))
@@ -688,7 +688,7 @@ impl Parser {
         Ok(self.arena.alloc_expr(mnode))
     }
 
-    pub pure fn can_start_type(self) Bool
+    pub pure fn can_start_type(self) bool
         ensures self.tokens.len() == 0 => !result
     {
         if self.tokens.len() == 0 {
@@ -702,14 +702,14 @@ impl Parser {
         }
     }
 
-    pure fn is_const_generic_type_name(name Text) Bool {
+    pure fn is_const_generic_type_name(name Text) bool {
         name.match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-            | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize"
-            | "Bool" | "Char" | "Text"
-            | "int" | "i8" | "i16" | "i32" | "i64" | "isize"
-            | "u8" | "byte" | "u16" | "u32" | "u64" | "usize"
-            | "bool" | "char"
+                | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize"
+                | "Bool" | "Char" | "Text"
+                | "int" | "i8" | "i16" | "i32" | "i64" | "isize"
+                | "u8" | "byte" | "u16" | "u32" | "u64" | "usize"
+                | "bool" | "char"
         )
     }
 
@@ -724,7 +724,7 @@ impl Parser {
         inout splices_out List[ExprId],
         inout eff_out List[Text],
         inout gparams_out List[GenericParamNode]
-    ) Result[Bool, SyntaxError]
+    ) Result[bool, SyntaxError]
         ensures self.tokens.len() == old(self.tokens.len())
     {
         var saw_star = false

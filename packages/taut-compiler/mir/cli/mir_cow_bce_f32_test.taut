@@ -54,7 +54,7 @@ pure fn extract_kir_fn_body(kir Text, fn_name Text) Text {
     b.finish()
 }
 
-pure fn count_substr(haystack Text, needle Text) Int {
+pure fn count_substr(haystack Text, needle Text) int {
     let hlen = haystack.len()
     let nlen = needle.len()
     if nlen == 0 || hlen < nlen {
@@ -95,7 +95,7 @@ pure fn collect_all_bounds_expr_ids(arena syntax.AstArena) List[mir.MirProvedSit
 @test
 fn test_perf1_loop_cow_hoist_positive_nested_and_preheader_mvs() {
     let src = """
-pub fn fill_and_accum(input List[Int], n Int) Int {
+pub fn fill_and_accum(input List[int], n int) int {
     var counts = List.filled(n, 0)
     var i = 0
     while i < n {
@@ -119,13 +119,13 @@ pub fn fill_and_accum(input List[Int], n Int) Int {
     buf.push(3u8)
     var bi = 0
     while bi < len(buf) {
-        buf[bi] = (buf[bi].as(Int) + 5).as!(UInt8)
+        buf[bi] = (buf[bi].as(int) + 5).as!(u8)
         bi += 1
     }
-    counts[0] + shared_copy[1] + input[1] + buf[2].as(Int)
+    counts[0] + shared_copy[1] + input[1] + buf[2].as(int)
 }
 
-pub fn main() Int {
+pub fn main() int {
     let orig = [1, 2, 3]
     let r = fill_and_accum(orig, 4)
     // counts[0] = 4 + 2 = 6; shared_copy[1] = 20; orig[1] = 2 (untouched!); buf[2] = 8 => 36
@@ -177,13 +177,13 @@ fn test_perf1_loop_cow_hoist_negative_controls_alias_call_reassign_and_verify() 
     // Negative controls 1A (in-loop alias), 1B (callee pass), 1C (branch reassign from shared param),
     // and 1D (outer snapshot + inner hoist): MVS value independence MUST hold with zero corruption!
     let src = """
-pub fn observe_first(xs List[Int]) Int {
+pub fn observe_first(xs List[int]) int {
     xs[0]
 }
 
-pub fn alias_in_loop() Int {
+pub fn alias_in_loop() int {
     var arr = [1, 2, 3]
-    var snaps List[List[Int]] = []
+    var snaps List[List[int]] = []
     var i = 0
     while i < 3 {
         let snap = arr
@@ -201,7 +201,7 @@ pub fn alias_in_loop() Int {
     }
 }
 
-pub fn call_in_loop() Int {
+pub fn call_in_loop() int {
     var arr = [5, 6, 7]
     var sum = 0
     var i = 0
@@ -213,7 +213,7 @@ pub fn call_in_loop() Int {
     if sum == 5 + 10 + 10 && arr[0] == 10 && arr[2] == 12 { 0 } else { 2 }
 }
 
-pub fn reassign_in_loop(shared List[Int]) Int {
+pub fn reassign_in_loop(shared List[int]) int {
     var arr = [1, 2, 3]
     var i = 0
     while i < 3 {
@@ -226,9 +226,9 @@ pub fn reassign_in_loop(shared List[Int]) Int {
     if shared[0] == 10 && shared[1] == 20 && shared[2] == 30 && arr[1] == 77 && arr[2] == 77 { 0 } else { 3 }
 }
 
-pub fn outer_snap_inner_hoist() Int {
+pub fn outer_snap_inner_hoist() int {
     var arr = [0, 0, 0]
-    var snaps List[List[Int]] = []
+    var snaps List[List[int]] = []
     var outer = 0
     while outer < 3 {
         var inner = 0
@@ -245,7 +245,7 @@ pub fn outer_snap_inner_hoist() Int {
     if a[0] == 0 && a[2] == 2 && b[0] == 10 && b[2] == 12 && c[0] == 20 && c[2] == 22 { 0 } else { 4 }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let r1 = alias_in_loop()
     if r1 != 0 { return r1 }
     let r2 = call_in_loop()
@@ -374,31 +374,31 @@ pub fn main() Int {
 @test
 fn test_perf2_proved_bce_inline_list_bytes_and_oob_trap_negative_controls() {
     let src = """
-pub fn hot_proved_kernel(n Int) Int {
+pub fn hot_proved_kernel(n int) int {
     var xs = List.filled(n, 0)
     var bs = Bytes.new()
     var i = 0
     while i < n {
-        bs.push((i & 255).wrapping_as(UInt8))
+        bs.push((i & 255).wrapping_as(u8))
         i += 1
     }
     i = 0
     while i < n {
         xs[i] = i * 3
-        bs[i] = ((bs.byte_at(i).as(Int) + 1) & 255).wrapping_as(UInt8)
-        bs.set_byte(i, ((bs[i].as(Int) + 2) & 255).wrapping_as(UInt8))
+        bs[i] = ((bs.byte_at(i).as(int) + 1) & 255).wrapping_as(u8)
+        bs.set_byte(i, ((bs[i].as(int) + 2) & 255).wrapping_as(u8))
         i += 1
     }
     var sum = 0
     i = 0
     while i < n {
-        sum += xs[i] + bs[i].as(Int)
+        sum += xs[i] + bs[i].as(int)
         i += 1
     }
     sum
 }
 
-pub fn shared_cow_proved() Int {
+pub fn shared_cow_proved() int {
     var a = [1, 2, 3]
     let snap_a = a
     a[1] = 99
@@ -410,7 +410,7 @@ pub fn shared_cow_proved() Int {
     if snap_a[1] == 2 && a[1] == 99 && snap_b[1] == 20u8 && b[1] == 88u8 { 0 } else { 1 }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let s = hot_proved_kernel(10)
     // xs[i] = 3i -> sum=135; bs[i] = i+3 -> sum=45+30=75 => total=210
     if s == 210 && shared_cow_proved() == 0 { 0 } else { 1 }
@@ -466,11 +466,11 @@ pub fn main() Int {
     // Negative control 2B: Unproved OOB index (AND forged ExprId(0) dummy proof) MUST emit bounds trap
     // and trap cleanly at runtime (non-zero exit / signal)!
     let oob_src = """
-pub fn read_oob(idx Int) Int {
+pub fn read_oob(idx int) int {
     let xs = [10, 20, 30]
     xs[idx]
 }
-pub fn main() Int {
+pub fn main() int {
     read_oob(99)
 }
 """
@@ -514,13 +514,13 @@ pub fn main() Int {
 
     // Negative control 2C: Negative index on unproved Bytes write MUST trap cleanly!
     let oob_b_src = """
-pub fn write_oob_bytes(idx Int) Int {
+pub fn write_oob_bytes(idx int) int {
     var bs = Bytes.new()
     bs.push(1u8)
     bs[idx] = 9u8
-    bs[0].as(Int)
+    bs[0].as(int)
 }
-pub fn main() Int {
+pub fn main() int {
     write_oob_bytes(-1)
 }
 """
@@ -549,12 +549,12 @@ pub fn main() Int {
 fn test_perf3_native_float32_kbc_precision_nan_and_mir_verify_negative_controls() {
     let src = """
 pub record Vec2f {
-    pub x Float32
-    pub y Float32
+    pub x f32
+    pub y f32
 }
 
-pub fn f32_dot(a List[Float32], b List[Float32], n Int) Float32 {
-    var acc Float32 = 0.0f32
+pub fn f32_dot(a List[f32], b List[f32], n int) f32 {
+    var acc f32 = 0.0f32
     var i = 0
     while i < n {
         acc += a[i] * b[i]
@@ -563,7 +563,7 @@ pub fn f32_dot(a List[Float32], b List[Float32], n Int) Float32 {
     acc
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Mandatory binary32 precision negative control (MUST NOT widen to f64!):
     //    In IEEE-754 binary32, 2^24 + 1.0 == 2^24 (16777216.0f32), whereas in f64 it is 16777217.0!
     let big = 16777216.0f32
@@ -587,13 +587,13 @@ pub fn main() Int {
     if !(-2.0 < -1.0) { return 10 }
 
     // 3. Native Float32 casts (`f32 <-> f64`, `f32 <-> Int`):
-    let f64_v = (3.5f32).as(Float)
+    let f64_v = (3.5f32).as(float)
     if !(f64_v == 3.5) { return 11 }
-    let back32 = f64_v.as(Float32)
+    let back32 = f64_v.as(f32)
     if !(back32 == 3.5f32) { return 12 }
-    let from_i = (7).as(Float32)
+    let from_i = (7).as(f32)
     if !(from_i == 7.0f32) { return 13 }
-    if (from_i + 0.5f32).as(Int) != 7 { return 14 }
+    if (from_i + 0.5f32).as(int) != 7 { return 14 }
 
     // 4. Native Float32 List & Record field load/store + dot product:
     var v = Vec2f { x = 1.5f32, y = -2.5f32 }
@@ -667,7 +667,7 @@ fn test_hw_fp_intrinsics_ieee754_parity_kir_and_arm64_disasm() {
     let src = """
 import std.math
 
-pub fn fp_ops_f64(x Float) Float {
+pub fn fp_ops_f64(x float) float {
     let a = math.sqrt_nonnegative_float(x)
     let b = math.abs(x)
     let c = math.floor(x)
@@ -677,9 +677,9 @@ pub fn fp_ops_f64(x Float) Float {
     a + b + c + d + e + f
 }
 
-pub fn round_half_away(x Float) Float {
-    let t = x.as!(Int)
-    let tf = t.as(Float)
+pub fn round_half_away(x float) float {
+    let t = x.as!(int)
+    let tf = t.as(float)
     let frac = x - tf
     if x >= 0.0 {
         if frac >= 0.5 { tf + 1.0 } else { tf }
@@ -688,7 +688,7 @@ pub fn round_half_away(x Float) Float {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. `sqrt_nonnegative_float` & `math.sqrt` IEEE-754 edge parity (+0.0, -0.0, <0, -Inf, +Inf, NaN)
     if !(math.sqrt_nonnegative_float(9.0) == 3.0) { return 1 }
     if !(math.sqrt_nonnegative_float(0.0) == 0.0) { return 2 }
@@ -705,7 +705,7 @@ pub fn main() Int {
     if !(math.sqrt(16.0) == 4.0 && math.sqrt(-9.0) == 0.0 && math.sqrt(25) == 5.0) { return 8 }
     // Raw IEEE `math_sqrt` / `Float.sqrt` / `.sqrt()` propagates NaN on negative
     if !(math_sqrt(4.0) == 2.0) { return 9 }
-    let raw_neg = Float.sqrt(-1.0)
+    let raw_neg = float.sqrt(-1.0)
     if !(raw_neg != raw_neg) { return 10 }
 
     // 2. `fabs` / `abs`, `floor`, `ceil`, `trunc`, and ties-to-even `rint` vs half-away `round`
@@ -721,7 +721,7 @@ pub fn main() Int {
     if !(math.rint(2.5) == 2.0 && math.rint(3.5) == 4.0 && round_half_away(2.5) == 3.0) { return 17 }
 
     // 3. Native Float32 hardware FP intrinsics (method + static forms)
-    let s32 = Float32.sqrt(16.0f32)
+    let s32 = f32.sqrt(16.0f32)
     if !(s32 == 4.0f32) { return 18 }
     if !((-3.25f32).abs() == 3.25f32 && (-1.2f32).floor() == -2.0f32) { return 19 }
     if !((-1.2f32).ceil() == -1.0f32 && (-1.9f32).trunc() == -1.0f32) { return 20 }
@@ -782,7 +782,7 @@ pub fn main() Int {
     f_bad1.params.push(mir.MirParam { name = "x", ty = mir.MirType.int64(), val = pi0, is_inout = false })
     let d1 = f_bad1.alloc_val()
     var i1 = mir.MirInst.make(d1, mir.MirOpKind.OpIntrin, mir.MirType.float64())
-    i1.imm_int = mir.MirIntrinKind.MiFsqrt.tag().as(Int)
+    i1.imm_int = mir.MirIntrinKind.MiFsqrt.tag().as(int)
     i1.args = [pi0]
     f_bad1.push_inst(mir.MirBlockId.entry(), i1)
     f_bad1.set_term(mir.MirBlockId.entry(), mir.MirTerm.ret(d1))
@@ -795,7 +795,7 @@ pub fn main() Int {
     f_bad2.params.push(mir.MirParam { name = "x", ty = mir.MirType.float32(), val = pf0, is_inout = false })
     let d2 = f_bad2.alloc_val()
     var i2 = mir.MirInst.make(d2, mir.MirOpKind.OpIntrin, mir.MirType.float64())
-    i2.imm_int = mir.MirIntrinKind.MiFabs.tag().as(Int)
+    i2.imm_int = mir.MirIntrinKind.MiFabs.tag().as(int)
     i2.args = [pf0]
     f_bad2.push_inst(mir.MirBlockId.entry(), i2)
     f_bad2.set_term(mir.MirBlockId.entry(), mir.MirTerm.ret(d2))
@@ -809,14 +809,14 @@ fn test_nested_record_list_cow_hoist_nbody_soa_positive_and_kir_audit() {
 import std.math
 
 pub record System {
-    pub x  List[Float]
-    pub y  List[Float]
-    pub vx List[Float]
-    pub vy List[Float]
-    pub m  List[Float]
+    pub x  List[float]
+    pub y  List[float]
+    pub vx List[float]
+    pub vy List[float]
+    pub m  List[float]
 }
 
-pub fn advance_soa(inout s System, dt Float) {
+pub fn advance_soa(inout s System, dt float) {
     let n = len(s.x)
     var i = 0
     while i < n {
@@ -846,12 +846,12 @@ pub fn advance_soa(inout s System, dt Float) {
 }
 
 pub record LocalBufs {
-    pub f32s List[Float32]
-    pub ints List[Int]
+    pub f32s List[f32]
+    pub ints List[int]
     pub raw  Bytes
 }
 
-pub fn mutate_local_rec(n Int) Int {
+pub fn mutate_local_rec(n int) int {
     var lb = LocalBufs {
         f32s = List.filled(n, 1.5f32)
         ints = List.filled(n, 2)
@@ -865,14 +865,14 @@ pub fn mutate_local_rec(n Int) Int {
     }
     var bi = 0
     while bi < len(lb.raw) {
-        lb.raw[bi] = (lb.raw[bi].as(Int) + 1).as!(UInt8)
+        lb.raw[bi] = (lb.raw[bi].as(int) + 1).as!(u8)
         bi += 1
     }
     if !(lb.f32s[n - 1] == 2.0f32) { return -1 }
-    lb.ints[n - 1] + lb.raw[0].as(Int)
+    lb.ints[n - 1] + lb.raw[0].as(int)
 }
 
-pub fn main() Int {
+pub fn main() int {
     var sys = System {
         x = [0.0, 1.0, 2.0]
         y = [0.0, 0.5, -0.5]
@@ -942,8 +942,8 @@ pub fn main() Int {
 fn test_nested_record_list_cow_hoist_adversarial_negatives_and_def291() {
     let src = """
 pub record PairLists {
-    pub a List[Int]
-    pub b List[Int]
+    pub a List[int]
+    pub b List[int]
 }
 
 pub fn mutate_b_only(inout p PairLists) {
@@ -963,7 +963,7 @@ pub fn mutate_both(inout p PairLists) {
     }
 }
 
-pub fn push_in_loop(inout p PairLists, extra Int) {
+pub fn push_in_loop(inout p PairLists, extra int) {
     var i = 0
     while i < extra {
         p.a.push(i * 3)
@@ -972,8 +972,8 @@ pub fn push_in_loop(inout p PairLists, extra Int) {
     }
 }
 
-pub fn alias_field_in_loop(inout p PairLists) Int {
-    var snaps List[List[Int]] = []
+pub fn alias_field_in_loop(inout p PairLists) int {
+    var snaps List[List[int]] = []
     var i = 0
     while i < len(p.a) {
         let s = p.a
@@ -984,7 +984,7 @@ pub fn alias_field_in_loop(inout p PairLists) Int {
     snaps[0][0] + snaps[1][0] + snaps[2][1]
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Same list aliased across two fields `PairLists { a = shared, b = shared }`!
     let shared = [1, 2, 3]
     var p1 = PairLists { a = shared, b = shared }
@@ -1111,33 +1111,33 @@ pub fn main() Int {
 @test
 fn test_opt13_mir_inlining_enum_spec_multi_inout_and_negative_controls() {
     let src = """
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum CalcMode {
     Fast = 0
     Strict = 1
 }
 
 @noinline
-pub pure fn noinline_bump(x Int) Int {
+pub pure fn noinline_bump(x int) int {
     wrapping { x + 7 }
 }
 
-pub pure fn fast_step(x Int) Int {
+pub pure fn fast_step(x int) int {
     wrapping { x * 2 + 1 }
 }
 
-pub pure fn slow_step(x Int) Int {
+pub pure fn slow_step(x int) int {
     wrapping { x * 3 + 5 }
 }
 
-pub pure fn dispatch_step(x Int, m CalcMode) Int {
+pub pure fn dispatch_step(x int, m CalcMode) int {
     match m {
         Fast => fast_step(x)
         Strict => slow_step(x)
     }
 }
 
-pub pure fn loop_with_mode(n Int, m CalcMode) Int {
+pub pure fn loop_with_mode(n int, m CalcMode) int {
     var acc = 0
     var i = 0
     while i < n {
@@ -1147,7 +1147,7 @@ pub pure fn loop_with_mode(n Int, m CalcMode) Int {
     acc
 }
 
-pub pure fn early_ret_rc_helper(x Int) Int {
+pub pure fn early_ret_rc_helper(x int) int {
     let tmp = [x, wrapping { x + 1 }, wrapping { x + 2 }]
     if x < 0 {
         return tmp[0]
@@ -1155,15 +1155,15 @@ pub pure fn early_ret_rc_helper(x Int) Int {
     wrapping { tmp[1] + tmp[2] }
 }
 
-pub pure fn rec_even(n Int) Int {
+pub pure fn rec_even(n int) int {
     if n <= 0 { 1 } else { rec_odd(wrapping { n - 1 }) }
 }
 
-pub pure fn rec_odd(n Int) Int {
+pub pure fn rec_odd(n int) int {
     if n <= 0 { 0 } else { rec_even(wrapping { n - 1 }) }
 }
 
-pub pure fn multi_inout_scale(inout a List[Float32], inout b List[Float32], k Float32) {
+pub pure fn multi_inout_scale(inout a List[f32], inout b List[f32], k f32) {
     var i = 0
     while i < len(a) && i < len(b) {
         a[i] = a[i] * k
@@ -1172,20 +1172,20 @@ pub pure fn multi_inout_scale(inout a List[Float32], inout b List[Float32], k Fl
     }
 }
 
-pub pure fn swap_inout(inout x Int, inout y Int) {
+pub pure fn swap_inout(inout x int, inout y int) {
     let t = x
     x = y
     y = t
 }
 
-pub fn main() Int {
+pub fn main() int {
     let r_fast = loop_with_mode(6, CalcMode.Fast)
     let r_strict = loop_with_mode(6, CalcMode.Strict)
     let r_noin = noinline_bump(10)
     let r_er1 = early_ret_rc_helper(-3)
     let r_er2 = early_ret_rc_helper(4)
     let r_rec = rec_even(6)
-    var v1 List[Float32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+    var v1 List[f32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
     var v2 = v1
     multi_inout_scale(v1, v2, 2.0f32)
     let shared_ok = v1[0] == 2.0f32 && v1[3] == 8.0f32 && v2[0] == 3.0f32 && v2[3] == 6.0f32
@@ -1294,18 +1294,18 @@ pub fn main() Int {
 fn test_opt13_stack_list_promo_f32_f64_and_negative_controls() {
     let src = """
 pub record EscBox {
-    pub xs List[Float32]
+    pub xs List[f32]
 }
 
-pub pure fn read_sum_f32(xs List[Float32]) Float32 {
+pub pure fn read_sum_f32(xs List[f32]) f32 {
     xs[0] + xs[1]
 }
 
-pub pure fn keep_list_f32(xs List[Float32]) List[Float32] {
+pub pure fn keep_list_f32(xs List[f32]) List[f32] {
     xs
 }
 
-pub pure fn pos_filled_f32_16() Float32 {
+pub pure fn pos_filled_f32_16() f32 {
     var buf = List.filled(16, 0.0f32)
     var i = 0
     while i < 16 {
@@ -1315,25 +1315,25 @@ pub pure fn pos_filled_f32_16() Float32 {
     read_sum_f32(buf) + buf[15]
 }
 
-pub pure fn pos_filled_f32_64() Float32 {
+pub pure fn pos_filled_f32_64() f32 {
     var buf = List.filled(64, 0.25f32)
     buf[0] = 2.0f32
     buf[63] = 3.0f32
     buf[0] + buf[32] + buf[63]
 }
 
-pub pure fn pos_filled_f64_8() Float {
+pub pure fn pos_filled_f64_8() float {
     var buf = List.filled(8, 0.5)
     buf[7] = 4.5
     buf[0] + buf[7]
 }
 
-pub pure fn pos_lit_f32_4() Float32 {
-    let buf List[Float32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+pub pure fn pos_lit_f32_4() f32 {
+    let buf List[f32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
     buf[0] + buf[3]
 }
 
-pub pure fn neg_return_list() List[Float32] {
+pub pure fn neg_return_list() List[f32] {
     let buf = List.filled(8, 1.0f32)
     buf
 }
@@ -1343,7 +1343,7 @@ pub pure fn neg_store_in_record() EscBox {
     EscBox { xs = buf }
 }
 
-pub pure fn neg_push_in_loop() Int {
+pub pure fn neg_push_in_loop() int {
     var buf = List.filled(4, 1.0f32)
     var i = 0
     while i < 3 {
@@ -1353,31 +1353,31 @@ pub pure fn neg_push_in_loop() Int {
     len(buf)
 }
 
-pub pure fn neg_escaping_call() Float32 {
+pub pure fn neg_escaping_call() f32 {
     let buf = List.filled(8, 3.0f32)
     let out = keep_list_f32(buf)
     out[0]
 }
 
-pub pure fn neg_too_large_256() Float32 {
+pub pure fn neg_too_large_256() f32 {
     var buf = List.filled(256, 1.0f32)
     buf[255] = 5.0f32
     buf[255]
 }
 
-pub pure fn neg_dynamic_len(n Int) Float32 {
+pub pure fn neg_dynamic_len(n int) f32 {
     var buf = List.filled(n, 1.0f32)
     buf[0]
 }
 
-pub pure fn neg_mvs_snapshot_alias() Bool {
+pub pure fn neg_mvs_snapshot_alias() bool {
     var buf = List.filled(4, 1.0f32)
     let snap = buf
     buf[0] = 9.0f32
     snap[0] == 1.0f32 && buf[0] == 9.0f32
 }
 
-pub fn main() Int {
+pub fn main() int {
     let p1 = pos_filled_f32_16()
     let p2 = pos_filled_f32_64()
     let p3 = pos_filled_f64_8()
@@ -1491,17 +1491,17 @@ pub fn main() Int {
 fn test_opt13w2_record_cow_hoist_uniq_spec_and_hot_inline() {
     let src = """
 pub record W2Rng {
-    pub state UInt64
+    pub state u64
 }
 
 pub record W2State {
-    pub buf List[Float32]
-    pub weights List[Float32]
-    pub top Float32
+    pub buf List[f32]
+    pub weights List[f32]
+    pub top f32
 }
 
 @noinline
-pub fn noinline_accum_uniq(inout dst List[Float32], w List[Float32], inout rng W2Rng, n Int) {
+pub fn noinline_accum_uniq(inout dst List[f32], w List[f32], inout rng W2Rng, n int) {
     var i = 0
     while i < n {
         if i >= 0 && i < dst.len() && i < w.len() {
@@ -1514,8 +1514,8 @@ pub fn noinline_accum_uniq(inout dst List[Float32], w List[Float32], inout rng W
     rng.state = s
 }
 
-pub fn hot_leaf_numeric_kernel(inout dst List[Float32], w List[Float32], scale Float32, n Int) Float32 {
-    var acc Float32 = 0.0f32
+pub fn hot_leaf_numeric_kernel(inout dst List[f32], w List[f32], scale f32, n int) f32 {
+    var acc f32 = 0.0f32
     var i = 0
     while i < n {
         if i >= 0 && i < dst.len() && i < w.len() {
@@ -1539,7 +1539,7 @@ pub fn hot_leaf_numeric_kernel(inout dst List[Float32], w List[Float32], scale F
     acc
 }
 
-pub fn run_hoist_and_inline(inout st W2State, inout rng W2Rng, steps Int) Float32 {
+pub fn run_hoist_and_inline(inout st W2State, inout rng W2Rng, steps int) f32 {
     var k = 0
     while k < steps {
         noinline_accum_uniq(st.buf, st.weights, rng, 4)
@@ -1555,13 +1555,13 @@ pub fn run_hoist_and_inline(inout st W2State, inout rng W2Rng, steps Int) Float3
     st.top
 }
 
-pub fn run_fresh_local_uniq(w List[Float32], inout rng W2Rng) Float32 {
+pub fn run_fresh_local_uniq(w List[f32], inout rng W2Rng) f32 {
     var tmp = List.filled(4, 1.0f32)
     noinline_accum_uniq(tmp, w, rng, 4)
     tmp[0] + tmp[3]
 }
 
-pub fn main() Int {
+pub fn main() int {
     var st = W2State {
         buf = [1.0f32, 2.0f32, 3.0f32, 4.0f32],
         weights = [0.5f32, 0.5f32, 0.5f32, 0.5f32],
@@ -1666,16 +1666,16 @@ pub fn main() Int {
 fn test_opt13w2_negative_controls_alias_snapshot_escape_and_forged_ssa() {
     let src = """
 pub record NegRec {
-    pub buf List[Int]
-    pub tag Int
+    pub buf List[int]
+    pub tag int
 }
 
 pub record NegBox {
-    pub saved List[Int]
+    pub saved List[int]
 }
 
 @noinline
-pub fn add_two_inout(inout a List[Int], inout b List[Int]) {
+pub fn add_two_inout(inout a List[int], inout b List[int]) {
     if a.len() > 0 && b.len() > 0 {
         a[0] = a[0] + 10
         b[0] = b[0] + 100
@@ -1683,15 +1683,15 @@ pub fn add_two_inout(inout a List[Int], inout b List[Int]) {
 }
 
 @noinline
-pub fn copy_from_byval(inout dst List[Int], src List[Int]) {
+pub fn copy_from_byval(inout dst List[int], src List[int]) {
     if dst.len() > 0 && src.len() > 0 {
         dst[0] = dst[0] + 5
         if dst.len() > 1 { dst[1] = src[0] }
     }
 }
 
-pub fn neg_snapshot_in_loop(inout r NegRec) Int {
-    var snap List[Int] = [0]
+pub fn neg_snapshot_in_loop(inout r NegRec) int {
+    var snap List[int] = [0]
     var k = 0
     while k < 2 {
         if k == 0 { snap = r.buf }
@@ -1713,19 +1713,19 @@ pub fn neg_escape_in_loop(inout r NegRec) NegBox {
     box
 }
 
-pub fn neg_aliased_inout_call() Int {
+pub fn neg_aliased_inout_call() int {
     var xs = [1, 2]
     add_two_inout(xs, xs)
     xs[0]
 }
 
-pub fn neg_aliased_byval_call() Int {
+pub fn neg_aliased_byval_call() int {
     var xs = [7, 0]
     copy_from_byval(xs, xs)
     xs[0] * 100 + xs[1]
 }
 
-pub fn main() Int {
+pub fn main() int {
     var r1 = NegRec { buf = [40], tag = 0 }
     let s1 = neg_snapshot_in_loop(r1)
     var r2 = NegRec { buf = [50], tag = 0 }
@@ -1870,7 +1870,7 @@ pure fn collect_bounds_and_nsw_expr_ids(arena syntax.AstArena) List[mir.MirProve
 fn test_opt13w3_simd_vec_v128_ssa_slp_and_addr_hints_positive() {
     let src = """
 @noinline
-pub fn saxpy_nested_16(w List[Float32], x List[Float32], inout out List[Float32], cols Int) {
+pub fn saxpy_nested_16(w List[f32], x List[f32], inout out List[f32], cols int) {
     var c = 0
     while c < cols {
         let xc = x[c]
@@ -1885,8 +1885,8 @@ pub fn saxpy_nested_16(w List[Float32], x List[Float32], inout out List[Float32]
 }
 
 @noinline
-pub fn slp_4lane_unroll_16(w List[Float32], x List[Float32], inout logits List[Float32], strips Int) Float32 {
-    var mx Float32 = -1000000.0f32
+pub fn slp_4lane_unroll_16(w List[f32], x List[f32], inout logits List[f32], strips int) f32 {
+    var mx f32 = -1000000.0f32
     var s = 0
     while s < strips {
         let base = s * 64
@@ -1921,12 +1921,12 @@ pub fn slp_4lane_unroll_16(w List[Float32], x List[Float32], inout logits List[F
 
 @noinline
 pub fn attn_score_hoist_and_max(
-    q List[Float32],
-    k_cache List[Float32],
-    q_off Int,
-    pos Int,
-    inout scores List[Float32],
-    inout head_mx List[Float32]
+    q List[f32],
+    k_cache List[f32],
+    q_off int,
+    pos int,
+    inout scores List[f32],
+    inout head_mx List[f32]
 ) {
     var t = 0
     while t < pos {
@@ -1948,7 +1948,7 @@ pub fn attn_score_hoist_and_max(
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     var w16 = List.filled(64, 0.25f32)
     var x16 = List.filled(16, 0.5f32)
     var out16 = List.filled(16, 1.0f32)
@@ -1973,9 +1973,9 @@ pub fn main() Int {
     var head_mx = List.filled(4, -100.0f32)
     attn_score_hoist_and_max(q, kc, 16, 3, scores, head_mx)
 
-    let bits_sum = out16[0].to_bits().as(Int) + out16[1].to_bits().as(Int) + out16[15].to_bits().as(Int)
-        + logits[0].to_bits().as(Int) + logits[1].to_bits().as(Int) + logits[4].to_bits().as(Int)
-        + mx.to_bits().as(Int) + scores[4].to_bits().as(Int) + head_mx[0].to_bits().as(Int)
+    let bits_sum = out16[0].to_bits().as(int) + out16[1].to_bits().as(int) + out16[15].to_bits().as(int)
+        + logits[0].to_bits().as(int) + logits[1].to_bits().as(int) + logits[4].to_bits().as(int)
+        + mx.to_bits().as(int) + scores[4].to_bits().as(int) + head_mx[0].to_bits().as(int)
     println(bits_sum)
     0
 }
@@ -2051,7 +2051,7 @@ pub fn main() Int {
     let (rc2, out2) = run_kbc_native_opt("opt13w3_pos_o2", kbc_o2, "-O2")
     if rc0 != 0 || rc2 != 0 || out0 != out2 {
         io.println("FAIL opt13w3_pos parity rc0=" ++ text.from_int(rc0) ++ " rc2=" ++ text.from_int(rc2)
-            ++ " out0=" ++ out0 ++ " out2=" ++ out2)
+                ++ " out0=" ++ out0 ++ " out2=" ++ out2)
         assert false
     }
 }
@@ -2061,7 +2061,7 @@ fn test_opt13w3_negative_controls_alias_zero_trip_oob_nan_and_forged_ssa() {
     // 1. Aliased `saxpy(xs, xs)` + 0-trip empty-list loop + NaN / -0.0 exactness on `MiF32SelectGt`!
     let src = """
 @noinline
-pub fn saxpy_maybe_aliased(w List[Float32], inout out List[Float32]) {
+pub fn saxpy_maybe_aliased(w List[f32], inout out List[f32]) {
     var i = 0
     while i < 4 {
         out[i] = out[i] + w[i] * 2.0f32
@@ -2070,7 +2070,7 @@ pub fn saxpy_maybe_aliased(w List[Float32], inout out List[Float32]) {
 }
 
 @noinline
-pub fn zero_trip_empty_guard(w List[Float32], inout dst List[Float32], n Int) {
+pub fn zero_trip_empty_guard(w List[f32], inout dst List[f32], n int) {
     var c = 0
     while c < n {
         let base = c * 4
@@ -2084,7 +2084,7 @@ pub fn zero_trip_empty_guard(w List[Float32], inout dst List[Float32], n Int) {
 }
 
 @noinline
-pub fn select_nan_negzero_exact(xs List[Float32], inout mx List[Float32], inout relu_out List[Float32]) {
+pub fn select_nan_negzero_exact(xs List[f32], inout mx List[f32], inout relu_out List[f32]) {
     var i = 0
     while i < 4 {
         let v = xs[i]
@@ -2102,29 +2102,29 @@ pub fn select_nan_negzero_exact(xs List[Float32], inout mx List[Float32], inout 
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     // (a) Aliased call: `xs` passed as BOTH `w` and `inout out`
-    var xs List[Float32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+    var xs List[f32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
     saxpy_maybe_aliased(xs, xs)
     // (b) Zero-trip outer loop with EMPTY `dst = []` (MUST NOT load or store OOB!)
-    var empty_dst List[Float32] = []
-    var empty_w List[Float32] = []
+    var empty_dst List[f32] = []
+    var empty_w List[f32] = []
     zero_trip_empty_guard(empty_w, empty_dst, 0)
     // (c) NaN and -0.0 IEEE-754 exactness
-    let zero_f Float32 = 0.0f32
-    let nan_f Float32 = zero_f / zero_f
-    let neg_zero Float32 = -0.0f32
+    let zero_f f32 = 0.0f32
+    let nan_f f32 = zero_f / zero_f
+    let neg_zero f32 = -0.0f32
     var vals = List.filled(16, -2.0f32)
     vals[0] = nan_f
     vals[1] = neg_zero
     vals[2] = 3.0f32
     vals[3] = 0.0f32
-    var mx List[Float32] = [1.0f32, 0.0f32, nan_f, neg_zero]
+    var mx List[f32] = [1.0f32, 0.0f32, nan_f, neg_zero]
     var relu_out = List.filled(16, -9.0f32)
     select_nan_negzero_exact(vals, mx, relu_out)
-    let sig = xs[0].to_bits().as(Int) + xs[3].to_bits().as(Int) + empty_dst.len()
-        + mx[0].to_bits().as(Int) + mx[1].to_bits().as(Int) + mx[2].to_bits().as(Int) + mx[3].to_bits().as(Int)
-        + relu_out[0].to_bits().as(Int) + relu_out[1].to_bits().as(Int) + relu_out[2].to_bits().as(Int)
+    let sig = xs[0].to_bits().as(int) + xs[3].to_bits().as(int) + empty_dst.len()
+        + mx[0].to_bits().as(int) + mx[1].to_bits().as(int) + mx[2].to_bits().as(int) + mx[3].to_bits().as(int)
+        + relu_out[0].to_bits().as(int) + relu_out[1].to_bits().as(int) + relu_out[2].to_bits().as(int)
     println(sig)
     0
 }
@@ -2181,23 +2181,23 @@ pub fn main() Int {
     let (rc2, out2) = run_kbc_native_opt("opt13w3_neg_o2", kbc_o2, "-O2")
     if rc0 != 0 || rc2 != 0 || out0 != out2 {
         io.println("FAIL opt13w3_neg parity rc0=" ++ text.from_int(rc0) ++ " rc2=" ++ text.from_int(rc2)
-            ++ " out0=" ++ out0 ++ " out2=" ++ out2)
+                ++ " out0=" ++ out0 ++ " out2=" ++ out2)
         assert false
     }
 
     // 2. Unproved (`proved_safe == false`) OOB loop MUST NOT vectorize and MUST trap cleanly!
     let oob_src = """
 @noinline
-pub fn unproved_oob_loop(w List[Float32], inout out List[Float32]) {
+pub fn unproved_oob_loop(w List[f32], inout out List[f32]) {
     var i = 0
     while i < 4 {
         out[i] = out[i] + w[i]
         i = i + 1
     }
 }
-pub fn main() Int {
-    var w List[Float32] = [1.0f32, 2.0f32]
-    var out List[Float32] = [1.0f32, 2.0f32]
+pub fn main() int {
+    var w List[f32] = [1.0f32, 2.0f32]
+    var out List[f32] = [1.0f32, 2.0f32]
     unproved_oob_loop(w, out)
     0
 }
@@ -2236,7 +2236,7 @@ pub fn main() Int {
     f1.push_inst(mir.MirBlockId.entry(), i_c0)
     let v_ld = f1.alloc_val()
     var i_ld = mir.MirInst.make(v_ld, mir.MirOpKind.OpIntrin, mir.MirType.f32x4())
-    i_ld.imm_int = mir.MirIntrinKind.MiSimdF32x4Load.tag().as(Int)
+    i_ld.imm_int = mir.MirIntrinKind.MiSimdF32x4Load.tag().as(int)
     i_ld.args = [p_lst, c0]
     f1.push_inst(mir.MirBlockId.entry(), i_ld)
     var i_st = mir.MirInst.make_guarded(
@@ -2245,7 +2245,7 @@ pub fn main() Int {
         mir.MirType.unit(),
         mir.MirCowGuard.CgNone
     )
-    i_st.imm_int = mir.MirIntrinKind.MiSimdF32x4Store.tag().as(Int)
+    i_st.imm_int = mir.MirIntrinKind.MiSimdF32x4Store.tag().as(int)
     i_st.args = [p_lst, c0, v_ld]
     f1.push_inst(mir.MirBlockId.entry(), i_st)
     f1.set_term(mir.MirBlockId.entry(), mir.MirTerm.ret(mir.MirValId.none()))
@@ -2272,7 +2272,7 @@ pub fn main() Int {
     f4.push_inst(mir.MirBlockId.entry(), i_sc)
     let v_sel = f4.alloc_val()
     var i_sel = mir.MirInst.make(v_sel, mir.MirOpKind.OpIntrin, mir.MirType.float32())
-    i_sel.imm_int = mir.MirIntrinKind.MiF32SelectGt.tag().as(Int)
+    i_sel.imm_int = mir.MirIntrinKind.MiF32SelectGt.tag().as(int)
     i_sel.args = [s_c, s_c, s_c, s_c]
     f4.push_inst(mir.MirBlockId.entry(), i_sel)
     f4.set_term(mir.MirBlockId.entry(), mir.MirTerm.ret(v_sel))
@@ -2285,7 +2285,7 @@ fn test_cow_hoist_inout_rec_call_never_hoists_stale_field_reads() {
     // FTDD regression: passing `&rec` to an `inout` callee inside a loop can mutate ANY field of `rec`
     // (scalar or container). `PerceusPlanner.hoist_loop_cow_unique` MUST NEVER hoist `OpFieldGet`
     // reads of `rec` into the loop preheader across an `inout` record call (`has_call_rec_addr`).
-    let src = "import std.text\nrecord RecCounter {\n    pub n Int\n    pub xs List[Int]\n}\n@noinline\npure fn bump_rec(inout c RecCounter) {\n    c.n = wrapping { c.n + 1 }\n    c.xs.push(c.n)\n}\npub fn main() Int {\n    var c = RecCounter { n = 0, xs = [] }\n    var pass = 0\n    var hits = 0\n    var len_hits = 0\n    while pass < 3 {\n        let prev = c.n\n        var i = 0\n        while i < 2 {\n            let before = c.n\n            let blen = c.xs.len()\n            bump_rec(c)\n            if c.n > before { hits = wrapping { hits + 1 } }\n            if c.xs.len() > blen { len_hits = wrapping { len_hits + 1 } }\n            i = wrapping { i + 1 }\n        }\n        if c.n == prev { break }\n        pass = wrapping { pass + 1 }\n    }\n    println(\"n=\" ++ text.from_int(c.n) ++ \" hits=\" ++ text.from_int(hits) ++ \" lhits=\" ++ text.from_int(len_hits))\n    0\n}\n"
+    let src = "import std.text\nrecord RecCounter {\n    pub n int\n    pub xs List[int]\n}\n@noinline\npure fn bump_rec(inout c RecCounter) {\n    c.n = wrapping { c.n + 1 }\n    c.xs.push(c.n)\n}\npub fn main() int {\n    var c = RecCounter { n = 0, xs = [] }\n    var pass = 0\n    var hits = 0\n    var len_hits = 0\n    while pass < 3 {\n        let prev = c.n\n        var i = 0\n        while i < 2 {\n            let before = c.n\n            let blen = c.xs.len()\n            bump_rec(c)\n            if c.n > before { hits = wrapping { hits + 1 } }\n            if c.xs.len() > blen { len_hits = wrapping { len_hits + 1 } }\n            i = wrapping { i + 1 }\n        }\n        if c.n == prev { break }\n        pass = wrapping { pass + 1 }\n    }\n    println(\"n=\" ++ text.from_int(c.n) ++ \" hits=\" ++ text.from_int(hits) ++ \" lhits=\" ++ text.from_int(len_hits))\n    0\n}\n"
     var m0 = match mir.AstLowerer.lower_source("cow_hoist_rec_inout", src) {
         Ok(mm) => mm
         Err(_) => {
@@ -2354,8 +2354,8 @@ fn test_opt13w4_simd_vec_relu2_fast_exp_dynamic_vtop_and_v16_sroa_positive() {
     assert probe2.len() > probe1.len()
 
     let src = """
-pub const EXP_SCALE Float32 = 12102203.1615614f32
-pub const EXP_BIAS Int32 = 1065353216i32
+pub const EXP_SCALE f32 = 12102203.1615614f32
+pub const EXP_BIAS i32 = 1065353216i32
 
 record V16 {
     a Float32x4
@@ -2370,7 +2370,7 @@ impl V16 {
         V16 { a = z, b = z, c = z, d = z }
     }
 
-    pure fn load(xs List[Float32], off Int) V16 {
+    pure fn load(xs List[f32], off int) V16 {
         V16 {
             a = Float32x4.load(xs, off)
             b = Float32x4.load(xs, off + 4)
@@ -2389,7 +2389,7 @@ impl V16 {
     }
 }
 
-pure fn store4(inout dst List[Float32], off Int, v Float32x4) {
+pure fn store4(inout dst List[f32], off int, v Float32x4) {
     dst[off] = v.lane(0)
     dst[off + 1] = v.lane(1)
     dst[off + 2] = v.lane(2)
@@ -2399,29 +2399,29 @@ pure fn store4(inout dst List[Float32], off Int, v Float32x4) {
 pure fn fast_exp4_user(x Float32x4) Float32x4 {
     let sc = x.mul(Float32x4.splat(EXP_SCALE))
     let iv = Int32x4.new(
-        sc.lane(0).as!(Int32),
-        sc.lane(1).as!(Int32),
-        sc.lane(2).as!(Int32),
-        sc.lane(3).as!(Int32)
+        sc.lane(0).as!(i32),
+        sc.lane(1).as!(i32),
+        sc.lane(2).as!(i32),
+        sc.lane(3).as!(i32)
     )
     let bits = iv.add(Int32x4.splat(EXP_BIAS))
     Float32x4.new(
-        Float32.from_bits(bits.lane(0).wrapping_as(UInt32)),
-        Float32.from_bits(bits.lane(1).wrapping_as(UInt32)),
-        Float32.from_bits(bits.lane(2).wrapping_as(UInt32)),
-        Float32.from_bits(bits.lane(3).wrapping_as(UInt32))
+        f32.from_bits(bits.lane(0).wrapping_as(u32)),
+        f32.from_bits(bits.lane(1).wrapping_as(u32)),
+        f32.from_bits(bits.lane(2).wrapping_as(u32)),
+        f32.from_bits(bits.lane(3).wrapping_as(u32))
     )
 }
 
-pure fn fast_exp_s(x Float32) Float32 {
-    let sc = (x * EXP_SCALE).as!(Int32)
+pure fn fast_exp_s(x f32) f32 {
+    let sc = (x * EXP_SCALE).as!(i32)
     let bits = wrapping { sc + EXP_BIAS }
-    Float32.from_bits(bits.wrapping_as(UInt32))
+    f32.from_bits(bits.wrapping_as(u32))
 }
 
 @noinline
-pub fn relu2_64_and_rmsnorm(x List[Float32], inout h List[Float32]) Float32 {
-    var ss Float32 = 0.0f32
+pub fn relu2_64_and_rmsnorm(x List[f32], inout h List[f32]) f32 {
+    var ss f32 = 0.0f32
     var i = 0
     while i < 16 {
         let v = x[i]
@@ -2438,8 +2438,8 @@ pub fn relu2_64_and_rmsnorm(x List[Float32], inout h List[Float32]) Float32 {
 }
 
 @noinline
-pub fn dynamic_fast_exp_sum(inout logits List[Float32], n Int, inv_t Float32, mx Float32) Float32 {
-    var sum Float32 = 0.0f32
+pub fn dynamic_fast_exp_sum(inout logits List[f32], n int, inv_t f32, mx f32) f32 {
+    var sum f32 = 0.0f32
     var i = 0
     while i < n {
         let e = fast_exp_s(logits[i] * inv_t - mx)
@@ -2451,8 +2451,8 @@ pub fn dynamic_fast_exp_sum(inout logits List[Float32], n Int, inv_t Float32, mx
 }
 
 @noinline
-pub fn lm_head_vtop_hoist(w List[Float32], x List[Float32], inout logits List[Float32], n_strips Int) Float32 {
-    var top Float32 = -3.0e38f32
+pub fn lm_head_vtop_hoist(w List[f32], x List[f32], inout logits List[f32], n_strips int) f32 {
+    var top f32 = -3.0e38f32
     var s = 0
     while s < n_strips {
         let sb = s * 64
@@ -2486,7 +2486,7 @@ pub fn lm_head_vtop_hoist(w List[Float32], x List[Float32], inout logits List[Fl
 }
 
 @noinline
-pub fn v16_sroa_kernel(w List[Float32], x List[Float32], inout out List[Float32]) Float32 {
+pub fn v16_sroa_kernel(w List[f32], x List[f32], inout out List[f32]) f32 {
     var acc = V16.zero()
     var c = 0
     while c < 16 {
@@ -2502,7 +2502,7 @@ pub fn v16_sroa_kernel(w List[Float32], x List[Float32], inout out List[Float32]
     ea.reduce_sum()
 }
 
-pub fn main() Int {
+pub fn main() int {
     var x = List.filled(16, 0.25f32)
     x[0] = 0.5f32
     x[5] = -0.75f32
@@ -2512,8 +2512,8 @@ pub fn main() Int {
     h[63] = 0.5f32
     let ss = relu2_64_and_rmsnorm(x, h)
 
-    var sig = ss.to_bits().as(Int) + h[0].to_bits().as(Int) + h[1].to_bits().as(Int)
-        + h[17].to_bits().as(Int) + h[63].to_bits().as(Int)
+    var sig = ss.to_bits().as(int) + h[0].to_bits().as(int) + h[1].to_bits().as(int)
+        + h[17].to_bits().as(int) + h[63].to_bits().as(int)
 
     // Test dynamic-trip across 0, 1, 2, 3, 4, 5, 7, 28
     let ns = [0, 1, 2, 3, 4, 5, 7, 28]
@@ -2526,7 +2526,7 @@ pub fn main() Int {
         buf[6] = -0.25f32
         buf[27] = -2.0f32
         let s = dynamic_fast_exp_sum(buf, n, 2.0f32, 0.0f32)
-        sig = sig + s.to_bits().as(Int) + buf[0].to_bits().as(Int) + buf[6].to_bits().as(Int)
+        sig = sig + s.to_bits().as(int) + buf[0].to_bits().as(int) + buf[6].to_bits().as(int)
         ni = ni + 1
     }
 
@@ -2536,14 +2536,14 @@ pub fn main() Int {
     w_lm[131] = 6.0f32
     var lm_out = List.filled(12, 0.0f32)
     let top = lm_head_vtop_hoist(w_lm, x, lm_out, 3)
-    sig = sig + top.to_bits().as(Int) + lm_out[0].to_bits().as(Int) + lm_out[11].to_bits().as(Int)
+    sig = sig + top.to_bits().as(int) + lm_out[0].to_bits().as(int) + lm_out[11].to_bits().as(int)
 
     var w16 = List.filled(256, 0.05f32)
     w16[0] = -0.5f32
     w16[17] = -0.25f32
     var v16_out = List.filled(16, 0.0f32)
     let es = v16_sroa_kernel(w16, x, v16_out)
-    sig = sig + es.to_bits().as(Int) + v16_out[0].to_bits().as(Int) + v16_out[15].to_bits().as(Int)
+    sig = sig + es.to_bits().as(int) + v16_out[0].to_bits().as(int) + v16_out[15].to_bits().as(int)
 
     println(sig)
     0
@@ -2596,12 +2596,12 @@ pub fn main() Int {
         || !mdump.contains("ov128_pre:") {
         io.println(
             "W4 MIR MISSING: sel=" ++ (if mdump.contains("MiSimdF32x4SelectGt") { "1" } else { "0" })
-            ++ " to_i32=" ++ (if mdump.contains("MiSimdF32x4ToI32") { "1" } else { "0" })
-            ++ " i32_add=" ++ (if mdump.contains("MiSimdI32x4Add") { "1" } else { "0" })
-            ++ " bits=" ++ (if mdump.contains("MiSimdI32x4ToF32Bits") { "1" } else { "0" })
-            ++ " rmax=" ++ (if mdump.contains("MiSimdF32x4ReduceMaxGt") { "1" } else { "0" })
-            ++ " dvec=" ++ (if mdump.contains("dvec_body(") { "1" } else { "0" })
-            ++ " ov128=" ++ (if mdump.contains("ov128_pre:") { "1" } else { "0" })
+                ++ " to_i32=" ++ (if mdump.contains("MiSimdF32x4ToI32") { "1" } else { "0" })
+                ++ " i32_add=" ++ (if mdump.contains("MiSimdI32x4Add") { "1" } else { "0" })
+                ++ " bits=" ++ (if mdump.contains("MiSimdI32x4ToF32Bits") { "1" } else { "0" })
+                ++ " rmax=" ++ (if mdump.contains("MiSimdF32x4ReduceMaxGt") { "1" } else { "0" })
+                ++ " dvec=" ++ (if mdump.contains("dvec_body(") { "1" } else { "0" })
+                ++ " ov128=" ++ (if mdump.contains("ov128_pre:") { "1" } else { "0" })
         )
         assert false
     }
@@ -2665,7 +2665,7 @@ pub fn main() Int {
     let (rc2, out2) = run_kbc_native_opt("opt13w4_pos_o2", kbc_o2_e0, "-O2")
     if rc0 != 0 || rc2 != 0 || out0 != out2 {
         io.println("FAIL opt13w4_pos parity rc0=" ++ text.from_int(rc0) ++ " rc2=" ++ text.from_int(rc2)
-            ++ " out0=" ++ out0 ++ " out2=" ++ out2)
+                ++ " out0=" ++ out0 ++ " out2=" ++ out2)
         assert false
     }
 
@@ -2700,7 +2700,7 @@ record V16 {
 }
 
 @noinline
-pub fn make_escaping_v16(s Float32) V16 {
+pub fn make_escaping_v16(s f32) V16 {
     V16 {
         a = Float32x4.new(s, s + 1.0f32, s + 2.0f32, s + 3.0f32)
         b = Float32x4.splat(s + 10.0f32)
@@ -2710,8 +2710,8 @@ pub fn make_escaping_v16(s Float32) V16 {
 }
 
 @noinline
-pub fn dyn_cancel_sum(xs List[Float32], n Int) Float32 {
-    var sum Float32 = 0.0f32
+pub fn dyn_cancel_sum(xs List[f32], n int) f32 {
+    var sum f32 = 0.0f32
     var i = 0
     while i < n {
         sum = sum + xs[i]
@@ -2721,7 +2721,7 @@ pub fn dyn_cancel_sum(xs List[Float32], n Int) Float32 {
 }
 
 @noinline
-pub fn dyn_loop_carried_dep(inout a List[Float32], n Int) {
+pub fn dyn_loop_carried_dep(inout a List[f32], n int) {
     var i = 0
     while i < n {
         a[i + 1] = a[i] + 1.0f32
@@ -2730,7 +2730,7 @@ pub fn dyn_loop_carried_dep(inout a List[Float32], n Int) {
 }
 
 @noinline
-pub fn relu2_nan_negzero(inout h List[Float32]) {
+pub fn relu2_nan_negzero(inout h List[f32]) {
     var i = 0
     while i < 16 {
         let v = h[i]
@@ -2739,21 +2739,21 @@ pub fn relu2_nan_negzero(inout h List[Float32]) {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     // (a) Negative N and 0 on empty list -> 0 loads, no underflow!
-    var empty List[Float32] = []
+    var empty List[f32] = []
     let s_neg = dyn_cancel_sum(empty, -5)
     let s_zero = dyn_cancel_sum(empty, 0)
     // (b) Catastrophic cancellation: exact left-to-right IEEE-754 order (`(((1e7 + 1) - 1e7) + 0.5)`)
-    var cancel List[Float32] = [10000000.0f32, 1.0f32, -10000000.0f32, 0.5f32, 0.25f32, 1.0f32, -1.0f32, 0.125f32]
+    var cancel List[f32] = [10000000.0f32, 1.0f32, -10000000.0f32, 0.5f32, 0.25f32, 1.0f32, -1.0f32, 0.125f32]
     let s_can = dyn_cancel_sum(cancel, 8)
     // (c) Loop-carried dependency `a[i + 1] = a[i] + 1` MUST NOT mis-vectorize!
     var dep = List.filled(10, 0.0f32)
     dep[0] = 1.0f32
     dyn_loop_carried_dep(dep, 8)
     // (d) NaN & -0.0 on ReLU^2
-    let z Float32 = 0.0f32
-    let nan_f Float32 = z / z
+    let z f32 = 0.0f32
+    let nan_f f32 = z / z
     var h = List.filled(16, -3.0f32)
     h[0] = nan_f
     h[1] = -0.0f32
@@ -2762,11 +2762,11 @@ pub fn main() Int {
     relu2_nan_negzero(h)
     // (e) Escaping V16 heap allocation + 16B field layout round-trip!
     let ev = make_escaping_v16(3.0f32)
-    let v16_check = ev.a.lane(2).to_bits().as(Int) + ev.b.lane(0).to_bits().as(Int)
-        + ev.c.lane(3).to_bits().as(Int) + ev.d.lane(1).to_bits().as(Int)
-    let sig = s_neg.to_bits().as(Int) + s_zero.to_bits().as(Int) + s_can.to_bits().as(Int)
-        + dep[8].to_bits().as(Int) + h[0].to_bits().as(Int) + h[1].to_bits().as(Int)
-        + h[2].to_bits().as(Int) + h[3].to_bits().as(Int) + v16_check
+    let v16_check = ev.a.lane(2).to_bits().as(int) + ev.b.lane(0).to_bits().as(int)
+        + ev.c.lane(3).to_bits().as(int) + ev.d.lane(1).to_bits().as(int)
+    let sig = s_neg.to_bits().as(int) + s_zero.to_bits().as(int) + s_can.to_bits().as(int)
+        + dep[8].to_bits().as(int) + h[0].to_bits().as(int) + h[1].to_bits().as(int)
+        + h[2].to_bits().as(int) + h[3].to_bits().as(int) + v16_check
     println(sig)
     0
 }
@@ -2824,22 +2824,22 @@ pub fn main() Int {
     let (rc2, out2) = run_kbc_native_opt("opt13w4_neg_o2", kbc_o2, "-O2")
     if rc0 != 0 || rc2 != 0 || out0 != out2 {
         io.println("FAIL opt13w4_neg parity rc0=" ++ text.from_int(rc0) ++ " rc2=" ++ text.from_int(rc2)
-            ++ " out0=" ++ out0 ++ " out2=" ++ out2)
+                ++ " out0=" ++ out0 ++ " out2=" ++ out2)
         assert false
     }
 
     // 2. Unproved dynamic-trip OOB loop MUST NOT vectorize and MUST trap!
     let oob_src = """
 @noinline
-pub fn dyn_unproved_oob(inout xs List[Float32], n Int) {
+pub fn dyn_unproved_oob(inout xs List[f32], n int) {
     var i = 0
     while i < n {
         xs[i] = xs[i] + 1.0f32
         i = i + 1
     }
 }
-pub fn main() Int {
-    var xs List[Float32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+pub fn main() int {
+    var xs List[f32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
     dyn_unproved_oob(xs, 6)
     0
 }
@@ -2893,7 +2893,7 @@ pub fn main() Int {
         }
         let dst = fb.alloc_val()
         var ii = mir.MirInst.make(dst, mir.MirOpKind.OpIntrin, mir.MirType.int64())
-        ii.imm_int = kind.tag().as(Int)
+        ii.imm_int = kind.tag().as(int)
         ii.args = bargs
         fb.push_inst(mir.MirBlockId.entry(), ii)
         fb.set_term(mir.MirBlockId.entry(), mir.MirTerm.ret(dst))

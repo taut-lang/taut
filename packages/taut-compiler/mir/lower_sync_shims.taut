@@ -1,0 +1,1207 @@
+// packages/taut-compiler/mir/lower_sync_shims.taut
+// Pure-Taut MIR lowering shims & helpers for:
+//   - Full `std.sync` concurrency surface (`ORDER_*`, `AtomicInt`, `Frozen[T]`, `Channel[T]`,
+//     `chan_bounded`, `chan_new`, `TaskScope`, `LinearTaskScope`, `hw_concurrency`, `sleep_ms`)
+//   - Import path normalization (`std.os.fs.{...}`, `std.sync.*`)
+//   - Lexical FFI callbacks (`ffi.with_bytes_slice`, `ffi.with_bytes_mut_slice`, `ffi.with_text_cstr`)
+//   - Raw C function pointer calls (`c_call_ptr`), `Bytes.append_range`, and `x.as?(T)` `TryFrom`/enum casts.
+// Strictly 0 closed-enum `_ =>` wildcards (`H22`), <= 1,450 LOC (`H15`), zero RC leaks (`live_objects == 0`).
+
+import std.text
+import taut_compiler.syntax
+
+/// Normalizes a `DkImport` path by stripping selective `.{...}` or wildcard `.*` suffixes.
+pure fn mir_normalize_import_mod_path(raw Text) Text {
+    let n = raw.len()
+    if n == 0 {
+        return raw
+    }
+    var cut = n
+    var i = 0
+    while i < n
+        invariant i >= 0
+    {
+        if raw.byte_at(i) == b'{' {
+            cut = i
+            break
+        }
+        i = mir_inc(i)
+    }
+    var out = if cut < n { raw[0..cut] } else { raw }
+    if out.ends_with(".*") && out.len() > 2 {
+        out = out[0..out.len() - 2]
+    }
+    if out.ends_with(".") && out.len() > 1 {
+        out = out[0..out.len() - 1]
+    }
+    out.trim()
+}
+
+/// Full Pure-Taut `std.sync` runtime shim backed by RC-safe non-CoW KBC cell/list helpers (`live_objects == 0`).
+pure fn std_shim_sync_full_src() Text {
+    let b = text.TextBuilder.new()
+    b.push(
+        "extern \"C\" {\n"
+            ++ "    fn __mir_os_cell_rmw(cell List[int], idx int, op int, expected int, val int) int\n"
+            ++ "    fn __mir_os_list_push_shared_i(lst List[int], val int)\n"
+            ++ "    fn __mir_os_list_push_shared_p(lst List[Bytes], val Bytes)\n"
+            ++ "    fn __mir_os_list_push_shared_t(lst List[Text], val Text)\n"
+            ++ "}\n"
+            ++ "pub const ORDER_RELAXED int = 0\n"
+            ++ "pub const ORDER_ACQUIRE int = 1\n"
+            ++ "pub const ORDER_RELEASE int = 2\n"
+            ++ "pub const ORDER_ACQ_REL int = 3\n"
+            ++ "pub const ORDER_SEQ_CST int = 4\n"
+            ++ "pub record AtomicInt { pub cell List[int] }\n"
+            ++ "impl AtomicInt {\n"
+            ++ "    pub fn new(init int) AtomicInt { AtomicInt { cell = List.filled(1, init) } }\n"
+            ++ "    pub fn load(self, ord int) int { __mir_os_cell_rmw(self.cell, 0, 0, 0, 0) }\n"
+            ++ "    pub fn store(self, val int, ord int) { discard __mir_os_cell_rmw(self.cell, 0, 1, 0, val) }\n"
+            ++ "    pub fn fetch_add(self, delta int, ord int) int { __mir_os_cell_rmw(self.cell, 0, 2, 0, delta) }\n"
+            ++ "    pub fn fetch_sub(self, delta int, ord int) int { __mir_os_cell_rmw(self.cell, 0, 3, 0, delta) }\n"
+            ++ "    pub fn swap(self, val int, ord int) int { __mir_os_cell_rmw(self.cell, 0, 4, 0, val) }\n"
+            ++ "    pub fn cas(self, expected int, desired int, ord int) bool {\n"
+            ++ "        __mir_os_cell_rmw(self.cell, 0, 5, expected, desired) != 0\n"
+            ++ "    }\n"
+            ++ "}\n"
+    )
+    b.push(
+        "pub record Frozen {\n"
+            ++ "    pub vals_i List[int]\n"
+            ++ "    pub vals_p List[Bytes]\n"
+            ++ "    pub vals_t List[Text]\n"
+            ++ "}\n"
+            ++ "impl Frozen {\n"
+            ++ "    pub fn new_i(val int) Frozen {\n"
+            ++ "        var vi List[int] = []; vi.push(val)\n"
+            ++ "        var vp List[Bytes] = []; var vt List[Text] = []\n"
+            ++ "        Frozen { vals_i = vi, vals_p = vp, vals_t = vt }\n"
+            ++ "    }\n"
+            ++ "    pub fn new_p(val Bytes) Frozen {\n"
+            ++ "        var vi List[int] = []; var vp List[Bytes] = []; vp.push(val)\n"
+            ++ "        var vt List[Text] = []\n"
+            ++ "        Frozen { vals_i = vi, vals_p = vp, vals_t = vt }\n"
+            ++ "    }\n"
+            ++ "    pub fn new_t(val Text) Frozen {\n"
+            ++ "        var vi List[int] = []; var vp List[Bytes] = []; var vt List[Text] = []; vt.push(val)\n"
+            ++ "        Frozen { vals_i = vi, vals_p = vp, vals_t = vt }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn get_i(self) int { if len(self.vals_i) > 0 { self.vals_i[0] } else { 0 } }\n"
+            ++ "    pub pure fn get_p(self) Bytes { if len(self.vals_p) > 0 { self.vals_p[0] } else { Bytes.new() } }\n"
+            ++ "    pub pure fn get_t(self) Text { if len(self.vals_t) > 0 { self.vals_t[0] } else { \"\" } }\n"
+            ++ "    pub pure fn is_immortal(self) bool { true }\n"
+            ++ "}\n"
+    )
+    b.push(
+        "pub record Channel {\n"
+            ++ "    pub items_i List[int]\n"
+            ++ "    pub items_p List[Bytes]\n"
+            ++ "    pub items_t List[Text]\n"
+            ++ "    pub meta    List[int]\n"
+            ++ "}\n"
+            ++ "impl Channel {\n"
+            ++ "    pub fn new() Channel {\n"
+            ++ "        var ii List[int] = []; var ip List[Bytes] = []; var it List[Text] = []\n"
+            ++ "        var m = List.filled(3, 0)\n"
+            ++ "        Channel { items_i = ii, items_p = ip, items_t = it, meta = m }\n"
+            ++ "    }\n"
+            ++ "    pub fn bounded(cap int) Channel {\n"
+            ++ "        var ii List[int] = []; var ip List[Bytes] = []; var it List[Text] = []\n"
+            ++ "        var m = List.filled(3, 0)\n"
+            ++ "        discard __mir_os_cell_rmw(m, 2, 1, 0, cap)\n"
+            ++ "        Channel { items_i = ii, items_p = ip, items_t = it, meta = m }\n"
+            ++ "    }\n"
+            ++ "    pub fn send_i(self, val int) bool {\n"
+            ++ "        if __mir_os_cell_rmw(self.meta, 1, 0, 0, 0) != 0 { return false }\n"
+            ++ "        __mir_os_list_push_shared_i(self.items_i, val)\n"
+            ++ "        true\n"
+            ++ "    }\n"
+            ++ "    pub fn send_p(self, val Bytes) bool {\n"
+            ++ "        if __mir_os_cell_rmw(self.meta, 1, 0, 0, 0) != 0 { return false }\n"
+            ++ "        __mir_os_list_push_shared_p(self.items_p, val)\n"
+            ++ "        true\n"
+            ++ "    }\n"
+            ++ "    pub fn send_t(self, val Text) bool {\n"
+            ++ "        if __mir_os_cell_rmw(self.meta, 1, 0, 0, 0) != 0 { return false }\n"
+            ++ "        __mir_os_list_push_shared_t(self.items_t, val)\n"
+            ++ "        true\n"
+            ++ "    }\n"
+            ++ "    pub fn recv_i(self) Option[int] {\n"
+            ++ "        let n = len(self.items_i)\n"
+            ++ "        let h = __mir_os_cell_rmw(self.meta, 0, 0, 0, 0)\n"
+            ++ "        if h < 0 || h >= n { return None }\n"
+            ++ "        discard __mir_os_cell_rmw(self.meta, 0, 1, 0, h + 1)\n"
+            ++ "        Some(self.items_i[h])\n"
+            ++ "    }\n"
+            ++ "    pub fn recv_p(self) Option[Bytes] {\n"
+            ++ "        let n = len(self.items_p)\n"
+            ++ "        let h = __mir_os_cell_rmw(self.meta, 0, 0, 0, 0)\n"
+            ++ "        if h < 0 || h >= n { return None }\n"
+            ++ "        discard __mir_os_cell_rmw(self.meta, 0, 1, 0, h + 1)\n"
+            ++ "        Some(self.items_p[h])\n"
+            ++ "    }\n"
+            ++ "    pub fn recv_t(self) Option[Text] {\n"
+            ++ "        let n = len(self.items_t)\n"
+            ++ "        let h = __mir_os_cell_rmw(self.meta, 0, 0, 0, 0)\n"
+            ++ "        if h < 0 || h >= n { return None }\n"
+            ++ "        discard __mir_os_cell_rmw(self.meta, 0, 1, 0, h + 1)\n"
+            ++ "        Some(self.items_t[h])\n"
+            ++ "    }\n"
+            ++ "    pub fn close(self) { discard __mir_os_cell_rmw(self.meta, 1, 1, 0, 1) }\n"
+            ++ "    pub fn is_closed(self) bool { __mir_os_cell_rmw(self.meta, 1, 0, 0, 0) != 0 }\n"
+            ++ "}\n"
+            ++ "pub fn chan_bounded(cap int) Channel { Channel.bounded(cap) }\n"
+            ++ "pub fn chan_new() Channel { Channel.new() }\n"
+    )
+    b.push(
+        "pub record TaskScope {\n"
+            ++ "    pub results   List[int]\n"
+            ++ "    pub cancelled AtomicInt\n"
+            ++ "}\n"
+            ++ "impl TaskScope {\n"
+            ++ "    pub fn new() TaskScope {\n"
+            ++ "        var rs List[int] = []\n"
+            ++ "        TaskScope { results = rs, cancelled = AtomicInt.new(0) }\n"
+            ++ "    }\n"
+            ++ "    pub fn spawn(inout self, f fn() int) {\n"
+            ++ "        let r = f()\n"
+            ++ "        self.results.push(r)\n"
+            ++ "    }\n"
+            ++ "    pub fn cancel(inout self) { self.cancelled.store(1, 2) }\n"
+            ++ "    pub fn is_cancelled(self) bool { self.cancelled.load(1) != 0 }\n"
+            ++ "    pub pure fn len(self) int { len(self.results) }\n"
+            ++ "    pub fn join_all(self) List[int] { self.results }\n"
+            ++ "    pub fn cancel_and_join(self) List[int] { self.cancelled.store(1, 2); self.results }\n"
+            ++ "}\n"
+            ++ "pub record LinearTaskScope {\n"
+            ++ "    pub results   List[int]\n"
+            ++ "    pub cancelled AtomicInt\n"
+            ++ "}\n"
+            ++ "impl LinearTaskScope {\n"
+            ++ "    pub fn new() LinearTaskScope {\n"
+            ++ "        var rs List[int] = []\n"
+            ++ "        LinearTaskScope { results = rs, cancelled = AtomicInt.new(0) }\n"
+            ++ "    }\n"
+            ++ "    pub fn spawn(inout self, f fn() int) {\n"
+            ++ "        let r = f()\n"
+            ++ "        self.results.push(r)\n"
+            ++ "    }\n"
+            ++ "    pub fn cancel(inout self) { self.cancelled.store(1, 2) }\n"
+            ++ "    pub fn is_cancelled(self) bool { self.cancelled.load(1) != 0 }\n"
+            ++ "    pub pure fn len(self) int { len(self.results) }\n"
+            ++ "    pub fn join_all(self) List[int] { self.results }\n"
+            ++ "    pub fn cancel_and_join(self) List[int] { self.cancelled.store(1, 2); self.results }\n"
+            ++ "}\n"
+            ++ "pub record Thread { pub val int }\n"
+            ++ "impl Thread {\n"
+            ++ "    pub fn join(self) int { self.val }\n"
+            ++ "}\n"
+            ++ "impl sync {\n"
+            ++ "    pub fn thread_start(f fn() int) Thread { Thread { val = f() } }\n"
+            ++ "    pub fn hw_concurrency() int { 4 }\n"
+            ++ "    pub fn sleep_ms(ms int) {\n"
+            ++ "        if ms <= 0 { return }\n"
+            ++ "        let end_ns = __mir_os_now_ns() + ms * 1000000\n"
+            ++ "        var guard = 0\n"
+            ++ "        while __mir_os_now_ns() < end_ns && guard < 100000000 { guard = guard + 1 }\n"
+            ++ "    }\n"
+            ++ "}\n"
+    )
+    b.finish()
+}
+
+impl AstLowerer {
+    pure fn is_ghost_record_name(self, name Text) bool {
+        if name.is_empty() { return false }
+        if name == "__GhostErased" { return true }
+        var i = 0
+        while i < self.ghost_record_names.len()
+            invariant i >= 0
+        {
+            if self.ghost_record_names[i] == name { return true }
+            i = mir_inc(i)
+        }
+        false
+    }
+
+    pure fn ghost_erased_mir_ty() MirType {
+        MirType { kind = MirTypeKind.MtInt, name = "__GhostErased", word_len = 1, elem_name = "", err_name = "" }
+    }
+
+    pure fn cstr_mir_ty() MirType {
+        MirType { kind = MirTypeKind.MtPtr, name = "CStr", word_len = 1, elem_name = "UInt8", err_name = "" }
+    }
+
+    pure fn emit_ghost_erased_val(inout self) MirValId {
+        let gty = AstLowerer.ghost_erased_mir_ty()
+        let dst = self.fresh_val(gty)
+        var ins = MirInst.make(dst, MirOpKind.OpConstInt, gty)
+        ins.imm_int = 0
+        self.emit_inst(ins)
+        dst
+    }
+
+    /// Resolves `Frozen[T]` / `Channel[T]` parameterized record types, preserving `elem_name = T`.
+    pure fn try_resolve_sync_type_node(self, tn syntax.TypeNode, depth int) Option[MirType] {
+        let base = if tn.name.ends_with(".Frozen") {
+            "Frozen"
+        } else if tn.name.ends_with(".Channel") {
+            "Channel"
+        } else {
+            tn.name
+        }
+        if base == "Frozen" && tn.args.len() == 1 {
+            let ety = self.resolve_type_id(tn.args[0], mir_inc(depth))
+            var fty = MirType.record_ty("Frozen", 3)
+            fty.elem_name = AstLowerer.mir_type_key(ety)
+            return Some(fty)
+        }
+        if base == "Channel" && tn.args.len() == 1 {
+            let ety = self.resolve_type_id(tn.args[0], mir_inc(depth))
+            var cty = MirType.record_ty("Channel", 4)
+            cty.elem_name = AstLowerer.mir_type_key(ety)
+            return Some(cty)
+        }
+        None
+    }
+
+    /// Dispatches `Frozen` and `Channel` instance methods to `_i`/`_p`/`_t` RC-safe buckets.
+    pure fn try_resolve_sync_method(self, recv_ty MirType, method Text) Option[Text] {
+        if recv_ty.name == "Frozen" && self.module.find_func("Frozen__get_i") >= 0 {
+            let vty = if !recv_ty.elem_name.is_empty() {
+                self.resolve_type_name(recv_ty.elem_name, 0)
+            } else {
+                MirType.int64()
+            }
+            let is_text = vty.is_text_rc()
+            let is_rc = !is_text && vty.is_rc_managed()
+            if method == "get" {
+                return Some(if is_text { "Frozen__get_t" } else if is_rc { "Frozen__get_p" } else { "Frozen__get_i" })
+            }
+        }
+        if recv_ty.name == "Channel" && self.module.find_func("Channel__send_i") >= 0 {
+            let vty = if !recv_ty.elem_name.is_empty() {
+                self.resolve_type_name(recv_ty.elem_name, 0)
+            } else {
+                MirType.int64()
+            }
+            let is_text = vty.is_text_rc()
+            let is_rc = !is_text && vty.is_rc_managed()
+            if method == "send" || method == "try_send" {
+                return Some(if is_text { "Channel__send_t" } else if is_rc { "Channel__send_p" } else { "Channel__send_i" })
+            }
+            if method == "recv" || method == "try_recv" {
+                return Some(if is_text { "Channel__recv_t" } else if is_rc { "Channel__recv_p" } else { "Channel__recv_i" })
+            }
+        }
+        None
+    }
+
+    /// Refines `Frozen__get_{i,p,t}` and `Channel__recv_{i,p,t}` return types back to `T` / `Option[T]`.
+    pure fn refine_sync_call_result_ty(inout self, dst MirValId, recv_ty MirType, callee Text) bool {
+        let idx = dst.raw()
+        if idx < 0 || idx >= self.val_tys.len() || recv_ty.elem_name.is_empty() {
+            return false
+        }
+        if recv_ty.name == "Frozen" && callee.match("Frozen__get_i" | "Frozen__get_p" | "Frozen__get_t") {
+            self.val_tys[idx] = self.resolve_type_name(recv_ty.elem_name, 0)
+            return true
+        }
+        if recv_ty.name == "Channel" && callee.match("Channel__recv_i" | "Channel__recv_p" | "Channel__recv_t") {
+            self.val_tys[idx] = MirType.enum_of("Option", recv_ty.elem_name)
+            return true
+        }
+        false
+    }
+
+    /// Lowers `Frozen.new(v)` / `sync.Frozen.new(v)` selecting `_i`/`_p`/`_t` and recording `elem_name`.
+    pure fn try_lower_frozen_new(
+        inout self,
+        arg_exprs List[syntax.ExprId],
+        depth int
+    ) Result[Option[MirValId], Text] {
+        if arg_exprs.len() != 1 || self.module.find_func("Frozen__new_i") < 0 {
+            return Ok(None)
+        }
+        let v = self.lower_expr(arg_exprs[0], mir_inc(depth))?
+        let vty = self.val_type(v)
+        let is_text = vty.is_text_rc()
+        let is_rc = !is_text && vty.is_rc_managed()
+        let fname = if is_text { "Frozen__new_t" } else if is_rc { "Frozen__new_p" } else { "Frozen__new_i" }
+        let res = self.emit_direct_call(fname, [v])?
+        if res.raw() >= 0 && res.raw() < self.val_tys.len() {
+            self.val_tys[res.raw()].elem_name = AstLowerer.mir_type_key(vty)
+        }
+        Ok(Some(res))
+    }
+
+    /// Lowers `chan_bounded[T](cap)` / `chan_new[T]()` preserving `T` on `Channel.elem_name`.
+    pure fn try_lower_chan_ctor_call(
+        inout self,
+        cname Text,
+        type_args List[syntax.TypeId],
+        arg_exprs List[syntax.ExprId],
+        depth int
+    ) Result[Option[MirValId], Text] {
+        if !cname.match("chan_bounded" | "chan_new") {
+            return Ok(None)
+        }
+        if self.module.find_func("Channel__bounded") < 0 {
+            return Ok(None)
+        }
+        let av = self.lower_expr_list(arg_exprs, depth)?
+        let res = if cname == "chan_bounded" && av.len() == 1 {
+            self.emit_direct_call("Channel__bounded", av)?
+        } else {
+            self.emit_direct_call("Channel__new", [])?
+        }
+        if type_args.len() >= 1 && res.raw() >= 0 && res.raw() < self.val_tys.len() {
+            let ety = self.resolve_type_id(type_args[0], 0)
+            self.val_tys[res.raw()].elem_name = AstLowerer.mir_type_key(ety)
+        }
+        Ok(Some(res))
+    }
+
+    /// Lowers `c_call_ptr(fn_addr, a0, ...)` via `OpCallIndirect` with raw C fn-ptr mode (`imm_int = 1`).
+    pure fn try_lower_c_call_ptr(
+        inout self,
+        arg_exprs List[syntax.ExprId],
+        depth int
+    ) Result[MirValId, Text] {
+        if arg_exprs.len() < 1 {
+            return Err("`c_call_ptr` requires at least a function pointer argument")
+        }
+        let fn_addr = self.lower_expr(arg_exprs[0], mir_inc(depth))?
+        var cargs List[MirValId] = []
+        var i = 1
+        while i < arg_exprs.len()
+            invariant i >= 1
+        {
+            let av = self.lower_expr(arg_exprs[i], mir_inc(depth))?
+            cargs.push(av)
+            i = mir_inc(i)
+        }
+        let dst = self.fresh_val(MirType.int64())
+        var ins = MirInst.make(dst, MirOpKind.OpCallIndirect, MirType.int64())
+        ins.a0 = fn_addr
+        ins.imm_int = 1
+        ins.args = cargs
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    /// Lowers `ffi.with_bytes_slice`, `ffi.with_bytes_mut_slice`, `ffi.with_text_cstr`, and
+    /// `ffi.with_list_*_slice` / `with_list_*_mut_slice` inline with exact `(Ptr[T]/MutPtr[T], int)` bindings!
+    pure fn try_lower_ffi_lexical_call(
+        inout self,
+        method Text,
+        arg_exprs List[syntax.ExprId],
+        depth int
+    ) Result[Option[MirValId], Text] {
+        let is_bs = method == "with_bytes_slice"
+        let is_bms = method == "with_bytes_mut_slice"
+        let is_tc = method == "with_text_cstr"
+        let is_ls = method.starts_with("with_list_") && (method.ends_with("_slice") || method.ends_with("_mut_slice"))
+        let is_mut = is_bms || (is_ls && method.ends_with("_mut_slice"))
+        if (!is_bs && !is_bms && !is_tc && !is_ls) || arg_exprs.len() != 2 {
+            return Ok(None)
+        }
+        let data_v = if is_mut {
+            self.ensure_place_unique(arg_exprs[0], mir_inc(depth))?
+        } else {
+            self.lower_expr(arg_exprs[0], mir_inc(depth))?
+        }
+        let elem_nm = if !is_ls {
+            "UInt8"
+        } else if method.contains("_u64_") {
+            "UInt64"
+        } else if method.contains("_i64_") || method.contains("_int_") {
+            "Int64"
+        } else if method.contains("_f32_") {
+            "Float32"
+        } else if method.contains("_f64_") {
+            "Float64"
+        } else {
+            "UInt8"
+        }
+        let p_ty = MirType {
+            kind = MirTypeKind.MtPtr
+            name = if is_mut { "MutPtr" } else { "Ptr" }
+            word_len = 1
+            elem_name = elem_nm
+            err_name = ""
+        }
+        let ptr_v = if is_tc {
+            let p = self.fresh_val(p_ty)
+            var cp = MirInst.make(p, MirOpKind.OpCopy, p_ty)
+            cp.a0 = data_v
+            self.emit_inst(cp)
+            p
+        } else {
+            self.emit_mir_intrin(MirIntrinKind.MiListDataPtr, p_ty, [data_v], false, MirCowGuard.CgNone)
+        }
+        let len_v = self.fresh_val(MirType.int64())
+        let len_op = if is_tc {
+            MirOpKind.OpTextLen
+        } else if is_ls {
+            MirOpKind.OpListLen
+        } else {
+            MirOpKind.OpBytesLen
+        }
+        var l_ins = MirInst.make(len_v, len_op, MirType.int64())
+        l_ins.a0 = data_v
+        self.emit_inst(l_ins)
+
+        // Fast-path inline lowering for lexical `|ptr, len| body` lambdas (exact param types, zero closure alloc!)
+        let cb_eid = arg_exprs[1]
+        if cb_eid.is_some() {
+            let cidx = cb_eid.raw() - 1
+            if cidx >= 0 && cidx < self.arena.exprs.len() {
+                let cn = self.arena.exprs[cidx]
+                if cn.kind.tag() == syntax.ExprKind.ExLambda.tag() {
+                    let saved_scope = self.scope_env.len()
+                    if cn.arg_names.len() >= 1 && !cn.arg_names[0].is_empty() && cn.arg_names[0] != "_" {
+                        let lid0 = self.bind_local(cn.arg_names[0], p_ty, false)
+                        var st0 = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, p_ty)
+                        st0.local_id = lid0
+                        st0.a0 = ptr_v
+                        self.emit_inst(st0)
+                    }
+                    if cn.arg_names.len() >= 2 && !cn.arg_names[1].is_empty() && cn.arg_names[1] != "_" {
+                        let lid1 = self.bind_local(cn.arg_names[1], MirType.int64(), false)
+                        var st1 = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, MirType.int64())
+                        st1.local_id = lid1
+                        st1.a0 = len_v
+                        self.emit_inst(st1)
+                    }
+                    let body_res = self.lower_expr(cn.lhs, mir_inc(depth))
+                    self.restore_scope(saved_scope)
+                    let rv = body_res?
+                    return Ok(Some(rv))
+                }
+            }
+        }
+        // Fallback: indirect closure call `f(ptr_v, len_v)`
+        let fn_v = self.lower_expr(cb_eid, mir_inc(depth))?
+        let fp = self.fresh_val(MirType.ptr_ty())
+        var fg = MirInst.make(fp, MirOpKind.OpFieldGet, MirType.ptr_ty())
+        fg.a0 = fn_v
+        fg.imm_int = 0
+        self.emit_inst(fg)
+        let fty = self.val_type(fn_v)
+        let rty = if !fty.elem_name.is_empty() { self.resolve_type_name(fty.elem_name, 0) } else { MirType.int64() }
+        let dst = if rty.kind.tag() == MirTypeKind.MtUnit.tag() { MirValId.none() } else { self.fresh_val(rty) }
+        var ci = MirInst.make(dst, MirOpKind.OpCallIndirect, rty)
+        ci.a0 = fp
+        ci.args = [fn_v, ptr_v, len_v]
+        self.emit_inst(ci)
+        Ok(Some(if dst.is_some() { dst } else { self.emit_const_unit() }))
+    }
+
+    /// Lowers `Bytes.append_range(inout self, src Bytes, start int, count int)` with exact bounds clamping.
+    pure fn lower_bytes_append_range(
+        inout self,
+        recv MirValId,
+        arg_vals List[MirValId],
+        cow_guard MirCowGuard
+    ) MirValId {
+        if arg_vals.len() < 3 {
+            return self.emit_const_unit()
+        }
+        let src = arg_vals[0]
+        let raw_start = self.coerce_mir_int(arg_vals[1], MirType.int64())
+        let raw_count = self.coerce_mir_int(arg_vals[2], MirType.int64())
+        let z0 = self.emit_const_int(0)
+        let slen = self.fresh_val(MirType.int64())
+        var sl_ins = MirInst.make(slen, MirOpKind.OpBytesLen, MirType.int64())
+        sl_ins.a0 = src
+        self.emit_inst(sl_ins)
+
+        // Clamp start = max(raw_start, 0), end = min(start + max(raw_count, 0), slen)
+        let start_neg = self.fresh_val(MirType.bool_ty())
+        var c_sn = MirInst.make_int_cmp(start_neg, MirOpKind.OpLt, MirType.int64())
+        c_sn.a0 = raw_start
+        c_sn.a1 = z0
+        self.emit_inst(c_sn)
+        let bb_s_ok = self.fresh_block("bar_s_ok")
+        let bb_s_cl = self.fresh_block("bar_s_cl")
+        let start_p = self.cur_fn.add_block_param(bb_s_cl, MirType.int64())
+        self.set_alg_val_ty(start_p, MirType.int64())
+        self.emit_term(MirTerm.branch(start_neg, bb_s_cl, [z0], bb_s_ok, []))
+
+        self.cur_bb = bb_s_ok
+        self.emit_term(MirTerm.jump(bb_s_cl, [raw_start]))
+
+        self.cur_bb = bb_s_cl
+        let cnt_pos = self.fresh_val(MirType.bool_ty())
+        var c_cp = MirInst.make_int_cmp(cnt_pos, MirOpKind.OpGt, MirType.int64())
+        c_cp.a0 = raw_count
+        c_cp.a1 = z0
+        self.emit_inst(c_cp)
+        let loop_bb = self.fresh_block("bar_loop")
+        let body_bb = self.fresh_block("bar_body")
+        let done_bb = self.fresh_block("bar_done")
+        let iv = self.cur_fn.add_block_param(loop_bb, MirType.int64())
+        let rem_v = self.cur_fn.add_block_param(loop_bb, MirType.int64())
+        self.set_alg_val_ty(iv, MirType.int64())
+        self.set_alg_val_ty(rem_v, MirType.int64())
+        self.emit_term(MirTerm.branch(cnt_pos, loop_bb, [start_p, raw_count], done_bb, []))
+
+        self.cur_bb = loop_bb
+        let has_rem = self.fresh_val(MirType.bool_ty())
+        var c_r = MirInst.make_int_cmp(has_rem, MirOpKind.OpGt, MirType.int64())
+        c_r.a0 = rem_v
+        c_r.a1 = z0
+        self.emit_inst(c_r)
+        let in_b = self.fresh_val(MirType.bool_ty())
+        var c_i = MirInst.make_int_cmp(in_b, MirOpKind.OpLt, MirType.int64())
+        c_i.a0 = iv
+        c_i.a1 = slen
+        self.emit_inst(c_i)
+        let cont_b = self.emit_bool_and_val(has_rem, in_b)
+        self.emit_term(MirTerm.branch(cont_b, body_bb, [], done_bb, []))
+
+        self.cur_bb = body_bb
+        let bv = self.fresh_val(MirType.int64())
+        var bg = MirInst.make(bv, MirOpKind.OpBytesGet, MirType.int64())
+        bg.a0 = src
+        bg.a1 = iv
+        self.emit_inst(bg)
+        var bp = MirInst.make_guarded(MirValId.none(), MirOpKind.OpBytesPush, MirType.unit(), cow_guard)
+        bp.a0 = recv
+        bp.a1 = bv
+        self.emit_inst(bp)
+        let one = self.emit_const_int(1)
+        let nxt_i = self.fresh_val(MirType.int64())
+        var ai = MirInst.make(nxt_i, MirOpKind.OpAdd, MirType.int64())
+        ai.a0 = iv
+        ai.a1 = one
+        self.emit_inst(ai)
+        let nxt_r = self.fresh_val(MirType.int64())
+        var sr = MirInst.make(nxt_r, MirOpKind.OpSub, MirType.int64())
+        sr.a0 = rem_v
+        sr.a1 = one
+        self.emit_inst(sr)
+        self.emit_term(MirTerm.jump(loop_bb, [nxt_i, nxt_r]))
+
+        self.cur_bb = done_bb
+        self.emit_const_unit()
+    }
+
+    /// Lowers non-scalar `x.as?(T)` via `TryFrom::try_from` / `T.try_from` or `@ffi.repr` enum `from_tag`.
+    pure fn try_lower_non_scalar_try_cast(
+        inout self,
+        src_v MirValId,
+        src_ty MirType,
+        dst_ty MirType
+    ) Result[Option[MirValId], Text] {
+        // 1. Explicit `TryFrom` impl (`Dst__TryFrom__try_from`) or inherent `Dst__try_from`
+        let tf_trait = dst_ty.name ++ "__TryFrom__try_from"
+        let tf_inh = dst_ty.name ++ "__try_from"
+        let cand_fn = if self.module.find_func(tf_trait) >= 0 {
+            tf_trait
+        } else if self.module.find_func(tf_inh) >= 0 {
+            tf_inh
+        } else {
+            ""
+        }
+        if !cand_fn.is_empty() {
+            let fidx = self.module.find_func(cand_fn)
+            if fidx >= 0 && fidx < self.module.funcs.len() && self.module.funcs[fidx].params.len() == 1 {
+                let pty = self.module.funcs[fidx].params[0].ty
+                let arg_compat = (pty.kind.tag() == src_ty.kind.tag()
+                        && (pty.kind.tag() != MirTypeKind.MtRecord.tag() || pty.name == src_ty.name)
+                        && (pty.kind.tag() != MirTypeKind.MtEnum.tag() || pty.name == src_ty.name))
+                    || (pty.kind.is_int() && src_ty.kind.is_int())
+                if arg_compat {
+                    let arg_v = if pty.kind.is_int() && src_ty.kind.is_int() {
+                        self.coerce_mir_int(src_v, pty)
+                    } else {
+                        src_v
+                    }
+                    let call_v = self.emit_direct_call(cand_fn, [arg_v])?
+                    let cty = self.val_type(call_v)
+                    if cty.name == "Option" {
+                        return Ok(Some(call_v))
+                    }
+                    if cty.name == "Result" {
+                        // Convert Result[Dst, E] (Ok=0, Err=1) -> Option[Dst] (None=0, Some=1)
+                        let opt_ty = MirType.enum_of("Option", AstLowerer.mir_type_key(dst_ty))
+                        let tag_v = self.fresh_val(MirType.int64())
+                        var tg = MirInst.make(tag_v, MirOpKind.OpEnumTag, MirType.int64())
+                        tg.a0 = call_v
+                        self.emit_inst(tg)
+                        let z = self.emit_const_int(0)
+                        let is_ok = self.fresh_val(MirType.bool_ty())
+                        var cmp = MirInst.make_int_cmp(is_ok, MirOpKind.OpEq, MirType.int64())
+                        cmp.a0 = tag_v
+                        cmp.a1 = z
+                        self.emit_inst(cmp)
+                        let ok_bb = self.fresh_block("try_from_ok")
+                        let err_bb = self.fresh_block("try_from_err")
+                        let merge_bb = self.fresh_block("try_from_merge")
+                        let res_p = self.cur_fn.add_block_param(merge_bb, opt_ty)
+                        while self.val_tys.len() <= res_p.raw() { self.val_tys.push(opt_ty) }
+                        self.val_tys[res_p.raw()] = opt_ty
+                        self.emit_term(MirTerm.branch(is_ok, ok_bb, [], err_bb, []))
+
+                        self.cur_bb = ok_bb
+                        let pay = self.fresh_val(dst_ty)
+                        var pg = MirInst.make(pay, MirOpKind.OpEnumPayload, dst_ty)
+                        pg.a0 = call_v
+                        pg.imm_int = 0
+                        self.emit_inst(pg)
+                        let sv = self.fresh_val(opt_ty)
+                        var si = MirInst.make(sv, MirOpKind.OpEnumNew, opt_ty)
+                        si.imm_int = 1
+                        si.imm_str = "Option"
+                        si.args = [pay]
+                        self.emit_inst(si)
+                        self.emit_term(MirTerm.jump(merge_bb, [sv]))
+
+                        self.cur_bb = err_bb
+                        let nv = self.fresh_val(opt_ty)
+                        var ni = MirInst.make(nv, MirOpKind.OpEnumNew, opt_ty)
+                        ni.imm_int = 0
+                        ni.imm_str = "Option"
+                        self.emit_inst(ni)
+                        self.emit_term(MirTerm.jump(merge_bb, [nv]))
+
+                        self.cur_bb = merge_bb
+                        return Ok(Some(res_p))
+                    }
+                }
+            }
+        }
+        // 2. Integer -> `@ffi.repr` unit enum via `emit_enum_from_tag`
+        if src_ty.kind.is_int() && dst_ty.kind.tag() == MirTypeKind.MtEnum.tag() {
+            let eidx = self.module.find_enum(dst_ty.name)
+            if eidx >= 0 && eidx < self.module.enums.len() {
+                let ed = self.module.enums[eidx]
+                let raw64 = self.coerce_mir_int(src_v, MirType.int64())
+                return Ok(Some(self.emit_enum_from_tag(ed, raw64)))
+            }
+        }
+        Ok(None)
+    }
+
+    /// Registers an `@embed("dir/") const NAME EmbedDir` into static `.rodata` blobs + a
+    /// synthesized lookup helper `__taut_embed_dir_get_<NAME>(key Text) Option[Span[UInt8]]`.
+    pure fn register_embed_dir_const_decl(inout self, d syntax.DeclNode, rel_p Text) Result[bool, Text] {
+        let pfx = d.name ++ "::"
+        var keys List[Text] = []
+        var syms List[Text] = []
+        var lens List[int] = []
+        var saw_any = false
+        let def_sec = mir_extract_link_section_attr(self.arena, d.attrs)
+        var i = 0
+        while i < self.embed_blobs.len()
+            invariant i >= 0
+        {
+            let eb = self.embed_blobs[i]
+            if eb.const_name.starts_with(pfx) {
+                saw_any = true
+                let sub = eb.const_name[pfx.len()..eb.const_name.len()]
+                if sub != "__empty__" {
+                    let bsym = "__taut_embed_dir_" ++ d.name ++ "_" ++ text.from_int(keys.len())
+                    let sec = if !eb.section_name.is_empty() { eb.section_name } else { def_sec }
+                    if self.module.find_data_blob(bsym).is_none() {
+                        discard self.module.add_rodata_blob(bsym, eb.bytes, 1, sec)
+                    }
+                    keys.push(sub)
+                    syms.push(bsym)
+                    lens.push(eb.bytes.len())
+                }
+            }
+            i = mir_inc(i)
+        }
+        if !saw_any {
+            return Err(
+                "error[E0908]: unresolved `@embed(\"" ++ rel_p ++ "\")` directory for `" ++ d.name
+                    ++ "` — static directory assets were not loaded into MIR lowerer"
+            )
+        }
+        self.ensure_span_record_registered()
+        let fn_name = "__taut_embed_dir_get_" ++ d.name
+        if self.module.find_func(fn_name) < 0 {
+            let opt_span_ty = MirType.enum_of("Option", "Span[UInt8]")
+            let span_ty = MirType { kind = MirTypeKind.MtRecord, name = "Span", word_len = 2, elem_name = "UInt8", err_name = "" }
+            let len_ty = MirType.usize_ty(self.ptr_bits)
+            let fid = MirFuncId.from(self.module.funcs.len())
+            var lf = MirFunc.new(fid, fn_name, opt_span_ty, false)
+            let key_v = lf.alloc_val()
+            lf.params.push(MirParam { name = "key", ty = MirType.text_ty(), val = key_v, is_inout = false })
+            var cur_bb = MirBlockId.entry()
+            var ki = 0
+            while ki < keys.len() && ki < syms.len() && ki < lens.len()
+                invariant ki >= 0
+            {
+                let ks_idx = self.module.intern_string(keys[ki])
+                let lit_v = lf.alloc_val()
+                var ls = MirInst.make(lit_v, MirOpKind.OpConstStr, MirType.text_ty())
+                ls.imm_int = ks_idx
+                ls.imm_str = keys[ki]
+                lf.push_inst(cur_bb, ls)
+
+                let eq_v = lf.alloc_val()
+                var eqi = MirInst.make(eq_v, MirOpKind.OpTextEq, MirType.bool_ty())
+                eqi.a0 = key_v
+                eqi.a1 = lit_v
+                lf.push_inst(cur_bb, eqi)
+
+                let hit_bb = lf.new_block("edir_hit_" ++ text.from_int(ki))
+                let next_bb = lf.new_block("edir_next_" ++ text.from_int(ki))
+                lf.set_term(cur_bb, MirTerm.branch(eq_v, hit_bb, [], next_bb, []))
+
+                let ptr_v = lf.alloc_val()
+                var pi = MirInst.make(ptr_v, MirOpKind.OpConstStr, MirType.ptr_ty())
+                pi.imm_int = -1
+                pi.imm_str = syms[ki]
+                lf.push_inst(hit_bb, pi)
+
+                let lv = lf.alloc_val()
+                var li = MirInst.make(lv, MirOpKind.OpConstInt, len_ty)
+                li.imm_int = lens[ki]
+                lf.push_inst(hit_bb, li)
+
+                let sp_v = lf.alloc_val()
+                var ri = MirInst.make(sp_v, MirOpKind.OpAllocRecord, span_ty)
+                ri.imm_str = "Span"
+                ri.imm_int = 2
+                ri.args = [ptr_v, lv]
+                lf.push_inst(hit_bb, ri)
+
+                let some_v = lf.alloc_val()
+                var si = MirInst.make(some_v, MirOpKind.OpEnumNew, opt_span_ty)
+                si.imm_int = 1
+                si.imm_str = "Option"
+                si.args = [sp_v]
+                lf.push_inst(hit_bb, si)
+                lf.set_term(hit_bb, MirTerm.ret(some_v))
+
+                cur_bb = next_bb
+                ki = mir_inc(ki)
+            }
+            let none_v = lf.alloc_val()
+            var ni = MirInst.make(none_v, MirOpKind.OpEnumNew, opt_span_ty)
+            ni.imm_int = 0
+            ni.imm_str = "Option"
+            lf.push_inst(cur_bb, ni)
+            lf.set_term(cur_bb, MirTerm.ret(none_v))
+            self.module.funcs.push(lf)
+            self.module.rebuild_indexes()
+        }
+        self.consts.push(ConstBinding {
+                name = d.name
+                val = keys.len()
+                str_val = fn_name
+                ty = MirType { kind = MirTypeKind.MtInt, name = "EmbedDir", word_len = 1, elem_name = "", err_name = "" }
+                is_embed_blob = true
+        })
+        Ok(true)
+    }
+
+    /// Lowers `EMBED_DIR_CONST.len()`, `.get(key)`, `.has(key)`, `.contains(key)` on `@embed("dir/") EmbedDir`.
+    pure fn try_lower_embed_dir_method(
+        inout self,
+        e syntax.ExprNode,
+        depth int
+    ) Result[Option[MirValId], Text] {
+        if !e.lhs.is_some() {
+            return Ok(None)
+        }
+        let lidx = e.lhs.raw() - 1
+        if lidx < 0 || lidx >= self.arena.exprs.len() {
+            return Ok(None)
+        }
+        let ln = self.arena.exprs[lidx]
+        let cname = if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && self.find_local(ln.text) < 0 {
+            ln.text
+        } else if ln.kind.tag() == syntax.ExprKind.ExField.tag() {
+            ln.text
+        } else {
+            ""
+        }
+        if cname.is_empty() {
+            return Ok(None)
+        }
+        let cidx = self.find_const(cname)
+        if cidx < 0 || cidx >= self.consts.len() {
+            return Ok(None)
+        }
+        let cb = self.consts[cidx]
+        if !cb.is_embed_blob || cb.ty.name != "EmbedDir" {
+            return Ok(None)
+        }
+        if e.text == "len" && e.args.len() == 0 {
+            return Ok(Some(self.emit_const_int(cb.val)))
+        }
+        if e.text == "is_empty" && e.args.len() == 0 {
+            return Ok(Some(self.emit_const_bool(cb.val == 0)))
+        }
+        if e.text == "get" && e.args.len() == 1 {
+            let kv = self.lower_expr(e.args[0], mir_inc(depth))?
+            let rv = self.emit_direct_call(cb.str_val, [kv])?
+            return Ok(Some(rv))
+        }
+        if (e.text == "has" || e.text == "contains") && e.args.len() == 1 {
+            let kv = self.lower_expr(e.args[0], mir_inc(depth))?
+            let rv = self.emit_direct_call(cb.str_val, [kv])?
+            let tv = self.fresh_val(MirType.int64())
+            var tg = MirInst.make(tv, MirOpKind.OpEnumTag, MirType.int64())
+            tg.a0 = rv
+            self.emit_inst(tg)
+            let z = self.emit_const_int(0)
+            let dst = self.fresh_val(MirType.bool_ty())
+            var cmp = MirInst.make_int_cmp(dst, MirOpKind.OpNe, MirType.int64())
+            cmp.a0 = tv
+            cmp.a1 = z
+            self.emit_inst(cmp)
+            return Ok(Some(dst))
+        }
+        Ok(None)
+    }
+
+    /// Looks up the default-value `ExprId` for field `fname` on `record rname` (`DkRecord`), if declared.
+    pure fn lookup_record_field_default_expr(self, rname Text, fname Text) syntax.ExprId {
+        var di = 0
+        while di < self.arena.decls.len() {
+            let d = self.arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.name == rname {
+                var fi = 0
+                while fi < d.fields.len() {
+                    if d.fields[fi].name == fname {
+                        return d.fields[fi].def_expr
+                    }
+                    fi = mir_inc(fi)
+                }
+            }
+            di = mir_inc(di)
+        }
+        syntax.ExprId.none()
+    }
+
+    /// Lowers `MutPtr.of(x)` / `Ptr.of(x)` / `MutPtr.null()` / `Ptr.null()` / `MutPtr.from_addr(a)`
+    /// (and bare `mut_ptr_of(x)` / `ptr_of(x)`) for freestanding and FFI runtime code.
+    pure fn try_lower_ptr_static_call(
+        inout self,
+        tname Text,
+        type_args List[syntax.TypeId],
+        method_name Text,
+        args List[syntax.ExprId],
+        depth int
+    ) Result[Option[MirValId], Text] {
+        if tname != "MutPtr" && tname != "Ptr" {
+            return Ok(None)
+        }
+        var elem_k = "UInt8"
+        if type_args.len() >= 1 {
+            elem_k = AstLowerer.mir_type_key(self.resolve_type_id(type_args[0], mir_inc(depth)))
+        }
+        if method_name == "null" && args.len() == 0 {
+            let pty = MirType { kind = MirTypeKind.MtPtr, name = tname, word_len = 1, elem_name = elem_k, err_name = "" }
+            let z = self.emit_const_int_typed(0, MirType.usize_ty(self.ptr_bits))
+            let dst = self.fresh_val(pty)
+            var ic = MirInst.make(dst, MirOpKind.OpIntCast, pty)
+            ic.a0 = z
+            self.emit_inst(ic)
+            return Ok(Some(dst))
+        }
+        if method_name == "from_addr" && args.len() == 1 {
+            let pty = MirType { kind = MirTypeKind.MtPtr, name = tname, word_len = 1, elem_name = elem_k, err_name = "" }
+            let av = self.lower_expr(args[0], mir_inc(depth))?
+            let dst = self.fresh_val(pty)
+            var ic = MirInst.make(dst, MirOpKind.OpIntCast, pty)
+            ic.a0 = av
+            self.emit_inst(ic)
+            return Ok(Some(dst))
+        }
+        if method_name == "of" && args.len() == 1 {
+            let aeid = args[0]
+            let aidx = aeid.raw() - 1
+            if aidx >= 0 && aidx < self.arena.exprs.len() {
+                let an = self.arena.exprs[aidx]
+                if an.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    let lid = self.find_local(an.text)
+                    if lid >= 0 && lid < self.cur_fn.locals.len() {
+                        let lty = self.cur_fn.locals[lid].ty
+                        let pty = MirType {
+                            kind = MirTypeKind.MtPtr
+                            name = tname
+                            word_len = 1
+                            elem_name = AstLowerer.mir_type_key(lty)
+                            err_name = ""
+                        }
+                        let dst = self.fresh_val(pty)
+                        var la = MirInst.make(dst, MirOpKind.OpLocalAddr, pty)
+                        la.local_id = MirLocalId.from(lid)
+                        self.emit_inst(la)
+                        return Ok(Some(dst))
+                    }
+                }
+            }
+            let av = self.lower_expr(aeid, mir_inc(depth))?
+            let aty = self.val_type(av)
+            let tmp_lid = self.cur_fn.add_local_ext("__ptr_of_" ++ text.from_int(av.raw()), aty, true, false)
+            var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, aty)
+            st.local_id = tmp_lid
+            st.a0 = av
+            self.emit_inst(st)
+            let pty = MirType {
+                kind = MirTypeKind.MtPtr
+                name = tname
+                word_len = 1
+                elem_name = AstLowerer.mir_type_key(aty)
+                err_name = ""
+            }
+            let dst = self.fresh_val(pty)
+            var la = MirInst.make(dst, MirOpKind.OpLocalAddr, pty)
+            la.local_id = tmp_lid
+            self.emit_inst(la)
+            return Ok(Some(dst))
+        }
+        Ok(None)
+    }
+
+    /// Registers a `@static_global var g T = init` declaration as a writable `.bss` or `.data` `MirDataBlob`.
+    pure fn register_static_var_decl(inout self, d syntax.DeclNode) Result[bool, Text] {
+        if d.name.is_empty() {
+            return Err("MIR lower fail-closed: empty `@static_global` name")
+        }
+        if self.module.find_data_blob(d.name).is_some() {
+            return Ok(true)
+        }
+        let sty = if d.ret_ty.is_some() { self.resolve_type_id(d.ret_ty, 0) } else { MirType.int64() }
+        var init_v = 0
+        if d.expr.is_some() {
+            let eidx = d.expr.raw() - 1
+            if eidx >= 0 && eidx < self.arena.exprs.len() {
+                match self.eval_const_int_val_d(self.arena.exprs[eidx], 0, true) {
+                    Some(cv) => { init_v = cv.val }
+                    None => {
+                        return Err(
+                            "MIR lower fail-closed: unsupported non-constant initializer in `@static_global var "
+                                ++ d.name ++ "`"
+                        )
+                    }
+                }
+            }
+        }
+        let raw_sz = match sty.kind {
+            MirTypeKind.MtBool | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 => 1
+            MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 => 2
+            MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => 4
+            MirTypeKind.MtPtr => if self.ptr_bits == 32 { 4 } else { 8 }
+            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtUInt64 | MirTypeKind.MtFloat
+                | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText
+                | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 8
+        }
+        let sz = if raw_sz.match(1 | 2 | 4 | 8) { raw_sz } else { 8 }
+        let sec = mir_extract_link_section_attr(self.arena, d.attrs)
+        if init_v == 0 {
+            discard self.module.add_data_blob(MirDataBlob.bss(d.name, sz, sz, sec))
+        } else {
+            var bs = Bytes.with_capacity(sz)
+            let u = init_v.wrapping_as(u64)
+            var bi = 0
+            while bi < sz
+                invariant 0 <= bi && bi <= sz && sz <= 8
+            {
+                let sh = (bi * 8).as(u64)
+                bs.push(((u >> sh) & 0xFFu64).as(u8))
+                bi = bi + 1
+            }
+            discard self.module.add_data_blob(MirDataBlob.mut_data(d.name, bs, sz, sec))
+        }
+        Ok(true)
+    }
+
+    pure fn extract_ident_or_field_name(self, eid syntax.ExprId) Text {
+        if !eid.is_some() {
+            return ""
+        }
+        let eidx = eid.raw() - 1
+        if eidx < 0 || eidx >= self.arena.exprs.len() {
+            return ""
+        }
+        let en = self.arena.exprs[eidx]
+        if en.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField) {
+            en.text
+        } else {
+            ""
+        }
+    }
+
+    /// Lowers `static_addr(g_var)` -> `MutPtr[T]` (`.data`/`.bss` symbol address) and
+    /// `c_fn_ptr(fn_name)` -> `Ptr[CVoid]` (`OpFnAddr` static function pointer).
+    pure fn try_lower_static_or_fn_ptr_call(
+        inout self,
+        cname Text,
+        args List[syntax.ExprId]
+    ) Result[Option[MirValId], Text] {
+        if cname == "static_addr" && args.len() == 1 {
+            let gname = self.extract_ident_or_field_name(args[0])
+            if gname.is_empty() {
+                return Err("MIR lower fail-closed: `static_addr` requires a `@static_global` identifier")
+            }
+            let Some(bidx) = self.module.find_data_blob(gname) else {
+                return Err("MIR lower fail-closed: unknown `@static_global` `" ++ gname ++ "` in `static_addr`")
+            }
+            var elem_k = "Int"
+            if bidx >= 0 && bidx < self.module.data_blobs.len() {
+                let db = self.module.data_blobs[bidx]
+                let bsz = if db.kind.tag() == MirDataKind.DkBss.tag() { db.bss_size } else { db.bytes.len() }
+                if bsz == 1 {
+                    elem_k = "UInt8"
+                } else if bsz == 4 {
+                    elem_k = "Int32"
+                }
+            }
+            let pty = MirType { kind = MirTypeKind.MtPtr, name = "MutPtr", word_len = 1, elem_name = elem_k, err_name = "" }
+            let dst = self.fresh_val(pty)
+            var ins = MirInst.make(dst, MirOpKind.OpConstStr, pty)
+            ins.imm_int = -1
+            ins.imm_str = gname
+            self.emit_inst(ins)
+            return Ok(Some(dst))
+        }
+        if cname == "c_fn_ptr" && args.len() == 1 {
+            let fname = self.extract_ident_or_field_name(args[0])
+            if fname.is_empty() {
+                return Err("MIR lower fail-closed: `c_fn_ptr` requires a function identifier")
+            }
+            let fid = self.module.find_func(fname)
+            if fid < 0 || fid >= self.module.funcs.len() {
+                return Err("MIR lower fail-closed: unknown function `" ++ fname ++ "` in `c_fn_ptr`")
+            }
+            let dst = self.fresh_val(MirType.ptr_ty())
+            var ins = MirInst.make(dst, MirOpKind.OpFnAddr, MirType.ptr_ty())
+            ins.imm_int = fid
+            ins.imm_str = fname
+            self.emit_inst(ins)
+            return Ok(Some(dst))
+        }
+        Ok(None)
+    }
+
+    pure fn ensure_freestanding_atomic_extern(
+        inout self,
+        intr_name Text,
+        argc int,
+        ret_ty MirType
+    ) int {
+        let existing = self.module.find_func(intr_name)
+        if existing >= 0 {
+            return existing
+        }
+        let fid = MirFuncId.from(self.module.funcs.len())
+        var f = MirFunc.new(fid, intr_name, ret_ty, true)
+        if argc >= 1 {
+            let p0 = f.alloc_val()
+            f.params.push(MirParam { name = "ptr", ty = MirType.ptr_ty(), val = p0, is_inout = false })
+        }
+        if argc >= 2 {
+            let p1 = f.alloc_val()
+            f.params.push(MirParam { name = "v1", ty = MirType.int64(), val = p1, is_inout = false })
+        }
+        if argc >= 3 {
+            let p2 = f.alloc_val()
+            f.params.push(MirParam { name = "v2", ty = MirType.int64(), val = p2, is_inout = false })
+        }
+        self.module.funcs.push(f)
+        self.module.rebuild_indexes()
+        fid.raw()
+    }
+
+    /// Lowers freestanding/raw inline word atomics (`atomic_fence`, `atomic_load_raw`,
+    /// `atomic_store_raw`, `atomic_xchg_raw`, `atomic_fetch_add_raw`, `atomic_fetch_sub_raw`,
+    /// `atomic_cas_val_raw`, `atomic_cas_raw`) onto zero-extern hardware KBC v1 atomic ops.
+    pure fn try_lower_raw_atomic_call(
+        inout self,
+        cname Text,
+        args List[syntax.ExprId],
+        depth int
+    ) Result[Option[MirValId], Text] {
+        if cname == "atomic_fence" && args.len() == 1 {
+            discard self.lower_expr(args[0], mir_inc(depth))?
+            let fidx = self.ensure_freestanding_atomic_extern("__mir_atomic_fence", 0, MirType.unit())
+            var ins = MirInst.make(MirValId.none(), MirOpKind.OpCall, MirType.unit())
+            ins.imm_str = "__mir_atomic_fence"
+            ins.imm_int = fidx
+            ins.args = []
+            self.emit_inst(ins)
+            return Ok(Some(self.emit_const_unit()))
+        }
+        if cname == "atomic_load_raw" && args.len() == 2 {
+            let pv = self.lower_expr(args[0], mir_inc(depth))?
+            discard self.lower_expr(args[1], mir_inc(depth))?
+            let fidx = self.ensure_freestanding_atomic_extern("__mir_atomic_load64", 1, MirType.int64())
+            let dst = self.fresh_val(MirType.int64())
+            var ins = MirInst.make(dst, MirOpKind.OpCall, MirType.int64())
+            ins.imm_str = "__mir_atomic_load64"
+            ins.imm_int = fidx
+            ins.args = [pv]
+            self.emit_inst(ins)
+            return Ok(Some(dst))
+        }
+        if cname == "atomic_store_raw" && args.len() == 3 {
+            let pv = self.lower_expr(args[0], mir_inc(depth))?
+            let vv = self.coerce_mir_int(self.lower_expr(args[1], mir_inc(depth))?, MirType.int64())
+            discard self.lower_expr(args[2], mir_inc(depth))?
+            let fidx = self.ensure_freestanding_atomic_extern("__mir_atomic_store64", 2, MirType.unit())
+            var ins = MirInst.make(MirValId.none(), MirOpKind.OpCall, MirType.unit())
+            ins.imm_str = "__mir_atomic_store64"
+            ins.imm_int = fidx
+            ins.args = [pv, vv]
+            self.emit_inst(ins)
+            return Ok(Some(self.emit_const_unit()))
+        }
+        if cname.match("atomic_xchg_raw" | "atomic_fetch_add_raw" | "atomic_fetch_sub_raw") && args.len() == 3 {
+            let pv = self.lower_expr(args[0], mir_inc(depth))?
+            var vv = self.coerce_mir_int(self.lower_expr(args[1], mir_inc(depth))?, MirType.int64())
+            discard self.lower_expr(args[2], mir_inc(depth))?
+            if cname == "atomic_fetch_sub_raw" {
+                let z = self.emit_const_int_typed(0, MirType.int64())
+                let neg = self.fresh_val(MirType.int64())
+                var sub_i = MirInst.make(neg, MirOpKind.OpSub, MirType.int64())
+                sub_i.a0 = z
+                sub_i.a1 = vv
+                self.emit_inst(sub_i)
+                vv = neg
+            }
+            let iname = if cname == "atomic_xchg_raw" { "__mir_atomic_xchg64" } else { "__mir_atomic_add64" }
+            let fidx = self.ensure_freestanding_atomic_extern(iname, 2, MirType.int64())
+            let dst = self.fresh_val(MirType.int64())
+            var ins = MirInst.make(dst, MirOpKind.OpCall, MirType.int64())
+            ins.imm_str = iname
+            ins.imm_int = fidx
+            ins.args = [pv, vv]
+            self.emit_inst(ins)
+            return Ok(Some(dst))
+        }
+        if (cname == "atomic_cas_raw" || cname == "atomic_cas_val_raw") && args.len() == 5 {
+            let pv = self.lower_expr(args[0], mir_inc(depth))?
+            let exp_v = self.coerce_mir_int(self.lower_expr(args[1], mir_inc(depth))?, MirType.int64())
+            let des_v = self.coerce_mir_int(self.lower_expr(args[2], mir_inc(depth))?, MirType.int64())
+            discard self.lower_expr(args[3], mir_inc(depth))?
+            discard self.lower_expr(args[4], mir_inc(depth))?
+            let fidx = self.ensure_freestanding_atomic_extern("__mir_atomic_cas64", 3, MirType.int64())
+            let old_v = self.fresh_val(MirType.int64())
+            var ins = MirInst.make(old_v, MirOpKind.OpCall, MirType.int64())
+            ins.imm_str = "__mir_atomic_cas64"
+            ins.imm_int = fidx
+            ins.args = [pv, exp_v, des_v]
+            self.emit_inst(ins)
+            if cname == "atomic_cas_val_raw" {
+                return Ok(Some(old_v))
+            }
+            let eq_v = self.fresh_val(MirType.bool_ty())
+            var cmp = MirInst.make_int_cmp(eq_v, MirOpKind.OpEq, MirType.int64())
+            cmp.a0 = old_v
+            cmp.a1 = exp_v
+            self.emit_inst(cmp)
+            return Ok(Some(eq_v))
+        }
+        Ok(None)
+    }
+}

@@ -6,7 +6,7 @@
 import std.text
 import taut_compiler.syntax
 
-pure fn bv_live_add(inout xs List[LiveUseEntry], name Text, line Int) {
+pure fn bv_live_add(inout xs List[LiveUseEntry], name Text, line int) {
     if name.is_empty() {
         return
     }
@@ -50,7 +50,7 @@ pure fn bv_live_remove(xs List[LiveUseEntry], name Text) List[LiveUseEntry] {
     out
 }
 
-pure fn bv_live_eq(a List[LiveUseEntry], b List[LiveUseEntry]) Bool {
+pure fn bv_live_eq(a List[LiveUseEntry], b List[LiveUseEntry]) bool {
     if len(a) != len(b) {
         return false
     }
@@ -74,7 +74,7 @@ pure fn bv_live_eq(a List[LiveUseEntry], b List[LiveUseEntry]) Bool {
 }
 
 /// Extracts root identifier of an expression (`x.a.b[i]` -> `"x"`).
-pure fn bv_expr_root_ident(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+pure fn bv_expr_root_ident(arena syntax.AstArena, eid syntax.ExprId, depth int) Text {
     if depth > 12 || !eid.is_some() {
         return ""
     }
@@ -103,30 +103,30 @@ pure fn bv_expr_root_ident(arena syntax.AstArena, eid syntax.ExprId, depth Int) 
 }
 
 /// Returns true for built-in mutating container/handle method names.
-pure fn bv_is_builtin_mutating_method(mname Text) Bool {
+pure fn bv_is_builtin_mutating_method(mname Text) bool {
     mname.match(
         "set" | "push" | "pop" | "clear" | "append" | "append_range" | "extend"
-        | "insert" | "remove" | "swap_remove" | "truncate" | "resize" | "drain"
-        | "retain" | "split_off" | "push_byte" | "push_u16_le" | "push_u32_le"
-        | "push_u64_le" | "push_text" | "set_byte" | "write_u8" | "write_u32_le"
-        | "write_u64_le" | "release" | "close" | "reset" | "seek"
+            | "insert" | "remove" | "swap_remove" | "truncate" | "resize" | "drain"
+            | "retain" | "split_off" | "push_byte" | "push_u16_le" | "push_u32_le"
+            | "push_u64_le" | "push_text" | "set_byte" | "write_u8" | "write_u32_le"
+            | "write_u64_le" | "release" | "close" | "reset" | "seek"
     )
 }
 
 /// Returns true for built-in mutating/consuming free functions operating on arg 0.
-pure fn bv_is_builtin_mutating_free_fn(fname Text) Bool {
+pure fn bv_is_builtin_mutating_free_fn(fname Text) bool {
     fname.match("bytes_set" | "bytes_push" | "bytes_clear" | "bytes_append" | "push" | "drop")
 }
 
 /// Returns true ONLY for view-exclusive consumer methods (`get_byte`, `subspan`, `slice`, `as_span`, `read_byte`).
 /// (Never includes universal container methods like `.len()`/`.get()`/`.is_empty()` to prevent false `E0886`!)
-pure fn bv_is_view_read_method(mname Text) Bool {
+pure fn bv_is_view_read_method(mname Text) bool {
     mname.match("get_byte" | "subspan" | "slice" | "as_span" | "read_byte")
 }
 
 impl BorrowViewChecker {
     /// Checks whether `rec_name.field_name` is a non-view field of a `@mem.view` record.
-    pure fn is_view_rec_nonview_field(self, rec_name Text, field_name Text) Bool {
+    pure fn is_view_rec_nonview_field(self, rec_name Text, field_name Text) bool {
         match self.find_record_meta(rec_name) {
             Some(rm) => rm.is_view && !list_has_text(rm.view_fields, field_name)
             None => false
@@ -134,7 +134,7 @@ impl BorrowViewChecker {
     }
 
     /// Checks whether `rec_name.field_name` is a view-typed field of a `@mem.view` record.
-    pure fn is_view_rec_view_field(self, rec_name Text, field_name Text) Bool {
+    pure fn is_view_rec_view_field(self, rec_name Text, field_name Text) bool {
         match self.find_record_meta(rec_name) {
             Some(rm) => list_has_text(rm.view_fields, field_name)
             None => false
@@ -147,7 +147,7 @@ impl BorrowViewChecker {
         arena syntax.AstArena,
         eid syntax.ExprId,
         inout out List[LiveUseEntry],
-        depth Int
+        depth int
     ) {
         if depth > 16 || !eid.is_some() {
             return
@@ -228,7 +228,7 @@ impl BorrowViewChecker {
         arena syntax.AstArena,
         sid syntax.StmtId,
         live_after List[LiveUseEntry],
-        depth Int
+        depth int
     ) List[LiveUseEntry] {
         if depth > 16 || !sid.is_some() {
             return live_after
@@ -319,7 +319,7 @@ impl BorrowViewChecker {
         arena syntax.AstArena,
         stmts List[syntax.StmtId],
         live_after List[LiveUseEntry],
-        depth Int
+        depth int
     ) List[LiveUseEntry] {
         var cur = live_after
         var i = len(stmts)
@@ -339,7 +339,7 @@ impl BorrowViewChecker {
         ctx ViewFlowCtx,
         reads_in_op List[LiveUseEntry],
         live_after List[LiveUseEntry],
-        is_own_nonview_field Bool,
+        is_own_nonview_field bool,
         mut_desc Text,
         sp syntax.Span
     ) {
@@ -401,7 +401,7 @@ impl BorrowViewChecker {
             self.add_diag(
                 DiagCode.E0880,
                 "cannot " ++ mut_desc ++ " `" ++ owner_root ++ "` while borrowed `@mem.view` `" ++ vname
-                ++ "` is active (" ++ detail ++ ")",
+                    ++ "` is active (" ++ detail ++ ")",
                 "finish reading `" ++ vname ++ "` before mutating or dropping `" ++ owner_root ++ "`",
                 sp
             )
@@ -420,9 +420,9 @@ impl BorrowViewChecker {
         inout ctx ViewFlowCtx,
         stmt_reads List[LiveUseEntry],
         live_after List[LiveUseEntry],
-        expect_view Bool,
-        depth Int
-    ) (Bool, Text, OriginState) {
+        expect_view bool,
+        depth int
+    ) (bool, Text, OriginState) {
         if depth > 16 || !eid.is_some() {
             return (false, "", OriginState.static_or_empty())
         }
@@ -675,11 +675,11 @@ impl BorrowViewChecker {
         self,
         arena syntax.AstArena,
         pid syntax.PatId,
-        scrut_is_view Bool,
+        scrut_is_view bool,
         scrut_ty Text,
         scrut_origin OriginState,
         inout ctx ViewFlowCtx,
-        depth Int
+        depth int
     ) {
         if depth > 32 || !pid.is_some() || !scrut_is_view {
             return
@@ -756,8 +756,8 @@ impl BorrowViewChecker {
                                 self.add_diag(
                                     DiagCode.E0885,
                                     "hybrid `@mem.view` `" ++ base_root
-                                    ++ "` cannot derive an owner borrow from owned field `"
-                                    ++ base_root ++ "." ++ an.text ++ "` in v1",
+                                        ++ "` cannot derive an owner borrow from owned field `"
+                                        ++ base_root ++ "." ++ an.text ++ "` in v1",
                                     "borrow from a non-view owning record (like `Cursor`) or pass the `Bytes` owner separately",
                                     sp
                                 )
@@ -789,15 +789,15 @@ impl BorrowViewChecker {
         eid syntax.ExprId,
         fm ViewFnMeta,
         raw_exprs List[syntax.ExprId],
-        raw_views List[Bool],
+        raw_views List[bool],
         raw_origins List[OriginState],
         arg_names List[Text],
-        param_offset Int,
+        param_offset int,
         inout ctx ViewFlowCtx,
         stmt_reads List[LiveUseEntry],
         live_after List[LiveUseEntry],
         sp syntax.Span
-    ) (Bool, Text, OriginState) {
+    ) (bool, Text, OriginState) {
         let (arg_exprs, arg_views, arg_origins) = self.reorder_borrow_call_args_with_hir(
             eid, fm, param_offset, raw_exprs, raw_views, raw_origins, arg_names
         )
@@ -873,10 +873,10 @@ impl BorrowViewChecker {
         inout ctx ViewFlowCtx,
         stmt_reads List[LiveUseEntry],
         live_after List[LiveUseEntry],
-        expect_view Bool,
-        depth Int
-    ) (Bool, Text, OriginState) {
-        var arg_views List[Bool] = []
+        expect_view bool,
+        depth int
+    ) (bool, Text, OriginState) {
+        var arg_views List[bool] = []
         var arg_tys List[Text] = []
         var arg_origins List[OriginState] = []
         var ai = 0
@@ -941,9 +941,9 @@ impl BorrowViewChecker {
         // Fail-closed: if caller expects a view OR calls an unresolved external fn whose result is later used as a view!
         if !cname.is_empty() && !cname.match(
             "len" | "bytes_get" | "bytes_len" | "bytes_new" | "bytes_filled" | "bytes_ptr"
-            | "text_to_bytes" | "print" | "println" | "panic" | "unreachable"
-            | "raw_alloc" | "raw_free" | "raw_memcpy" | "raw_memset" | "raw_memcmp"
-            | "ptr_read" | "ptr_write" | "ptr_add" | "buf_new" | "buf_push_str" | "buf_finish"
+                | "text_to_bytes" | "print" | "println" | "panic" | "unreachable"
+                | "raw_alloc" | "raw_free" | "raw_memcpy" | "raw_memset" | "raw_memcmp"
+                | "ptr_read" | "ptr_write" | "ptr_add" | "buf_new" | "buf_push_str" | "buf_finish"
         ) {
             if expect_view {
                 discard view_iface_gate_ok(false, false, 2)
@@ -976,13 +976,13 @@ impl BorrowViewChecker {
         inout ctx ViewFlowCtx,
         stmt_reads List[LiveUseEntry],
         live_after List[LiveUseEntry],
-        expect_view Bool,
-        depth Int
-    ) (Bool, Text, OriginState) {
+        expect_view bool,
+        depth int
+    ) (bool, Text, OriginState) {
         let (rv, rty, ro) = self.eval_expr_view(
             arena, en.lhs, ctx, stmt_reads, live_after, false, v_inc(depth)
         )
-        var arg_views List[Bool] = []
+        var arg_views List[bool] = []
         var arg_origins List[OriginState] = []
         var ai = 0
         while ai < len(en.args) {
@@ -1073,7 +1073,7 @@ impl BorrowViewChecker {
             self.add_diag(
                 DiagCode.E0886,
                 "missing verified view interface for external call `" ++ miss_fn
-                ++ "` whose return value is used as a `@mem.view` via `." ++ en.text ++ "(...)`",
+                    ++ "` whose return value is used as a `@mem.view` via `." ++ en.text ++ "(...)`",
                 "export a SHA-256-sealed interface via `--emit-view-iface` and pass `--view-iface`",
                 en.span
             )
@@ -1105,7 +1105,7 @@ impl BorrowViewChecker {
             ""
         }
         var full_exprs List[syntax.ExprId] = [en.lhs]
-        var full_views List[Bool] = [rv]
+        var full_views List[bool] = [rv]
         var full_origins List[OriginState] = [ro]
         var fi = 0
         while fi < len(en.args) && fi < len(arg_views) && fi < len(arg_origins) {
@@ -1140,7 +1140,7 @@ impl BorrowViewChecker {
     pure fn check_return_view_origin(
         inout self,
         ctx ViewFlowCtx,
-        ret_is_view Bool,
+        ret_is_view bool,
         ret_origin OriginState,
         sp syntax.Span
     ) {
@@ -1152,7 +1152,7 @@ impl BorrowViewChecker {
                 self.add_diag(
                     DiagCode.E0881,
                     "cannot return `@mem.view` with origin `" ++ ret_origin.format()
-                    ++ "` from `" ++ ctx.fn_name ++ "` declaring `@mem.borrows(" ++ ctx.borrows_param ++ ")`",
+                        ++ "` from `" ++ ctx.fn_name ++ "` declaring `@mem.borrows(" ++ ctx.borrows_param ++ ")`",
                     "return a view derived strictly from `" ++ ctx.borrows_param ++ "` or `Span.empty()`",
                     sp
                 )
@@ -1161,7 +1161,7 @@ impl BorrowViewChecker {
             self.add_diag(
                 DiagCode.E0881,
                 "dangling `@mem.view` return with origin `" ++ ret_origin.format()
-                ++ "` from `" ++ ctx.fn_name ++ "` (no matching `@mem.borrows(param)`)",
+                    ++ "` from `" ++ ctx.fn_name ++ "` (no matching `@mem.borrows(param)`)",
                 "declare `@mem.borrows(param)` borrowing a caller parameter, or return an owned value",
                 sp
             )
@@ -1175,9 +1175,9 @@ impl BorrowViewChecker {
         stmts List[syntax.StmtId],
         inout ctx ViewFlowCtx,
         outer_live_after List[LiveUseEntry],
-        expect_tail_view Bool,
-        depth Int
-    ) (Bool, Text, OriginState) {
+        expect_tail_view bool,
+        depth int
+    ) (bool, Text, OriginState) {
         let n = len(stmts)
         if depth > 16 || n == 0 {
             return (false, "", OriginState.static_or_empty())
@@ -1256,7 +1256,7 @@ impl BorrowViewChecker {
                                                         self.add_diag(
                                                             DiagCode.E0882,
                                                             "cannot store `@mem.view` into non-`@mem.view` field `"
-                                                            ++ lroot ++ "." ++ ln.text ++ "`",
+                                                                ++ lroot ++ "." ++ ln.text ++ "`",
                                                             "mark the containing record with `@mem.view`",
                                                             st.span
                                                         )

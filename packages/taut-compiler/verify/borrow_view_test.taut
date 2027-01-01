@@ -10,8 +10,8 @@ import std.testing
 
 const STD_SPAN_HEADER Text = """
     pub record Span[T] {
-        pub ptr Int
-        pub len Int
+        pub ptr int
+        pub len int
     }
     impl[T] Span[T] {
         pub pure fn empty() Span[T]
@@ -20,31 +20,31 @@ const STD_SPAN_HEADER Text = """
             Span { ptr = 0, len = 0 }
         }
         @mem.borrows(b)
-        pub pure fn from_bytes(b Bytes) Span[UInt8]
+        pub pure fn from_bytes(b Bytes) Span[u8]
             ensures result.len == len(b)
         {
             Span { ptr = 0, len = len(b) }
         }
         @mem.borrows(self)
-        pub pure fn subspan(self, start Int, count Int) Span[T]
+        pub pure fn subspan(self, start int, count int) Span[T]
             requires start >= 0 && count >= 0 && start + count <= self.len
             ensures result.len == count
         {
             Span { ptr = self.ptr, len = count }
         }
         @mem.borrows(self)
-        pub pure fn slice(self, start Int, end Int) Span[T]
+        pub pure fn slice(self, start int, end int) Span[T]
             requires start >= 0 && start <= end && end <= self.len
             ensures result.len == end - start
         {
             Span { ptr = self.ptr, len = end - start }
         }
-        pub pure fn get_byte(self, idx Int) UInt8
+        pub pure fn get_byte(self, idx int) u8
             requires idx >= 0 && idx < self.len
         {
             0u8
         }
-        pub pure fn len(self) Int
+        pub pure fn len(self) int
             ensures result == self.len
         {
             self.len
@@ -52,7 +52,7 @@ const STD_SPAN_HEADER Text = """
     }
     pub record Cursor {
         pub data Bytes
-        pub pos  Int
+        pub pos  int
     }
     impl Cursor {
         pub pure fn new(data Bytes) Cursor
@@ -61,12 +61,12 @@ const STD_SPAN_HEADER Text = """
             Cursor { data = data, pos = 0 }
         }
         @mem.borrows(self)
-        pub pure fn as_span(self) Span[UInt8]
+        pub pure fn as_span(self) Span[u8]
             requires self.pos >= 0
         {
-            let full = Span[UInt8].from_bytes(self.data)
+            let full = Span[u8].from_bytes(self.data)
             if self.pos >= full.len {
-                return Span[UInt8].empty()
+                return Span[u8].empty()
             }
             Span { ptr = full.ptr, len = full.len - self.pos }
         }
@@ -78,12 +78,12 @@ const STD_SPAN_HEADER Text = """
     }
     @mem.view
     pub record SpanCursor {
-        pub data Span[UInt8]
-        pub pos  Int
+        pub data Span[u8]
+        pub pos  int
     }
     impl SpanCursor {
         @mem.borrows(data)
-        pub pure fn new(data Span[UInt8]) SpanCursor
+        pub pure fn new(data Span[u8]) SpanCursor
             ensures result.pos == 0
         {
             SpanCursor { data = data, pos = 0 }
@@ -94,7 +94,7 @@ const STD_SPAN_HEADER Text = """
         {
             self.pos = 0
         }
-        pub pure fn seek(inout self, pos Int) Int
+        pub pure fn seek(inout self, pos int) int
             requires pos >= 0 && pos <= self.data.len
             ensures self.data.len == old(self.data.len)
         {
@@ -102,15 +102,15 @@ const STD_SPAN_HEADER Text = """
             pos
         }
         @mem.borrows(self)
-        pub pure fn as_span(self) Span[UInt8]
+        pub pure fn as_span(self) Span[u8]
             requires self.pos >= 0
         {
             if self.pos >= self.data.len {
-                return Span[UInt8].empty()
+                return Span[u8].empty()
             }
             Span { ptr = self.data.ptr, len = self.data.len - self.pos }
         }
-        pub pure fn read_byte(inout self) UInt8
+        pub pure fn read_byte(inout self) u8
             requires self.pos >= 0 && self.pos < self.data.len
         {
             let b = self.data.get_byte(self.pos)
@@ -169,14 +169,14 @@ pub fn test_m1_canonical_first_byte_view_and_asap_reuse() {
     // Positive: `let s = first_byte_view(buf); let first = s.get_byte(0); buf.set(0, 0u8); first`
     let pos_src = STD_SPAN_HEADER ++ """
 @mem.borrows(buf)
-pub pure fn first_byte_view(buf Bytes) Span[UInt8]
+pub pure fn first_byte_view(buf Bytes) Span[u8]
     requires len(buf) >= 1
     ensures result.len == 1
 {
-    let full = Span[UInt8].from_bytes(buf)
+    let full = Span[u8].from_bytes(buf)
     full.subspan(0, 1)
 }
-pub fn read_then_clear(inout buf Bytes) UInt8
+pub fn read_then_clear(inout buf Bytes) u8
     requires len(buf) >= 1
 {
     let s = first_byte_view(buf)
@@ -191,14 +191,14 @@ pub fn read_then_clear(inout buf Bytes) UInt8
     // Negative Control 1: moving `buf.set(0, 0u8)` BEFORE `s.get_byte(0)` -> E0880!
     let neg_src = STD_SPAN_HEADER ++ """
 @mem.borrows(buf)
-pub pure fn first_byte_view(buf Bytes) Span[UInt8]
+pub pure fn first_byte_view(buf Bytes) Span[u8]
     requires len(buf) >= 1
     ensures result.len == 1
 {
-    let full = Span[UInt8].from_bytes(buf)
+    let full = Span[u8].from_bytes(buf)
     full.subspan(0, 1)
 }
-pub fn bad_mutate_before_read(inout buf Bytes) UInt8
+pub fn bad_mutate_before_read(inout buf Bytes) u8
     requires len(buf) >= 1
 {
     let s = first_byte_view(buf)
@@ -222,23 +222,23 @@ pub enum ParseErr {
 }
 @mem.view
 pub record Header {
-    pub method Span[UInt8]
-    pub path   Span[UInt8]
+    pub method Span[u8]
+    pub path   Span[u8]
 }
 @mem.borrows(buf)
 pub pure fn parse_http(buf Bytes) Result[Header, ParseErr] {
     if len(buf) < 4 {
         return Err(ParseErr.Empty)
     }
-    let full = Span[UInt8].from_bytes(buf)
+    let full = Span[u8].from_bytes(buf)
     let m = full.subspan(0, 2)
     let p = full.subspan(2, 2)
     Ok(Header { method = m, path = p })
 }
-pub fn roundtrip_span_cursor_ok(inout buf Bytes) UInt8
+pub fn roundtrip_span_cursor_ok(inout buf Bytes) u8
     requires len(buf) >= 8
 {
-    let full = Span[UInt8].from_bytes(buf)
+    let full = Span[u8].from_bytes(buf)
     let sub = full.subspan(2, 4)
     var sc = SpanCursor.new(sub)
     let b0 = sc.read_byte()
@@ -248,7 +248,7 @@ pub fn roundtrip_span_cursor_ok(inout buf Bytes) UInt8
     buf.set(0, b0)
     b1
 }
-pub fn roundtrip_cursor_as_span_ok(buf Bytes) UInt8
+pub fn roundtrip_cursor_as_span_ok(buf Bytes) u8
     requires len(buf) >= 4
 {
     var cur = Cursor.new(buf)
@@ -259,7 +259,7 @@ pub fn roundtrip_cursor_as_span_ok(buf Bytes) UInt8
     cur.reset()
     b
 }
-pub fn use_http_header_ok(inout buf Bytes) UInt8 {
+pub fn use_http_header_ok(inout buf Bytes) u8 {
     match parse_http(buf) {
         Ok(hdr) => {
             let b = if hdr.method.len > 0 { hdr.method.get_byte(0) } else { 0u8 }
@@ -275,10 +275,10 @@ pub fn use_http_header_ok(inout buf Bytes) UInt8 {
 
     // Negative: mutate `buf` while `SpanCursor` is still live -> E0880!
     let neg_sc = STD_SPAN_HEADER ++ """
-pub fn roundtrip_span_cursor_bad(inout buf Bytes) UInt8
+pub fn roundtrip_span_cursor_bad(inout buf Bytes) u8
     requires len(buf) >= 8
 {
-    let full = Span[UInt8].from_bytes(buf)
+    let full = Span[u8].from_bytes(buf)
     let sub = full.subspan(2, 4)
     var sc = SpanCursor.new(sub)
     buf.set(0, 99u8)
@@ -293,16 +293,16 @@ pub fn roundtrip_span_cursor_bad(inout buf Bytes) UInt8
 pub enum ParseErr { Empty }
 @mem.view
 pub record Header {
-    pub method Span[UInt8]
-    pub path   Span[UInt8]
+    pub method Span[u8]
+    pub path   Span[u8]
 }
 @mem.borrows(buf)
 pub pure fn parse_http(buf Bytes) Result[Header, ParseErr] {
     if len(buf) < 4 { return Err(ParseErr.Empty) }
-    let full = Span[UInt8].from_bytes(buf)
+    let full = Span[u8].from_bytes(buf)
     Ok(Header { method = full.subspan(0, 2), path = full.subspan(2, 2) })
 }
-pub fn use_http_header_bad(inout buf Bytes) UInt8 {
+pub fn use_http_header_bad(inout buf Bytes) u8 {
     match parse_http(buf) {
         Ok(hdr) => {
             buf.set(0, 0u8)
@@ -320,16 +320,16 @@ pub fn use_http_header_bad(inout buf Bytes) UInt8 {
 pub fn test_m1_neg2_same_call_overlap_and_neg3_dangling_return() {
     // NEG-2a: same-call overlap `use_and_mutate(s, buf)` where param 1 is `inout buf` -> E0880!
     let neg2a = STD_SPAN_HEADER ++ """
-pub fn use_and_mutate(s Span[UInt8], inout buf Bytes) UInt8
+pub fn use_and_mutate(s Span[u8], inout buf Bytes) u8
     requires s.len >= 1 && len(buf) >= 1
 {
     buf.set(0, 0u8)
     s.get_byte(0)
 }
-pub fn caller_overlap(inout buf Bytes) UInt8
+pub fn caller_overlap(inout buf Bytes) u8
     requires len(buf) >= 1
 {
-    let s = Span[UInt8].from_bytes(buf)
+    let s = Span[u8].from_bytes(buf)
     use_and_mutate(s, buf)
 }
 """
@@ -338,12 +338,12 @@ pub fn caller_overlap(inout buf Bytes) UInt8
 
     // NEG-2b: anonymous inline view argument overlapping `inout buf` in the same call -> E0880!
     let neg2b = STD_SPAN_HEADER ++ """
-pub fn use_and_mutate(s Span[UInt8], inout buf Bytes) UInt8 {
+pub fn use_and_mutate(s Span[u8], inout buf Bytes) u8 {
     buf.set(0, 0u8)
     0u8
 }
-pub fn caller_inline_overlap(inout buf Bytes) UInt8 {
-    use_and_mutate(Span[UInt8].from_bytes(buf), buf)
+pub fn caller_inline_overlap(inout buf Bytes) u8 {
+    use_and_mutate(Span[u8].from_bytes(buf), buf)
 }
 """
     let r2b = PureVerifier.check_source(neg2b, false)
@@ -352,9 +352,9 @@ pub fn caller_inline_overlap(inout buf Bytes) UInt8 {
     // NEG-3a: return view borrowed from local temporary `Bytes` -> E0881!
     let neg3a = STD_SPAN_HEADER ++ """
 @mem.borrows(buf)
-pub pure fn dangling_local(buf Bytes) Span[UInt8] {
+pub pure fn dangling_local(buf Bytes) Span[u8] {
     let tmp = Bytes.new()
-    Span[UInt8].from_bytes(tmp)
+    Span[u8].from_bytes(tmp)
 }
 """
     let r3a = PureVerifier.check_source(neg3a, false)
@@ -363,8 +363,8 @@ pub pure fn dangling_local(buf Bytes) Span[UInt8] {
     // NEG-3b: return view borrowed from undeclared second parameter `other` -> E0881!
     let neg3b = STD_SPAN_HEADER ++ """
 @mem.borrows(buf)
-pub pure fn wrong_origin_param(buf Bytes, other Bytes) Span[UInt8] {
-    Span[UInt8].from_bytes(other)
+pub pure fn wrong_origin_param(buf Bytes, other Bytes) Span[u8] {
+    Span[u8].from_bytes(other)
 }
 """
     let r3b = PureVerifier.check_source(neg3b, false)
@@ -373,8 +373,8 @@ pub pure fn wrong_origin_param(buf Bytes, other Bytes) Span[UInt8] {
     // NEG-3c: returning `Unknown` origin from `unsafe from_raw` inside `@mem.borrows(buf)` -> E0881!
     let neg3c = STD_SPAN_HEADER ++ """
 @mem.borrows(buf)
-pub fn raw_origin_leak(buf Bytes) Span[UInt8] {
-    Span[UInt8].from_raw(0, 1)
+pub fn raw_origin_leak(buf Bytes) Span[u8] {
+    Span[u8].from_raw(0, 1)
 }
 """
     let r3c = PureVerifier.check_source(neg3c, false)
@@ -386,9 +386,9 @@ pub fn test_m1_neg4_escapes_and_neg5_missing_borrows() {
     // NEG-4a: escape view into `List[Header]` -> E0882!
     let neg4a = STD_SPAN_HEADER ++ """
 @mem.view
-pub record Header { pub name Span[UInt8] }
-pub fn escape_list(buf Bytes) Int {
-    let h = Header { name = Span[UInt8].from_bytes(buf) }
+pub record Header { pub name Span[u8] }
+pub fn escape_list(buf Bytes) int {
+    let h = Header { name = Span[u8].from_bytes(buf) }
     let xs List[Header] = [h]
     len(xs)
 }
@@ -399,7 +399,7 @@ pub fn escape_list(buf Bytes) Int {
     // NEG-4b: non-`@mem.view` record holding a `@mem.view` field -> E0882!
     let neg4b = STD_SPAN_HEADER ++ """
 @mem.view
-pub record Header { pub name Span[UInt8] }
+pub record Header { pub name Span[u8] }
 pub record UnannotatedWrap { pub hdr Header }
 """
     let r4b = PureVerifier.check_source(neg4b, false)
@@ -407,8 +407,8 @@ pub record UnannotatedWrap { pub hdr Header }
 
     // NEG-4c: escaping closure capturing a `@mem.view` local -> E0882!
     let neg4c = STD_SPAN_HEADER ++ """
-pub fn escape_closure(buf Bytes) Int {
-    let s = Span[UInt8].from_bytes(buf)
+pub fn escape_closure(buf Bytes) int {
+    let s = Span[u8].from_bytes(buf)
     let f = || s.len
     0
 }
@@ -418,8 +418,8 @@ pub fn escape_closure(buf Bytes) Int {
 
     // NEG-5a: public view-returning fn missing `@mem.borrows(param)` -> E0883!
     let neg5a = STD_SPAN_HEADER ++ """
-pub pure fn missing_borrows_span(buf Bytes) Span[UInt8] {
-    Span[UInt8].from_bytes(buf)
+pub pure fn missing_borrows_span(buf Bytes) Span[u8] {
+    Span[u8].from_bytes(buf)
 }
 """
     let r5a = PureVerifier.check_source(neg5a, false)
@@ -429,9 +429,9 @@ pub pure fn missing_borrows_span(buf Bytes) Span[UInt8] {
     let neg5b = STD_SPAN_HEADER ++ """
 pub enum ParseErr { Empty }
 @mem.view
-pub record Header { pub name Span[UInt8] }
+pub record Header { pub name Span[u8] }
 pub pure fn missing_borrows_res(buf Bytes) Result[Header, ParseErr] {
-    Ok(Header { name = Span[UInt8].from_bytes(buf) })
+    Ok(Header { name = Span[u8].from_bytes(buf) })
 }
 """
     let r5b = PureVerifier.check_source(neg5b, false)
@@ -452,14 +452,14 @@ pub fn test_m1_neg6_unverified_iface_and_neg7_multi_origin_and_hybrid_view() {
         payload_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
         hash_verified = false
     }
-    let r6 = PureVerifier.check_source_with_view_ifaces("pub fn ok_dummy() Int { 1 }\n", false, [fake_mf])
+    let r6 = PureVerifier.check_source_with_view_ifaces("pub fn ok_dummy() int { 1 }\n", false, [fake_mf])
     testing.assert_true(!r6.ok && r6.has_code(DiagCode.E0886), "NEG-6: unverified ViewInterfaceManifest MUST fail closed with E0886")
 
     // NEG-7a: multi-origin `@mem.borrows(a, b)` rejected cleanly in v1 -> E0884!
     let neg7a = STD_SPAN_HEADER ++ """
 @mem.borrows(a, b)
-pub pure fn multi_origin_v1(a Bytes, b Bytes) Span[UInt8] {
-    Span[UInt8].from_bytes(a)
+pub pure fn multi_origin_v1(a Bytes, b Bytes) Span[u8] {
+    Span[u8].from_bytes(a)
 }
 """
     let r7a = PureVerifier.check_source(neg7a, false)
@@ -470,11 +470,11 @@ pub pure fn multi_origin_v1(a Bytes, b Bytes) Span[UInt8] {
 @mem.view
 pub record HybridView {
     pub owned Bytes
-    pub view  Span[UInt8]
+    pub view  Span[u8]
 }
 @mem.borrows(h)
-pub pure fn hybrid_own_field_borrow(h HybridView) Span[UInt8] {
-    Span[UInt8].from_bytes(h.owned)
+pub pure fn hybrid_own_field_borrow(h HybridView) Span[u8] {
+    Span[u8].from_bytes(h.owned)
 }
 """
     let r7b = PureVerifier.check_source(neg7b, false)
@@ -485,12 +485,12 @@ pub pure fn hybrid_own_field_borrow(h HybridView) Span[UInt8] {
 pub fn test_m1_neg8_byte_interval_snapshot_offset_gt_zero() {
     // Positive 8a: `subspan(5, 3)` proves `ensures result == buf.get(5 + i)` and nested `subspan(2, 10).subspan(3, 4)`!
     let snap_pos = STD_SPAN_HEADER ++ """
-pub pure fn snapshot_subspan_ok(buf Bytes, i Int) UInt8
+pub pure fn snapshot_subspan_ok(buf Bytes, i int) u8
     requires len(buf) >= 12
     requires i >= 0 && i < 3
     ensures result == buf.get(5 + i)
 {
-    let full = Span[UInt8].from_bytes(buf)
+    let full = Span[u8].from_bytes(buf)
     let sub = full.subspan(5, 3)
     assert sub.get_byte(i) == buf.get(5 + i) by {}
     let mid = full.subspan(2, 10)
@@ -507,12 +507,12 @@ pub pure fn snapshot_subspan_ok(buf Bytes, i Int) UInt8
 
     // Negative 8b: broken `ensures result == buf.get(i)` when `offset == 5 > 0` MUST FAIL CLOSED!
     let snap_neg = STD_SPAN_HEADER ++ """
-pub pure fn snapshot_subspan_broken_offset(buf Bytes, i Int) UInt8
+pub pure fn snapshot_subspan_broken_offset(buf Bytes, i int) u8
     requires len(buf) >= 12
     requires i >= 0 && i < 3
     ensures result == buf.get(i)
 {
-    let full = Span[UInt8].from_bytes(buf)
+    let full = Span[u8].from_bytes(buf)
     let sub = full.subspan(5, 3)
     sub.get_byte(i)
 }
@@ -522,7 +522,7 @@ pub pure fn snapshot_subspan_broken_offset(buf Bytes, i Int) UInt8
 
     // Positive 8c: `Cursor.as_span()` with `cur.pos > 0` proves `ensures result == cur.data.get(cur.pos + i)`!
     let cur_pos = STD_SPAN_HEADER ++ """
-pub pure fn snapshot_cursor_ok(cur Cursor, i Int) UInt8
+pub pure fn snapshot_cursor_ok(cur Cursor, i int) u8
     requires cur.pos >= 4 && cur.pos <= 8 && len(cur.data) >= 16
     requires i >= 0 && i < 3
     ensures result == cur.data.get(cur.pos + i)
@@ -540,7 +540,7 @@ pub pure fn snapshot_cursor_ok(cur Cursor, i Int) UInt8
 
     // Negative 8d: `Cursor.as_span()` with `cur.pos >= 4` claiming `ensures result == cur.data.get(i)` MUST FAIL CLOSED!
     let cur_neg = STD_SPAN_HEADER ++ """
-pub pure fn snapshot_cursor_broken_offset(cur Cursor, i Int) UInt8
+pub pure fn snapshot_cursor_broken_offset(cur Cursor, i int) u8
     requires cur.pos >= 4 && cur.pos <= 8 && len(cur.data) >= 16
     requires i >= 0 && i < 3
     ensures result == cur.data.get(i)
@@ -562,7 +562,7 @@ pub fn test_p0_6_view_iface_json_decoder_fail_closed() {
         has_owned_fields = false
         view_fields = ["name"]
         field_names = ["name"]
-        field_tys = ["Span[UInt8]"]
+        field_tys = ["Span[u8]"]
     }
     let en = ViewEnumIface {
         name = "ParseErr"
@@ -575,7 +575,7 @@ pub fn test_p0_6_view_iface_json_decoder_fail_closed() {
         param_tys = ["Bytes"]
         param_is_view = [false]
         param_is_inout = [false]
-        ret_ty = "Span[UInt8]"
+        ret_ty = "Span[u8]"
         ret_is_view = true
         origin_kind = OriginKind.Borrowed
         borrows_param = "buf"
@@ -676,11 +676,11 @@ pub fn test_spancursor_slice_offset_reset_seek_and_borrow_contracts() {
     // 1. Positive: `Span.slice(4, 9)` -> `SpanCursor.new` -> `read_byte` -> `seek` -> `reset`
     //    Formally proves `sc.pos == 0`, `sc.data.get_byte(sc.pos) == buf.get(4)`, and `sc.as_span().get_byte(0) == buf.get(4)`!
     let pos_reset_src = STD_SPAN_HEADER ++ """
-pub pure fn slice_reset_preserves_offset_ok(buf Bytes) UInt8
+pub pure fn slice_reset_preserves_offset_ok(buf Bytes) u8
     requires len(buf) >= 12
     ensures result == buf.get(4)
 {
-    let full = Span[UInt8].from_bytes(buf)
+    let full = Span[u8].from_bytes(buf)
     let sl = full.slice(4, 9)
     var sc = SpanCursor.new(sl)
     let b0 = sc.read_byte()
@@ -706,14 +706,14 @@ pub pure fn slice_reset_preserves_offset_ok(buf Bytes) UInt8
     let pos_trait_src = STD_SPAN_HEADER ++ """
 @mem.view
 pub record MutSpan[T] {
-    pub ptr Int
-    pub len Int
+    pub ptr int
+    pub len int
 }
 pub trait Reader {
-    fn read(inout self, inout dst MutSpan[UInt8]) Int
+    fn read(inout self, inout dst MutSpan[u8]) int
 }
 impl Reader for SpanCursor {
-    pub fn read(inout self, inout dst MutSpan[UInt8]) Int {
+    pub fn read(inout self, inout dst MutSpan[u8]) int {
         if self.pos < self.data.len && dst.len > 0 {
             self.pos = self.pos + 1
             1
@@ -722,10 +722,10 @@ impl Reader for SpanCursor {
         }
     }
 }
-pub fn trait_reader_spancursor_ok(inout buf Bytes, inout dst MutSpan[UInt8]) Int
+pub fn trait_reader_spancursor_ok(inout buf Bytes, inout dst MutSpan[u8]) int
     requires len(buf) >= 8
 {
-    let sl = Span[UInt8].from_bytes(buf).slice(2, 6)
+    let sl = Span[u8].from_bytes(buf).slice(2, 6)
     var sc = SpanCursor.new(sl)
     let n1 = sc.read(dst)
     sc.reset()
@@ -738,16 +738,16 @@ pub fn trait_reader_spancursor_ok(inout buf Bytes, inout dst MutSpan[UInt8]) Int
     testing.assert_true(
         r_pos_tr.ok,
         "POS: impl Reader for SpanCursor + sc.read + sc.reset + ASAP buf.push MUST PASS: "
-        ++ PureVerifier.format_human(r_pos_tr)
+            ++ PureVerifier.format_human(r_pos_tr)
     )
 
     // 3. Negative: `SpanCursor.reset()` MUST NOT claim to reset to underlying buffer index 0 -> E0411!
     let neg_reset_zero = STD_SPAN_HEADER ++ """
-pub pure fn slice_reset_wrong_buf_zero(buf Bytes) UInt8
+pub pure fn slice_reset_wrong_buf_zero(buf Bytes) u8
     requires len(buf) >= 12
     ensures result == buf.get(0)
 {
-    let full = Span[UInt8].from_bytes(buf)
+    let full = Span[u8].from_bytes(buf)
     let sl = full.slice(4, 9)
     var sc = SpanCursor.new(sl)
     sc.reset()
@@ -763,15 +763,15 @@ pub pure fn slice_reset_wrong_buf_zero(buf Bytes) UInt8
     // 4. Negative: mutating host `buf` via `buf.push(0u8)` or `buf.clear()` while `sc` is still live -> E0880!
     let neg_push_live = STD_SPAN_HEADER ++ """
 @mem.view
-pub record MutSpan[T] { pub ptr Int, pub len Int }
-pub trait Reader { fn read(inout self, inout dst MutSpan[UInt8]) Int }
+pub record MutSpan[T] { pub ptr int, pub len int }
+pub trait Reader { fn read(inout self, inout dst MutSpan[u8]) int }
 impl Reader for SpanCursor {
-    pub fn read(inout self, inout dst MutSpan[UInt8]) Int { 0 }
+    pub fn read(inout self, inout dst MutSpan[u8]) int { 0 }
 }
-pub fn bad_buf_push_while_sc_live(inout buf Bytes, inout dst MutSpan[UInt8]) Int
+pub fn bad_buf_push_while_sc_live(inout buf Bytes, inout dst MutSpan[u8]) int
     requires len(buf) >= 8
 {
-    let sl = Span[UInt8].from_bytes(buf).slice(2, 6)
+    let sl = Span[u8].from_bytes(buf).slice(2, 6)
     var sc = SpanCursor.new(sl)
     discard sc.read(dst)
     buf.push(0u8)
@@ -786,10 +786,10 @@ pub fn bad_buf_push_while_sc_live(inout buf Bytes, inout dst MutSpan[UInt8]) Int
     )
 
     let neg_clear_live = STD_SPAN_HEADER ++ """
-pub fn bad_buf_clear_while_sp_live(inout buf Bytes) UInt8
+pub fn bad_buf_clear_while_sp_live(inout buf Bytes) u8
     requires len(buf) >= 8
 {
-    let sp = Span[UInt8].from_bytes(buf).slice(2, 6)
+    let sp = Span[u8].from_bytes(buf).slice(2, 6)
     buf.clear()
     sp.get_byte(0)
 }
@@ -802,7 +802,7 @@ pub fn bad_buf_clear_while_sp_live(inout buf Bytes) UInt8
 
     // 5. Negative: mutating `cur` via `cur.reset()` while `sc = SpanCursor.new(cur.as_span())` is still live -> E0880!
     let neg_cur_mut = STD_SPAN_HEADER ++ """
-pub fn bad_cur_reset_while_sc_live(inout cur Cursor) UInt8
+pub fn bad_cur_reset_while_sc_live(inout cur Cursor) u8
     requires len(cur.data) >= 8 && cur.pos == 2
 {
     let sp = cur.as_span()
@@ -821,7 +821,7 @@ pub fn bad_cur_reset_while_sc_live(inout cur Cursor) UInt8
     let neg_escape_sc = STD_SPAN_HEADER ++ """
 pub pure fn bad_escape_local_sc() SpanCursor {
     let local_buf = Bytes.new()
-    let sp = Span[UInt8].from_bytes(local_buf)
+    let sp = Span[u8].from_bytes(local_buf)
     SpanCursor.new(sp)
 }
 """
@@ -833,10 +833,10 @@ pub pure fn bad_escape_local_sc() SpanCursor {
 
     // 7. Negative: invalid `Span.slice(6, 4)` (`start > end`) -> E0411/E0414!
     let neg_slice_oob = STD_SPAN_HEADER ++ """
-pub pure fn bad_inverted_slice(buf Bytes) Int
+pub pure fn bad_inverted_slice(buf Bytes) int
     requires len(buf) >= 10
 {
-    let sl = Span[UInt8].from_bytes(buf).slice(6, 4)
+    let sl = Span[u8].from_bytes(buf).slice(6, 4)
     sl.len
 }
 """

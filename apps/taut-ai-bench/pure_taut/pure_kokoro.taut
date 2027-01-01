@@ -20,20 +20,20 @@ import formats as tensor_nn
 import formats as kokoro_g2p
 import std.os.env
 
-pub const KOKORO_SAMPLE_RATE   Int   = 24000
-pub const KOKORO_N_TOKEN       Int   = 178
-pub const KOKORO_STYLE_DIM     Int   = 128
-pub const KOKORO_HIDDEN_DIM    Int   = 512
-pub const KOKORO_MAX_DUR       Int   = 50
-pub const KOKORO_ALBERT_EMB    Int   = 128
-pub const KOKORO_ALBERT_HID    Int   = 768
-pub const KOKORO_ALBERT_HEADS  Int   = 12
-pub const KOKORO_ALBERT_FF     Int   = 2048
-pub const KOKORO_ALBERT_LAYERS Int   = 12
-pub const KOKORO_ALBERT_EPS    Float = 0.000000000001 // 1e-12
-pub const KOKORO_NORM_EPS      Float = 0.00001        // 1e-5
-pub const KOKORO_ATTN_SCALE    Float = 0.125          // 1 / sqrt(64)
-pub const KOKORO_RSQRT2        Float = 0.7071067811865476
+pub const KOKORO_SAMPLE_RATE   int   = 24000
+pub const KOKORO_N_TOKEN       int   = 178
+pub const KOKORO_STYLE_DIM     int   = 128
+pub const KOKORO_HIDDEN_DIM    int   = 512
+pub const KOKORO_MAX_DUR       int   = 50
+pub const KOKORO_ALBERT_EMB    int   = 128
+pub const KOKORO_ALBERT_HID    int   = 768
+pub const KOKORO_ALBERT_HEADS  int   = 12
+pub const KOKORO_ALBERT_FF     int   = 2048
+pub const KOKORO_ALBERT_LAYERS int   = 12
+pub const KOKORO_ALBERT_EPS    float = 0.000000000001 // 1e-12
+pub const KOKORO_NORM_EPS      float = 0.00001        // 1e-5
+pub const KOKORO_ATTN_SCALE    float = 0.125          // 1 / sqrt(64)
+pub const KOKORO_RSQRT2        float = 0.7071067811865476
 
 // =========================================================================
 // 1. Composable `GpuModule` & Kokoro Neural Network Building Blocks
@@ -63,8 +63,8 @@ impl KokoroAlbertLayer {
         let ffo = LinearF32.load(vb.pp("ffn_output"), KOKORO_ALBERT_FF, KOKORO_ALBERT_HID, true)?
         let fln = LayerNormF32.load(vb.pp("full_layer_layer_norm"), KOKORO_ALBERT_HID, KOKORO_ALBERT_EPS)?
         Ok(KokoroAlbertLayer {
-            q_proj = q, k_proj = k, v_proj = v, dense = d, attn_ln = aln,
-            ffn, gelu = GELUTanhF32 {}, ffn_out = ffo, full_ln = fln,
+                q_proj = q, k_proj = k, v_proj = v, dense = d, attn_ln = aln,
+                ffn, gelu = GELUTanhF32 {}, ffn_out = ffo, full_ln = fln,
         })
     }
 }
@@ -111,16 +111,16 @@ pub record KokoroBiLSTM {
     ih_fwd      LinearF32
     ih_bwd      LinearF32
     w_hh_t      tensor_nn.GpuTensor
-    in_features Int
+    in_features int
 }
 
 impl KokoroBiLSTM {
     pub fn load_and_prep(
         vb tensor_nn.VarBuilder,
         pipes AiPipelines,
-        prep_buf Int,
-        inout prep_off Int,
-        in_features Int,
+        prep_buf int,
+        inout prep_off int,
+        in_features int,
     ) Result[KokoroBiLSTM, Text] {
         let w_ih_f = vb.tensor_2d("weight_ih_l0", tensor_nn.DTYPE_F32, 1024, in_features)?
         let b_ih_f = vb.tensor_1d("bias_ih_l0", tensor_nn.DTYPE_F32, 1024)?
@@ -165,10 +165,10 @@ impl KokoroBiLSTM {
         let w_hh_t = tensor_nn.GpuTensor.view_3d(prep_buf, wh_off, tensor_nn.DTYPE_F32, 2, 256, 1024)
 
         Ok(KokoroBiLSTM {
-            ih_fwd = LinearF32.from_weight(w_ih_f, Some(b_sum_f), in_features, 1024),
-            ih_bwd = LinearF32.from_weight(w_ih_b, Some(b_sum_b), in_features, 1024),
-            w_hh_t,
-            in_features,
+                ih_fwd = LinearF32.from_weight(w_ih_f, Some(b_sum_f), in_features, 1024),
+                ih_bwd = LinearF32.from_weight(w_ih_b, Some(b_sum_b), in_features, 1024),
+                w_hh_t,
+                in_features,
         })
     }
 }
@@ -195,11 +195,11 @@ impl GpuModule for KokoroBiLSTM {
 
 pub record KokoroAdaLayerNorm {
     fc       LinearF32
-    channels Int
+    channels int
 }
 
 impl KokoroAdaLayerNorm {
-    pub pure fn load(vb tensor_nn.VarBuilder, style_dim Int, channels Int) Result[KokoroAdaLayerNorm, Text] {
+    pub pure fn load(vb tensor_nn.VarBuilder, style_dim int, channels int) Result[KokoroAdaLayerNorm, Text] {
         let fc = LinearF32.load(vb.pp("fc"), style_dim, channels * 2, true)?
         Ok(KokoroAdaLayerNorm { fc, channels })
     }
@@ -220,10 +220,10 @@ impl KokoroAdaLayerNorm {
 }
 
 pub record KokoroAdainResBlk1d {
-    dim_in     Int
-    dim_out    Int
-    upsample   Bool
-    learned_sc Bool
+    dim_in     int
+    dim_out    int
+    upsample   bool
+    learned_sc bool
     norm1_fc   LinearF32
     norm2_fc   LinearF32
     conv1      Conv1dF32
@@ -236,10 +236,10 @@ pub record KokoroAdainResBlk1d {
 impl KokoroAdainResBlk1d {
     pub pure fn load(
         vb tensor_nn.VarBuilder,
-        dim_in Int,
-        dim_out Int,
-        style_dim Int,
-        upsample Bool,
+        dim_in int,
+        dim_out int,
+        style_dim int,
+        upsample bool,
     ) Result[KokoroAdainResBlk1d, Text] {
         let n1 = LinearF32.load(vb.pp("norm1").pp("fc"), style_dim, dim_in * 2, true)?
         let n2 = LinearF32.load(vb.pp("norm2").pp("fc"), style_dim, dim_out * 2, true)?
@@ -265,9 +265,9 @@ impl KokoroAdainResBlk1d {
             None
         }
         Ok(KokoroAdainResBlk1d {
-            dim_in, dim_out, upsample, learned_sc,
-            norm1_fc = n1, norm2_fc = n2, conv1 = c1, conv2 = c2,
-            conv1x1 = sc, pool_w = pw, pool_b = pb,
+                dim_in, dim_out, upsample, learned_sc,
+                norm1_fc = n1, norm2_fc = n2, conv1 = c1, conv2 = c2,
+                conv1x1 = sc, pool_w = pw, pool_b = pb,
         })
     }
 
@@ -356,14 +356,14 @@ pub record KokoroGenResSub {
     adain2_fc LinearF32
     alpha1    tensor_nn.GpuTensor
     alpha2    tensor_nn.GpuTensor
-    dilation  Int
-    pad1      Int
-    pad2      Int
+    dilation  int
+    pad1      int
+    pad2      int
 }
 
 pub record KokoroAdaINResBlock1 {
-    channels    Int
-    kernel_size Int
+    channels    int
+    kernel_size int
     subs        List[KokoroGenResSub]
 }
 
@@ -375,13 +375,13 @@ fn kokoro_run_snake_conv(
     alpha tensor_nn.GpuTensor,
     conv_f32 Conv1dF32,
     w_mma tensor_nn.GpuTensor,
-    k_size Int,
-    dilation Int,
-    pad Int,
+    k_size int,
+    dilation int,
+    pad int,
     resid tensor_nn.GpuTensor,
-    add_resid Bool,
+    add_resid bool,
     dst tensor_nn.GpuTensor,
-    force_fp32_conv Bool,
+    force_fp32_conv bool,
 ) {
     let t_len = cur.d0
     let c = cur.d1
@@ -458,13 +458,13 @@ impl KokoroAdaINResBlock1 {
     pub fn load_and_prep(
         vb tensor_nn.VarBuilder,
         pipes AiPipelines,
-        mma_buf Int,
-        inout mma_off Int,
-        channels Int,
-        kernel_size Int,
-        style_dim Int,
+        mma_buf int,
+        inout mma_off int,
+        channels int,
+        kernel_size int,
+        style_dim int,
     ) Result[KokoroAdaINResBlock1, Text] {
-        let dils List[Int] = [1, 3, 5]
+        let dils List[int] = [1, 3, 5]
         var subs List[KokoroGenResSub] = []
         var i = 0
         while i < 3 {
@@ -497,11 +497,11 @@ impl KokoroAdaINResBlock1 {
                 gx=ceil_div(n_w, 256), tx=256,
             )
             subs = push(subs, KokoroGenResSub {
-                c1_f32 = c1, c2_f32 = c2,
-                w1_mma = tensor_nn.GpuTensor.view_3d(mma_buf, w1_off, tensor_nn.DTYPE_F16, kernel_size, channels, channels),
-                w2_mma = tensor_nn.GpuTensor.view_3d(mma_buf, w2_off, tensor_nn.DTYPE_F16, kernel_size, channels, channels),
-                adain1_fc = n1, adain2_fc = n2, alpha1 = a1, alpha2 = a2,
-                dilation = d, pad1 = p1, pad2 = p2,
+                    c1_f32 = c1, c2_f32 = c2,
+                    w1_mma = tensor_nn.GpuTensor.view_3d(mma_buf, w1_off, tensor_nn.DTYPE_F16, kernel_size, channels, channels),
+                    w2_mma = tensor_nn.GpuTensor.view_3d(mma_buf, w2_off, tensor_nn.DTYPE_F16, kernel_size, channels, channels),
+                    adain1_fc = n1, adain2_fc = n2, alpha1 = a1, alpha2 = a2,
+                    dilation = d, pad1 = p1, pad2 = p2,
             })
             i += 1
         }
@@ -513,7 +513,7 @@ impl KokoroAdaINResBlock1 {
         inout ctx GpuContext,
         x_in tensor_nn.GpuTensor,
         style tensor_nn.GpuTensor,
-        force_fp32_conv Bool,
+        force_fp32_conv bool,
     ) tensor_nn.GpuTensor {
         let t_len = x_in.d0
         let c = self.channels
@@ -552,24 +552,24 @@ impl KokoroAdaINResBlock1 {
 pub record KokoroConvTranspose1d {
     w_t          tensor_nn.GpuTensor
     bias         tensor_nn.GpuTensor
-    in_channels  Int
-    out_channels Int
-    kernel_size  Int
-    stride       Int
-    padding      Int
+    in_channels  int
+    out_channels int
+    kernel_size  int
+    stride       int
+    padding      int
 }
 
 impl KokoroConvTranspose1d {
     pub fn load_and_prep(
         vb tensor_nn.VarBuilder,
         pipes AiPipelines,
-        prep_buf Int,
-        inout prep_off Int,
-        in_channels Int,
-        out_channels Int,
-        kernel_size Int,
-        stride Int,
-        padding Int,
+        prep_buf int,
+        inout prep_off int,
+        in_channels int,
+        out_channels int,
+        kernel_size int,
+        stride int,
+        padding int,
     ) Result[KokoroConvTranspose1d, Text] {
         let w = vb.tensor_3d("weight", tensor_nn.DTYPE_F32, in_channels, out_channels, kernel_size)?
         let b = vb.tensor_1d("bias", tensor_nn.DTYPE_F32, out_channels)?
@@ -582,10 +582,10 @@ impl KokoroConvTranspose1d {
             gx=ceil_div(n_w, 256), tx=256,
         )
         Ok(KokoroConvTranspose1d {
-            w_t = tensor_nn.GpuTensor.view_3d(prep_buf, wt_off, tensor_nn.DTYPE_F32, kernel_size, out_channels, in_channels),
-            bias = b,
-            in_channels, out_channels,
-            kernel_size, stride, padding,
+                w_t = tensor_nn.GpuTensor.view_3d(prep_buf, wt_off, tensor_nn.DTYPE_F32, kernel_size, out_channels, in_channels),
+                bias = b,
+                in_channels, out_channels,
+                kernel_size, stride, padding,
         })
     }
 
@@ -652,7 +652,7 @@ pub record KokoroPredictor {
 }
 
 impl KokoroPredictor {
-    pub fn load(vb tensor_nn.VarBuilder, pipes AiPipelines, b_bilstm Int, inout off Int) Result[KokoroPredictor, Text] {
+    pub fn load(vb tensor_nn.VarBuilder, pipes AiPipelines, b_bilstm int, inout off int) Result[KokoroPredictor, Text] {
         let pvb = vb.pp("predictor")
         let dvb = pvb.pp("text_encoder").pp("lstms")
         let dl0 = KokoroBiLSTM.load_and_prep(dvb.pp("0"), pipes, b_bilstm, off, 640)?
@@ -673,10 +673,10 @@ impl KokoroPredictor {
         let n2 = KokoroAdainResBlk1d.load(pvb.pp("N").pp("2"), 256, 256, KOKORO_STYLE_DIM, false)?
         let np = LinearF32.load(pvb.pp("N_proj"), 256, 1, true)?
         Ok(KokoroPredictor {
-            dur_lstm0 = dl0, dur_aln0 = da0, dur_lstm1 = dl1, dur_aln1 = da1,
-            dur_lstm2 = dl2, dur_aln2 = da2, pred_lstm = pl, dur_proj = dp, pred_shared = ps,
-            f0_blk0 = f0, f0_blk1 = f1, f0_blk2 = f2, f0_proj = fp,
-            n_blk0 = n0, n_blk1 = n1, n_blk2 = n2, n_proj = np,
+                dur_lstm0 = dl0, dur_aln0 = da0, dur_lstm1 = dl1, dur_aln1 = da1,
+                dur_lstm2 = dl2, dur_aln2 = da2, pred_lstm = pl, dur_proj = dp, pred_shared = ps,
+                f0_blk0 = f0, f0_blk1 = f1, f0_blk2 = f2, f0_proj = fp,
+                n_blk0 = n0, n_blk1 = n1, n_blk2 = n2, n_proj = np,
         })
     }
 }
@@ -688,7 +688,7 @@ pub record KokoroTextEnc {
 }
 
 impl KokoroTextEnc {
-    pub fn load(vb tensor_nn.VarBuilder, pipes AiPipelines, b_bilstm Int, inout off Int) Result[KokoroTextEnc, Text] {
+    pub fn load(vb tensor_nn.VarBuilder, pipes AiPipelines, b_bilstm int, inout off int) Result[KokoroTextEnc, Text] {
         let tvb = vb.pp("text_encoder")
         let emb = tvb.pp("embedding").tensor_2d("weight", tensor_nn.DTYPE_F32, KOKORO_N_TOKEN, KOKORO_HIDDEN_DIM)?
         var seq = Sequential.new()
@@ -753,10 +753,10 @@ impl KokoroGenerator {
     pub fn load(
         vb tensor_nn.VarBuilder,
         pipes AiPipelines,
-        b_ups Int,
-        inout ups_off Int,
-        b_mma Int,
-        inout mma_off Int,
+        b_ups int,
+        inout ups_off int,
+        b_mma int,
+        inout mma_off int,
     ) Result[KokoroGenerator, Text] {
         let gvb = vb.pp("decoder").pp("generator")
         let slw = gvb.pp("m_source").pp("l_linear").tensor_1d("weight", tensor_nn.DTYPE_F32, 9)?
@@ -775,20 +775,20 @@ impl KokoroGenerator {
         let r5 = KokoroAdaINResBlock1.load_and_prep(gvb.pp("resblocks").pp("5"), pipes, b_mma, mma_off, 128, 11, KOKORO_STYLE_DIM)?
         let cp = Conv1dF32.load(gvb.pp("conv_post"), 128, 22, 7, 1, 3, 1)?
         Ok(KokoroGenerator {
-            src_linear_w = slw, src_linear_b = slb, ups0 = u0, ups1 = u1,
-            noise_conv0 = nc0, noise_conv1 = nc1, noise_res0 = nr0, noise_res1 = nr1,
-            resblk0 = r0, resblk1 = r1, resblk2 = r2, resblk3 = r3, resblk4 = r4, resblk5 = r5,
-            conv_post = cp,
+                src_linear_w = slw, src_linear_b = slb, ups0 = u0, ups1 = u1,
+                noise_conv0 = nc0, noise_conv1 = nc1, noise_res0 = nr0, noise_res1 = nr1,
+                resblk0 = r0, resblk1 = r1, resblk2 = r2, resblk3 = r3, resblk4 = r4, resblk5 = r5,
+                conv_post = cp,
         })
     }
 }
 
 pub record PureKokoroModel {
-    weights_buf   Int
-    b_bilstm_prep Int
-    b_ups_prep    Int
-    b_mma_prep    Int
-    b_voice_pack  Int
+    weights_buf   int
+    b_bilstm_prep int
+    b_ups_prep    int
+    b_mma_prep    int
+    b_voice_pack  int
     ctx           GpuContext
     vocab         kokoro_g2p.KokoroVocab
     lex           kokoro_g2p.KokoroLexicon
@@ -797,42 +797,42 @@ pub record PureKokoroModel {
     text_enc      KokoroTextEnc
     dec_pre       KokoroDecoderPre
     gen           KokoroGenerator
-    b_ids         Int
-    b_ref_s       Int
-    b_aln_idx     Int
-    b_dur_out     Int
-    b_dummy_randn Int
+    b_ids         int
+    b_ref_s       int
+    b_aln_idx     int
+    b_dur_out     int
+    b_dummy_randn int
 }
 
 pub record KokoroStageProfile {
-    albert_ms    Float
-    dur_enc_ms   Float
-    f0n_ms       Float
-    txt_enc_ms   Float
-    dec_res_ms   Float
-    sine_stft_ms Float
-    gen_s0_ms    Float
-    gen_s1_ms    Float
-    istft_ms     Float
-    total_ms     Float
+    albert_ms    float
+    dur_enc_ms   float
+    f0n_ms       float
+    txt_enc_ms   float
+    dec_res_ms   float
+    sine_stft_ms float
+    gen_s0_ms    float
+    gen_s1_ms    float
+    istft_ms     float
+    total_ms     float
 }
 
 pub record KokoroSynthResult {
-    samples       List[Float32]
-    pred_dur      List[Int]
-    t_txt         Int
-    t_frame       Int
-    t_audio       Int
-    audio_sec     Float
-    total_ms      Float
-    peak_arena_mb Int
+    samples       List[f32]
+    pred_dur      List[int]
+    t_txt         int
+    t_frame       int
+    t_audio       int
+    audio_sec     float
+    total_ms      float
+    peak_arena_mb int
     profile       KokoroStageProfile
 }
 
-pub pure fn kokoro_round_dur(v Float) Int {
+pub pure fn kokoro_round_dur(v float) int {
     if v <= 1.0 { return 1 }
-    let fl = (v.as!(Int))
-    let frac = v - (fl.as(Float))
+    let fl = (v.as!(int))
+    let frac = v - (fl.as(float))
     var r = fl
     if frac > 0.5 {
         r = fl + 1
@@ -842,7 +842,7 @@ pub pure fn kokoro_round_dur(v Float) Int {
     if r < 1 { 1 } else { r }
 }
 
-pub pure fn kokoro_encode_wav_pcm16(samples List[Float32], sample_rate Int) Bytes {
+pub pure fn kokoro_encode_wav_pcm16(samples List[f32], sample_rate int) Bytes {
     let n = len(samples)
     let data_bytes = n * 2
     let riff_sz = 36 + data_bytes
@@ -862,11 +862,11 @@ pub pure fn kokoro_encode_wav_pcm16(samples List[Float32], sample_rate Int) Byte
 
     var i = 0
     while i < n {
-        var v = samples[i].as(Float)
+        var v = samples[i].as(float)
         if v > 1.0 { v = 1.0 }
         if v < -1.0 { v = -1.0 }
         let scaled = v * 32767.0
-        var s = if scaled >= 0.0 { ((scaled + 0.5).as!(Int)) } else { 0 - (((0.0 - scaled) + 0.5).as!(Int)) }
+        var s = if scaled >= 0.0 { ((scaled + 0.5).as!(int)) } else { 0 - (((0.0 - scaled) + 0.5).as!(int)) }
         if s > 32767 { s = 32767 }
         if s < -32768 { s = -32768 }
         let u = if s < 0 { s + 65536 } else { s }
@@ -889,11 +889,14 @@ pub fn pure_kokoro_load(model_dir Text) Result[PureKokoroModel, Text] {
     let weights_buf = gpu_mmap_file(st_path)
     if weights_buf == 0 { return Err("Failed to mmap Kokoro safetensors: " ++ st_path) }
     let hdr_prefix = gpu_mmap_read_bytes(weights_buf, 0, 8)
-    let hlen = hdr_prefix.read_u64_le(0).as(Int)
+    let hlen = hdr_prefix.read_u64_le(0).as(int)
     let hdr_all = gpu_mmap_read_bytes(weights_buf, 0, 8 + hlen)
     let st_idx = match pure_safetensors.parse_safetensors_header(hdr_all) {
         Ok(s) => s
-        Err(e) => { gpu_buf_free(weights_buf); return Err(e) }
+        Err(e) => {
+            gpu_buf_free(weights_buf)
+            return Err(e)
+        }
     }
 
     let voice_path = model_dir ++ "/af_heart.bin"
@@ -921,24 +924,24 @@ pub fn pure_kokoro_load(model_dir Text) Result[PureKokoroModel, Text] {
 
     let ctx = GpuContext.new(pipes, 384 * 1024 * 1024, 256, 1)
     Ok(PureKokoroModel {
-        weights_buf,
-        b_bilstm_prep,
-        b_ups_prep,
-        b_mma_prep,
-        b_voice_pack,
-        ctx,
-        vocab,
-        lex,
-        albert,
-        pred,
-        text_enc,
-        dec_pre,
-        gen,
-        b_ids = gpu_buf_alloc(512 * 4),
-        b_ref_s = gpu_buf_alloc(256 * 4),
-        b_aln_idx = gpu_buf_alloc(4096 * 4),
-        b_dur_out = gpu_buf_alloc(512 * 4),
-        b_dummy_randn = gpu_buf_alloc(64),
+            weights_buf,
+            b_bilstm_prep,
+            b_ups_prep,
+            b_mma_prep,
+            b_voice_pack,
+            ctx,
+            vocab,
+            lex,
+            albert,
+            pred,
+            text_enc,
+            dec_pre,
+            gen,
+            b_ids = gpu_buf_alloc(512 * 4),
+            b_ref_s = gpu_buf_alloc(256 * 4),
+            b_aln_idx = gpu_buf_alloc(4096 * 4),
+            b_dur_out = gpu_buf_alloc(512 * 4),
+            b_dummy_randn = gpu_buf_alloc(64),
     })
 }
 
@@ -966,7 +969,7 @@ fn kokoro_dump_tensor(dir Text, fname Text, t tensor_nn.GpuTensor) {
     gpu_write_file_bytes(dir ++ "/" ++ fname, data)
 }
 
-fn kokoro_sync_ckpt(do_sync Bool, ts Float) Float {
+fn kokoro_sync_ckpt(do_sync bool, ts float) float {
     if !do_sync { return 0.0 }
     gpu_cmd_commit_wait()
     let dt = gpu_now_ms() - ts
@@ -974,7 +977,7 @@ fn kokoro_sync_ckpt(do_sync Bool, ts Float) Float {
     dt
 }
 
-fn kokoro_sync_dump1(do_sync Bool, ts Float, dir Text, f1 Text, t1 tensor_nn.GpuTensor) Float {
+fn kokoro_sync_dump1(do_sync bool, ts float, dir Text, f1 Text, t1 tensor_nn.GpuTensor) float {
     if !do_sync { return 0.0 }
     gpu_cmd_commit_wait()
     let dt = gpu_now_ms() - ts
@@ -983,7 +986,7 @@ fn kokoro_sync_dump1(do_sync Bool, ts Float, dir Text, f1 Text, t1 tensor_nn.Gpu
     dt
 }
 
-fn kokoro_sync_dump2(do_sync Bool, ts Float, dir Text, f1 Text, t1 tensor_nn.GpuTensor, f2 Text, t2 tensor_nn.GpuTensor) Float {
+fn kokoro_sync_dump2(do_sync bool, ts float, dir Text, f1 Text, t1 tensor_nn.GpuTensor, f2 Text, t2 tensor_nn.GpuTensor) float {
     if !do_sync { return 0.0 }
     gpu_cmd_commit_wait()
     let dt = gpu_now_ms() - ts
@@ -994,10 +997,10 @@ fn kokoro_sync_dump2(do_sync Bool, ts Float, dir Text, f1 Text, t1 tensor_nn.Gpu
 }
 
 fn kokoro_sync_dump4(
-    do_sync Bool, ts Float, dir Text,
+    do_sync bool, ts float, dir Text,
     f1 Text, t1 tensor_nn.GpuTensor, f2 Text, t2 tensor_nn.GpuTensor,
     f3 Text, t3 tensor_nn.GpuTensor, f4 Text, t4 tensor_nn.GpuTensor,
-) Float {
+) float {
     if !do_sync { return 0.0 }
     gpu_cmd_commit_wait()
     let dt = gpu_now_ms() - ts
@@ -1009,7 +1012,7 @@ fn kokoro_sync_dump4(
     dt
 }
 
-fn kokoro_run_albert(inout ctx GpuContext, albert KokoroAlbert, b_ids Int, t_txt Int) (tensor_nn.GpuTensor, tensor_nn.GpuTensor) {
+fn kokoro_run_albert(inout ctx GpuContext, albert KokoroAlbert, b_ids int, t_txt int) (tensor_nn.GpuTensor, tensor_nn.GpuTensor) {
     let emb_raw = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_txt, KOKORO_ALBERT_EMB)
     gpu_dispatch(ctx.pipes.albert_embed_f32,
         b0=albert.word_emb.buf, o0=albert.word_emb.off, b1=albert.pos_emb.buf, o1=albert.pos_emb.off, b2=albert.type_emb.buf, o2=albert.type_emb.off, b3=b_ids, b4=emb_raw.buf, o4=emb_raw.off,
@@ -1043,8 +1046,8 @@ fn kokoro_run_duration(
     pred KokoroPredictor,
     d_en tensor_nn.GpuTensor,
     s_style tensor_nn.GpuTensor,
-    b_dur_out Int,
-    speed Float,
+    b_dur_out int,
+    speed float,
 ) (tensor_nn.GpuTensor, tensor_nn.GpuTensor) {
     let t_txt = d_en.d0
     let d0 = kokoro_concat_s(ctx, d_en, s_style)
@@ -1068,7 +1071,7 @@ fn kokoro_run_duration(
     (d_out, dur_logits)
 }
 
-fn kokoro_run_text_enc(inout ctx GpuContext, te KokoroTextEnc, b_ids Int, t_txt Int) tensor_nn.GpuTensor {
+fn kokoro_run_text_enc(inout ctx GpuContext, te KokoroTextEnc, b_ids int, t_txt int) tensor_nn.GpuTensor {
     let t_emb = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_txt, KOKORO_HIDDEN_DIM)
     gpu_dispatch(ctx.pipes.embed_f32,
         b0=te.embedding.buf, o0=te.embedding.off, b1=b_ids, b2=t_emb.buf, o2=t_emb.off,
@@ -1150,8 +1153,8 @@ fn kokoro_run_gen_stage0(
     dec_out tensor_nn.GpuTensor,
     har tensor_nn.GpuTensor,
     s_dec tensor_nn.GpuTensor,
-    t_frame Int,
-    force_fp32_conv Bool,
+    t_frame int,
+    force_fp32_conv bool,
 ) tensor_nn.GpuTensor {
     let t_s0 = 20 * t_frame
     let xg0_out = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_s0, 256)
@@ -1187,8 +1190,8 @@ fn kokoro_run_gen_stage1(
     xg0_out tensor_nn.GpuTensor,
     har tensor_nn.GpuTensor,
     s_dec tensor_nn.GpuTensor,
-    t_frame Int,
-    force_fp32_conv Bool,
+    t_frame int,
+    force_fp32_conv bool,
 ) tensor_nn.GpuTensor {
     let t_stft = 120 * t_frame + 1
     let xg1_out = ctx.arena.alloc_2d(tensor_nn.DTYPE_F32, t_stft, 128)
@@ -1250,17 +1253,17 @@ fn kokoro_run_stage2(
     gen KokoroGenerator,
     d_out tensor_nn.GpuTensor,
     t_en tensor_nn.GpuTensor,
-    b_aln_idx Int,
+    b_aln_idx int,
     s_style tensor_nn.GpuTensor,
     s_dec tensor_nn.GpuTensor,
-    t_frame Int,
-    ext_randn_buf Int,
-    b_dummy_randn Int,
-    seed Int,
-    force_fp32_conv Bool,
-    do_sync Bool,
+    t_frame int,
+    ext_randn_buf int,
+    b_dummy_randn int,
+    seed int,
+    force_fp32_conv bool,
+    do_sync bool,
     dump_dir Text,
-) (tensor_nn.GpuTensor, Float, Float, Float, Float, Float, Float) {
+) (tensor_nn.GpuTensor, float, float, float, float, float, float) {
     let ts_f0n = gpu_now_ms()
     gpu_cmd_begin()
 
@@ -1353,14 +1356,14 @@ fn kokoro_run_stage2(
 
 pub fn pure_kokoro_synthesize_ids(
     inout m PureKokoroModel,
-    input_ids List[Int32],
-    ref_s_idx Int,
+    input_ids List[i32],
+    ref_s_idx int,
     ref_s_override Bytes,
-    ext_randn_buf Int,
-    seed Int,
-    speed Float,
-    force_fp32_conv Bool,
-    profile_stages Bool,
+    ext_randn_buf int,
+    seed int,
+    speed float,
+    force_fp32_conv bool,
+    profile_stages bool,
     dump_dir Text,
 ) Result[KokoroSynthResult, Text] {
     let t_txt = len(input_ids)
@@ -1403,14 +1406,14 @@ pub fn pure_kokoro_synthesize_ids(
 
     // Build alignment index map from predicted phoneme durations
     let dur_f32 = gpu_buf_read_f32(m.b_dur_out, 0, t_txt)
-    var pred_dur List[Int] = []
-    var pred_dur_i32 List[Int32] = []
+    var pred_dur List[int] = []
+    var pred_dur_i32 List[i32] = []
     var t_frame = 0
     var di = 0
     while di < t_txt {
-        let dv = kokoro_round_dur(dur_f32[di].as(Float))
+        let dv = kokoro_round_dur(dur_f32[di].as(float))
         pred_dur = push(pred_dur, dv)
-        pred_dur_i32 = push(pred_dur_i32, dv.as!(Int32))
+        pred_dur_i32 = push(pred_dur_i32, dv.as!(i32))
         t_frame += dv
         di += 1
     }
@@ -1424,14 +1427,14 @@ pub fn pure_kokoro_synthesize_ids(
         gpu_buf_free(b_pd)
     }
 
-    var aln_idx List[Int32] = List.filled(t_frame, 0.as(Int32))
+    var aln_idx List[i32] = List.filled(t_frame, 0.as(i32))
     var pos = 0
     var pi = 0
     while pi < t_txt {
         let cnt = pred_dur[pi]
         var k = 0
         while k < cnt {
-            aln_idx[pos] = pi.as(Int32)
+            aln_idx[pos] = pi.as(i32)
             pos += 1
             k += 1
         }
@@ -1450,26 +1453,26 @@ pub fn pure_kokoro_synthesize_ids(
     let peak_mb = m.ctx.arena.peak_bytes / (1024 * 1024)
 
     Ok(KokoroSynthResult {
-        samples,
-        pred_dur,
-        t_txt,
-        t_frame,
-        t_audio,
-        audio_sec = (t_audio.as(Float)) / 24000.0,
-        total_ms,
-        peak_arena_mb = peak_mb,
-        profile = KokoroStageProfile {
-            albert_ms = t_albert,
-            dur_enc_ms = t_dur_enc,
-            f0n_ms = t_f0n,
-            txt_enc_ms = t_txt_enc,
-            dec_res_ms = t_dec_res,
-            sine_stft_ms = t_sine_stft,
-            gen_s0_ms = t_gen_s0,
-            gen_s1_ms = t_gen_s1,
-            istft_ms = t_istft,
+            samples,
+            pred_dur,
+            t_txt,
+            t_frame,
+            t_audio,
+            audio_sec = (t_audio.as(float)) / 24000.0,
             total_ms,
-        },
+            peak_arena_mb = peak_mb,
+            profile = KokoroStageProfile {
+                albert_ms = t_albert,
+                dur_enc_ms = t_dur_enc,
+                f0n_ms = t_f0n,
+                txt_enc_ms = t_txt_enc,
+                dec_res_ms = t_dec_res,
+                sine_stft_ms = t_sine_stft,
+                gen_s0_ms = t_gen_s0,
+                gen_s1_ms = t_gen_s1,
+                istft_ms = t_istft,
+                total_ms,
+            },
     })
 }
 
@@ -1477,32 +1480,32 @@ pub fn pure_kokoro_synthesize_ids(
 // 4. CLI / Benchmark Entrypoint (`PURE_BENCH_MODE=kokoro`)
 // =========================================================================
 
-fn read_i32_file(path Text) Result[List[Int32], Text] {
+fn read_i32_file(path Text) Result[List[i32], Text] {
     let raw = bench_read_file(path)?
     let n = raw.len() / 4
-    var out List[Int32] = List.filled(n, 0.as(Int32))
+    var out List[i32] = List.filled(n, 0.as(i32))
     var i = 0
     while i < n {
-        out[i] = (raw.read_u32_le(i * 4).as(Int)).as!(Int32)
+        out[i] = (raw.read_u32_le(i * 4).as(int)).as!(i32)
         i += 1
     }
     Ok(out)
 }
 
-pure fn k_ids_json(ids List[Int32]) Text {
+pure fn k_ids_json(ids List[i32]) Text {
     var tb = builder.TextBuilder.new()
     tb.push("[")
     var i = 0
     while i < len(ids) {
         if i > 0 { tb.push(",") }
-        tb.push(text.from_int(ids[i].as(Int)))
+        tb.push(text.from_int(ids[i].as(int)))
         i += 1
     }
     tb.push("]")
     tb.finish()
 }
 
-pub fn run_pure_kokoro_bench() Int {
+pub fn run_pure_kokoro_bench() int {
     let env_dir = env.Env.get("PURE_KOKORO_MODEL").unwrap_or("")
     let model_dir = if len(env_dir) > 0 { env_dir } else { "/tmp/models/kokoro-82m" }
     let parity_dir = env.Env.get("PURE_KOKORO_PARITY_DIR").unwrap_or("")
@@ -1518,11 +1521,14 @@ pub fn run_pure_kokoro_bench() Int {
     let t_load0 = gpu_now_ms()
     var model = match pure_kokoro_load(model_dir) {
         Ok(m) => m
-        Err(e) => { io.println("[pure-kokoro] Load error: " ++ e); return 1 }
+        Err(e) => {
+            io.println("[pure-kokoro] Load error: " ++ e)
+            return 1
+        }
     }
     let load_ms = gpu_now_ms() - t_load0
 
-    var ids List[Int32] = []
+    var ids List[i32] = []
     var ref_s_bytes = Bytes.filled(0, 0)
     var ext_randn_buf = 0
     var ref_s_idx = 0
@@ -1532,11 +1538,19 @@ pub fn run_pure_kokoro_bench() Int {
     if len(parity_dir) > 0 {
         ids = match read_i32_file(parity_dir ++ "/input_ids.i32") {
             Ok(x) => x
-            Err(e) => { io.println("[pure-kokoro] " ++ e); pure_kokoro_free(model); return 1 }
+            Err(e) => {
+                io.println("[pure-kokoro] " ++ e)
+                pure_kokoro_free(model)
+                return 1
+            }
         }
         ref_s_bytes = match bench_read_file(parity_dir ++ "/ref_s.f32") {
             Ok(b) => b
-            Err(e) => { io.println("[pure-kokoro] " ++ e); pure_kokoro_free(model); return 1 }
+            Err(e) => {
+                io.println("[pure-kokoro] " ++ e)
+                pure_kokoro_free(model)
+                return 1
+            }
         }
         let randn_path = parity_dir ++ "/sinegen_randn.f32"
         ext_randn_buf = gpu_mmap_file(randn_path)
@@ -1554,7 +1568,7 @@ pub fn run_pure_kokoro_bench() Int {
         ref_s_idx = g2p.phoneme_len - 1
         var k = 0
         while k < len(g2p.token_ids) {
-            ids = push(ids, g2p.token_ids[k].as!(Int32))
+            ids = push(ids, g2p.token_ids[k].as!(i32))
             k += 1
         }
         if len(randn_override) > 0 {
@@ -1566,7 +1580,7 @@ pub fn run_pure_kokoro_bench() Int {
         return 1
     }
 
-    var warm_times List[Float] = []
+    var warm_times List[float] = []
     var last_audio_sec = 0.0
     var last_t_frame = 0
     var last_t_audio = 0

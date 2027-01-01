@@ -2,14 +2,14 @@
 // Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks bitvector.
 // License: MIT
 
-pub pure fn safe_shift_u32(val UInt32, sh UInt32) UInt32
+pub pure fn safe_shift_u32(val u32, sh u32) u32
     requires val <= 1024 && sh <= 20
 {
-    let up UInt32 = val << sh
+    let up u32 = val << sh
     up >> sh
 }
 
-pub fn main() Int {
-    assert (safe_shift_u32(13.as(UInt32), 4.as(UInt32)).as(Int)) == 13
+pub fn main() int {
+    assert (safe_shift_u32(13.as(u32), 4.as(u32)).as(int)) == 13
     0
 }

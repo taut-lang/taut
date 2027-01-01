@@ -16,20 +16,20 @@ import taut_nn.*
 import std.math
 import std.math.fft
 
-pub const WHISPER_SAMPLE_RATE Int = 16000
-pub const WHISPER_N_FFT       Int = 400
-pub const WHISPER_HOP_LENGTH  Int = 160
-pub const WHISPER_N_MELS      Int = 80
-pub const WHISPER_N_FREQS     Int = 201
-pub const WHISPER_N_FRAMES    Int = 3000
-pub const WHISPER_N_SAMPLES   Int = 480000
+pub const WHISPER_SAMPLE_RATE int = 16000
+pub const WHISPER_N_FFT       int = 400
+pub const WHISPER_HOP_LENGTH  int = 160
+pub const WHISPER_N_MELS      int = 80
+pub const WHISPER_N_FREQS     int = 201
+pub const WHISPER_N_FRAMES    int = 3000
+pub const WHISPER_N_SAMPLES   int = 480000
 
 // =========================================================================
 // 1. Pure-Taut Float64 Transcendentals (`ln_f64`, `log10_f64`, `exp_f64`)
 // =========================================================================
 
 /// Range-reduced natural logarithm `ln(x)` for `x > 0` accurate to `< 1e-14`.
-pub pure fn ln_f64(x Float) Float {
+pub pure fn ln_f64(x float) float {
     if x <= 0.0 {
         return -1000.0
     }
@@ -61,26 +61,26 @@ pub pure fn ln_f64(x Float) Float {
     acc = acc + p / 13.0
     p = p * t2
     acc = acc + p / 15.0
-    2.0 * acc + (k.as(Float)) * math.LN2
+    2.0 * acc + (k.as(float)) * math.LN2
 }
 
 /// Base-10 logarithm `log10(x)` accurate to `< 1e-14`.
-pub pure fn log10_f64(x Float) Float {
+pub pure fn log10_f64(x float) float {
     ln_f64(x) * 0.4342944819032518
 }
 
 /// Range-reduced exponential `exp(x)` accurate to `< 1e-14`.
-pub pure fn exp_f64(x Float) Float {
+pub pure fn exp_f64(x float) float {
     if x > 700.0 { return 1.0e300 }
     if x < -700.0 { return 0.0 }
     let kf = math.round(x / math.LN2)
-    let k = (kf.as!(Int))
+    let k = (kf.as!(int))
     let r = x - kf * math.LN2
     var term = 1.0
     var sum = 1.0
     var i = 1
     while i <= 12 {
-        term = term * r / (i.as(Float))
+        term = term * r / (i.as(float))
         sum = sum + term
         i += 1
     }
@@ -107,16 +107,16 @@ pub pure fn exp_f64(x Float) Float {
 // =========================================================================
 
 pub record WavAudio {
-    pub sample_rate Int
-    pub num_samples Int
-    pub samples     List[Float32]
+    pub sample_rate int
+    pub num_samples int
+    pub samples     List[f32]
 }
 
-pure fn tag_eq4(buf Bytes, off Int, c0 Int, c1 Int, c2 Int, c3 Int) Bool {
-    (buf[off].as(Int)) == c0 &&
-    (buf[off + 1].as(Int)) == c1 &&
-    (buf[off + 2].as(Int)) == c2 &&
-    (buf[off + 3].as(Int)) == c3
+pure fn tag_eq4(buf Bytes, off int, c0 int, c1 int, c2 int, c3 int) bool {
+    (buf[off].as(int)) == c0 &&
+    (buf[off + 1].as(int)) == c1 &&
+    (buf[off + 2].as(int)) == c2 &&
+    (buf[off + 3].as(int)) == c3
 }
 
 /// Parses a RIFF/WAVE 16-bit PCM mono 16 kHz audio file into normalized `Float32` samples in `[-1.0, 1.0]`.
@@ -140,17 +140,17 @@ pub pure fn parse_wav_pcm16_mono(raw Bytes) Result[WavAudio, Text] {
 
     var pos = 12
     while pos + 8 <= n {
-        let csz = raw.read_u32_le(pos + 4).as(Int)
+        let csz = raw.read_u32_le(pos + 4).as(int)
         let payload = pos + 8
         // "fmt " = (102, 109, 116, 32)
         if tag_eq4(raw, pos, 102, 109, 116, 32) {
             if payload + 16 > n {
                 return Err("WAV fmt chunk truncated")
             }
-            audio_fmt = raw.read_u16_le(payload).as(Int)
-            channels = raw.read_u16_le(payload + 2).as(Int)
-            sample_rate = raw.read_u32_le(payload + 4).as(Int)
-            bits_per_sample = raw.read_u16_le(payload + 14).as(Int)
+            audio_fmt = raw.read_u16_le(payload).as(int)
+            channels = raw.read_u16_le(payload + 2).as(int)
+            sample_rate = raw.read_u32_le(payload + 4).as(int)
+            bits_per_sample = raw.read_u16_le(payload + 14).as(int)
             found_fmt = true
         } else if tag_eq4(raw, pos, 100, 97, 116, 97) {
             // "data" = (100, 97, 116, 97)
@@ -177,19 +177,19 @@ pub pure fn parse_wav_pcm16_mono(raw Bytes) Result[WavAudio, Text] {
     }
 
     let num_samples = data_sz / 2
-    var samples List[Float32] = List.filled(num_samples, 0.0)
+    var samples List[f32] = List.filled(num_samples, 0.0)
     let inv32768 = 1.0 / 32768.0
     var i = 0
     while i < num_samples {
-        let u = raw.read_u16_le(data_off + i * 2).as(Int)
+        let u = raw.read_u16_le(data_off + i * 2).as(int)
         let s = if u >= 32768 { u - 65536 } else { u }
-        samples[i] = ((s.as(Float)) * inv32768).as!(Float32)
+        samples[i] = ((s.as(float)) * inv32768).as!(f32)
         i += 1
     }
     Ok(WavAudio {
-        sample_rate,
-        num_samples,
-        samples,
+            sample_rate,
+            num_samples,
+            samples,
     })
 }
 
@@ -197,7 +197,7 @@ pub pure fn parse_wav_pcm16_mono(raw Bytes) Result[WavAudio, Text] {
 // 3. Exact Slaney 80-Mel Filterbank & 400-Point Mixed-Radix STFT Log-Mel
 // =========================================================================
 
-pure fn hz_to_mel_slaney(f Float) Float {
+pure fn hz_to_mel_slaney(f float) float {
     let f_sp = 200.0 / 3.0
     let min_log_hz = 1000.0
     let min_log_mel = min_log_hz / f_sp
@@ -209,7 +209,7 @@ pure fn hz_to_mel_slaney(f Float) Float {
     }
 }
 
-pure fn mel_to_hz_slaney(m Float) Float {
+pure fn mel_to_hz_slaney(m float) float {
     let f_sp = 200.0 / 3.0
     let min_log_hz = 1000.0
     let min_log_mel = min_log_hz / f_sp
@@ -223,18 +223,18 @@ pure fn mel_to_hz_slaney(m Float) Float {
 
 /// Computes the exact Slaney-normalized `[80, 201]` mel filterbank matching HuggingFace `WhisperFeatureExtractor`.
 /// Layout: `filters[m * 201 + k]` for `m in 0..80`, `k in 0..201`.
-pub pure fn build_whisper_mel_filters() List[Float32] {
+pub pure fn build_whisper_mel_filters() List[f32] {
     let m_min = hz_to_mel_slaney(0.0)
     let m_max = hz_to_mel_slaney(8000.0)
-    var f_pts List[Float] = List.filled(WHISPER_N_MELS + 2, 0.0)
+    var f_pts List[float] = List.filled(WHISPER_N_MELS + 2, 0.0)
     var i = 0
     while i < WHISPER_N_MELS + 2 {
-        let t = (i.as(Float)) / ((WHISPER_N_MELS + 1).as(Float))
+        let t = (i.as(float)) / ((WHISPER_N_MELS + 1).as(float))
         f_pts[i] = mel_to_hz_slaney(m_min + t * (m_max - m_min))
         i += 1
     }
 
-    var filters List[Float32] = List.filled(WHISPER_N_MELS * WHISPER_N_FREQS, 0.0)
+    var filters List[f32] = List.filled(WHISPER_N_MELS * WHISPER_N_FREQS, 0.0)
     var m = 0
     while m < WHISPER_N_MELS {
         let f_lo = f_pts[m]
@@ -245,12 +245,12 @@ pub pure fn build_whisper_mel_filters() List[Float32] {
         let enorm = 2.0 / (f_hi - f_lo)
         var k = 0
         while k < WHISPER_N_FREQS {
-            let freq = ((k.as(Float)) * 8000.0) / 200.0
+            let freq = ((k.as(float)) * 8000.0) / 200.0
             let down = (freq - f_lo) / d_down
             let up = (f_hi - freq) / d_up
             let tri = if down < up { down } else { up }
             let val = if tri > 0.0 { tri * enorm } else { 0.0 }
-            filters[m * WHISPER_N_FREQS + k] = val.as!(Float32)
+            filters[m * WHISPER_N_FREQS + k] = val.as!(f32)
             k += 1
         }
         m += 1
@@ -260,10 +260,10 @@ pub pure fn build_whisper_mel_filters() List[Float32] {
 
 /// Pads/trims raw 16 kHz audio to exactly 30s (`480,000` samples) and adds 200-sample reflect padding
 /// on both ends (`480,400` samples total) matching `torch.stft(..., n_fft=400, center=True, pad_mode='reflect')`.
-pub pure fn whisper_pad_and_reflect(samples List[Float32]) List[Float32] {
+pub pure fn whisper_pad_and_reflect(samples List[f32]) List[f32] {
     let pad = 200
     let total = WHISPER_N_SAMPLES + 2 * pad
-    var out List[Float32] = List.filled(total, 0.0)
+    var out List[f32] = List.filled(total, 0.0)
     let n_in = len(samples)
     let n_copy = if n_in < WHISPER_N_SAMPLES { n_in } else { WHISPER_N_SAMPLES }
     var i = 0
@@ -282,12 +282,12 @@ pub pure fn whisper_pad_and_reflect(samples List[Float32]) List[Float32] {
 }
 
 /// Periodic Hann window of length `400`: `0.5 * (1 - cos(2*pi*n / 400))`.
-pub pure fn build_whisper_hann_window() List[Float32] {
-    var win List[Float32] = List.filled(WHISPER_N_FFT, 0.0)
+pub pure fn build_whisper_hann_window() List[f32] {
+    var win List[f32] = List.filled(WHISPER_N_FFT, 0.0)
     var i = 0
     while i < WHISPER_N_FFT {
-        let v = 0.5 * (1.0 - fft.cos_f64(math.TAU * (i.as(Float)) / 400.0))
-        win[i] = v.as!(Float32)
+        let v = 0.5 * (1.0 - fft.cos_f64(math.TAU * (i.as(float)) / 400.0))
+        win[i] = v.as!(f32)
         i += 1
     }
     win
@@ -295,33 +295,33 @@ pub pure fn build_whisper_hann_window() List[Float32] {
 
 /// Computes the exact Whisper `[3000, 80]` time-major Log-Mel Spectrogram on CPU using
 /// an exact 400-point mixed-radix (`16 x 25`) Cooley-Tukey FFT (`max_abs_diff < 1e-4` vs HF!).
-pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
+pub pure fn compute_whisper_log_mel_cpu(samples List[f32]) List[f32] {
     let ref_sig = whisper_pad_and_reflect(samples)
     let win = build_whisper_hann_window()
     let filters = build_whisper_mel_filters()
 
     // Precompute bit-reversed indices for 16-point radix-2 FFT
-    let bitrev16 List[Int] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15]
+    let bitrev16 List[int] = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15]
 
     // Precompute 16-point FFT stage twiddles (W_16^j = exp(-2*pi*i*j/16))
-    var w16_re List[Float] = List.filled(16, 0.0)
-    var w16_im List[Float] = List.filled(16, 0.0)
+    var w16_re List[float] = List.filled(16, 0.0)
+    var w16_im List[float] = List.filled(16, 0.0)
     var i16 = 0
     while i16 < 16 {
-        let ang = -math.TAU * (i16.as(Float)) / 16.0
+        let ang = -math.TAU * (i16.as(float)) / 16.0
         w16_re[i16] = fft.cos_f64(ang)
         w16_im[i16] = fft.sin_f64(ang)
         i16 += 1
     }
 
     // Precompute mixed-radix inter-stage twiddles W_400^(k1 * n2) for k1 in 0..16, n2 in 0..25
-    var tw_re List[Float] = List.filled(400, 0.0)
-    var tw_im List[Float] = List.filled(400, 0.0)
+    var tw_re List[float] = List.filled(400, 0.0)
+    var tw_im List[float] = List.filled(400, 0.0)
     var k1 = 0
     while k1 < 16 {
         var n2 = 0
         while n2 < 25 {
-            let ang = -math.TAU * ((k1 * n2).as(Float)) / 400.0
+            let ang = -math.TAU * ((k1 * n2).as(float)) / 400.0
             tw_re[k1 * 25 + n2] = fft.cos_f64(ang)
             tw_im[k1 * 25 + n2] = fft.sin_f64(ang)
             n2 += 1
@@ -330,13 +330,13 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
     }
 
     // Precompute 25-point DFT twiddles W_25^(k2 * n2) for k2 in 0..13, n2 in 0..25
-    var w25_re List[Float] = List.filled(13 * 25, 0.0)
-    var w25_im List[Float] = List.filled(13 * 25, 0.0)
+    var w25_re List[float] = List.filled(13 * 25, 0.0)
+    var w25_im List[float] = List.filled(13 * 25, 0.0)
     var k2 = 0
     while k2 < 13 {
         var n2 = 0
         while n2 < 25 {
-            let ang = -math.TAU * (((k2 * n2) % 25).as(Float)) / 25.0
+            let ang = -math.TAU * (((k2 * n2) % 25).as(float)) / 25.0
             w25_re[k2 * 25 + n2] = fft.cos_f64(ang)
             w25_im[k2 * 25 + n2] = fft.sin_f64(ang)
             n2 += 1
@@ -345,13 +345,13 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
     }
 
     // Reusable per-frame scratch buffers (zero heap allocations inside 3000-frame loop!)
-    var y_re List[Float] = List.filled(400, 0.0) // layout [k1 * 25 + n2]
-    var y_im List[Float] = List.filled(400, 0.0)
-    var b_re List[Float] = List.filled(16, 0.0)
-    var b_im List[Float] = List.filled(16, 0.0)
-    var mag List[Float] = List.filled(WHISPER_N_FREQS, 0.0)
+    var y_re List[float] = List.filled(400, 0.0) // layout [k1 * 25 + n2]
+    var y_im List[float] = List.filled(400, 0.0)
+    var b_re List[float] = List.filled(16, 0.0)
+    var b_im List[float] = List.filled(16, 0.0)
+    var mag List[float] = List.filled(WHISPER_N_FREQS, 0.0)
 
-    var out List[Float32] = List.filled(WHISPER_N_FRAMES * WHISPER_N_MELS, 0.0)
+    var out List[f32] = List.filled(WHISPER_N_FRAMES * WHISPER_N_MELS, 0.0)
     var max_log = -1000.0
 
     var frame = 0
@@ -365,7 +365,7 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
             var n1 = 0
             while n1 < 16 {
                 let src_idx = 25 * bitrev16[n1] + n2
-                b_re[n1] = (ref_sig[fbase + src_idx].as(Float)) * (win[src_idx].as(Float))
+                b_re[n1] = (ref_sig[fbase + src_idx].as(float)) * (win[src_idx].as(float))
                 b_im[n1] = 0.0
                 n1 += 1
             }
@@ -446,7 +446,7 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
             var acc = 0.0
             var k = 0
             while k < WHISPER_N_FREQS {
-                let wv = filters[foff + k].as(Float)
+                let wv = filters[foff + k].as(float)
                 if wv != 0.0 {
                     acc += wv * mag[k]
                 }
@@ -457,14 +457,14 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
             if lv > max_log {
                 max_log = lv
             }
-            out[obase + m] = lv.as!(Float32)
+            out[obase + m] = lv.as!(f32)
             m += 1
         }
         frame += 1
     }
 
     // Stage 4: Dynamic range compression `max(x, max_log - 8.0)` and scale `(x + 4.0) / 4.0`
-    let floor_v = (max_log - 8.0).as!(Float32)
+    let floor_v = (max_log - 8.0).as!(f32)
     let total_mel = WHISPER_N_FRAMES * WHISPER_N_MELS
     var idx = 0
     while idx < total_mel {
@@ -480,22 +480,22 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
 // 4. Exact GPT-2 Byte-Level BPE Vocabulary & UTF-8 Token Decoder
 // =========================================================================
 
-pub const WHISPER_EOT_ID            Int = 50257
-pub const WHISPER_SOT_ID            Int = 50258
-pub const WHISPER_LANG_EN_ID        Int = 50259
-pub const WHISPER_TRANSCRIBE_ID     Int = 50359
-pub const WHISPER_NO_TIMESTAMPS_ID  Int = 50363
+pub const WHISPER_EOT_ID            int = 50257
+pub const WHISPER_SOT_ID            int = 50258
+pub const WHISPER_LANG_EN_ID        int = 50259
+pub const WHISPER_TRANSCRIBE_ID     int = 50359
+pub const WHISPER_NO_TIMESTAMPS_ID  int = 50363
 
 pub record WhisperVocab {
     id_to_token List[Text]
-    u2b         List[Int] // 324-entry GPT-2 Unicode codepoint -> raw byte (0..255, -1 if unmapped)
+    u2b         List[int] // 324-entry GPT-2 Unicode codepoint -> raw byte (0..255, -1 if unmapped)
 }
 
 /// Parses Whisper `vocab.json` (`{ "token": id, ... }`) into an O(1) `id -> token` decoder table.
 pub pure fn parse_whisper_vocab(vocab_bytes Bytes) Result[WhisperVocab, Text] {
     let n = vocab_bytes.len()
     var p = bpe.json_bytes_skip_ws(vocab_bytes, n, 0)
-    if p >= n || (vocab_bytes[p].as(Int)) != 123 {
+    if p >= n || (vocab_bytes[p].as(int)) != 123 {
         return Err("vocab.json does not start with '{'")
     }
     p += 1
@@ -504,12 +504,15 @@ pub pure fn parse_whisper_vocab(vocab_bytes Bytes) Result[WhisperVocab, Text] {
     while p < n {
         p = bpe.json_bytes_skip_ws(vocab_bytes, n, p)
         if p >= n { break }
-        let ch = vocab_bytes[p].as(Int)
+        let ch = vocab_bytes[p].as(int)
         if ch == 125 { break }
-        if ch == 44 { p += 1; continue }
+        if ch == 44 {
+            p += 1
+            continue
+        }
         let (tok_str, p1) = bpe.json_bytes_parse_str(vocab_bytes, n, p)
         p = bpe.json_bytes_skip_ws(vocab_bytes, n, p1)
-        if p < n && (vocab_bytes[p].as(Int)) == 58 { p += 1 }
+        if p < n && (vocab_bytes[p].as(int)) == 58 { p += 1 }
         let (tid, p2) = bpe.json_bytes_parse_int(vocab_bytes, n, p)
         p = p2
         if tid >= 0 && tid < 50258 {
@@ -521,13 +524,13 @@ pub pure fn parse_whisper_vocab(vocab_bytes Bytes) Result[WhisperVocab, Text] {
         return Err("vocab.json contained zero entries")
     }
     Ok(WhisperVocab {
-        id_to_token = table,
-        u2b = bpe.gpt2_unicode_to_byte_table(),
+            id_to_token = table,
+            u2b = bpe.gpt2_unicode_to_byte_table(),
     })
 }
 
 /// Decodes a sequence of Whisper token IDs into exact UTF-8 text (`skip_special_tokens = true`).
-pub pure fn whisper_decode_tokens(vocab WhisperVocab, tokens List[Int]) Text {
+pub pure fn whisper_decode_tokens(vocab WhisperVocab, tokens List[int]) Text {
     let h = builder.TextBuilder.new()
     let nt = len(tokens)
     var i = 0

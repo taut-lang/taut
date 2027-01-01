@@ -70,26 +70,26 @@ impl P3ParseEnv {
     }
 }
 
-pure fn p3_safe_slice(s Text, start Int, end Int) Text {
+pure fn p3_safe_slice(s Text, start int, end int) Text {
     let n = s.len()
     let lo = if start < 0 { 0 } else if start > n { n } else { start }
     let hi = if end < lo { lo } else if end > n { n } else { end }
     s.slice(lo, hi)
 }
 
-pure fn p3_is_ws(b Int) Bool {
+pure fn p3_is_ws(b int) bool {
     b.match(b' ' | b'\t' | b'\n' | b'\r')
 }
 
-pure fn p3_is_digit(b Int) Bool {
+pure fn p3_is_digit(b int) bool {
     b >= b'0' && b <= b'9'
 }
 
-pure fn p3_is_ident_start(b Int) Bool {
+pure fn p3_is_ident_start(b int) bool {
     (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_'
 }
 
-pure fn p3_is_ident_cont(b Int) Bool {
+pure fn p3_is_ident_cont(b int) bool {
     p3_is_ident_start(b) || p3_is_digit(b) || b == b'.'
 }
 
@@ -141,7 +141,7 @@ pure fn p3_tokenize(src Text) List[Text] {
     toks
 }
 
-pure fn p3_parse_small_nat(s Text) Option[Int] {
+pure fn p3_parse_small_nat(s Text) Option[int] {
     let n = s.len()
     if n == 0 || n > 6 {
         return None
@@ -165,7 +165,7 @@ pure fn p3_parse_small_nat(s Text) Option[Int] {
 
 record P3TokCursor {
     pub toks List[Text]
-    pub pos  Int
+    pub pos  int
 }
 
 impl P3TokCursor {
@@ -177,7 +177,7 @@ impl P3TokCursor {
         if self.pos >= 0 && self.pos < self.toks.len() { self.toks[self.pos] } else { "" }
     }
 
-    pure fn at_eof(self) Bool {
+    pure fn at_eof(self) bool {
         self.pos >= self.toks.len()
     }
 
@@ -191,7 +191,7 @@ impl P3TokCursor {
         }
     }
 
-    pure fn eat(inout self, expected Text) Bool {
+    pure fn eat(inout self, expected Text) bool {
         if self.peek() == expected {
             self.pos = step_inc(self.pos)
             true
@@ -201,7 +201,7 @@ impl P3TokCursor {
     }
 }
 
-pure fn p3_parse_level(inout kernel DepKernel, inout cur P3TokCursor, depth Int) Result[LevelId, KernelErr] {
+pure fn p3_parse_level(inout kernel DepKernel, inout cur P3TokCursor, depth int) Result[LevelId, KernelErr] {
     if depth > 32 {
         return Err(KernelErr.new(InvalidFormat, "universe expression nesting too deep"))
     }
@@ -262,7 +262,7 @@ pure fn p3_parse_level(inout kernel DepKernel, inout cur P3TokCursor, depth Int)
     Ok(base)
 }
 
-pure fn p3_nat_lit(inout kernel DepKernel, k Int) Result[TermId, KernelErr] {
+pure fn p3_nat_lit(inout kernel DepKernel, k int) Result[TermId, KernelErr] {
     if k < 0 || k > 64 {
         return Err(KernelErr.new(InvalidFormat, "Nat literal out of kernel unfolding bound (0..64)"))
     }
@@ -280,7 +280,7 @@ pure fn p3_parse_term(
     inout kernel DepKernel,
     env P3ParseEnv,
     inout cur P3TokCursor,
-    depth Int
+    depth int
 ) Result[TermId, KernelErr] {
     if depth > 64 {
         return Err(KernelErr.new(InvalidFormat, "proof term nesting too deep"))
@@ -297,7 +297,7 @@ pure fn p3_parse_rel(
     inout kernel DepKernel,
     env P3ParseEnv,
     inout cur P3TokCursor,
-    depth Int
+    depth int
 ) Result[TermId, KernelErr] {
     let lhs = p3_parse_add(kernel, env, cur, step_inc(depth))?
     if cur.eat("==") {
@@ -324,7 +324,7 @@ pure fn p3_parse_add(
     inout kernel DepKernel,
     env P3ParseEnv,
     inout cur P3TokCursor,
-    depth Int
+    depth int
 ) Result[TermId, KernelErr] {
     var acc = p3_parse_mul(kernel, env, cur, step_inc(depth))?
     var ops = 0
@@ -347,7 +347,7 @@ pure fn p3_parse_mul(
     inout kernel DepKernel,
     env P3ParseEnv,
     inout cur P3TokCursor,
-    depth Int
+    depth int
 ) Result[TermId, KernelErr] {
     var acc = p3_parse_atom(kernel, env, cur, step_inc(depth))?
     var ops = 0
@@ -365,7 +365,7 @@ pure fn p3_parse_arg_list(
     env P3ParseEnv,
     inout cur P3TokCursor,
     close_tok Text,
-    depth Int
+    depth int
 ) Result[List[TermId], KernelErr] {
     var args List[TermId] = []
     var ops = 0
@@ -387,7 +387,7 @@ pure fn p3_parse_atom(
     inout kernel DepKernel,
     env P3ParseEnv,
     inout cur P3TokCursor,
-    depth Int
+    depth int
 ) Result[TermId, KernelErr] {
     let tok = cur.peek()
     if tok == "-" {
@@ -397,7 +397,7 @@ pure fn p3_parse_atom(
             KernelErr.new(
                 InvalidFormat,
                 "negative integer literal `-" ++ nxt
-                ++ "` is not a valid unbounded `Nat` (truncated subtraction satisfies `0 - 1 == 0`)"
+                    ++ "` is not a valid unbounded `Nat` (truncated subtraction satisfies `0 - 1 == 0`)"
             )
         )
     }
@@ -571,7 +571,7 @@ impl DepKernel {
     // Nat Disjoint Constructor Discrimination Proof Synthesizer (`0 != succ(k)`)
     // =========================================================================
 
-    pure fn p3_is_nat_zero(self, tid TermId) Bool {
+    pure fn p3_is_nat_zero(self, tid TermId) bool {
         let nd = self.terms.node(tid)
         (nd.tag == TermTag.Const || nd.tag == TermTag.Ctor) && nd.name == "Nat.zero"
     }
@@ -594,7 +594,7 @@ impl DepKernel {
         a TermId,
         b TermId,
         eq_pf TermId,
-        depth Int
+        depth int
     ) Result[TermId, KernelErr] {
         if depth > 32 {
             return Err(KernelErr.new(TypeMismatch, "Nat discrimination depth limit exceeded"))

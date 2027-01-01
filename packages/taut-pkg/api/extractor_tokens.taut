@@ -6,7 +6,7 @@ import std.text
 import std.verify
 import taut_compiler.syntax
 
-pure fn ext_has_attr(attrs List[syntax.AttrNode], names List[Text]) Bool {
+pure fn ext_has_attr(attrs List[syntax.AttrNode], names List[Text]) bool {
     let an = attrs.len()
     let nn = names.len()
     var i = 0
@@ -26,9 +26,9 @@ pure fn ext_has_attr(attrs List[syntax.AttrNode], names List[Text]) Bool {
 
 pure fn ext_extract_guarantees(
     attrs List[syntax.AttrNode],
-    is_pure Bool,
-    is_async Bool,
-    is_unsafe Bool
+    is_pure bool,
+    is_async bool,
+    is_unsafe bool
 ) ApiGuarantees {
     ApiGuarantees {
         is_pure = is_pure
@@ -45,7 +45,7 @@ pure fn ext_extract_repr(
     tokens List[syntax.Token],
     attrs List[syntax.AttrNode],
     aliases collections.Map[Text, Text]
-) (Bool, Text) {
+) (bool, Text) {
     let an = attrs.len()
     var i = 0
     while i < an {
@@ -66,7 +66,7 @@ pure fn ext_extract_niche(
     tokens List[syntax.Token],
     attrs List[syntax.AttrNode],
     aliases collections.Map[Text, Text]
-) (Bool, Text) {
+) (bool, Text) {
     let an = attrs.len()
     var i = 0
     while i < an {
@@ -118,7 +118,7 @@ pure fn ext_extract_derives(
     uniq
 }
 
-pure fn ext_skip_nl_tok(tokens List[syntax.Token], idx Int) Int
+pure fn ext_skip_nl_tok(tokens List[syntax.Token], idx int) int
     ensures result >= 0
 {
     let n = tokens.len()
@@ -134,9 +134,9 @@ pure fn ext_skip_nl_tok(tokens List[syntax.Token], idx Int) Int
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_ext_parse_tparams_at_contract")
 pure fn ext_parse_tparams_at(
     tokens List[syntax.Token],
-    anchor_ti Int,
+    anchor_ti int,
     aliases collections.Map[Text, Text]
-) (List[Text], Int) {
+) (List[Text], int) {
     let n = tokens.len()
     let ti = ext_skip_nl_tok(tokens, anchor_ti)
     if ti < 0 || ti >= n || !tokens[ti].is_kind(syntax.TokKind.LBracket) {
@@ -265,7 +265,7 @@ pure fn ext_parse_tparams_at(
     (out, api_step_inc(close_ti))
 }
 
-pure fn ext_find_kw_in_decl(tokens List[syntax.Token], decl_start Int, kw syntax.TokKind) Int
+pure fn ext_find_kw_in_decl(tokens List[syntax.Token], decl_start int, kw syntax.TokKind) int
     ensures result >= -1
 {
     let n = tokens.len()
@@ -292,7 +292,7 @@ pure fn ext_find_kw_in_decl(tokens List[syntax.Token], decl_start Int, kw syntax
     -1
 }
 
-pure fn ext_find_ident_in_decl(tokens List[syntax.Token], decl_start Int, word Text) Int
+pure fn ext_find_ident_in_decl(tokens List[syntax.Token], decl_start int, word Text) int
     ensures result >= -1
 {
     let n = tokens.len()
@@ -319,7 +319,7 @@ pure fn ext_find_ident_in_decl(tokens List[syntax.Token], decl_start Int, word T
     -1
 }
 
-pure fn ext_find_matching_rparen_tok(tokens List[syntax.Token], open_ti Int) Int
+pure fn ext_find_matching_rparen_tok(tokens List[syntax.Token], open_ti int) int
     ensures result >= -1
 {
     let n = tokens.len()
@@ -349,7 +349,7 @@ pure fn ext_extract_params(
     arena syntax.AstArena,
     tokens List[syntax.Token],
     params List[syntax.ParamNode],
-    lparen_ti Int,
+    lparen_ti int,
     aliases collections.Map[Text, Text]
 ) List[ApiParam]
     ensures params.len() == 0 => result.len() == 0
@@ -441,10 +441,10 @@ pure fn ext_extract_params(
 pure fn ext_split_fn_clauses(
     arena syntax.AstArena,
     tokens List[syntax.Token],
-    rparen_ti Int,
+    rparen_ti int,
     clauses List[syntax.ExprId],
     aliases collections.Map[Text, Text]
-) (List[Text], List[Text], Bool) {
+) (List[Text], List[Text], bool) {
     var reqs List[Text] = []
     var enss List[Text] = []
     var has_body = false
@@ -453,7 +453,7 @@ pure fn ext_split_fn_clauses(
     if rparen_ti < 0 || rparen_ti >= n {
         return (reqs, enss, false)
     }
-    var kinds List[Int] = []
+    var kinds List[int] = []
     var ti = api_step_inc(rparen_ti)
     var pdep = 0
     var bdep = 0
@@ -508,7 +508,7 @@ pure fn ext_split_fn_clauses(
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_ext_extract_trait_supertraits_contract")
 pure fn ext_extract_trait_supertraits(
     tokens List[syntax.Token],
-    after_tp_ti Int,
+    after_tp_ti int,
     aliases collections.Map[Text, Text]
 ) List[Text] {
     let n = tokens.len()
@@ -548,9 +548,9 @@ pure fn ext_extract_trait_supertraits(
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_ext_extract_impl_header_contract")
 pure fn ext_extract_impl_header(
     tokens List[syntax.Token],
-    decl_start Int,
+    decl_start int,
     aliases collections.Map[Text, Text]
-) (List[Text], Bool, Text, Text) {
+) (List[Text], bool, Text, Text) {
     let impl_ti = ext_find_kw_in_decl(tokens, decl_start, syntax.TokKind.KwImpl)
     if impl_ti < 0 {
         return ([], false, "", "")
@@ -582,11 +582,11 @@ pure fn ext_extract_impl_header(
     (tps, false, "", first_ty)
 }
 
-pure fn ext_is_pub_export(vis syntax.VisKind) Bool {
+pure fn ext_is_pub_export(vis syntax.VisKind) bool {
     vis.tag() == syntax.VisKind.VisPub.tag()
 }
 
-pure fn ext_is_test_fn(attrs List[syntax.AttrNode]) Bool {
+pure fn ext_is_test_fn(attrs List[syntax.AttrNode]) bool {
     ext_has_attr(attrs, ["test", "testing.test", "std.testing.test"])
 }
 

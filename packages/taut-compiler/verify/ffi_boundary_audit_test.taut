@@ -85,7 +85,7 @@ extern "C" fn sqlite3_exec(
     sql CStr,
     cb Ptr[CVoid],
     arg MutPtr[CVoid],
-    err_out MutPtr[MutPtr[UInt8]]
+    err_out MutPtr[MutPtr[u8]]
 ) CInt
 
 @ffi.link("sqlite3")
@@ -97,7 +97,7 @@ extern "C" fn sqlite3_changes(db MutPtr[CVoid]) CInt
 
 pub record SafeSqliteDb {
     raw  MutPtr[CVoid]
-    open Bool
+    open bool
 }
 
 impl ops.Drop for SafeSqliteDb {
@@ -122,7 +122,7 @@ impl SafeSqliteDb {
             let slot = raw_alloc(8).as(MutPtr[MutPtr[CVoid]])
             let rc = sqlite3_open(text_cstr(path), slot)
             let db = ptr_read(slot)
-            raw_free(slot.as(MutPtr[UInt8]), 8)
+            raw_free(slot.as(MutPtr[u8]), 8)
             if rc != 0 {
                 return Err("sqlite3_open failed")
             }
@@ -130,25 +130,25 @@ impl SafeSqliteDb {
         }
     }
 
-    pub fn exec(self, sql Text) Result[Int, Text]
+    pub fn exec(self, sql Text) Result[int, Text]
         requires sql.len() > 0
         ensures match result { Ok(n) => n >= 0, Err(_) => true }
     {
         unsafe {
-            let rc = sqlite3_exec(self.raw, text_cstr(sql), null_ptr[CVoid]().as(Ptr[CVoid]), null_ptr[CVoid](), null_ptr[MutPtr[UInt8]]())
+            let rc = sqlite3_exec(self.raw, text_cstr(sql), null_ptr[CVoid]().as(Ptr[CVoid]), null_ptr[CVoid](), null_ptr[MutPtr[u8]]())
             if rc != 0 {
                 return Err("sqlite3_exec failed")
             }
-            let ch = sqlite3_changes(self.raw).as(Int)
+            let ch = sqlite3_changes(self.raw).as(int)
             Ok(if ch >= 0 { ch } else { 0 })
         }
     }
 
-    pub async fn recent_changes(self) Int
+    pub async fn recent_changes(self) int
         ensures result >= 0
     {
         unsafe {
-            let n = sqlite3_changes(self.raw).as(Int)
+            let n = sqlite3_changes(self.raw).as(int)
             if n >= 0 { n } else { 0 }
         }
     }
@@ -180,7 +180,7 @@ fn test_ffi_boundary_positive_linear_handle_and_refined_types() {
     let src = """
 import std.ffi
 
-pub type ValidFd = Int where self >= 0
+pub type ValidFd = int where self >= 0
 
 @ffi.nonblocking
 extern "C" fn c_fd_dup(src_fd CInt) CInt
@@ -192,7 +192,7 @@ pub record LinearToken {
 
 pub fn dup_fd(fd ValidFd) Result[ValidFd, Text] {
     unsafe {
-        let rc = c_fd_dup(fd.raw().as(CInt)).as(Int)
+        let rc = c_fd_dup(fd.raw().as(CInt)).as(int)
         if rc < 0 {
             return Err("dup failed")
         }
@@ -214,10 +214,10 @@ pub fn dup_fd(fd ValidFd) Result[ValidFd, Text] {
 @test
 fn test_ffi_boundary_negative_b1_bare_int_handle_and_sentinel() {
     let src = """
-extern "C" fn raw_db_open(path Int) Int
-extern "C" fn raw_db_close(handle Int) CInt
+extern "C" fn raw_db_open(path int) int
+extern "C" fn raw_db_close(handle int) CInt
 
-pub fn open_db(path Text) Int
+pub fn open_db(path Text) int
     requires path.len() > 0
 {
     unsafe {
@@ -229,7 +229,7 @@ pub fn open_db(path Text) Int
     }
 }
 
-pub fn close_db(handle Int) Result[Unit, Text]
+pub fn close_db(handle int) Result[Unit, Text]
     requires handle > 0
 {
     unsafe {
@@ -311,7 +311,7 @@ pub fn bad_discard(stmt MutPtr[CVoid]) Unit
     }
 }
 
-pub fn bad_unread_rc(stmt MutPtr[CVoid]) Int
+pub fn bad_unread_rc(stmt MutPtr[CVoid]) int
     requires !ptr_is_null(stmt)
     ensures result >= 0
 {
@@ -345,7 +345,7 @@ import std.ffi
 extern "C" fn sqlite3_open(filename CStr, pp_db MutPtr[MutPtr[CVoid]]) CInt
 
 @ffi.nonblocking
-extern "C" fn qsort(base MutPtr[CVoid], nmemb USize, size USize, compar fn(Ptr[CVoid], Ptr[CVoid]) CInt)
+extern "C" fn qsort(base MutPtr[CVoid], nmemb usize, size usize, compar fn(Ptr[CVoid], Ptr[CVoid]) CInt)
 
 @ffi.nonblocking
 extern "C" fn sqlite3_exec(db MutPtr[CVoid], sql CStr) CInt
@@ -444,6 +444,6 @@ fn test_ffi_boundary_real_taut_db_sqlite_audit() {
 
 @test
 fn test_ffi_boundary_fail_closed_parse_and_empty_label() {
-    testing.assert_true(FfiBoundaryAuditor.audit_source("", "pub fn x() Int { 0 }").is_err(), "empty label rejected")
+    testing.assert_true(FfiBoundaryAuditor.audit_source("", "pub fn x() int { 0 }").is_err(), "empty label rejected")
     testing.assert_true(FfiBoundaryAuditor.audit_source("bad.taut", "extern \"C\" fn broken(").is_err(), "syntax error rejected fail-closed")
 }

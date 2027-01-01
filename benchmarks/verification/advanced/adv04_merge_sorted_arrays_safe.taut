@@ -2,13 +2,13 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis merge step preserving combined length & bounds.
 // License: MIT
 
-pub pure fn merge_sorted(a List[Int], b List[Int]) List[Int]
+pub pure fn merge_sorted(a List[int], b List[int]) List[int]
     requires len(a) <= 10000 && len(b) <= 10000
     ensures len(result) == len(a) + len(b)
 {
     let na = len(a)
     let nb = len(b)
-    var out List[Int] = []
+    var out List[int] = []
     var i = 0
     var j = 0
     while i < na && j < nb
@@ -46,7 +46,7 @@ pub pure fn merge_sorted(a List[Int], b List[Int]) List[Int]
     out
 }
 
-pub fn main() Int {
+pub fn main() int {
     let m = merge_sorted([1, 4, 9], [2, 4, 6, 10])
     assert len(m) == 7
     assert m[0] == 1 && m[1] == 2 && m[2] == 4 && m[3] == 4 && m[4] == 6 && m[5] == 9 && m[6] == 10

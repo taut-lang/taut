@@ -14,15 +14,15 @@ import taut_ai.optim
 // =========================================================================
 
 record TestRng {
-    state UInt64
+    state u64
 }
 
 impl TestRng {
-    pure fn new(seed UInt64) TestRng {
+    pure fn new(seed u64) TestRng {
         TestRng { state = if seed == 0u64 { 0x9E3779B97F4A7C15u64 } else { seed } }
     }
 
-    fn next_u64(inout self) UInt64 {
+    fn next_u64(inout self) u64 {
         var x = self.state
         x = x ^ (x << 13u64)
         x = x ^ (x >> 7u64)
@@ -31,23 +31,23 @@ impl TestRng {
         x
     }
 
-    fn uniform_f64(inout self) Float {
-        let bits = (self.next_u64() >> 11u64).wrapping_as(Int)
-        let u = (bits.as(Float)) / 9007199254740992.0
+    fn uniform_f64(inout self) float {
+        let bits = (self.next_u64() >> 11u64).wrapping_as(int)
+        let u = (bits.as(float)) / 9007199254740992.0
         if u > 1e-12 { u } else { 1e-12 }
     }
 
-    fn gauss(inout self, std Float32) Float32 {
+    fn gauss(inout self, std f32) f32 {
         let u1 = self.uniform_f64()
         let u2 = self.uniform_f64()
         let neg_2ln = -2.0 * layers.ln_f64(u1)
         let r = math.sqrt(types.clamp_non_neg(neg_2ln))
         let theta = 2.0 * math.PI * u2
-        (r * fft.cos_f64(theta)).as!(Float32) * std
+        (r * fft.cos_f64(theta)).as!(f32) * std
     }
 }
 
-fn assert_close_f32(got Float32, expected Float32, abs_tol Float32, rel_tol Float32) {
+fn assert_close_f32(got f32, expected f32, abs_tol f32, rel_tol f32) {
     let diff = layers.abs_f32(got - expected)
     let scale = layers.abs_f32(got) + layers.abs_f32(expected)
     assert diff <= abs_tol || diff <= rel_tol * scale
@@ -60,7 +60,7 @@ fn assert_close_f32(got Float32, expected Float32, abs_tol Float32, rel_tol Floa
 @test
 fn test_speedrun_ops_rope_qknorm_relu_sq_softcap() {
     let eps = 1e-3f32
-    let xs List[Float32] = [-2.5f32, -0.7f32, -0.05f32, 0.15f32, 0.85f32, 2.3f32]
+    let xs List[f32] = [-2.5f32, -0.7f32, -0.05f32, 0.15f32, 0.85f32, 2.3f32]
     var i = 0
     while i < xs.len()
         invariant i >= 0 && i <= xs.len()
@@ -74,7 +74,7 @@ fn test_speedrun_ops_rope_qknorm_relu_sq_softcap() {
         assert_close_f32(r_ana, r_num, 2e-3f32, 2e-2f32)
 
         // Logit softcap boundedness + finite-difference gradient check
-        let cap Float32 = 30.0f32
+        let cap f32 = 30.0f32
         let sc_val = layers.softcap(x * 10.0f32, cap)
         assert sc_val >= 0.0f32 - cap && sc_val <= cap
         let sc_num = (layers.softcap(x * 10.0f32 + eps, cap) - layers.softcap(x * 10.0f32 - eps, cap)) / (2.0f32 * eps)
@@ -85,12 +85,12 @@ fn test_speedrun_ops_rope_qknorm_relu_sq_softcap() {
 
     // Vectorized & in-place ReLU^2 / Softcap parity
     let rv = layers.relu_sq_vec(xs)
-    var r_in List[Float32] = [-2.5f32, -0.7f32, -0.05f32, 0.15f32, 0.85f32, 2.3f32]
+    var r_in List[f32] = [-2.5f32, -0.7f32, -0.05f32, 0.15f32, 0.85f32, 2.3f32]
     layers.relu_sq_inplace(r_in)
     assert rv.len() == 6 && rv[0] == 0.0f32 && layers.abs_f32(rv[5] - r_in[5]) < 1e-6f32
 
     let sv = layers.softcap_vec([-1.0e9f32, 0.0f32, 1.0e9f32], 30.0f32)
-    var s_in List[Float32] = [-1.0e9f32, 0.0f32, 1.0e9f32]
+    var s_in List[f32] = [-1.0e9f32, 0.0f32, 1.0e9f32]
     layers.softcap_inplace(s_in, 30.0f32)
     assert sv[0] >= -30.0f32 && sv[0] < -29.9f32 && sv[1] == 0.0f32 && sv[2] <= 30.0f32 && sv[2] > 29.9f32
     assert layers.abs_f32(sv[2] - s_in[2]) < 1e-6f32
@@ -229,8 +229,8 @@ fn test_speedrun_ops_rope_qknorm_relu_sq_softcap() {
 @test
 fn test_muon_newton_schulz_ill_conditioned_and_vector_fallbacks() {
     var rng = TestRng.new(303u64)
-    let shapes_r List[Int] = [16, 32, 8]
-    let shapes_c List[Int] = [16, 8, 32]
+    let shapes_r List[int] = [16, 32, 8]
+    let shapes_c List[int] = [16, 8, 32]
     var si = 0
     while si < 3
         invariant si >= 0 && si <= 3
@@ -240,12 +240,12 @@ fn test_muon_newton_schulz_ill_conditioned_and_vector_fallbacks() {
         let n = r * c
         // Build an ill-conditioned matrix: row/col geometric scaling spanning 1e-2 .. 1e2 (~1e4 cond)
         var mat = layers.zeros_f32(n)
-        var row_scale Float32 = 10.0f32
+        var row_scale f32 = 10.0f32
         var ri = 0
         while ri < r
             invariant ri >= 0 && ri <= r && mat.len() == n
         {
-            var col_scale Float32 = 1.0f32
+            var col_scale f32 = 1.0f32
             var ci = 0
             while ci < c
                 invariant ci >= 0 && ci <= c && mat.len() == n
@@ -327,9 +327,9 @@ fn test_muon_newton_schulz_ill_conditioned_and_vector_fallbacks() {
     }
 
     // 1D Vector fallback tests: BOTH AdamW AND Sgd descend quadratic objective cleanly!
-    let target List[Float32] = [2.0f32, -1.5f32, 0.75f32, -3.0f32]
+    let target List[f32] = [2.0f32, -1.5f32, 0.75f32, -3.0f32]
     let fbs List[optim.VectorFallback] = [optim.VectorFallback.AdamW, optim.VectorFallback.Sgd]
-    let lrs List[Float32] = [0.12f32, 0.06f32]
+    let lrs List[f32] = [0.12f32, 0.06f32]
     var fi = 0
     while fi < 2
         invariant fi >= 0 && fi <= 2
@@ -367,7 +367,7 @@ fn test_muon_newton_schulz_ill_conditioned_and_vector_fallbacks() {
                     step += 1
                 }
                 assert st.step() == 50
-                var err_sq Float32 = 0.0f32
+                var err_sq f32 = 0.0f32
                 var j = 0
                 while j < 4
                     invariant j >= 0 && j <= 4
@@ -391,11 +391,11 @@ fn test_muon_newton_schulz_ill_conditioned_and_vector_fallbacks() {
 @test
 fn test_dosa_exact_equivalence_and_causal_non_leakage() {
     // Part A: Exact equivalence at seq_len = 64 (multiple of B=16) AND seq_len = 50 (non-multiple of B=8)
-    let cfgs_h List[Int] = [4, 2]
-    let cfgs_d List[Int] = [8, 4]
-    let cfgs_b List[Int] = [16, 8]
-    let cfgs_t List[Int] = [64, 50]
-    let cfgs_k List[Int] = [4, 7]
+    let cfgs_h List[int] = [4, 2]
+    let cfgs_d List[int] = [8, 4]
+    let cfgs_b List[int] = [16, 8]
+    let cfgs_t List[int] = [64, 50]
+    let cfgs_k List[int] = [4, 7]
     var ci = 0
     while ci < 2
         invariant ci >= 0 && ci <= 2
@@ -406,7 +406,7 @@ fn test_dosa_exact_equivalence_and_causal_non_leakage() {
         let sl = cfgs_t[ci]
         let tk = cfgs_k[ci]
         let total = sl * nh * hd
-        var rng = TestRng.new((606 + ci).as(UInt64))
+        var rng = TestRng.new((606 + ci).as(u64))
         var q = layers.zeros_f32(total)
         var k = layers.zeros_f32(total)
         var v = layers.zeros_f32(total)
@@ -431,7 +431,7 @@ fn test_dosa_exact_equivalence_and_causal_non_leakage() {
                 assert eng.forward_dense(q, k, v, out_dense, sl).is_ok()
                 assert eng.forward(q, k, v, out_dosa, sl).is_ok()
 
-                var max_diff Float32 = 0.0f32
+                var max_diff f32 = 0.0f32
                 var idx = 0
                 while idx < total
                     invariant idx >= 0 && idx <= total
@@ -510,7 +510,7 @@ fn test_dosa_exact_equivalence_and_causal_non_leakage() {
             var out_orig = layers.zeros_f32(total)
             assert eng.forward(q, k, v, out_orig, seq_len).is_ok()
 
-            let cutoffs List[Int] = [31, 35]
+            let cutoffs List[int] = [31, 35]
             var ci2 = 0
             while ci2 < 2
                 invariant ci2 >= 0 && ci2 <= 2
@@ -564,27 +564,27 @@ fn test_dosa_exact_equivalence_and_causal_non_leakage() {
 // Compact verified 1-block causal sequence model comparing:
 //   - Baseline (use_speedrun = false): learned wpe + Pre-RMSNorm + uncapped GELU + AdamW
 //   - Speedrun (use_speedrun = true):  RoPE + QkNorm + ReLU^2 + Logit Softcap + Muon (2D) + AdamW (1D)
-const VOCAB_N Int = 8
-const SEQ_N Int = 8
-const MODEL_D Int = 16
-const HEADS_N Int = 4
-const HDIM_N Int = 4
-const MLP_N Int = 32
-const W1_OFF Int = 0
-const W2_OFF Int = 512
-const WQ_OFF Int = 1024
-const WK_OFF Int = 1280
-const WV_OFF Int = 1536
-const WO_OFF Int = 1792
-const MAT_TOTAL Int = 2048
-const VEC_TOTAL Int = 384 // wte (128) + wpe (128) + lm_head (128)
+const VOCAB_N int = 8
+const SEQ_N int = 8
+const MODEL_D int = 16
+const HEADS_N int = 4
+const HDIM_N int = 4
+const MLP_N int = 32
+const W1_OFF int = 0
+const W2_OFF int = 512
+const WQ_OFF int = 1024
+const WK_OFF int = 1280
+const WV_OFF int = 1536
+const WO_OFF int = 1792
+const MAT_TOTAL int = 2048
+const VEC_TOTAL int = 384 // wte (128) + wpe (128) + lm_head (128)
 
-pure fn mini_gelu(x Float32) Float32 {
+pure fn mini_gelu(x f32) f32 {
     let u = 0.79788456f32 * (x + 0.044715f32 * x * x * x)
     0.5f32 * x * (1.0f32 + layers.tanh_f32(u))
 }
 
-pure fn mini_gelu_grad(x Float32, dy Float32) Float32 {
+pure fn mini_gelu_grad(x f32, dy f32) f32 {
     let x2 = x * x
     let u = 0.79788456f32 * (x + 0.044715f32 * x2 * x)
     let t = layers.tanh_f32(u)
@@ -593,14 +593,14 @@ pure fn mini_gelu_grad(x Float32, dy Float32) Float32 {
 }
 
 pure fn mini_matvec(
-    w List[Float32],
-    w_off Int,
-    x List[Float32],
-    x_off Int,
-    inout out List[Float32],
-    out_off Int,
-    nout Int,
-    nin Int,
+    w List[f32],
+    w_off int,
+    x List[f32],
+    x_off int,
+    inout out List[f32],
+    out_off int,
+    nout int,
+    nin int,
 )
     requires nout >= 1 && nout <= 32 && nin >= 1 && nin <= 32
     requires w_off >= 0 && w_off <= 1048576 && w_off + nout * nin <= w.len()
@@ -619,17 +619,17 @@ pure fn mini_matvec(
 }
 
 pure fn mini_matvec_bwd(
-    w List[Float32],
-    inout dw List[Float32],
-    at Int,
-    x List[Float32],
-    x_off Int,
-    dout List[Float32],
-    dout_off Int,
-    inout dx List[Float32],
-    dx_off Int,
-    nout Int,
-    nin Int,
+    w List[f32],
+    inout dw List[f32],
+    at int,
+    x List[f32],
+    x_off int,
+    dout List[f32],
+    dout_off int,
+    inout dx List[f32],
+    dx_off int,
+    nout int,
+    nin int,
 )
     requires nout >= 1 && nout <= 32 && nin >= 1 && nin <= 32
     requires at >= 0 && at + nout * nin <= w.len() && dw.len() == w.len()
@@ -659,23 +659,23 @@ pure fn mini_matvec_bwd(
 }
 
 record MiniSeqModel {
-    use_speedrun Bool
+    use_speedrun bool
     rope         layers.RotaryEmbedding
     qkn          layers.QkNorm
     rms16        layers.QkNorm
-    mat_w        List[Float32]
-    mat_g        List[Float32]
-    vec_w        List[Float32]
-    vec_g        List[Float32]
+    mat_w        List[f32]
+    mat_g        List[f32]
+    vec_w        List[f32]
+    vec_g        List[f32]
     opt          optim.MuonState
-    where mat_w.len() == MAT_TOTAL && mat_g.len() == MAT_TOTAL
+        where mat_w.len() == MAT_TOTAL && mat_g.len() == MAT_TOTAL
         && vec_w.len() == VEC_TOTAL && vec_g.len() == VEC_TOTAL
         && rope.max_pos >= SEQ_N && rope.head_dim == HDIM_N
         && qkn.head_dim == HDIM_N && rms16.head_dim == MODEL_D
 }
 
 impl MiniSeqModel {
-    fn new(use_speedrun Bool, seed UInt64) Result[MiniSeqModel, Text] {
+    fn new(use_speedrun bool, seed u64) Result[MiniSeqModel, Text] {
         let rope = layers.RotaryEmbedding.new(SEQ_N, HDIM_N)?
         let qkn = layers.QkNorm.new(HDIM_N, layers.DEFAULT_RMS_EPS)?
         let rms16 = layers.QkNorm.new(MODEL_D, layers.DEFAULT_RMS_EPS)?
@@ -746,7 +746,7 @@ impl MiniSeqModel {
     }
 
     /// Runs one exact forward + analytical backward + optimizer step on sequence `toks` (`len == SEQ_N`).
-    fn train_step(inout self, toks List[Int], lr_scale Float32) Result[Float32, Text]
+    fn train_step(inout self, toks List[int], lr_scale f32) Result[f32, Text]
         requires toks.len() == SEQ_N
     {
         layers.fill_zero_f32(self.mat_g)
@@ -828,7 +828,7 @@ impl MiniSeqModel {
         }
 
         // Causal attention + MLP + Logits + Cross-Entropy Loss
-        var total_loss Float = 0.0
+        var total_loss float = 0.0
         t = 0
         while t < seq
             invariant t >= 0 && t <= seq
@@ -845,7 +845,7 @@ impl MiniSeqModel {
             {
                 let aw_base = (t * HEADS_N + h) * seq
                 let q_off = t16 + h * HDIM_N
-                var mx Float32 = -1e30f32
+                var mx f32 = -1e30f32
                 var u = 0
                 while u <= t
                     invariant u >= 0 && u <= t + 1 && aw.len() == seq * HEADS_N * seq
@@ -856,7 +856,7 @@ impl MiniSeqModel {
                     if sc > mx { mx = sc }
                     u += 1
                 }
-                var sum_e Float32 = 0.0f32
+                var sum_e f32 = 0.0f32
                 u = 0
                 while u <= t
                     invariant u >= 0 && u <= t + 1 && aw.len() == seq * HEADS_N * seq
@@ -907,7 +907,7 @@ impl MiniSeqModel {
             }
             let tv = t * VOCAB_N
             mini_matvec(self.vec_w, 256, x_out, t16, raw_log, tv, VOCAB_N, MODEL_D)
-            var mx_l Float32 = -1e30f32
+            var mx_l f32 = -1e30f32
             var v_i = 0
             while v_i < VOCAB_N
                 invariant v_i >= 0 && v_i <= VOCAB_N && tmp_p.len() == VOCAB_N
@@ -921,7 +921,7 @@ impl MiniSeqModel {
                 if lv > mx_l { mx_l = lv }
                 v_i += 1
             }
-            var sum_l Float32 = 0.0f32
+            var sum_l f32 = 0.0f32
             v_i = 0
             while v_i < VOCAB_N
                 invariant v_i >= 0 && v_i <= VOCAB_N && probs.len() == seq * VOCAB_N
@@ -940,13 +940,13 @@ impl MiniSeqModel {
                 v_i += 1
             }
             let tgt = if toks[t + 1] >= 0 && toks[t + 1] < VOCAB_N { toks[t + 1] } else { 0 }
-            let pt = probs[tv + tgt].as(Float)
+            let pt = probs[tv + tgt].as(float)
             total_loss = total_loss - layers.ln_f64(if pt > 1e-12 { pt } else { 1e-12 })
             t += 1
         }
 
         // Exact Analytical Backward Pass
-        let inv_seq = 1.0f32 / (seq.as(Float)).as!(Float32)
+        let inv_seq = 1.0f32 / (seq.as(float)).as!(f32)
         var d_k_use = layers.zeros_f32(seq * MODEL_D)
         var d_v = layers.zeros_f32(seq * MODEL_D)
         var d_x_mid = layers.zeros_f32(seq * MODEL_D)
@@ -1036,7 +1036,7 @@ impl MiniSeqModel {
             {
                 let aw_base = (t * HEADS_N + h) * seq
                 let hs = h * HDIM_N
-                var dot_p Float32 = 0.0f32
+                var dot_p f32 = 0.0f32
                 var u = 0
                 while u <= t
                     invariant u >= 0 && u <= t + 1 && t >= 0 && t < seq && d_aw.len() == seq && d_v.len() == seq * MODEL_D
@@ -1182,14 +1182,14 @@ impl MiniSeqModel {
             self.opt.step_vector_at(self.mat_w, self.mat_g, 0, VEC_TOTAL, MAT_TOTAL, lr_scale, false)?
         }
         self.opt.advance_step()
-        Ok((total_loss / (seq.as(Float))).as!(Float32))
+        Ok((total_loss / (seq.as(float))).as!(f32))
     }
 }
 
 @test
 fn test_muon_speedrun_vs_adamw_convergence() {
     // Structured 4-sequence next-token echo/cycle task
-    let seqs List[List[Int]] = [
+    let seqs List[List[int]] = [
         [0, 1, 2, 3, 0, 1, 2, 3],
         [4, 5, 6, 7, 4, 5, 6, 7],
         [1, 3, 5, 7, 1, 3, 5, 7],
@@ -1210,19 +1210,19 @@ fn test_muon_speedrun_vs_adamw_convergence() {
         }
     }
 
-    var base_loss Float32 = 10.0f32
-    var spd_loss Float32 = 10.0f32
+    var base_loss f32 = 10.0f32
+    var spd_loss f32 = 10.0f32
     var base_hit = 999
     var spd_hit = 999
-    let target_loss Float32 = 0.5f32
+    let target_loss f32 = 0.5f32
     let total_steps = 36
 
     var step = 0
     while step < total_steps
         invariant step >= 0 && step <= total_steps
     {
-        let prog = (step.as(Float)) / (total_steps.as(Float))
-        let cos_s = (0.1 + 0.9 * 0.5 * (1.0 + fft.cos_f64(math.PI * prog))).as!(Float32)
+        let prog = (step.as(float)) / (total_steps.as(float))
+        let cos_s = (0.1 + 0.9 * 0.5 * (1.0 + fft.cos_f64(math.PI * prog))).as!(f32)
         let seq = seqs[step % 4]
         assert seq.len() == SEQ_N
         if seq.len() == SEQ_N {

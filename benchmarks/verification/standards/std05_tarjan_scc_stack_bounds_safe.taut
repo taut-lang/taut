@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of Tarjan (1972) strongly connected components stack & lowlink bounds.
 // License: MIT
 
-pub pure fn tarjan_step_bounds(adj List[Int], n Int, start Int) Int
+pub pure fn tarjan_step_bounds(adj List[int], n int, start int) int
     requires 1 <= n && n <= 128
     requires len(adj) == n * n
     requires 0 <= start && start < n
@@ -65,7 +65,7 @@ pub pure fn tarjan_step_bounds(adj List[Int], n Int, start Int) Int
     top
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 3-node cycle 0 -> 1 -> 2 -> 0
     let adj = [
         0, 1, 0,

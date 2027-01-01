@@ -7,10 +7,10 @@ import std.net.reactor
 
 /// Hardening limits for high-concurrency / slow-connection (Slowloris-resistant) multiplexed servers.
 pub record HttpConnLimits {
-    pub max_connections  Int
-    pub max_header_bytes Int
-    pub max_buf_bytes    Int
-    pub idle_timeout_ms  Int
+    pub max_connections  int
+    pub max_header_bytes int
+    pub max_buf_bytes    int
+    pub idle_timeout_ms  int
 }
 
 pub pure fn http_default_limits() HttpConnLimits
@@ -36,7 +36,7 @@ pub fn http_serve_multiplexed_hardened(
     stop AtomicInt,
     evicted_out AtomicInt,
     handler fn(HttpRequest) HttpResponse
-) Int
+) int
     ensures result >= -1
 {
     let lfd = net_tcp_listen(addr)
@@ -49,9 +49,9 @@ pub fn http_serve_multiplexed_hardened(
     let rfd = reactor_new()
     reactor_add(rfd, lfd, reactor.EVENT_READ, 0)
 
-    var conn_fds List[Int] = []
+    var conn_fds List[int] = []
     var conn_bufs List[Bytes] = []
-    var conn_last_ms List[Int] = []
+    var conn_last_ms List[int] = []
     var served = 0
 
     port_out.store(port, sync.ORDER_SEQ_CST)
@@ -66,7 +66,7 @@ pub fn http_serve_multiplexed_hardened(
         while ei < nev
             invariant 0 <= ei && ei <= nev && nev == evs.len() && served >= 0
         {
-            let tok Int = reactor.event_token(evs[ei])
+            let tok int = reactor.event_token(evs[ei])
             if tok == 0 {
                 var accepting = true
                 while accepting

@@ -7,135 +7,135 @@ pub import taut_gpu.common as hal
 import taut_gpu.common.{gpu_init, gpu_lib_compile, gpu_pipe_get}
 
 pub record AiPipelines {
-    lib                Int
+    lib                int
     // Part A: Llama-3.2-1B-Instruct (Q8_0 / Q4_0 / Q4_1 / Q6_K) & Pure-Taut MoE
-    embed_q8_0         Int
-    embed_q4_0         Int
-    embed_q6_k         Int
-    embed_q8_0_batch   Int
-    rmsnorm            Int
-    rmsnorm_f16        Int
-    q8_0_gemv          Int
-    q4_0_gemv          Int
-    q4_1_gemv          Int
-    q6_k_gemv          Int
-    moe_topk_router    Int
-    moe_expert_accum   Int
-    q8_0_gemm_mma        Int
-    q8_0_gemm_batch_mma  Int
-    splitk_reduce        Int
-    rope_kv              Int
-    rope_kv_batch        Int
-    rope_pos_batch       Int
-    paged_kv_scatter     Int
-    gqa_attn             Int
-    gqa_prefill_attn     Int
-    paged_gqa_decode     Int
-    paged_gqa_decode_f32 Int
-    paged_gqa_prefill    Int
-    swiglu_mul           Int
-    swiglu_mul_f16     Int
-    add_vec            Int
-    argmax_s1          Int
-    argmax_s2          Int
+    embed_q8_0         int
+    embed_q4_0         int
+    embed_q6_k         int
+    embed_q8_0_batch   int
+    rmsnorm            int
+    rmsnorm_f16        int
+    q8_0_gemv          int
+    q4_0_gemv          int
+    q4_1_gemv          int
+    q6_k_gemv          int
+    moe_topk_router    int
+    moe_expert_accum   int
+    q8_0_gemm_mma        int
+    q8_0_gemm_batch_mma  int
+    splitk_reduce        int
+    rope_kv              int
+    rope_kv_batch        int
+    rope_pos_batch       int
+    paged_kv_scatter     int
+    gqa_attn             int
+    gqa_prefill_attn     int
+    paged_gqa_decode     int
+    paged_gqa_decode_f32 int
+    paged_gqa_prefill    int
+    swiglu_mul           int
+    swiglu_mul_f16     int
+    add_vec            int
+    argmax_s1          int
+    argmax_s2          int
     // Part B: SD-Turbo FP16 NHWC + Hardware MMA + Winograd F(2x2, 3x3)
-    gemm_f16           Int
-    gemm_f16_small     Int
-    wino_w_trans       Int
-    wino_in_trans      Int
-    wino_out_trans     Int
-    transpose_conv_w   Int
-    pad_nhwc_f16       Int
-    conv2d_nhwc_direct Int
-    conv2d_h8_splittap Int
-    conv2d_h8_reduce9  Int
-    conv2d_nhwc_small  Int
-    clip_embed         Int
-    layernorm_f16      Int
-    gn_nhwc_stats      Int
-    gn_nhwc_norm       Int
-    flash_attn_d64     Int
-    mha_d64            Int
-    softmax_rows_f16   Int
-    transpose_2d_f16   Int
-    gelu_f16           Int
-    geglu_f16          Int
-    silu_f16           Int
-    add_temb_nhwc      Int
-    upsample2x_nhwc    Int
-    concat_nhwc        Int
-    add_vec_f16        Int
-    copy_f16           Int
-    chw_to_nhwc_f16    Int
-    nhwc_to_chw_f32    Int
-    f32_to_f16         Int
-    axpby_f32          Int
-    nhwc_to_rgb24      Int
+    gemm_f16           int
+    gemm_f16_small     int
+    wino_w_trans       int
+    wino_in_trans      int
+    wino_out_trans     int
+    transpose_conv_w   int
+    pad_nhwc_f16       int
+    conv2d_nhwc_direct int
+    conv2d_h8_splittap int
+    conv2d_h8_reduce9  int
+    conv2d_nhwc_small  int
+    clip_embed         int
+    layernorm_f16      int
+    gn_nhwc_stats      int
+    gn_nhwc_norm       int
+    flash_attn_d64     int
+    mha_d64            int
+    softmax_rows_f16   int
+    transpose_2d_f16   int
+    gelu_f16           int
+    geglu_f16          int
+    silu_f16           int
+    add_temb_nhwc      int
+    upsample2x_nhwc    int
+    concat_nhwc        int
+    add_vec_f16        int
+    copy_f16           int
+    chw_to_nhwc_f16    int
+    nhwc_to_chw_f32    int
+    f32_to_f16         int
+    axpby_f32          int
+    nhwc_to_rgb24      int
     // Part C: Whisper ASR (FP16 Metal)
-    whisper_mel_s1     Int
-    whisper_mel_max    Int
-    whisper_mel_norm   Int
-    conv1d_f16         Int
-    gelu_exact_f16     Int
-    whisper_embed_f16  Int
-    gemv_f16           Int
-    gemv_f16_f32       Int
+    whisper_mel_s1     int
+    whisper_mel_max    int
+    whisper_mel_norm   int
+    conv1d_f16         int
+    gelu_exact_f16     int
+    whisper_embed_f16  int
+    gemv_f16           int
+    gemv_f16_f32       int
     // Part D: Kokoro-82M TTS (FP32 + Hardware MMA Dilated Conv1d)
-    albert_embed_f32       Int
-    embed_f32              Int
-    layernorm_f32          Int
-    adalayernorm_f32       Int
-    gelu_tanh_f32          Int
-    leaky_relu_f32         Int
-    concat_style_f32       Int
-    concat4_f32            Int
-    gather_rows_f32        Int
-    dur_sigmoid_sum_f32    Int
-    add3_scale_f32         Int
-    reflect_pad_left1_f32  Int
-    gemm_f32               Int
-    gemv_f32               Int
-    mha_d64_f32            Int
-    transpose_2d_f32       Int
-    bilstm_recur_f32       Int
-    adain_stats_f32        Int
-    adain_lrelu_f32        Int
-    adain_snake_pad_f16    Int
-    adain_snake_f32        Int
-    conv1d_f32             Int
-    transpose_conv1d_w_f16 Int
-    conv1d_dilated_mma     Int
-    dw_convt1d_k3_s2_f32   Int
-    upsample2x_1d_f32      Int
-    transpose_convt1d_w_f32 Int
-    conv_transpose1d_f32   Int
-    sinegen_phase_f32      Int
-    sinegen_source_f32     Int
-    kokoro_stft_f32         Int
-    kokoro_istft_f32        Int
-    kokoro_spec_phase_f32   Int
-    adain_stats_p1_f32      Int
-    adain_mean_reduce_f32   Int
-    adain_stats_p2_f32      Int
-    adain_var_reduce_f32    Int
-    conv1d_tiled_f32        Int
-    convt1d_tiled_f32       Int
+    albert_embed_f32       int
+    embed_f32              int
+    layernorm_f32          int
+    adalayernorm_f32       int
+    gelu_tanh_f32          int
+    leaky_relu_f32         int
+    concat_style_f32       int
+    concat4_f32            int
+    gather_rows_f32        int
+    dur_sigmoid_sum_f32    int
+    add3_scale_f32         int
+    reflect_pad_left1_f32  int
+    gemm_f32               int
+    gemv_f32               int
+    mha_d64_f32            int
+    transpose_2d_f32       int
+    bilstm_recur_f32       int
+    adain_stats_f32        int
+    adain_lrelu_f32        int
+    adain_snake_pad_f16    int
+    adain_snake_f32        int
+    conv1d_f32             int
+    transpose_conv1d_w_f16 int
+    conv1d_dilated_mma     int
+    dw_convt1d_k3_s2_f32   int
+    upsample2x_1d_f32      int
+    transpose_convt1d_w_f32 int
+    conv_transpose1d_f32   int
+    sinegen_phase_f32      int
+    sinegen_source_f32     int
+    kokoro_stft_f32         int
+    kokoro_istft_f32        int
+    kokoro_spec_phase_f32   int
+    adain_stats_p1_f32      int
+    adain_mean_reduce_f32   int
+    adain_stats_p2_f32      int
+    adain_var_reduce_f32    int
+    conv1d_tiled_f32        int
+    convt1d_tiled_f32       int
     // Part E: SmolVLM2-500M-Video-Instruct (FP16 SigLIP ViT + 4x4 PixelShuffle + SmolLM2-360M)
-    vlm_rgb_to_patches_f16  Int
-    vlm_chw_to_patches_f16  Int
-    vlm_pixel_shuffle_f16   Int
-    vlm_embed_scatter_f16   Int
-    rmsnorm_f16_io          Int
-    rope_split_kv_f16       Int
-    gqa_prefill_f16         Int
-    gqa_decode_f16          Int
-    swiglu_f16_io           Int
-    f16_to_f32              Int
-    gemv_f16_fast           Int
-    gemv_f16_f32_fast       Int
-    gemv_qkv_f16            Int
-    gemv_swiglu_f16         Int
-    vlm_embed_step_f16      Int
+    vlm_rgb_to_patches_f16  int
+    vlm_chw_to_patches_f16  int
+    vlm_pixel_shuffle_f16   int
+    vlm_embed_scatter_f16   int
+    rmsnorm_f16_io          int
+    rope_split_kv_f16       int
+    gqa_prefill_f16         int
+    gqa_decode_f16          int
+    swiglu_f16_io           int
+    f16_to_f32              int
+    gemv_f16_fast           int
+    gemv_f16_f32_fast       int
+    gemv_qkv_f16            int
+    gemv_swiglu_f16         int
+    vlm_embed_step_f16      int
 }
 
 /// Compiles ALL pure-Taut `@gpu.kernel` compute shaders emitted by Taut's own `gpu_embedded_msl()`!
@@ -309,7 +309,7 @@ pub fn bench_read_file(path Text) Result[Bytes, Text] {
 }
 
 /// Parses a strictly positive base-10 integer, returning `def_v` on empty/invalid input.
-pub pure fn bench_parse_pos_int(s Text, def_v Int) Int {
+pub pure fn bench_parse_pos_int(s Text, def_v int) int {
     if len(s) == 0 { return def_v }
     var v = 0
     for i in 0..len(s) {
@@ -324,7 +324,7 @@ pub pure fn bench_parse_pos_int(s Text, def_v Int) Int {
 }
 
 /// Computes the median of a list of `Float` timings via insertion sort.
-pub pure fn bench_median(xs List[Float]) Float {
+pub pure fn bench_median(xs List[float]) float {
     let n = len(xs)
     if n == 0 { return 0.0 }
     var arr = xs
@@ -339,5 +339,3 @@ pub pure fn bench_median(xs List[Float]) Float {
     }
     arr[n / 2]
 }
-
-

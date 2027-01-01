@@ -3,13 +3,13 @@
 // License: MIT
 
 pub record Ledger {
-    checking Int
-    escrow Int
-    total Int
+    checking int
+    escrow int
+    total int
 } where checking >= 0 && escrow >= 0 && checking + escrow == total && total <= 1000000000
 
 impl Ledger {
-    pub fn lock(inout self, amount Int where self >= 0 && self <= 1000000000) Bool
+    pub fn lock(inout self, amount int where self >= 0 && self <= 1000000000) bool
         ensures self.total == old(self.total)
     {
         if amount <= self.checking {
@@ -21,7 +21,7 @@ impl Ledger {
         }
     }
 
-    pub fn release(inout self, amount Int where self >= 0 && self <= 1000000000) Bool
+    pub fn release(inout self, amount int where self >= 0 && self <= 1000000000) bool
         ensures self.total == old(self.total)
     {
         if amount <= self.escrow {
@@ -34,7 +34,7 @@ impl Ledger {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     var l = Ledger { checking = 500, escrow = 100, total = 600 }
     assert l.lock(200)
     assert l.checking == 300 && l.escrow == 300

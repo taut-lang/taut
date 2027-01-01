@@ -12,20 +12,20 @@ import std.core as ops
 /// Nominal index key trait for `TypedList[K, V]` (D-64).
 /// Implement for any zero-cost `@distinct` integer handle/ID type (`BlockId`, `VRegId`, `FuncIdx`).
 pub trait ListKey {
-    pure fn to_index(self) Int
+    pure fn to_index(self) int
         ensures result >= 0
-    pure fn from_index(idx Int) Self
+    pure fn from_index(idx int) Self
         requires idx >= 0
 }
 
-impl ListKey for Int {
-    pub pure fn to_index(self) Int
+impl ListKey for int {
+    pub pure fn to_index(self) int
         ensures result >= 0
     {
         if self < 0 { 0 } else { self }
     }
 
-    pub pure fn from_index(idx Int) Int
+    pub pure fn from_index(idx int) int
         requires idx >= 0
         ensures result == idx && result >= 0
     {
@@ -46,7 +46,7 @@ impl[K ListKey, V] TypedList[K, V] {
     }
 
     /// Creates an empty `TypedList[K, V]` reserving logical capacity hint `cap`.
-    pub pure fn with_capacity(cap types.NonNegative[Int]) TypedList[K, V]
+    pub pure fn with_capacity(cap types.NonNegative[int]) TypedList[K, V]
         ensures len(result.items) == 0
     {
         discard cap
@@ -55,7 +55,7 @@ impl[K ListKey, V] TypedList[K, V] {
     }
 
     /// Creates a `TypedList[K, V]` pre-filled with `n` copies of `init`.
-    pub pure fn filled(n types.NonNegative[Int], init V) TypedList[K, V]
+    pub pure fn filled(n types.NonNegative[int], init V) TypedList[K, V]
         ensures result.items.len() == n
     {
         let items = List.filled(n, init)
@@ -63,14 +63,14 @@ impl[K ListKey, V] TypedList[K, V] {
     }
 
     @inline
-    pub pure fn len(self) types.NonNegative[Int]
+    pub pure fn len(self) types.NonNegative[int]
         ensures result == len(self.items)
     {
         len(self.items)
     }
 
     @inline
-    pub pure fn is_empty(self) Bool
+    pub pure fn is_empty(self) bool
         ensures result == (len(self.items) == 0)
     {
         len(self.items) == 0
@@ -94,7 +94,7 @@ impl[K ListKey, V] TypedList[K, V] {
 
     /// Returns whether key `k` refers to a valid slot in this list.
     @inline
-    pub pure fn contains_key(self, k K) Bool {
+    pub pure fn contains_key(self, k K) bool {
         let idx = k.to_index()
         idx >= 0 && idx < len(self.items)
     }
@@ -139,7 +139,7 @@ impl[K ListKey, V] TypedList[K, V] {
     }
 
     /// Bounds-checked overwrite returning `true` when `k` is in range.
-    pub fn try_set(inout self, k K, val V) Bool
+    pub fn try_set(inout self, k K, val V) bool
         ensures len(self.items) == old(len(self.items))
         ensures !result || len(self.items) > 0
     {

@@ -2,16 +2,16 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis sorting multiset-permutation & global sortedness proof.
 // License: MIT
 
-pub alias SmallKey = Int where 0 <= self && self < 4
+pub alias SmallKey = int where 0 <= self && self < 4
 
-pub pure fn key_indicator(v SmallKey, target SmallKey) Int
+pub pure fn key_indicator(v SmallKey, target SmallKey) int
     ensures result == 0 || result == 1
 {
     if v == target { 1 } else { 0 }
 }
 
 // Local swap permutation lemma: swapping any two elements preserves every key's frequency and sum.
-pub pure fn swap_preserves_multiset(a SmallKey, b SmallKey, target SmallKey) Int
+pub pure fn swap_preserves_multiset(a SmallKey, b SmallKey, target SmallKey) int
     ensures result == 1
 {
     let before = key_indicator(a, target) + key_indicator(b, target)
@@ -27,7 +27,7 @@ pub pure fn swap_preserves_multiset(a SmallKey, b SmallKey, target SmallKey) Int
 pub pure fn counting_sort_perm_safe(xs List[SmallKey]) List[SmallKey]
     requires len(xs) <= 32
     ensures len(result) == len(xs)
-    ensures forall p in 0..len(result): forall q in 0..len(result): p < q => result[p] <= result[q]
+    ensures forall p in 0..len(result) { forall q in 0..len(result) { p < q => result[p] <= result[q] } }
 {
     let n = len(xs)
     var c0 = 0
@@ -62,7 +62,7 @@ pub pure fn counting_sort_perm_safe(xs List[SmallKey]) List[SmallKey]
     while k0 < c0
         invariant 0 <= k0 && k0 <= c0
         invariant len(out) == k0
-        invariant forall p in 0..len(out): out[p] == 0
+        invariant forall p in 0..len(out) { out[p] == 0 }
         decreases c0 - k0
     {
         out.push(0)
@@ -73,8 +73,8 @@ pub pure fn counting_sort_perm_safe(xs List[SmallKey]) List[SmallKey]
     while k1 < c1
         invariant 0 <= k1 && k1 <= c1
         invariant len(out) == c0 + k1
-        invariant forall p in 0..c0: out[p] == 0
-        invariant forall p in c0..len(out): out[p] == 1
+        invariant forall p in 0..c0 { out[p] == 0 }
+        invariant forall p in c0..len(out) { out[p] == 1 }
         decreases c1 - k1
     {
         out.push(1)
@@ -86,9 +86,9 @@ pub pure fn counting_sort_perm_safe(xs List[SmallKey]) List[SmallKey]
     while k2 < c2
         invariant 0 <= k2 && k2 <= c2
         invariant len(out) == b2 + k2
-        invariant forall p in 0..c0: out[p] == 0
-        invariant forall p in c0..b2: out[p] == 1
-        invariant forall p in b2..len(out): out[p] == 2
+        invariant forall p in 0..c0 { out[p] == 0 }
+        invariant forall p in c0..b2 { out[p] == 1 }
+        invariant forall p in b2..len(out) { out[p] == 2 }
         decreases c2 - k2
     {
         out.push(2)
@@ -100,10 +100,10 @@ pub pure fn counting_sort_perm_safe(xs List[SmallKey]) List[SmallKey]
     while k3 < c3
         invariant 0 <= k3 && k3 <= c3
         invariant len(out) == b3 + k3
-        invariant forall p in 0..c0: out[p] == 0
-        invariant forall p in c0..b2: out[p] == 1
-        invariant forall p in b2..b3: out[p] == 2
-        invariant forall p in b3..len(out): out[p] == 3
+        invariant forall p in 0..c0 { out[p] == 0 }
+        invariant forall p in c0..b2 { out[p] == 1 }
+        invariant forall p in b2..b3 { out[p] == 2 }
+        invariant forall p in b3..len(out) { out[p] == 3 }
         decreases c3 - k3
     {
         out.push(3)
@@ -118,7 +118,7 @@ pub pure fn counting_sort_perm_safe(xs List[SmallKey]) List[SmallKey]
     out
 }
 
-pub fn main() Int {
+pub fn main() int {
     assert swap_preserves_multiset(3, 1, 1) == 1
     let xs List[SmallKey] = [3, 1, 2, 0, 3, 1, 0, 2]
     let ys = counting_sort_perm_safe(xs)

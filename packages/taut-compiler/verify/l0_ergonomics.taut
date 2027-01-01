@@ -9,7 +9,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Returns true iff `eid` is an unconditionally diverging core call (`panic(...)`, `unreachable(...)`).
-pure fn is_diverging_call_expr(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn is_diverging_call_expr(arena syntax.AstArena, eid syntax.ExprId) bool {
     if !eid.is_some() {
         return false
     }
@@ -37,7 +37,7 @@ pure fn is_diverging_call_expr(arena syntax.AstArena, eid syntax.ExprId) Bool {
 
 impl Ty {
     /// True iff `self` is a `@ffi.repr(...)` unit enum with statically known integer discriminants.
-    pure fn is_repr_unit_enum(self, types TypeTable) Bool {
+    pure fn is_repr_unit_enum(self, types TypeTable) bool {
         if self.kind.tag() != TyKind.TyEnum.tag() {
             return false
         }
@@ -49,7 +49,7 @@ impl Ty {
 }
 
 /// True iff `ename` names a `@ffi.repr(...)` unit enum with statically known integer discriminants.
-pure fn is_repr_unit_enum_name(ename Text, types TypeTable) Bool {
+pure fn is_repr_unit_enum_name(ename Text, types TypeTable) bool {
     if ename.is_empty() {
         return false
     }
@@ -61,11 +61,11 @@ pure fn is_repr_unit_enum_name(ename Text, types TypeTable) Bool {
 
 /// Computes the exact discriminant list of a `@ffi.repr(...)` unit `DkEnum` declaration.
 /// Returns `[]` if `d` is not a `@ffi.repr` unit enum or has any payload/non-constant discriminant.
-pure fn decl_repr_unit_enum_discrs(arena syntax.AstArena, d syntax.DeclNode) List[Int] {
+pure fn decl_repr_unit_enum_discrs(arena syntax.AstArena, d syntax.DeclNode) List[int] {
     if d.kind.tag() != syntax.DeclKind.DkEnum.tag() || !attrs_has(d.attrs, "ffi.repr") || d.variants.len() == 0 {
         return []
     }
-    var out List[Int] = []
+    var out List[int] = []
     var next_d = 0
     var next_ok = true
     var vi = 0
@@ -101,7 +101,7 @@ pure fn lookup_repr_enum_variant_discr_by_name(
     arena syntax.AstArena,
     ename Text,
     vname Text
-) Option[(Text, Int)] {
+) Option[(Text, int)] {
     if vname.is_empty() {
         return None
     }
@@ -141,7 +141,7 @@ pure fn resolve_repr_enum_variant_discr(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env
-) Option[(Text, Int)] {
+) Option[(Text, int)] {
     resolve_repr_enum_variant_discr_d(arena, eid, env, 0)
 }
 
@@ -188,9 +188,9 @@ pure fn refine_repr_enum_cmp(
     arena syntax.AstArena,
     lhs syntax.ExprId,
     rhs syntax.ExprId,
-    op_tag UInt8,
+    op_tag u8,
     inout env L0Env
-) Bool {
+) bool {
     if op_tag != syntax.BinOpKind.BinEq.tag() && op_tag != syntax.BinOpKind.BinNe.tag() {
         return false
     }
@@ -268,9 +268,9 @@ pure fn collect_repr_enum_pat_discrs(
     repr_enums L0ReprEnumIndex,
     pat_id syntax.PatId,
     inout res_enum Text,
-    inout out List[Int],
-    depth Int
-) Bool {
+    inout out List[int],
+    depth int
+) bool {
     if depth > 16 || !pat_id.is_some() { return false }
     let pn = match arena_get_pat(arena, pat_id) { Some(p) => p, None => { return false } }
     if pn.kind.tag() == syntax.PatKind.PatVariant.tag() && pn.sub_pats.len() == 0 {
@@ -309,7 +309,7 @@ pure fn collect_repr_enum_pat_discrs(
     false
 }
 
-pure fn int_list_has(xs List[Int], v Int) Bool {
+pure fn int_list_has(xs List[int], v int) bool {
     var i = 0
     while i < xs.len() {
         if xs[i] == v { return true }
@@ -323,8 +323,8 @@ pure fn eval_enum_tag_const_in_env(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    depth Int
-) Option[Int] {
+    depth int
+) Option[int] {
     if depth > 16 || !eid.is_some() { return None }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
     if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && en.args.len() == 0 {
@@ -335,7 +335,7 @@ pure fn eval_enum_tag_const_in_env(
     }
     if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.text.match(".as" | ".as!") && !en.flag {
         let tidx = en.ty.raw() - 1
-        if tidx >= 0 && tidx < arena.types.len() && is_canon_i64_ty(arena.types[tidx].name) {
+        if tidx >= 0 && tidx < arena.types.len() && canonical_prim_type_name(arena.types[tidx].name).match("Int" | "Int64") {
             return eval_const_int_in_env(arena, en.lhs, env, v_inc(depth))
         }
     }
@@ -370,7 +370,7 @@ pure fn extract_old_len_plus_one_target(arena syntax.AstArena, eid syntax.ExprId
 }
 
 /// True iff `eid` is `result` or `result.raw()`.
-pure fn expr_is_result_or_result_raw(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn expr_is_result_or_result_raw(arena syntax.AstArena, eid syntax.ExprId) bool {
     if expr_is_ident_named(arena, eid, "result") { return true }
     match arena_get_expr(arena, eid) {
         Some(en) => en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw"
@@ -387,7 +387,7 @@ pure fn record_push_old_len_delta(arr_key Text, inout env L0Env) {
 }
 
 /// Refines `len(a) op len(b)` (equality, disequality contradiction, and relational `<=`/`<`/`>=`/`>`).
-pure fn refine_len_eq_ne_pair(a1 Text, a2 Text, op_tag UInt8, inout env L0Env) Bool {
+pure fn refine_len_eq_ne_pair(a1 Text, a2 Text, op_tag u8, inout env L0Env) bool {
     if op_tag == syntax.BinOpKind.BinEq.tag() {
         if a1 != a2 {
             let tok = if a1 < a2 { "#eqlen:" ++ a1 ++ ":" ++ a2 } else { "#eqlen:" ++ a2 ++ ":" ++ a1 }
@@ -460,7 +460,7 @@ pure fn find_rec_depth_guard_if(a syntax.AstArena, d syntax.DeclNode) Option[syn
 pure fn verify_old_len_rel(
     arena syntax.AstArena,
     en syntax.ExprNode,
-    polarity Bool,
+    polarity bool,
     ret_eid syntax.ExprId,
     env L0Env
 ) Option[AtomicCheckRes] {
@@ -532,9 +532,9 @@ pure fn verify_old_len_rel(
 pure fn refine_old_len_cond(
     arena syntax.AstArena,
     cn syntax.ExprNode,
-    op_tag UInt8,
+    op_tag u8,
     inout env L0Env
-) Bool {
+) bool {
     if op_tag != syntax.BinOpKind.BinGe.tag() && op_tag != syntax.BinOpKind.BinEq.tag() { return false }
     match extract_len_target_name(arena, cn.lhs) {
         Some(lk) => match arena_get_expr(arena, cn.rhs) {
@@ -633,7 +633,7 @@ pure fn narrow_match_repr_enum_arm(
     arena syntax.AstArena,
     scrut_eid syntax.ExprId,
     pat_id syntax.PatId,
-    has_guard Bool,
+    has_guard bool,
     inout arm_env L0Env,
     inout rem_env L0Env
 ) {
@@ -646,7 +646,7 @@ pure fn narrow_match_repr_enum_arm(
         None => { return }
     }
     var res_e = ""
-    var matched List[Int] = []
+    var matched List[int] = []
     if !collect_repr_enum_pat_discrs(arena, arm_env.repr_enums, pat_id, res_e, matched, 0) || matched.len() == 0
         || res_e.is_empty() {
         return
@@ -694,7 +694,7 @@ impl L0Verifier {
         eid syntax.ExprId,
         env L0Env,
         types TypeTable
-    ) Bool {
+    ) bool {
         let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
         if en.kind.tag() != syntax.ExprKind.ExMethodCall.tag() || en.args.len() != 0 { return false }
         if !expr_is_pure_subst_arg(arena, en.lhs, env, 0) { return false }
@@ -715,7 +715,7 @@ impl L0Verifier {
         self,
         arena syntax.AstArena,
         init_eid syntax.ExprId,
-        want_err Bool,
+        want_err bool,
         types TypeTable
     ) SemTypeId {
         if !init_eid.is_some() {
@@ -786,7 +786,7 @@ impl L0Verifier {
         en syntax.ExprNode,
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) Interval {
         if en.lhs.is_some() {
             discard self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
@@ -1287,8 +1287,8 @@ impl L0Verifier {
         eid syntax.ExprId,
         env L0Env,
         ret_eid syntax.ExprId,
-        allow_result Bool
-    ) Option[(Text, Bool)] {
+        allow_result bool
+    ) Option[(Text, bool)] {
         if !eid.is_some() { return None }
         match extract_ident_or_raw_in_env(arena, eid, env) {
             Some(nm) => {
@@ -1328,10 +1328,10 @@ impl L0Verifier {
         arena syntax.AstArena,
         lhs_eid syntax.ExprId,
         rhs_eid syntax.ExprId,
-        op_tag UInt8,
+        op_tag u8,
         lin_env L0Env,
         ret_eid syntax.ExprId,
-        allow_result Bool
+        allow_result bool
     ) Option[AtomicCheckRes] {
         let lk_pair = match self.extract_local_rel_key(arena, lhs_eid, lin_env, ret_eid, allow_result) {
             Some(p) => p
@@ -1346,12 +1346,12 @@ impl L0Verifier {
             let rroot = key_root_ident(rk_pair.0)
             if !lk_pair.1 && self.is_active_param(lroot)
                 && (lin_env.is_shadowed_inout(lroot)
-                || (!list_has_text(self.active_inout_params, lroot) && lin_env.is_mutated(lroot))) {
+                    || (!list_has_text(self.active_inout_params, lroot) && lin_env.is_mutated(lroot))) {
                 return None
             }
             if !rk_pair.1 && self.is_active_param(rroot)
                 && (lin_env.is_shadowed_inout(rroot)
-                || (!list_has_text(self.active_inout_params, rroot) && lin_env.is_mutated(rroot))) {
+                    || (!list_has_text(self.active_inout_params, rroot) && lin_env.is_mutated(rroot))) {
                 return None
             }
         }

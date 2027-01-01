@@ -26,8 +26,8 @@ pub const PROOF_CHECK_CACHE_SCHEMA Text = "taut-proof-check-cache-v2"
 pub record CachePolicyContext {
     pub compiler_version Text
     pub solver_mode      Text
-    pub strict_overflow  Bool
-    pub strict_coverage  Bool
+    pub strict_overflow  bool
+    pub strict_coverage  bool
     pub coverage_policy  Text
     pub std_digest       Text
     pub dep_digest       Text
@@ -96,14 +96,22 @@ impl CachePolicyContext {
 
     pub pure fn canonical_digest(self) Text {
         let b = text.TextBuilder.new()
-        b.push("policy-v2|ver="); b.push(self.compiler_version)
-        b.push("|solver="); b.push(self.solver_mode)
-        b.push("|ovf="); b.push(if self.strict_overflow { "1" } else { "0" })
-        b.push("|scov="); b.push(if self.strict_coverage { "1" } else { "0" })
-        b.push("|cov="); b.push(self.coverage_policy)
-        b.push("|std="); b.push(self.std_digest)
-        b.push("|dep="); b.push(self.dep_digest)
-        b.push("|tkey="); b.push(self.target_key)
+        b.push("policy-v2|ver=")
+        b.push(self.compiler_version)
+        b.push("|solver=")
+        b.push(self.solver_mode)
+        b.push("|ovf=")
+        b.push(if self.strict_overflow { "1" } else { "0" })
+        b.push("|scov=")
+        b.push(if self.strict_coverage { "1" } else { "0" })
+        b.push("|cov=")
+        b.push(self.coverage_policy)
+        b.push("|std=")
+        b.push(self.std_digest)
+        b.push("|dep=")
+        b.push(self.dep_digest)
+        b.push("|tkey=")
+        b.push(self.target_key)
         crypto.crypto_sha256_hex(b.finish())
     }
 }
@@ -158,7 +166,7 @@ impl CacheDepHasher {
         if !best_pkg.is_empty() { best_pkg } else { loader.PathUtil.normalize(base_dir) }
     }
 
-    fn collect_std_taut_files_rec(root Text, cur_dir Text, inout out List[Text], depth Int)
+    fn collect_std_taut_files_rec(root Text, cur_dir Text, inout out List[Text], depth int)
         ensures depth > 12 => out.len() == old(out.len())
     {
         if depth > 12 {
@@ -271,7 +279,7 @@ impl CacheDepHasher {
                                 Some(md) => match cov_any_lean_pin(parsed.arena, md.attrs) {
                                     Some(Ok((rel_pin, _))) => {
                                         let resolved = cov_walk_up(base_dir, rel_pin, 6)
-                                            ?? loader.PathUtil.join(repo_root, rel_pin)
+                                        ?? loader.PathUtil.join(repo_root, rel_pin)
                                         CacheDepHasher.push_unique_path(dep_paths, resolved)
                                     }
                                     _ => {}
@@ -337,10 +345,14 @@ impl CacheDepHasher {
         let (sk, sv) = StoreKeyBuilder.sort_dep_pairs(rel_keys, rel_shas)
         let norm_std = CacheDepHasher.compute_std_content_digest(std_override)
         let b = text.TextBuilder.new()
-        b.push("dep-digest-v3|std="); b.push_line(norm_std)
+        b.push("dep-digest-v3|std=")
+        b.push_line(norm_std)
         var ki = 0
         while ki < sk.len() && ki < sv.len() {
-            b.push("dep:"); b.push(sk[ki]); b.push("="); b.push_line(sv[ki])
+            b.push("dep:")
+            b.push(sk[ki])
+            b.push("=")
+            b.push_line(sv[ki])
             ki = d_inc(ki)
         }
         let out = crypto.crypto_sha256_hex(b.finish())
@@ -357,9 +369,9 @@ pub record MutationAuditCache {
     policy      CachePolicyContext
     keys        List[Text]
     reports     List[MutationAuditReport]
-    hit_cnt     Int
-    miss_cnt    Int
-    corrupt_cnt Int
+    hit_cnt     int
+    miss_cnt    int
+    corrupt_cnt int
 }
 
 impl MutationAuditCache {
@@ -411,15 +423,15 @@ impl MutationAuditCache {
         }
     }
 
-    pub pure fn hits(self) Int {
+    pub pure fn hits(self) int {
         self.hit_cnt
     }
 
-    pub pure fn misses(self) Int {
+    pub pure fn misses(self) int {
         self.miss_cnt
     }
 
-    pub pure fn corrupt_rejects(self) Int {
+    pub pure fn corrupt_rejects(self) int {
         self.corrupt_cnt
     }
 
@@ -430,7 +442,7 @@ impl MutationAuditCache {
     pub pure fn cache_key_with_policy(fn_name Text, scoped_src Text, policy CachePolicyContext) Text {
         crypto.crypto_sha256_hex(
             MUT_CACHE_SCHEMA ++ "|policy=" ++ policy.canonical_digest()
-            ++ "|fn=" ++ fn_name ++ "\n" ++ scoped_src
+                ++ "|fn=" ++ fn_name ++ "\n" ++ scoped_src
         )
     }
 
@@ -466,21 +478,38 @@ impl MutationAuditCache {
         r MutationAuditReport
     ) Text {
         let b = text.TextBuilder.new()
-        b.push(MUT_CACHE_SCHEMA); b.push("|key="); b.push(key)
-        b.push("|policy="); b.push(policy_sha)
-        b.push("|dep="); b.push(dep_sha)
-        b.push("|fn="); b.push(r.fn_name)
-        b.push("|tot="); b.push_int(r.total)
-        b.push("|k="); b.push_int(r.killed)
-        b.push("|e="); b.push_int(r.equivalent)
-        b.push("|w="); b.push_int(r.survived_weak_spec)
-        b.push("|pct="); b.push_int(r.effective_kill_pct)
+        b.push(MUT_CACHE_SCHEMA)
+        b.push("|key=")
+        b.push(key)
+        b.push("|policy=")
+        b.push(policy_sha)
+        b.push("|dep=")
+        b.push(dep_sha)
+        b.push("|fn=")
+        b.push(r.fn_name)
+        b.push("|tot=")
+        b.push_int(r.total)
+        b.push("|k=")
+        b.push_int(r.killed)
+        b.push("|e=")
+        b.push_int(r.equivalent)
+        b.push("|w=")
+        b.push_int(r.survived_weak_spec)
+        b.push("|pct=")
+        b.push_int(r.effective_kill_pct)
         var i = 0
         while i < r.entries.len() {
             let e = r.entries[i]
-            b.push("\nE|"); b.push(e.id); b.push("|"); b.push(e.description)
-            b.push("|"); b.push(e.verdict.name()); b.push("|"); b.push(e.detail)
-            b.push("|"); b.push(e.witness)
+            b.push("\nE|")
+            b.push(e.id)
+            b.push("|")
+            b.push(e.description)
+            b.push("|")
+            b.push(e.verdict.name())
+            b.push("|")
+            b.push(e.detail)
+            b.push("|")
+            b.push(e.witness)
             i = d_inc(i)
         }
         crypto.crypto_sha256_hex(b.finish())
@@ -682,20 +711,20 @@ impl MutationAuditCache {
 // ============================================================================
 
 pub record ProofCheckCacheEntry {
-    pub ok               Bool
-    pub total_fns        Int
-    pub auto_proved      Int
-    pub external_lean    Int
-    pub needs_proof      Int
-    pub full_coverage_ok Bool
+    pub ok               bool
+    pub total_fns        int
+    pub auto_proved      int
+    pub external_lean    int
+    pub needs_proof      int
+    pub full_coverage_ok bool
     pub detail           Text
 }
 
 pub record ProofCheckCache {
     cache_dir   Text
-    hit_cnt     Int
-    miss_cnt    Int
-    corrupt_cnt Int
+    hit_cnt     int
+    miss_cnt    int
+    corrupt_cnt int
 }
 
 impl ProofCheckCache {
@@ -703,27 +732,42 @@ impl ProofCheckCache {
         ProofCheckCache { cache_dir = dir, hit_cnt = 0, miss_cnt = 0, corrupt_cnt = 0 }
     }
 
-    pub pure fn hits(self) Int { self.hit_cnt }
-    pub pure fn misses(self) Int { self.miss_cnt }
-    pub pure fn corrupt_rejects(self) Int { self.corrupt_cnt }
+    pub pure fn hits(self) int { self.hit_cnt }
+    pub pure fn misses(self) int { self.miss_cnt }
+    pub pure fn corrupt_rejects(self) int { self.corrupt_cnt }
 
     pub pure fn cache_key(target Text, src_sha Text, policy CachePolicyContext) Text {
         crypto.crypto_sha256_hex(
             PROOF_CHECK_CACHE_SCHEMA ++ "|policy=" ++ policy.canonical_digest()
-            ++ "|src=" ++ src_sha ++ "|target=" ++ loader.PathUtil.normalize(target)
+                ++ "|src=" ++ src_sha ++ "|target=" ++ loader.PathUtil.normalize(target)
         )
     }
 
     pure fn entry_sha256(key Text, policy_sha Text, src_sha Text, dep_sha Text, e ProofCheckCacheEntry) Text {
         let b = text.TextBuilder.new()
-        b.push(PROOF_CHECK_CACHE_SCHEMA); b.push("|key="); b.push(key)
-        b.push("|policy="); b.push(policy_sha); b.push("|src="); b.push(src_sha)
-        b.push("|dep="); b.push(dep_sha)
-        b.push("|ok="); b.push(if e.ok { "1" } else { "0" })
-        b.push("|tot="); b.push_int(e.total_fns); b.push("|auto="); b.push_int(e.auto_proved)
-        b.push("|ext="); b.push_int(e.external_lean); b.push("|need="); b.push_int(e.needs_proof)
-        b.push("|full="); b.push(if e.full_coverage_ok { "1" } else { "0" })
-        b.push("|det="); b.push(e.detail)
+        b.push(PROOF_CHECK_CACHE_SCHEMA)
+        b.push("|key=")
+        b.push(key)
+        b.push("|policy=")
+        b.push(policy_sha)
+        b.push("|src=")
+        b.push(src_sha)
+        b.push("|dep=")
+        b.push(dep_sha)
+        b.push("|ok=")
+        b.push(if e.ok { "1" } else { "0" })
+        b.push("|tot=")
+        b.push_int(e.total_fns)
+        b.push("|auto=")
+        b.push_int(e.auto_proved)
+        b.push("|ext=")
+        b.push_int(e.external_lean)
+        b.push("|need=")
+        b.push_int(e.needs_proof)
+        b.push("|full=")
+        b.push(if e.full_coverage_ok { "1" } else { "0" })
+        b.push("|det=")
+        b.push(e.detail)
         crypto.crypto_sha256_hex(b.finish())
     }
 
@@ -771,7 +815,7 @@ impl ProofCheckCache {
         inout self,
         target_path Text,
         opts CompileOptions
-    ) Result[(ProofCheckCacheEntry, Bool, Text), Text]
+    ) Result[(ProofCheckCacheEntry, bool, Text), Text]
         ensures match result { Ok(_) => target_path.len() > 0, Err(_) => true }
     {
         if target_path.len() == 0 {
@@ -860,31 +904,31 @@ impl ProofCheckCache {
 // ============================================================================
 
 pub record BatchMutItem {
-    pub fn_idx       Int
-    pub mut_idx      Int
+    pub fn_idx       int
+    pub mut_idx      int
     pub fn_name      Text
     pub lean_fn      Text
-    pub is_inout     Bool
+    pub is_inout     bool
     pub inout_rec    Text
-    pub returns_unit Bool
-    pub returns_list Bool
-    pub has_loop     Bool
+    pub returns_unit bool
+    pub returns_list bool
+    pub has_loop     bool
     pub param_names  List[Text]
     pub param_tys    List[mir.MirType]
     pub req_props    List[Text]
     pub mut_bundle   mir.HighMirPccBundle
-    pub check_equiv  Bool
+    pub check_equiv  bool
 }
 
 pub record BatchMutOutcome {
-    pub survived Bool
-    pub is_equiv Bool
+    pub survived bool
+    pub is_equiv bool
     pub fail_thm Text
 }
 
 pub record CombinedBatchResult {
     pub outcomes List[BatchMutOutcome]
-    pub calls    Int
+    pub calls    int
 }
 
 pub record PccMutateBatch {}
@@ -937,11 +981,11 @@ impl PccMutateBatch {
     pure fn emit_equiv_theorem(
         orig_bundle mir.HighMirPccBundle,
         item BatchMutItem,
-        item_idx Int,
+        item_idx int,
         tag Text,
         mut_def_txt Text,
         b text.TextBuilder
-    ) Bool {
+    ) bool {
         if item.has_loop {
             return false
         }
@@ -967,8 +1011,15 @@ impl PccMutateBatch {
             let pname = item.param_names[ai]
             let pty = if ai < item.param_tys.len() { item.param_tys[ai] } else { mir.MirType.int64() }
             if pty.kind.tag() == mir.MirTypeKind.MtList.tag() {
-                b.push(" ("); b.push(pname); b.push("_len : Int) (_h_"); b.push(pname); b.push("_len : ")
-                b.push(pname); b.push("_len >= (0 : Int)) ("); b.push(pname); b.push("_at : Int -> Int)")
+                b.push(" (")
+                b.push(pname)
+                b.push("_len : Int) (_h_")
+                b.push(pname)
+                b.push("_len : ")
+                b.push(pname)
+                b.push("_len >= (0 : Int)) (")
+                b.push(pname)
+                b.push("_at : Int -> Int)")
                 if ai > 0 { args_b.push(" ") }
                 args_b.push(pname ++ "_len " ++ pname ++ "_at")
             } else {
@@ -979,13 +1030,27 @@ impl PccMutateBatch {
                 } else {
                     "Int"
                 }
-                b.push(" ("); b.push(pname); b.push(" : "); b.push(lty); b.push(")")
+                b.push(" (")
+                b.push(pname)
+                b.push(" : ")
+                b.push(lty)
+                b.push(")")
                 if pty.kind.is_narrow_int() {
                     let lo = pty.kind.int_min_i64()
                     let hi = pty.kind.int_max_i64()
-                    b.push(" (_h_"); b.push(pname); b.push("_lo : ("); b.push(pname); b.push(" >= (")
-                    b.push_int(lo); b.push(" : Int))) (_h_"); b.push(pname); b.push("_hi : ("); b.push(pname)
-                    b.push(" <= ("); b.push_int(hi); b.push(" : Int)))")
+                    b.push(" (_h_")
+                    b.push(pname)
+                    b.push("_lo : (")
+                    b.push(pname)
+                    b.push(" >= (")
+                    b.push_int(lo)
+                    b.push(" : Int))) (_h_")
+                    b.push(pname)
+                    b.push("_hi : (")
+                    b.push(pname)
+                    b.push(" <= (")
+                    b.push_int(hi)
+                    b.push(" : Int)))")
                 }
                 if ai > 0 { args_b.push(" ") }
                 args_b.push(pname)
@@ -994,7 +1059,11 @@ impl PccMutateBatch {
         }
         var ri = 0
         while ri < item.req_props.len() {
-            b.push(" (_h_req_"); b.push_int(ri); b.push(" : "); b.push(item.req_props[ri]); b.push(")")
+            b.push(" (_h_req_")
+            b.push_int(ri)
+            b.push(" : ")
+            b.push(item.req_props[ri])
+            b.push(")")
             ri = d_inc(ri)
         }
         let args_s = args_b.finish()
@@ -1004,27 +1073,70 @@ impl PccMutateBatch {
             var rfi = 0
             while rfi < rec_fields.len() {
                 if rfi > 0 { b.push(" ∧ ") }
-                b.push("(("); b.push(lfn); b.push(" "); b.push(args_s); b.push(").")
-                b.push(rec_fields[rfi]); b.push(" = ("); b.push(mut_fn); b.push(" "); b.push(args_s)
-                b.push(")."); b.push(rec_fields[rfi]); b.push(")")
+                b.push("((")
+                b.push(lfn)
+                b.push(" ")
+                b.push(args_s)
+                b.push(").")
+                b.push(rec_fields[rfi])
+                b.push(" = (")
+                b.push(mut_fn)
+                b.push(" ")
+                b.push(args_s)
+                b.push(").")
+                b.push(rec_fields[rfi])
+                b.push(")")
                 rfi = d_inc(rfi)
             }
         } else if item.returns_list {
-            b.push("(("); b.push(lfn); b.push(" "); b.push(args_s); b.push(").len = (")
-            b.push(mut_fn); b.push(" "); b.push(args_s); b.push(").len ∧ (")
-            b.push(lfn); b.push(" "); b.push(args_s); b.push(").e0 = (")
-            b.push(mut_fn); b.push(" "); b.push(args_s); b.push(").e0 ∧ (")
-            b.push(lfn); b.push(" "); b.push(args_s); b.push(").e1 = (")
-            b.push(mut_fn); b.push(" "); b.push(args_s); b.push(").e1 ∧ (")
-            b.push(lfn); b.push(" "); b.push(args_s); b.push(").e2 = (")
-            b.push(mut_fn); b.push(" "); b.push(args_s); b.push(").e2)")
+            b.push("((")
+            b.push(lfn)
+            b.push(" ")
+            b.push(args_s)
+            b.push(").len = (")
+            b.push(mut_fn)
+            b.push(" ")
+            b.push(args_s)
+            b.push(").len ∧ (")
+            b.push(lfn)
+            b.push(" ")
+            b.push(args_s)
+            b.push(").e0 = (")
+            b.push(mut_fn)
+            b.push(" ")
+            b.push(args_s)
+            b.push(").e0 ∧ (")
+            b.push(lfn)
+            b.push(" ")
+            b.push(args_s)
+            b.push(").e1 = (")
+            b.push(mut_fn)
+            b.push(" ")
+            b.push(args_s)
+            b.push(").e1 ∧ (")
+            b.push(lfn)
+            b.push(" ")
+            b.push(args_s)
+            b.push(").e2 = (")
+            b.push(mut_fn)
+            b.push(" ")
+            b.push(args_s)
+            b.push(").e2)")
         } else {
-            b.push(lfn); b.push(" "); b.push(args_s)
-            b.push(" = "); b.push(mut_fn); b.push(" "); b.push(args_s)
+            b.push(lfn)
+            b.push(" ")
+            b.push(args_s)
+            b.push(" = ")
+            b.push(mut_fn)
+            b.push(" ")
+            b.push(args_s)
         }
         b.push_line(" := by")
         let n_ifs = PccMutationAuditor.count_ifs(orig_def) + PccMutationAuditor.count_ifs(mut_def_txt)
-        b.push("  dsimp only ["); b.push(lfn); b.push(", "); b.push(mut_fn)
+        b.push("  dsimp only [")
+        b.push(lfn)
+        b.push(", ")
+        b.push(mut_fn)
         if n_ifs >= 2 || item.is_inout || item.returns_list {
             b.push_line("]")
             let max_s = if n_ifs > 8 { 8 } else if n_ifs < 2 { 2 } else { n_ifs }
@@ -1046,7 +1158,7 @@ impl PccMutateBatch {
         true
     }
 
-    pure fn strip_unused_tdiv_preamble(eval_src Text, need_tdiv Bool) Text {
+    pure fn strip_unused_tdiv_preamble(eval_src Text, need_tdiv bool) Text {
         if need_tdiv {
             return eval_src
         }
@@ -1083,8 +1195,8 @@ impl PccMutateBatch {
     {
         let n = items.len()
         var out List[BatchMutOutcome] = []
-        var active_v List[Bool] = []
-        var active_eq List[Bool] = []
+        var active_v List[bool] = []
+        var active_eq List[bool] = []
         var renamed_blocks List[Text] = []
         var i = 0
         while i < n {

@@ -9,17 +9,17 @@ import std.verify
 /// Evaluated `#define NAME <int-expr>` constant extracted from a C header.
 pub record CDefine {
     name     Text
-    value    Int
+    value    int
     raw_expr Text
-    line     Int
-    where line >= 1
+    line     int
+        where line >= 1
 }
 
 /// Informational note recorded during C preprocessing (e.g. skipped function-like macro).
 pub record CLexNote {
-    line    Int
+    line    int
     message Text
-    where line >= 1
+        where line >= 1
 }
 
 /// Token kinds for the C99/C11 header subset.
@@ -58,9 +58,9 @@ pub enum CTokenKind {
 pub record CToken {
     kind    CTokenKind
     text    Text
-    int_val Int
-    line    Int
-    where line >= 1
+    int_val int
+    line    int
+        where line >= 1
 }
 
 /// Complete preprocessing + lexing output consumed by `CHeaderModule.parse`.
@@ -68,32 +68,32 @@ pub record CLexOutput {
     tokens  List[CToken]
     defines List[CDefine]
     notes   List[CLexNote]
-    consts  map.Map[Text, Int]
+    consts  map.Map[Text, int]
 }
 
 /// Internal result of recursive-descent constant expression evaluation.
 record CConstEvalStep {
-    val      Int
-    next_pos Int
-    where next_pos >= 0
+    val      int
+    next_pos int
+        where next_pos >= 0
 }
 
 /// Pure OOP C99/C11 lexer entry point.
 pub record CLexer {
-    keep_notes Bool
+    keep_notes bool
 }
 
 // =========================================================================
 // 1. Formally Verified ASCII, Line-Bound & Arithmetic Helpers
 // =========================================================================
 
-pub pure fn safe_line(n Int) Int
+pub pure fn safe_line(n int) int
     ensures result >= 1
 {
     if n >= 1 { n } else { 1 }
 }
 
-pub pure fn clamp_pos(p Int, limit Int) Int
+pub pure fn clamp_pos(p int, limit int) int
     requires limit >= 0
     ensures 0 <= result && result <= limit
 {
@@ -106,38 +106,38 @@ pub pure fn clamp_pos(p Int, limit Int) Int
     }
 }
 
-pub pure fn is_ascii_digit(b Int) Bool
+pub pure fn is_ascii_digit(b int) bool
     ensures result == (48 <= b && b <= 57)
 {
     48 <= b && b <= 57
 }
 
-pub pure fn is_ascii_alpha(b Int) Bool
+pub pure fn is_ascii_alpha(b int) bool
     ensures result == ((65 <= b && b <= 90) || (97 <= b && b <= 122))
 {
     (65 <= b && b <= 90) || (97 <= b && b <= 122)
 }
 
-pub pure fn is_c_ident_start(b Int) Bool
+pub pure fn is_c_ident_start(b int) bool
     ensures result == (((65 <= b && b <= 90) || (97 <= b && b <= 122)) || b == 95)
 {
     is_ascii_alpha(b) || b == 95
 }
 
-pub pure fn is_c_ident_cont(b Int) Bool
+pub pure fn is_c_ident_cont(b int) bool
     ensures result == (((65 <= b && b <= 90) || (97 <= b && b <= 122)) || b == 95 || (48 <= b && b <= 57))
 {
     is_c_ident_start(b) || is_ascii_digit(b)
 }
 
-pub pure fn dec_digit_val(b Int) Int
+pub pure fn dec_digit_val(b int) int
     requires 48 <= b && b <= 57
     ensures 0 <= result && result <= 9
 {
     b - 48
 }
 
-pub pure fn hex_digit_val(b Int) Int
+pub pure fn hex_digit_val(b int) int
     ensures -1 <= result && result <= 15
 {
     if 48 <= b && b <= 57 {
@@ -151,19 +151,19 @@ pub pure fn hex_digit_val(b Int) Int
     }
 }
 
-pub pure fn is_int_suffix_byte(b Int) Bool {
+pub pure fn is_int_suffix_byte(b int) bool {
     b == 117 || b == 85 || b == 108 || b == 76
 }
 
 /// Validates target pointer width in bits (`32` or `64`).
-pub pure fn is_valid_ptr_width(bits Int) Bool
+pub pure fn is_valid_ptr_width(bits int) bool
     ensures result == (bits == 32 || bits == 64)
 {
     bits == 32 || bits == 64
 }
 
 /// Bounds-checked left shift (`0 <= shift <= 62`) for C constant expressions.
-pub pure fn c_safe_shl(v Int, shift Int) Result[Int, Text]
+pub pure fn c_safe_shl(v int, shift int) Result[int, Text]
     ensures match result { Ok(_) => 0 <= shift && shift <= 62, Err(_) => true }
 {
     if shift < 0 || shift > 62 {
@@ -173,7 +173,7 @@ pub pure fn c_safe_shl(v Int, shift Int) Result[Int, Text]
 }
 
 /// Bounds-checked right shift (`0 <= shift <= 62`) for C constant expressions.
-pub pure fn c_safe_shr(v Int, shift Int) Result[Int, Text]
+pub pure fn c_safe_shr(v int, shift int) Result[int, Text]
     ensures match result { Ok(_) => 0 <= shift && shift <= 62, Err(_) => true }
 {
     if shift < 0 || shift > 62 {
@@ -183,7 +183,7 @@ pub pure fn c_safe_shr(v Int, shift Int) Result[Int, Text]
 }
 
 /// Bounds-checked division (`rhs != 0` and non-overflowing `INT64_MIN / -1`) for C constant expressions.
-pub pure fn c_safe_div(lhs Int, rhs Int) Result[Int, Text]
+pub pure fn c_safe_div(lhs int, rhs int) Result[int, Text]
     ensures match result { Ok(_) => rhs != 0, Err(_) => true }
 {
     if rhs == 0 {
@@ -196,7 +196,7 @@ pub pure fn c_safe_div(lhs Int, rhs Int) Result[Int, Text]
 }
 
 /// Bounds-checked modulo (`rhs != 0` and non-overflowing `INT64_MIN % -1`) for C constant expressions.
-pub pure fn c_safe_mod(lhs Int, rhs Int) Result[Int, Text]
+pub pure fn c_safe_mod(lhs int, rhs int) Result[int, Text]
     ensures match result { Ok(_) => rhs != 0, Err(_) => true }
 {
     if rhs == 0 {
@@ -208,7 +208,7 @@ pub pure fn c_safe_mod(lhs Int, rhs Int) Result[Int, Text]
     Ok(lhs % rhs)
 }
 
-pure fn c_token_kind_tag(k CTokenKind) Int
+pure fn c_token_kind_tag(k CTokenKind) int
     ensures 0 <= result && result <= 27
 {
     match k {
@@ -243,11 +243,11 @@ pure fn c_token_kind_tag(k CTokenKind) Int
     }
 }
 
-pub pure fn c_token_kind_eq(a CTokenKind, b CTokenKind) Bool {
+pub pure fn c_token_kind_eq(a CTokenKind, b CTokenKind) bool {
     c_token_kind_tag(a) == c_token_kind_tag(b)
 }
 
-pure fn single_char_tok(b Int) Option[(CTokenKind, Text)] {
+pure fn single_char_tok(b int) Option[(CTokenKind, Text)] {
     if b == 123 { return Some((CTokenKind.TokLBrace, "{")) }
     if b == 125 { return Some((CTokenKind.TokRBrace, "}")) }
     if b == 40 { return Some((CTokenKind.TokLParen, "(")) }
@@ -398,7 +398,7 @@ pub pure fn c_strip_comments(src Text) Result[Text, Text]
 
 /// Parses a C integer literal (`0x...`, `0b...`, `0...`, or decimal) with optional `u`/`U`/`l`/`L` suffixes.
 /// Fails closed on integer overflow rather than wrapping or trapping.
-pub pure fn parse_c_int_literal(raw Text) Result[Int, Text]
+pub pure fn parse_c_int_literal(raw Text) Result[int, Text]
     ensures match result { Ok(v) => v >= 0, Err(_) => true }
 {
     let n = raw.len()
@@ -548,7 +548,7 @@ pub pure fn parse_c_int_literal(raw Text) Result[Int, Text]
 
 /// Tokenizes comment-free, directive-free C source starting at `base_line`.
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_bindgen_tokenize_c_code_contract")
-pub pure fn tokenize_c_code(src Text, base_line Int) Result[List[CToken], Text]
+pub pure fn tokenize_c_code(src Text, base_line int) Result[List[CToken], Text]
     requires base_line >= 1
 {
     let n = src.len()
@@ -702,7 +702,7 @@ pub pure fn tokenize_c_code(src Text, base_line Int) Result[List[CToken], Text]
 // 5. Pass 2: Preprocessor Directives (`#define`, `#ifdef __cplusplus`, `#include`, `#pragma`)
 // =========================================================================
 
-pure fn cond_stack_is_skipping(stack List[Int]) Bool {
+pure fn cond_stack_is_skipping(stack List[int]) bool {
     let n = stack.len()
     var i = 0
     while i < n
@@ -762,12 +762,12 @@ pure fn split_lines_preserve(src Text) List[Text] {
     lines
 }
 
-pure fn pop_int_stack(stack List[Int]) List[Int]
+pure fn pop_int_stack(stack List[int]) List[int]
     requires stack.len() >= 1
     ensures result.len() == stack.len() - 1
 {
     let target = stack.len() - 1
-    var out List[Int] = []
+    var out List[int] = []
     var k = 0
     while k < target
         invariant 0 <= k && k <= target
@@ -796,10 +796,10 @@ impl CLexer {
         let lines = split_lines_preserve(stripped)
         let nl = lines.len()
         let code_out = text.TextBuilder.new()
-        var cond_stack List[Int] = []
+        var cond_stack List[int] = []
         var defines List[CDefine] = []
         var notes List[CLexNote] = []
-        var consts = map.Map[Text, Int].new()
+        var consts = map.Map[Text, int].new()
 
         var li = 0
         while li < nl

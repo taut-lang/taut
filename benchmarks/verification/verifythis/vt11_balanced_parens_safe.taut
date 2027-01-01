@@ -3,7 +3,7 @@
 // License: MIT
 
 // Encodes '(' as 1 and ')' as -1.
-pub pure fn is_balanced_parens(tokens List[Int]) Bool
+pub pure fn is_balanced_parens(tokens List[int]) bool
     requires len(tokens) <= 100000
 {
     var depth = 0
@@ -28,7 +28,7 @@ pub pure fn is_balanced_parens(tokens List[Int]) Bool
     depth == 0
 }
 
-pub fn main() Int {
+pub fn main() int {
     assert is_balanced_parens([1, 1, -1, 1, -1, -1])
     assert !is_balanced_parens([1, -1, -1, 1])
     0

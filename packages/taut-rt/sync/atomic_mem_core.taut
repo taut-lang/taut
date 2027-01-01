@@ -9,14 +9,14 @@ import std.ffi
 import std.mem
 
 @mem.no_heap
-pub pure fn sync_atomic_width_norm(width Int) Int
+pub pure fn sync_atomic_width_norm(width int) int
     ensures result == 1 || result == 2 || result == 4 || result == 8
 {
     if width == 1 || width == 2 || width == 4 { width } else { 8 }
 }
 
 @mem.no_heap
-pub pure fn sync_atomic_width_mask(width Int) Int
+pub pure fn sync_atomic_width_mask(width int) int
     ensures (width == 1 => result == 255)
     && (width == 2 => result == 65535)
     && (width == 4 => result == 4294967295)
@@ -34,7 +34,7 @@ pub pure fn sync_atomic_width_mask(width Int) Int
 }
 
 @mem.no_heap
-pub pure fn sync_atomic_rmw_apply(cur Int, op Int, rhs Int) Int
+pub pure fn sync_atomic_rmw_apply(cur int, op int, rhs int) int
     ensures op == 2 => result == (cur & rhs)
     ensures op == 3 => result == (cur | rhs)
     ensures op == 4 => result == (cur ^ rhs)
@@ -57,11 +57,11 @@ pub pure fn sync_atomic_rmw_apply(cur Int, op Int, rhs Int) Int
 
 @mem.no_heap
 @ffi.export("taut_atomic_mem_load")
-pub fn rt_atomic_mem_load(addr_raw Int, width Int) Int {
+pub fn rt_atomic_mem_load(addr_raw int, width int) int {
     if addr_raw == 0 { return 0 }
     let w = sync_atomic_width_norm(width)
     if w == 8 {
-        unsafe { atomic_load_raw(addr_raw.as(MutPtr[Int]), 4) }
+        unsafe { atomic_load_raw(addr_raw.as(MutPtr[int]), 4) }
     } else {
         unsafe { taut_os_atomic_sub_load_abi(SyncAddr.from(addr_raw), w) }
     }
@@ -69,11 +69,11 @@ pub fn rt_atomic_mem_load(addr_raw Int, width Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_atomic_mem_store")
-pub fn rt_atomic_mem_store(addr_raw Int, width Int, val Int) Int {
+pub fn rt_atomic_mem_store(addr_raw int, width int, val int) int {
     if addr_raw == 0 { return 0 }
     let w = sync_atomic_width_norm(width)
     if w == 8 {
-        unsafe { atomic_store_raw(addr_raw.as(MutPtr[Int]), val, 4) }
+        unsafe { atomic_store_raw(addr_raw.as(MutPtr[int]), val, 4) }
     } else {
         unsafe { taut_os_atomic_sub_store_abi(SyncAddr.from(addr_raw), w, val) }
     }
@@ -82,11 +82,11 @@ pub fn rt_atomic_mem_store(addr_raw Int, width Int, val Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_atomic_mem_rmw")
-pub fn rt_atomic_mem_rmw(addr_raw Int, width Int, op Int, rhs Int) Int {
+pub fn rt_atomic_mem_rmw(addr_raw int, width int, op int, rhs int) int {
     if addr_raw == 0 { return 0 }
     let w = sync_atomic_width_norm(width)
     if w == 8 {
-        let p = addr_raw.as(MutPtr[Int])
+        let p = addr_raw.as(MutPtr[int])
         if op == 0 {
             return unsafe { atomic_fetch_add_raw(p, rhs, 4) }
         }
@@ -118,11 +118,11 @@ pub fn rt_atomic_mem_rmw(addr_raw Int, width Int, op Int, rhs Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_atomic_mem_cas")
-pub fn rt_atomic_mem_cas(addr_raw Int, width Int, expected Int, desired Int) Int {
+pub fn rt_atomic_mem_cas(addr_raw int, width int, expected int, desired int) int {
     if addr_raw == 0 { return 0 }
     let w = sync_atomic_width_norm(width)
     if w == 8 {
-        unsafe { atomic_cas_val_raw(addr_raw.as(MutPtr[Int]), expected, desired, 4, 4) }
+        unsafe { atomic_cas_val_raw(addr_raw.as(MutPtr[int]), expected, desired, 4, 4) }
     } else {
         unsafe { taut_os_atomic_sub_cas_abi(SyncAddr.from(addr_raw), w, expected, desired) }
     }

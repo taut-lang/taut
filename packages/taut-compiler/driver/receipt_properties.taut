@@ -13,7 +13,7 @@ pub record ReceiptPropertyBuilder {}
 
 impl ReceiptPropertyBuilder {
     pure fn collect_property_endpoints(
-        rep taut_verify_pure.VerifyReport, mir_ok Bool, lean_ok Bool, skip Bool
+        rep taut_verify_pure.VerifyReport, mir_ok bool, lean_ok bool, skip bool
     ) List[taut_kernel.PropertyEndpoint] {
         var out List[taut_kernel.PropertyEndpoint] = []
         if skip { return out }
@@ -22,7 +22,7 @@ impl ReceiptPropertyBuilder {
             d_add(rep.clause_outcomes.len(), d_add(rep.hir.fn_safety.len(), rep.hir.frames.len()))
         )
         var efn_idx = taut_verify_pure.StrIndex.with_capacity(rep.clause_outcomes.len())
-        var ecnts List[Int] = []
+        var ecnts List[int] = []
         var ci = 0
         while ci < rep.clause_outcomes.len() {
             let co = rep.clause_outcomes[ci]
@@ -38,10 +38,10 @@ impl ReceiptPropertyBuilder {
             ci = d_inc(ci)
         }
         var fs_idx = taut_verify_pure.StrIndex.with_capacity(rep.hir.fn_safety.len())
-        var fsi = 0
-        while fsi < rep.hir.fn_safety.len() {
+        var fsi = rep.hir.fn_safety.len()
+        while fsi > 0 {
+            fsi = fsi - 1
             fs_idx.insert_if_absent(rep.hir.fn_safety[fsi].fn_name, fsi)
-            fsi = d_inc(fsi)
         }
         let fr_sk = if lean_ok { taut_kernel.PropertySolverKind.Lean4 } else { taut_kernel.PropertySolverKind.L0Interval }
         var fi = 0
@@ -77,7 +77,7 @@ impl ReceiptPropertyBuilder {
                     out,
                     seen_rids,
                     if !fs.has_safety_diag && !g_err
-                    && !rep.sorry_taint.is_tainted(fs.fn_name) { mk_p(rid, fs.fn_name, taut_kernel.PropertyKind.Safety, sep, sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, fs.fn_name, taut_kernel.PropertyKind.Safety) }
+                        && !rep.sorry_taint.is_tainted(fs.fn_name) { mk_p(rid, fs.fn_name, taut_kernel.PropertyKind.Safety, sep, sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, fs.fn_name, taut_kernel.PropertyKind.Safety) }
                 )
             }
             si = d_inc(si)
@@ -85,7 +85,8 @@ impl ReceiptPropertyBuilder {
         out
     }
     pub pure fn to_json_array(eps List[taut_kernel.PropertyEndpoint]) json.JsonValue {
-        var arr List[json.JsonValue] = []; var i = 0
+        var arr List[json.JsonValue] = []
+        var i = 0
         while i < eps.len() {
             arr.push(eps[i].to_json_value())
             i = d_inc(i)
@@ -130,7 +131,7 @@ impl ReceiptPropertyBuilder {
     }
 
     /// Returns `true` iff any `Safety` or `Frame` property endpoint for `qname` is unproved.
-    pure fn fn_has_unproved_safety_or_frame(eps List[taut_kernel.PropertyEndpoint], qname Text) Bool {
+    pure fn fn_has_unproved_safety_or_frame(eps List[taut_kernel.PropertyEndpoint], qname Text) bool {
         var i = 0
         while i < eps.len() {
             let ep = eps[i]
@@ -150,11 +151,17 @@ impl ReceiptPropertyBuilder {
         eps List[taut_kernel.PropertyEndpoint],
         qn Text,
         bare Text,
-        start_ln Int,
-        end_ln Int,
-        off Int
+        start_ln int,
+        end_ln int,
+        off int
     ) FnVerifyStatus {
-        var ok_cl = 0; var bad_cl = 0; var refuted_cl = 0; var unsup_cl = 0; let lo = d_add(start_ln, off); let hi = d_add(end_ln, off); var i = 0
+        var ok_cl = 0
+        var bad_cl = 0
+        var refuted_cl = 0
+        var unsup_cl = 0
+        let lo = d_add(start_ln, off)
+        let hi = d_add(end_ln, off)
+        var i = 0
         let qn_is_qual = qn.contains(".")
         while i < rep.clause_outcomes.len() {
             let co = rep.clause_outcomes[i]
@@ -190,15 +197,17 @@ impl ReceiptPropertyBuilder {
                     has_refuted_diag = true
                 } else if dc.match(
                     taut_verify_pure.DiagCode.E0701 | taut_verify_pure.DiagCode.E0703
-                    | taut_verify_pure.DiagCode.E0763 | taut_verify_pure.DiagCode.E0821
-                    | taut_verify_pure.DiagCode.E0823
+                        | taut_verify_pure.DiagCode.E0763 | taut_verify_pure.DiagCode.E0821
+                        | taut_verify_pure.DiagCode.E0823
                 ) {
                     has_hard_safety_diag = true
                 }
             }
             di = d_inc(di)
         }
-        var synth_priv = false; var is_rec_cycle = false; var pi = 0
+        var synth_priv = false
+        var is_rec_cycle = false
+        var pi = 0
         while pi < rep.hir.private_summaries.len() {
             let ps = rep.hir.private_summaries[pi]
             if ps.qualified_name == qn || (ps.qualified_name.is_empty() && ps.fn_name == bare) {
@@ -220,18 +229,18 @@ impl ReceiptPropertyBuilder {
 }
 
 pub record FnVerifyStatus {
-    pub ok_cl                Int
-    pub bad_cl               Int
-    pub refuted_cl           Int
-    pub unsup_cl             Int
-    pub has_diag             Bool
-    pub has_refuted_diag     Bool
-    pub has_hard_safety_diag Bool
-    pub has_non_bounds_diag  Bool
-    pub synth_priv           Bool
-    pub has_io               Bool
-    pub direct_has_io        Bool
-    pub is_rec_cycle         Bool
+    pub ok_cl                int
+    pub bad_cl               int
+    pub refuted_cl           int
+    pub unsup_cl             int
+    pub has_diag             bool
+    pub has_refuted_diag     bool
+    pub has_hard_safety_diag bool
+    pub has_non_bounds_diag  bool
+    pub synth_priv           bool
+    pub has_io               bool
+    pub direct_has_io        bool
+    pub is_rec_cycle         bool
 }
 
 impl FnVerifyStatus {
@@ -260,7 +269,7 @@ pure fn mk_p(
 ) taut_kernel.PropertyEndpoint {
     match taut_kernel.PropertyEndpoint.try_new(rid, fnm, k, Some(ep), sk) { Ok(p) => p, Err(_) => taut_kernel.PropertyEndpoint.unproved(rid, fnm, k) }
 }
-pure fn next_ord(inout fns List[Text], inout cnts List[Int], fnm Text) Int {
+pure fn next_ord(inout fns List[Text], inout cnts List[int], fnm Text) int {
     var i = 0
     while i < fns.len() && i < cnts.len() {
         if fns[i] == fnm {
@@ -270,9 +279,11 @@ pure fn next_ord(inout fns List[Text], inout cnts List[Int], fnm Text) Int {
         }
         i = d_inc(i)
     }
-    fns.push(fnm); cnts.push(1); 0
+    fns.push(fnm)
+    cnts.push(1)
+    0
 }
-pure fn next_ord_idx(inout fns taut_verify_pure.StrIndex, inout cnts List[Int], fnm Text) Int {
+pure fn next_ord_idx(inout fns taut_verify_pure.StrIndex, inout cnts List[int], fnm Text) int {
     let slot = fns.get(fnm)
     if slot >= 0 && slot < cnts.len() {
         let c = cnts[slot]
@@ -294,20 +305,32 @@ pure fn push_uniq_prop_idx(
     dst.push(e)
 }
 
+pure fn cov_bare_fn_name(sname Text) Text {
+    match sname.rfind(".") {
+        Some(pos) => {
+            let nxt = d_inc(pos)
+            if nxt >= 0 && nxt <= sname.len() { sname[nxt..sname.len()] } else { sname }
+        }
+        None => sname
+    }
+}
+
 /// O(N) precomputed hash index over `VerifyReport` + `PropertyEndpoint`s so per-function
 /// proof-coverage classification runs in O(1) per function instead of O(N^2) on large packages.
 pub record CovVerifyIdx {
     pub bad_sf_ep_idx   taut_verify_pure.StrIndex
     pub best_spec_idx   taut_verify_pure.StrIndex
     pub fn_safety_idx   taut_verify_pure.StrIndex
+    pub dup_fn_names    taut_verify_pure.StrIndex
+    pub dup_bare_names  taut_verify_pure.StrIndex
     pub effect_idx      taut_verify_pure.StrIndex
     pub priv_elig_q     taut_verify_pure.StrIndex
     pub priv_rec_q      taut_verify_pure.StrIndex
     pub priv_elig_b     taut_verify_pure.StrIndex
     pub priv_rec_b      taut_verify_pure.StrIndex
     pub clause_bk       taut_verify_pure.StrIndex
-    pub clause_head     List[Int]
-    pub clause_next     List[Int]
+    pub clause_head     List[int]
+    pub clause_next     List[int]
 }
 
 impl CovVerifyIdx {
@@ -332,10 +355,24 @@ impl CovVerifyIdx {
             ei = d_inc(ei)
         }
         var fs_idx = taut_verify_pure.StrIndex.with_capacity(rep.hir.fn_safety.len())
-        var fsi = 0
-        while fsi < rep.hir.fn_safety.len() {
-            fs_idx.insert_if_absent(rep.hir.fn_safety[fsi].fn_name, fsi)
-            fsi = d_inc(fsi)
+        var dup_fns = taut_verify_pure.StrIndex.with_capacity(16)
+        var bare_seen = taut_verify_pure.StrIndex.with_capacity(rep.hir.fn_safety.len())
+        var dup_bares = taut_verify_pure.StrIndex.with_capacity(16)
+        var fsi = rep.hir.fn_safety.len()
+        while fsi > 0 {
+            fsi = fsi - 1
+            let sname = rep.hir.fn_safety[fsi].fn_name
+            if fs_idx.get(sname) >= 0 {
+                dup_fns.insert_if_absent(sname, 1)
+            } else {
+                fs_idx.insert_if_absent(sname, fsi)
+            }
+            let bname = cov_bare_fn_name(sname)
+            if bare_seen.get(bname) >= 0 {
+                dup_bares.insert_if_absent(bname, 1)
+            } else {
+                bare_seen.insert_if_absent(bname, 1)
+            }
         }
         var ef_idx = taut_verify_pure.StrIndex.with_capacity(rep.hir.effects.len())
         var efi = 0
@@ -361,8 +398,8 @@ impl CovVerifyIdx {
         }
         let cn = rep.clause_outcomes.len()
         var cbk = taut_verify_pure.StrIndex.with_capacity(cn)
-        var chead List[Int] = []
-        var ctail List[Int] = []
+        var chead List[int] = []
+        var ctail List[int] = []
         var cnext = List.filled(cn, -1)
         var ci = 0
         while ci < cn {
@@ -386,6 +423,8 @@ impl CovVerifyIdx {
             bad_sf_ep_idx = bad_sf
             best_spec_idx = best_sp
             fn_safety_idx = fs_idx
+            dup_fn_names = dup_fns
+            dup_bare_names = dup_bares
             effect_idx = ef_idx
             priv_elig_q = peq
             priv_rec_q = prq
@@ -401,13 +440,14 @@ impl CovVerifyIdx {
         self,
         rep taut_verify_pure.VerifyReport,
         key Text,
-        match_exact Bool,
-        lo Int,
-        hi Int,
-        inout ok_cl Int,
-        inout bad_cl Int,
-        inout refuted_cl Int,
-        inout unsup_cl Int
+        match_exact bool,
+        allow_line_zero bool,
+        lo int,
+        hi int,
+        inout ok_cl int,
+        inout bad_cl int,
+        inout refuted_cl int,
+        inout unsup_cl int
     ) {
         let bid = self.clause_bk.get(key)
         if bid < 0 || bid >= self.clause_head.len() {
@@ -418,7 +458,7 @@ impl CovVerifyIdx {
         let lim = rep.clause_outcomes.len()
         while cur >= 0 && cur < lim && cur < self.clause_next.len() && steps < lim {
             let co = rep.clause_outcomes[cur]
-            if match_exact || (co.line >= lo && co.line <= hi) || co.line == 0 {
+            if match_exact || (co.line >= lo && co.line <= hi) || (allow_line_zero && co.line == 0) {
                 if co.status.tag() != taut_verify_pure.ClauseStatus.Proved.tag() {
                     bad_cl = d_inc(bad_cl)
                     if co.status.tag() == taut_verify_pure.ClauseStatus.Refuted.tag() {
@@ -457,16 +497,22 @@ impl CovVerifyIdx {
         rep taut_verify_pure.VerifyReport,
         qn Text,
         bare Text,
-        start_ln Int,
-        end_ln Int,
-        off Int
+        start_ln int,
+        end_ln int,
+        off int
     ) FnVerifyStatus {
-        var ok_cl = 0; var bad_cl = 0; var refuted_cl = 0; var unsup_cl = 0
-        let lo = d_add(start_ln, off); let hi = d_add(end_ln, off)
-        let qn_is_qual = qn.contains(".")
-        self.scan_clause_bucket(rep, qn, qn_is_qual, lo, hi, ok_cl, bad_cl, refuted_cl, unsup_cl)
+        var ok_cl = 0
+        var bad_cl = 0
+        var refuted_cl = 0
+        var unsup_cl = 0
+        let lo = d_add(start_ln, off)
+        let hi = d_add(end_ln, off)
+        let is_dup_qn = self.dup_fn_names.get(qn) >= 0
+        let qn_is_qual = qn.contains(".") && !is_dup_qn
+        self.scan_clause_bucket(rep, qn, qn_is_qual, !is_dup_qn, lo, hi, ok_cl, bad_cl, refuted_cl, unsup_cl)
         if bare != qn {
-            self.scan_clause_bucket(rep, bare, false, lo, hi, ok_cl, bad_cl, refuted_cl, unsup_cl)
+            let is_dup_bare = self.dup_bare_names.get(bare) >= 0
+            self.scan_clause_bucket(rep, bare, false, !is_dup_bare, lo, hi, ok_cl, bad_cl, refuted_cl, unsup_cl)
         }
         let fsi = self.fn_safety_idx.get(qn)
         let fs_bad = if fsi >= 0 && fsi < rep.hir.fn_safety.len() {
@@ -474,7 +520,7 @@ impl CovVerifyIdx {
         } else {
             false
         }
-        var has_diag = self.bad_sf_ep_idx.get(qn) >= 0 || fs_bad
+        var has_diag = (!is_dup_qn && self.bad_sf_ep_idx.get(qn) >= 0) || fs_bad
         var has_refuted_diag = false
         var has_hard_safety_diag = false
         var has_non_bounds_diag = false
@@ -490,8 +536,8 @@ impl CovVerifyIdx {
                     has_refuted_diag = true
                 } else if dc.match(
                     taut_verify_pure.DiagCode.E0701 | taut_verify_pure.DiagCode.E0703
-                    | taut_verify_pure.DiagCode.E0763 | taut_verify_pure.DiagCode.E0821
-                    | taut_verify_pure.DiagCode.E0823
+                        | taut_verify_pure.DiagCode.E0763 | taut_verify_pure.DiagCode.E0821
+                        | taut_verify_pure.DiagCode.E0823
                 ) {
                     has_hard_safety_diag = true
                 }
@@ -524,12 +570,12 @@ impl CovVerifyIdx {
 /// sealed `taut-receipt-v1` cryptographically distinguishes `FullCertified` from
 /// `--allow-partial-coverage` (`PartialCoverage`) and `--unproved` (`Unproved`).
 pub record ReceiptCoverageStamp {
-    pub active                  Bool
+    pub active                  bool
     pub mode                    taut_kernel.ReceiptCoverageMode
-    pub full_coverage_certified Bool
-    pub auto_proved             Int
-    pub external_lean           Int
-    pub needs_proof             Int
+    pub full_coverage_certified bool
+    pub auto_proved             int
+    pub external_lean           int
+    pub needs_proof             int
     pub proved_fns              List[Text]
 }
 
@@ -639,7 +685,7 @@ impl ReceiptCoverageStamp {
         .set("coverage_needs_proof", json.JInt(self.needs_proof))
     }
 
-    pub pure fn adjust_zero_obl(self, base_cnt Int, rep_ok Bool) Int
+    pub pure fn adjust_zero_obl(self, base_cnt int, rep_ok bool) int
         requires base_cnt >= 0
         ensures result >= 0
     {
@@ -759,7 +805,7 @@ impl ReceiptCoverageStamp {
     }
 }
 
-pure fn receipt_stmts_have_unsafe(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+pure fn receipt_stmts_have_unsafe(arena syntax.AstArena, stmts List[syntax.StmtId], depth int) bool {
     if stmts.len() == 0 {
         return false
     }
@@ -787,7 +833,7 @@ pure fn receipt_stmts_have_unsafe(arena syntax.AstArena, stmts List[syntax.StmtI
     false
 }
 
-pure fn receipt_expr_has_unsafe(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn receipt_expr_has_unsafe(arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
     if !eid.is_some() {
         return false
     }

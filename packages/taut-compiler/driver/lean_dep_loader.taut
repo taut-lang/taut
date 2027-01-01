@@ -23,7 +23,7 @@ import taut_verify_pure as tv
 pub record LeanDepDiskLoader {}
 
 impl LeanDepDiskLoader {
-    pure fn is_safe_rel_path(rel Text) Bool {
+    pure fn is_safe_rel_path(rel Text) bool {
         if rel.is_empty() || rel.starts_with("/") || rel.starts_with("\\") || rel.contains("\\") {
             return false
         }
@@ -41,9 +41,9 @@ impl LeanDepDiskLoader {
     fn collect_stubs_rec(
         pkg_dir Text,
         rel_dir Text,
-        depth Int,
+        depth int,
         inout out List[tv.LeanStubInput]
-    ) Result[Bool, Text]
+    ) Result[bool, Text]
         ensures match result { Ok(_) => depth <= 16, Err(_) => true }
     {
         if depth > 16 {
@@ -215,7 +215,7 @@ impl LeanDepDiskLoader {
     }
 
     /// Pure fail-closed check for any `..` path segment on a `/`-normalized path (zero allocation).
-    pub pure fn has_dotdot_segment(clean_raw Text) Bool
+    pub pure fn has_dotdot_segment(clean_raw Text) bool
         ensures clean_raw.len() == 0 => !result
     {
         if clean_raw.len() == 0 { return false }
@@ -225,13 +225,26 @@ impl LeanDepDiskLoader {
             || clean_raw.contains("/../")
     }
 
+    /// Returns `true` for POSIX (`/foo`) or Windows drive-letter (`D:/foo`) absolute paths.
+    pure fn is_abs_slash_path(p Text) bool
+        ensures p.len() == 0 => !result
+    {
+        if p.len() == 0 {
+            false
+        } else if p.starts_with("/") {
+            true
+        } else {
+            p.len() >= 3 && p.byte_at(1) == 58 && p.byte_at(2) == 47
+        }
+    }
+
     /// Pure fail-closed path identity check for the defining `std/proof` package (`E0750` exemption).
     /// Rejects empty paths, raw `..` traversal, substring spoofing, sibling prefix dirs, and nested subdirs.
     pub pure fn is_defining_std_proof_path_pure(
         raw_target Text,
         cwd Text,
         abs_std_dir Text
-    ) Bool
+    ) bool
         ensures raw_target.len() == 0 => !result
         ensures abs_std_dir.len() == 0 => !result
     {
@@ -242,7 +255,7 @@ impl LeanDepDiskLoader {
         let norm_std = loader.PathUtil.normalize(abs_std_dir.replace_all("\\", "/"))
         if norm_std.is_empty() { return false }
         let norm_cwd = loader.PathUtil.normalize(cwd.replace_all("\\", "/"))
-        let std_abs = if norm_std.starts_with("/") {
+        let std_abs = if LeanDepDiskLoader.is_abs_slash_path(norm_std) {
             norm_std
         } else if !norm_cwd.is_empty() {
             loader.PathUtil.join(norm_cwd, norm_std)
@@ -250,7 +263,7 @@ impl LeanDepDiskLoader {
             return false
         }
         let proof_dir = loader.PathUtil.join(std_abs, "proof")
-        let target_abs = if clean_raw.starts_with("/") {
+        let target_abs = if LeanDepDiskLoader.is_abs_slash_path(clean_raw) {
             loader.PathUtil.normalize(clean_raw)
         } else if !norm_cwd.is_empty() {
             loader.PathUtil.join(norm_cwd, clean_raw)
@@ -263,7 +276,7 @@ impl LeanDepDiskLoader {
 
     /// Disk-backed fail-closed defining `std/proof` package identity check:
     /// validates canonical `std/` root (`text/text.taut`), exact directory equality, no `..`, and no symlinks.
-    pub fn is_defining_std_proof_target(target_path Text, std_override Text) Bool
+    pub fn is_defining_std_proof_target(target_path Text, std_override Text) bool
         ensures target_path.len() == 0 => !result
     {
         if target_path.len() == 0 { return false }
@@ -277,9 +290,17 @@ impl LeanDepDiskLoader {
         }
         if !LeanDepDiskLoader.is_defining_std_proof_path_pure(target_path, cwd, std_dir) { return false }
         let norm_cwd = loader.PathUtil.normalize(cwd.replace_all("\\", "/"))
-        let target_abs = if clean_raw.starts_with("/") { norm_t } else { loader.PathUtil.join(norm_cwd, clean_raw) }
+        let target_abs = if LeanDepDiskLoader.is_abs_slash_path(clean_raw) {
+            norm_t
+        } else {
+            loader.PathUtil.join(norm_cwd, clean_raw)
+        }
         let norm_std = loader.PathUtil.normalize(std_dir.replace_all("\\", "/"))
-        let std_abs = if norm_std.starts_with("/") { norm_std } else { loader.PathUtil.join(norm_cwd, norm_std) }
+        let std_abs = if LeanDepDiskLoader.is_abs_slash_path(norm_std) {
+            norm_std
+        } else {
+            loader.PathUtil.join(norm_cwd, norm_std)
+        }
         let proof_dir = loader.PathUtil.join(std_abs, "proof")
         if fs.readlink(std_abs).is_ok() || fs.readlink(proof_dir).is_ok() || fs.readlink(target_abs).is_ok() {
             return false
@@ -325,7 +346,7 @@ impl LeanDepDiskLoader {
 
     pub fn build_cache_vopts(
         opts CompileOptions,
-        eff_ptr_bits Int,
+        eff_ptr_bits int,
         embeds List[mir.MirEmbedBlob],
         target_path Text,
         exp_src Text
@@ -357,7 +378,7 @@ impl LeanDepDiskLoader {
     /// Per-file `E0750` isolation gate during multi-file package bundling:
     /// prevents a file importing `lean.<Mod>` from silently inheriting `import std.proof`
     /// from a sibling file in the same directory package (`D-26`).
-    pub pure fn check_file_lean_import_gate(lf loader.LoadedFile) Result[Bool, Text]
+    pub pure fn check_file_lean_import_gate(lf loader.LoadedFile) Result[bool, Text]
         ensures match result { Ok(_) => true, Err(_) => lf.imports.len() > 0 }
     {
         if lf.imports.len() == 0 {
@@ -380,7 +401,7 @@ impl LeanDepDiskLoader {
             if has_lean && !has_std_proof {
                 return Err(
                     "error[E0750] " ++ lf.path ++ ": `import " ++ lean_raw
-                    ++ "` requires `import std.proof` in the same file"
+                        ++ "` requires `import std.proof` in the same file"
                 )
             }
             Ok(true)
@@ -391,7 +412,7 @@ impl LeanDepDiskLoader {
     pub fn check_bundled_with_lean(
         dir Text,
         bp BundledPackage,
-        strict_overflow Bool
+        strict_overflow bool
     ) CheckSummary
         ensures result.files_checked == bp.files_bundled && result.modules_loaded == bp.modules_loaded
     {
@@ -430,13 +451,13 @@ impl LeanDepDiskLoader {
 // ============================================================================
 
 pub record ProofParityReport {
-    pub ok                  Bool
-    pub parity_ok           Bool
+    pub ok                  bool
+    pub parity_ok           bool
     pub dir                 Text
     pub kernel_report       ProofVerifyReport
     pub lean_report         ProofVerifyReport
     pub detail              Text
-    pub obligations_checked Int
+    pub obligations_checked int
 }
 
 impl ProofParityReport {

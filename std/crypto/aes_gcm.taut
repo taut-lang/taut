@@ -8,7 +8,7 @@
 //   - Standard 96-bit (12-byte) IV with 32-bit big-endian block counter (`J0 = IV || 0x00000001`)
 //   - Zero external dependencies; Perceus RC leak-free (`live_objects == 0`); `--strict-overflow` verified.
 
-const AES_SBOX List[Int] = [
+const AES_SBOX List[int] = [
     99, 124, 119, 123, 242, 107, 111, 197, 48, 1, 103, 43, 254, 215, 171, 118,
     202, 130, 201, 125, 250, 89, 71, 240, 173, 212, 162, 175, 156, 164, 114, 192,
     183, 253, 147, 38, 54, 63, 247, 204, 52, 165, 229, 241, 113, 216, 49, 21,
@@ -27,14 +27,14 @@ const AES_SBOX List[Int] = [
     140, 161, 137, 13, 191, 230, 66, 104, 65, 153, 45, 15, 176, 84, 187, 22
 ]
 
-const AES_RCON List[Int] = [
+const AES_RCON List[int] = [
     16777216, 33554432, 67108864, 134217728, 268435456,
     536870912, 1073741824, 2147483648, 452984832, 905969664
 ]
 
-const GHASH_POLY_R Int = -2233785415175766016
+const GHASH_POLY_R int = -2233785415175766016
 
-pure fn aes_sub_word(w Int) Int {
+pure fn aes_sub_word(w int) int {
     let b0 = AES_SBOX[(w >> 24) & 255]
     let b1 = AES_SBOX[(w >> 16) & 255]
     let b2 = AES_SBOX[(w >> 8) & 255]
@@ -42,15 +42,15 @@ pure fn aes_sub_word(w Int) Int {
     (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
 }
 
-pure fn aes256_expand_key(key Bytes) List[Int]
+pure fn aes256_expand_key(key Bytes) List[int]
     ensures len(result) == 60
 {
-    var w List[Int] = list_filled(60, 0)
+    var w List[int] = list_filled(60, 0)
     var i = 0
     while i < 8
         invariant 0 <= i && i <= 8 && len(w) == 60
     {
-        w[i] = bytes_read_u32_be(key, i * 4).as(Int)
+        w[i] = bytes_read_u32_be(key, i * 4).as(int)
         i += 1
     }
     while i < 60
@@ -69,12 +69,12 @@ pure fn aes256_expand_key(key Bytes) List[Int]
     w
 }
 
-pure fn aes_xtime(b Int) Int {
+pure fn aes_xtime(b int) int {
     let hi = (b >> 7) & 1
     ((b << 1) ^ (hi * 27)) & 255
 }
 
-pure fn aes_add_round_key(inout s List[Int], rk List[Int], rnd Int)
+pure fn aes_add_round_key(inout s List[int], rk List[int], rnd int)
     requires len(s) == 16 && len(rk) == 60 && rnd >= 0 && rnd <= 14
     ensures len(s) == 16
 {
@@ -92,15 +92,15 @@ pure fn aes_add_round_key(inout s List[Int], rk List[Int], rnd Int)
     }
 }
 
-pure fn aes256_encrypt_block(rk List[Int], blk Bytes) Bytes
+pure fn aes256_encrypt_block(rk List[int], blk Bytes) Bytes
     requires len(rk) == 60
 {
-    var s List[Int] = list_filled(16, 0)
+    var s List[int] = list_filled(16, 0)
     var bi = 0
     while bi < 16
         invariant 0 <= bi && bi <= 16 && len(s) == 16
     {
-        s[bi] = bytes_get(blk, bi).as(Int)
+        s[bi] = bytes_get(blk, bi).as(int)
         bi += 1
     }
     aes_add_round_key(s, rk, 0)
@@ -163,20 +163,20 @@ pure fn aes256_encrypt_block(rk List[Int], blk Bytes) Bytes
     while oi < 16
         invariant 0 <= oi && oi <= 16 && len(s) == 16
     {
-        out = bytes_push(out, (s[oi] & 255).as(UInt8))
+        out = bytes_push(out, (s[oi] & 255).as(u8))
         oi += 1
     }
     out
 }
 
 record GhashState {
-    hi Int
-    lo Int
+    hi int
+    lo int
 }
 
 /// Constant-time GF(2^128) GHASH update over `data` per NIST SP 800-38D §6.3–6.4.
 /// Empty input preserves the GHASH state identically (`(y_hi_in, y_lo_in)`).
-pure fn gcm_ghash_feed(y_hi_in Int, y_lo_in Int, h_hi Int, h_lo Int, data Bytes) GhashState
+pure fn gcm_ghash_feed(y_hi_in int, y_lo_in int, h_hi int, h_lo int, data Bytes) GhashState
     ensures data.len() != 0 || result.hi == y_hi_in
     ensures data.len() != 0 || result.lo == y_lo_in
 {
@@ -233,7 +233,7 @@ pure fn gcm_ghash_feed(y_hi_in Int, y_lo_in Int, h_hi Int, h_lo Int, data Bytes)
     GhashState { hi = y_hi, lo = y_lo }
 }
 
-pure fn gcm_compute_tag(rk List[Int], nonce Bytes, aad Bytes, ciphertext Bytes) Bytes
+pure fn gcm_compute_tag(rk List[int], nonce Bytes, aad Bytes, ciphertext Bytes) Bytes
     requires len(rk) == 60
     ensures result.len() == 16
 {
@@ -265,15 +265,15 @@ pure fn gcm_compute_tag(rk List[Int], nonce Bytes, aad Bytes, ciphertext Bytes) 
     while i < tag_len
         invariant 0 <= i && i <= tag_len && tag.len() == i
     {
-        let sb = s_bytes.get(i).as(Int)
-        let eb = ej0.get(i).as(Int)
-        tag.push(((sb ^ eb) & 255).as(UInt8))
+        let sb = s_bytes.get(i).as(int)
+        let eb = ej0.get(i).as(int)
+        tag.push(((sb ^ eb) & 255).as(u8))
         i += 1
     }
     tag
 }
 
-pure fn gcm_gctr(rk List[Int], nonce Bytes, data Bytes) Bytes
+pure fn gcm_gctr(rk List[int], nonce Bytes, data Bytes) Bytes
     requires len(rk) == 60
 {
     let n = data.len()
@@ -293,9 +293,9 @@ pure fn gcm_gctr(rk List[Int], nonce Bytes, data Bytes) Bytes
         while j < take
             invariant 0 <= j && j <= take
         {
-            let db = bytes_get(data, off + j).as(Int)
-            let kb = bytes_get(ks, j).as(Int)
-            out = bytes_push(out, (db ^ kb).as!(UInt8))
+            let db = bytes_get(data, off + j).as(int)
+            let kb = bytes_get(ks, j).as(int)
+            out = bytes_push(out, (db ^ kb).as!(u8))
             j += 1
         }
         off += take

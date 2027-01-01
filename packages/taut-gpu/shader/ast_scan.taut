@@ -56,7 +56,7 @@ pub pure fn sh_shared_decl_from_call(name Text, expr json.JsonValue) Option[Shar
     }
 }
 
-pure fn sh_collect_shared_in_expr_d(expr json.JsonValue, inout out List[SharedArrDecl], depth Int) {
+pure fn sh_collect_shared_in_expr_d(expr json.JsonValue, inout out List[SharedArrDecl], depth int) {
     if depth >= 64 { return }
     let nd = depth + 1
     let k = expr.get_str("k") ?? ""
@@ -100,7 +100,7 @@ pure fn sh_collect_shared_in_expr_d(expr json.JsonValue, inout out List[SharedAr
     }
 }
 
-pure fn sh_collect_shared_arrays_d(blk json.JsonValue, inout out List[SharedArrDecl], depth Int) {
+pure fn sh_collect_shared_arrays_d(blk json.JsonValue, inout out List[SharedArrDecl], depth int) {
     if depth >= 64 { return }
     let nd = depth + 1
     match blk.get("s") {
@@ -146,7 +146,7 @@ pure fn sh_collect_shared_arrays(blk json.JsonValue, inout out List[SharedArrDec
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
-pub pure fn sh_expr_uses_builtin(expr json.JsonValue, names List[Text]) Bool {
+pub pure fn sh_expr_uses_builtin(expr json.JsonValue, names List[Text]) bool {
     let k = expr.get_str("k") ?? ""
     if k == "call" {
         match expr.get("c") {
@@ -247,7 +247,7 @@ pub pure fn sh_expr_uses_builtin(expr json.JsonValue, names List[Text]) Bool {
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
-pub pure fn sh_block_uses_builtin(blk json.JsonValue, names List[Text]) Bool {
+pub pure fn sh_block_uses_builtin(blk json.JsonValue, names List[Text]) bool {
     match blk.get("s") {
         Some(json.JArr(stmts)) => {
             for s in stmts {
@@ -290,7 +290,7 @@ pub pure fn sh_block_uses_builtin(blk json.JsonValue, names List[Text]) Bool {
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
-pub pure fn sh_block_has_stmts(blk json.JsonValue) Bool {
+pub pure fn sh_block_has_stmts(blk json.JsonValue) bool {
     match blk.get("s") {
         Some(json.JArr(ss)) => {
             if ss.len() > 0 {
@@ -306,7 +306,7 @@ pub pure fn sh_block_has_stmts(blk json.JsonValue) Bool {
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
-pub pure fn sh_expr_has_stmts(expr json.JsonValue) Bool {
+pub pure fn sh_expr_has_stmts(expr json.JsonValue) bool {
     let k = expr.get_str("k") ?? ""
     if k == "block" {
         return match expr.get("b") { Some(b) => sh_block_has_stmts(b), None => false }
@@ -383,7 +383,7 @@ pub pure fn sh_expr_has_stmts(expr json.JsonValue) Bool {
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
-pub pure fn sh_is_pure_literal(expr json.JsonValue) Bool {
+pub pure fn sh_is_pure_literal(expr json.JsonValue) bool {
     let k = expr.get_str("k") ?? ""
     if k == "int" || k == "float" || k == "bool" {
         return true
@@ -395,7 +395,7 @@ pub pure fn sh_is_pure_literal(expr json.JsonValue) Bool {
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
-pub pure fn sh_is_zero_literal(expr json.JsonValue) Bool {
+pub pure fn sh_is_zero_literal(expr json.JsonValue) bool {
     let k = expr.get_str("k") ?? ""
     if k == "int" {
         return match expr.get_int("v") { Some(v) => v == 0, None => false }
@@ -414,7 +414,7 @@ pub pure fn sh_is_zero_literal(expr json.JsonValue) Bool {
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
-pub pure fn sh_is_gpu_barrier_call(expr json.JsonValue) Bool {
+pub pure fn sh_is_gpu_barrier_call(expr json.JsonValue) bool {
     let k = expr.get_str("k") ?? ""
     if k != "call" {
         return false

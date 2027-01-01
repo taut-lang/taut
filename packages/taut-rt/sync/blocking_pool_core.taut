@@ -12,27 +12,27 @@ import std.mem
 //   +24: mu (os mutex handle)
 //   +32: done (0 or 1)
 //   +40: waker (TautTask* as Int)
-const BR_OFF_FN Int = 0
-const BR_OFF_ARG Int = 8
-const BR_OFF_RES Int = 16
-const BR_OFF_MU Int = 24
-const BR_OFF_DONE Int = 32
-const BR_OFF_WAKER Int = 40
-const BR_SIZE Int = 48
+const BR_OFF_FN int = 0
+const BR_OFF_ARG int = 8
+const BR_OFF_RES int = 16
+const BR_OFF_MU int = 24
+const BR_OFF_DONE int = 32
+const BR_OFF_WAKER int = 40
+const BR_SIZE int = 48
 
-const BLK_MAX_THREADS Int = 64
-const BLK_Q_CAP Int = 4096
+const BLK_MAX_THREADS int = 64
+const BLK_Q_CAP int = 4096
 
-@static_global var g_blk_init Int = 0
-@static_global var g_blk_mu Int = 0
-@static_global var g_blk_cv Int = 0
-@static_global var g_blk_not_full_cv Int = 0
-@static_global var g_blk_q_ptr USize = 0usize
-@static_global var g_blk_head Int = 0
-@static_global var g_blk_tail Int = 0
-@static_global var g_blk_count Int = 0
-@static_global var g_blk_threads Int = 0
-@static_global var g_blk_idle Int = 0
+@static_global var g_blk_init int = 0
+@static_global var g_blk_mu int = 0
+@static_global var g_blk_cv int = 0
+@static_global var g_blk_not_full_cv int = 0
+@static_global var g_blk_q_ptr usize = 0usize
+@static_global var g_blk_head int = 0
+@static_global var g_blk_tail int = 0
+@static_global var g_blk_count int = 0
+@static_global var g_blk_threads int = 0
+@static_global var g_blk_idle int = 0
 
 @mem.no_heap
 fn rt_blk_ensure_init() {
@@ -43,12 +43,12 @@ fn rt_blk_ensure_init() {
         let mu = unsafe { taut_os_mu_alloc() }.raw()
         let cv = unsafe { taut_os_cv_alloc() }.raw()
         let nf_cv = unsafe { taut_os_cv_alloc() }.raw()
-        let q = unsafe { calloc(4096usize, 8usize).as(Int) }
+        let q = unsafe { calloc(4096usize, 8usize).as(int) }
         unsafe {
             g_blk_mu = mu
             g_blk_cv = cv
             g_blk_not_full_cv = nf_cv
-            g_blk_q_ptr = q.wrapping_as(USize)
+            g_blk_q_ptr = q.wrapping_as(usize)
             atomic_store_raw(static_addr(g_blk_init), 2, 2)
         }
         return
@@ -59,11 +59,11 @@ fn rt_blk_ensure_init() {
 }
 
 @mem.no_heap
-pub fn rt_blocking_worker_loop(unused_arg Int) Int {
+pub fn rt_blocking_worker_loop(unused_arg int) int {
     let mu = OsMutexPtr.from(unsafe { g_blk_mu })
     let cv = OsCondvarPtr.from(unsafe { g_blk_cv })
     let nf_cv = OsCondvarPtr.from(unsafe { g_blk_not_full_cv })
-    let q = SyncAddr.from(unsafe { g_blk_q_ptr }.wrapping_as(Int))
+    let q = SyncAddr.from(unsafe { g_blk_q_ptr }.wrapping_as(int))
     while true {
         unsafe { taut_os_mu_lock(mu) }
         while unsafe { g_blk_count } == 0 {
@@ -105,17 +105,17 @@ pub fn rt_blocking_worker_loop(unused_arg Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_sched_submit_blocking")
-pub fn rt_sched_submit_blocking(fn_ptr OsFnPtr, arg Int) Int {
+pub fn rt_sched_submit_blocking(fn_ptr OsFnPtr, arg int) int {
     rt_blk_ensure_init()
-    let req = SyncAddr.from(unsafe { calloc(1usize, 48usize).as(Int) })
-    req.offset(BR_OFF_FN).wr(fn_ptr.raw().wrapping_as(Int))
+    let req = SyncAddr.from(unsafe { calloc(1usize, 48usize).as(int) })
+    req.offset(BR_OFF_FN).wr(fn_ptr.raw().wrapping_as(int))
     req.offset(BR_OFF_ARG).wr(arg)
     req.offset(BR_OFF_MU).wr(unsafe { taut_os_mu_alloc() }.raw())
 
     let mu = OsMutexPtr.from(unsafe { g_blk_mu })
     let cv = OsCondvarPtr.from(unsafe { g_blk_cv })
     let nf_cv = OsCondvarPtr.from(unsafe { g_blk_not_full_cv })
-    let q = SyncAddr.from(unsafe { g_blk_q_ptr }.wrapping_as(Int))
+    let q = SyncAddr.from(unsafe { g_blk_q_ptr }.wrapping_as(int))
     unsafe { taut_os_mu_lock(mu) }
     while unsafe { g_blk_count } >= BLK_Q_CAP {
         unsafe { taut_os_cv_wait(nf_cv, mu) }
@@ -138,7 +138,7 @@ pub fn rt_sched_submit_blocking(fn_ptr OsFnPtr, arg Int) Int {
     }
     // Spawn OS blocking worker thread strictly outside `g_blk_mu` (A-08 zero thread spawn/alloc under lock).
     if need_spawn {
-        let entry = OsFnPtr.from(unsafe { c_fn_ptr(rt_blocking_worker_loop).as(USize) })
+        let entry = OsFnPtr.from(unsafe { c_fn_ptr(rt_blocking_worker_loop).as(usize) })
         if unsafe { taut_os_spawn_detached_abi(entry, NULL_SYNC_ADDR) } == 0 {
             unsafe {
                 taut_os_mu_lock(mu)
@@ -152,7 +152,7 @@ pub fn rt_sched_submit_blocking(fn_ptr OsFnPtr, arg Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_sched_blocking_is_done")
-pub fn rt_sched_blocking_is_done(req_ptr SyncAddr) Int {
+pub fn rt_sched_blocking_is_done(req_ptr SyncAddr) int {
     if req_ptr.is_null() { return 1 }
     let rmu = OsMutexPtr.from(req_ptr.offset(BR_OFF_MU).rd())
     unsafe { taut_os_mu_lock(rmu) }
@@ -163,7 +163,7 @@ pub fn rt_sched_blocking_is_done(req_ptr SyncAddr) Int {
 
 @mem.no_heap
 @ffi.export("taut_sched_blocking_take")
-pub fn rt_sched_blocking_take(req_ptr SyncAddr) Int {
+pub fn rt_sched_blocking_take(req_ptr SyncAddr) int {
     if req_ptr.is_null() { return 0 }
     let rmu = OsMutexPtr.from(req_ptr.offset(BR_OFF_MU).rd())
     unsafe { taut_os_mu_lock(rmu) }
@@ -198,7 +198,7 @@ pub fn rt_sched_blocking_park_abi(req_ptr SyncAddr, task_ptr TaskPtr) {
 }
 
 @mem.no_heap
-pub fn rt_blocking_closure_trampoline(cl Int) Int {
+pub fn rt_blocking_closure_trampoline(cl int) int {
     let cl_obj = SyncObjPtr.from(cl)
     if cl_obj.is_null() { return 0 }
     let fn_addr = cl_obj.read_slot(0)
@@ -213,18 +213,18 @@ pub fn rt_blocking_closure_trampoline(cl Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_blocking_spawn_closure")
-pub fn rt_blocking_spawn_closure(cl_obj SyncObjPtr) Int {
+pub fn rt_blocking_spawn_closure(cl_obj SyncObjPtr) int {
     if cl_obj.is_null() { return 0 }
     unsafe {
         taut_rc_mark_shared(cl_obj)
         discard taut_rc_inc(cl_obj)
     }
-    let tramp = OsFnPtr.from(unsafe { c_fn_ptr(rt_blocking_closure_trampoline).as(USize) })
+    let tramp = OsFnPtr.from(unsafe { c_fn_ptr(rt_blocking_closure_trampoline).as(usize) })
     rt_sched_submit_blocking(tramp, cl_obj.raw())
 }
 
 @mem.no_heap
-pub fn rt_dns_async_trampoline(host_text Int) Int {
+pub fn rt_dns_async_trampoline(host_text int) int {
     let list_obj = unsafe { taut_net_dns_lookup(SyncObjPtr.from(host_text)) }
     if !list_obj.is_null() {
         unsafe { taut_rc_mark_shared(list_obj) }
@@ -246,7 +246,7 @@ pub fn rt_dns_async_trampoline(host_text Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_net_dns_async_start")
-pub fn rt_net_dns_async_start(host_text Int) Int {
+pub fn rt_net_dns_async_start(host_text int) int {
     if host_text != 0 {
         let host_obj = SyncObjPtr.from(host_text)
         unsafe {
@@ -254,13 +254,13 @@ pub fn rt_net_dns_async_start(host_text Int) Int {
             discard taut_rc_inc(host_obj)
         }
     }
-    let tramp = OsFnPtr.from(unsafe { c_fn_ptr(rt_dns_async_trampoline).as(USize) })
+    let tramp = OsFnPtr.from(unsafe { c_fn_ptr(rt_dns_async_trampoline).as(usize) })
     rt_sched_submit_blocking(tramp, host_text)
 }
 
 @mem.no_heap
 @ffi.export("taut_net_dns_async_take")
-pub fn rt_net_dns_async_take(req_ptr SyncAddr) Int
+pub fn rt_net_dns_async_take(req_ptr SyncAddr) int
     ensures req_ptr.raw() == 0 => result == 0
 {
     if req_ptr.raw() == 0 { return 0 }

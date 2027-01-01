@@ -8,7 +8,7 @@
 import std.ffi
 
 @ffi.export
-pub fn clamp_pwm(duty Int, lo Int, hi Int) Int {
+pub fn clamp_pwm(duty int, lo int, hi int) int {
     if duty < lo {
         return lo
     }
@@ -19,7 +19,7 @@ pub fn clamp_pwm(duty Int, lo Int, hi Int) Int {
 }
 
 @ffi.export
-pub fn pid_step(setpoint Int, measured Int, integral Int, prev_err Int, kp Int, ki Int, kd Int) Int {
+pub fn pid_step(setpoint int, measured int, integral int, prev_err int, kp int, ki int, kd int) int {
     let err = setpoint - measured
     let deriv = err - prev_err
     let raw = (kp * err + ki * integral + kd * deriv) / 100
@@ -27,7 +27,7 @@ pub fn pid_step(setpoint Int, measured Int, integral Int, prev_err Int, kp Int, 
 }
 
 @ffi.export
-pub fn crc16_step(crc Int, byte_val Int) Int {
+pub fn crc16_step(crc int, byte_val int) int {
     var c = crc ^ (byte_val & 255)
     for _ in 0..8 {
         if (c & 1) != 0 {

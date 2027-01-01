@@ -6,12 +6,12 @@
 // 5. Zero-overhead `ghost pure fn` lemmas and `ghost { ... }` blocks (verified statically, erased before codegen)
 // 6. Symbolic `Float` refinements (`SmtSort::Real`), BitVector bitwise proofs, and recursive `pure fn` fuel unrolling
 
-pub alias Range3to5 = Int where self >= 3 && self <= 5
-pub alias Range2to6 = Int where self >= 2 && self <= 6
-pub alias Range2to4 = Int where self >= 2 && self <= 4
-pub alias NonNeg    = Int where self >= 0
-pub alias Mask8     = Int where self >= 0 && self <= 255
-pub alias UnitFloat = Float where self >= 0.0 && self <= 1.0
+pub alias Range3to5 = int where self >= 3 && self <= 5
+pub alias Range2to6 = int where self >= 2 && self <= 6
+pub alias Range2to4 = int where self >= 2 && self <= 4
+pub alias NonNeg    = int where self >= 0
+pub alias Mask8     = int where self >= 0 && self <= 255
+pub alias UnitFloat = float where self >= 0.0 && self <= 1.0
 
 // --- 1. Refinement-Aware Static Casting ---
 
@@ -37,7 +37,7 @@ pub pure fn narrow_via_try_cast(x Range3to5) Option[Range2to4] {
 }
 
 // Flow-sensitive narrowing: inside `if x <= 4`, Z3 proves `x` satisfies `Range2to4` statically!
-pub pure fn flow_narrow(x Range3to5) Int {
+pub pure fn flow_narrow(x Range3to5) int {
     if x <= 4 {
         let safe Range2to4 = x.as(Range2to4)
         safe
@@ -47,7 +47,7 @@ pub pure fn flow_narrow(x Range3to5) Int {
 }
 
 // Compile-time subtype reflection
-pub pure fn comptime_subtype_flag() Int {
+pub pure fn comptime_subtype_flag() int {
     let a = comptime if is_subtype[Range3to5, Range2to6]() { 10 } else { 0 }
     let b = comptime if is_subtype[Range3to5, Range2to4]() { 100 } else { 1 }
     a + b
@@ -55,8 +55,8 @@ pub pure fn comptime_subtype_flag() Int {
 
 // --- 2. Closed-loop `while` (`invariant` + `decreases` + exit propagation) & Unchecked LLVM Indexing ---
 
-pub fn sum_and_double(n Int where self >= 1 && self <= 64) Int {
-    var xs List[Int] = List.filled(n, 0)
+pub fn sum_and_double(n int where self >= 1 && self <= 64) int {
+    var xs List[int] = List.filled(n, 0)
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
@@ -94,7 +94,7 @@ pub fn bump(inout x NonNeg)
 
 // --- 4. Zero-overhead `ghost pure fn` lemma & `ghost { ... }` ---
 
-ghost pure fn nonneg_product(a Int, b Int)
+ghost pure fn nonneg_product(a int, b int)
     requires a >= 0 && b >= 0
     ensures a * b >= 0
 {
@@ -115,21 +115,21 @@ pub pure fn lerp_unit(a UnitFloat, b UnitFloat, t UnitFloat) UnitFloat {
 
 // --- 6. Bitwise BitVector Bridge & Recursive `pure fn` Fuel Unrolling ---
 
-pub pure fn mask_byte(x Int) Mask8 {
+pub pure fn mask_byte(x int) Mask8 {
     x & 255
 }
 
-pub pure fn tri(n Int) Int {
+pub pure fn tri(n int) int {
     if n <= 0 { 0 } else { n + tri(n - 1) }
 }
 
-pub pure fn proved_tri3() Int
+pub pure fn proved_tri3() int
     ensures result == 6
 {
     tri(3)
 }
 
-pub fn main() Int {
+pub fn main() int {
     let r3 Range3to5 = 3
     let r5 Range3to5 = 5
 

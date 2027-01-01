@@ -12,7 +12,7 @@ impl L0Verifier {
         stmts List[syntax.StmtId],
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) Interval {
         if depth > VERIFY_MAX_DEPTH {
             return Interval.top()
@@ -152,7 +152,7 @@ impl L0Verifier {
                                                                         Some(dk) => {
                                                                             if dk >= 1
                                                                                 && (!self.in_wrapping
-                                                                                || pre_assign_env.get(ln.text).sub(Interval.point(dk)).overflow_ok) {
+                                                                                    || pre_assign_env.get(ln.text).sub(Interval.point(dk)).overflow_ok) {
                                                                                 env.promote_le_to_lt_on_dec(ln.text)
                                                                                 kept_dec = true
                                                                             }
@@ -698,7 +698,8 @@ impl L0Verifier {
                             let body_locals = collect_block_local_decls(arena, st.body)
                             let body_writes = collect_outer_writes_stmts(arena, st.body, [], 0)
                             let body_write_paths = collect_outer_write_paths_stmts(arena, st.body, [], 0)
-                            let prev_sup = self.suppress_diags; let prev_may_trap = self.active_may_trap
+                            let prev_sup = self.suppress_diags
+                            let prev_may_trap = self.active_may_trap
                             self.suppress_diags = true
                             let entry_env = env.clone_env()
                             var loop_env = env.clone_env()
@@ -744,7 +745,8 @@ impl L0Verifier {
                                 arena, st, entry_env, loop_env, body_locals, body_writes, types, depth
                             )
                             let auto_counted = self.analyze_counted_while_loop(arena, st, entry_env, loop_env)
-                            self.suppress_diags = prev_sup; self.active_may_trap = prev_may_trap
+                            self.suppress_diags = prev_sup
+                            self.active_may_trap = prev_may_trap
                             match auto_counted {
                                 Some(ci) => {
                                     let bnd = if !ci.arr.is_empty() { "len(" ++ ci.arr ++ ")" } else { ci.lim }
@@ -972,7 +974,7 @@ impl L0Verifier {
         places List[Text],
         callee Text,
         sp syntax.Span
-    ) Bool {
+    ) bool {
         var i = 0
         while i < places.len() {
             var j = v_inc(i)
@@ -999,11 +1001,11 @@ impl L0Verifier {
         args List[syntax.ExprId],
         arg_names List[Text],
         param_names List[Text],
-        param_inout List[Bool],
+        param_inout List[bool],
         callee Text,
         sp syntax.Span,
         env L0Env
-    ) Bool {
+    ) bool {
         var inout_count = 0
         var ci = 0
         while ci < param_inout.len() {
@@ -1048,14 +1050,14 @@ impl L0Verifier {
         arena syntax.AstArena,
         args List[syntax.ExprId],
         arg_names List[Text],
-        arg_offset Int,
+        arg_offset int,
         fsum FnFrameSummary,
         recv_eid syntax.ExprId,
-        recv_is_inout Bool,
+        recv_is_inout bool,
         callee Text,
         sp syntax.Span,
         env L0Env
-    ) Bool {
+    ) bool {
         var places List[Text] = []
         if recv_is_inout && recv_eid.is_some() {
             let rpl = expr_arr_key_in_env(arena, recv_eid, env) ?? scope_expr_root_ident(arena, recv_eid, 0)
@@ -1094,7 +1096,7 @@ impl L0Verifier {
         arena syntax.AstArena,
         eid syntax.ExprId,
         types TypeTable,
-        depth Int
+        depth int
     ) Text {
         if depth > 12 || !eid.is_some() {
             return ""
@@ -1250,7 +1252,7 @@ impl L0Verifier {
         arena syntax.AstArena,
         ret_eid syntax.ExprId,
         defers List[DeferEntry]
-    ) Bool {
+    ) bool {
         if defers.len() == 0 || !ret_eid.is_some() {
             return false
         }

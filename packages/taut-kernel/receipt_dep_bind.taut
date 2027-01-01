@@ -8,7 +8,7 @@ import std.encoding.json
 import std.text
 
 pub record ReceiptDepBindAuditor {
-    pub strict Bool
+    pub strict bool
 }
 
 impl ReceiptDepBindAuditor {
@@ -163,7 +163,7 @@ impl ReceiptDepBindAuditor {
     }
 
     /// Pushes `property_endpoints`, `surfaces`, and `dep_kernel_bindings` canonical outer fields.
-    pure fn push_outer_binding_fields(b text.TextBuilder, root json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_outer_binding_fields(b text.TextBuilder, root json.JsonValue) Result[bool, KernelErr] {
         match root.get("property_endpoints_sha256") {
             Some(psv) => {
                 let s = psv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`property_endpoints_sha256` must be string"))
@@ -264,7 +264,7 @@ impl ReceiptDepBindAuditor {
     pub pure fn audit_dep_bindings_and_sorry(
         root json.JsonValue,
         receipt_verdict ReceiptVerdict,
-        dep_kernel_certs Int
+        dep_kernel_certs int
     ) CheckResult
         requires dep_kernel_certs >= 0
         ensures result.checks >= 0

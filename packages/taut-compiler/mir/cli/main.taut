@@ -32,7 +32,7 @@ impl MirCompilerCli {
     }
 
     /// Exercises all 24 pinned syntax + MIR/Perceus/KBC kernels and end-to-end compilation.
-    pure fn run_self_test(min_kbc_bytes Int) Result[Text, Text]
+    pure fn run_self_test(min_kbc_bytes int) Result[Text, Text]
         ensures match result { Ok(_) => min_kbc_bytes >= 20, Err(_) => true }
     {
         if min_kbc_bytes < 20 {
@@ -99,7 +99,7 @@ impl MirCompilerCli {
         }
 
         // End-to-end self-test compile: Taut source -> AST -> MIR -> Perceus RC -> KBC v1
-        let sample = "pub fn fib(n Int) Int { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } }\npub fn main() Int { fib(10) }\n"
+        let sample = "pub fn fib(n int) int { if n <= 1 { n } else { fib(n - 1) + fib(n - 2) } }\npub fn main() int { fib(10) }\n"
         var m = match mir.AstLowerer.lower_source("self_test", sample) {
             Ok(mm) => mm
             Err(e) => {
@@ -158,7 +158,7 @@ impl MirCompilerCli {
         Err("empty self-test summary")
     }
 
-    pub fn run(self, argv List[Text]) Int
+    pub fn run(self, argv List[Text]) int
         ensures result == 0 || result == 1
     {
         if len(argv) <= 1 {
@@ -296,7 +296,7 @@ impl MirCompilerCli {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let cli = MirCompilerCli.new()
     cli.run(args.argv())
 }

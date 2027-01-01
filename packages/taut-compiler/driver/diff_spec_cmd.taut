@@ -118,7 +118,7 @@ impl DiffSpecCliRunner {
         if base_is_dir != head_is_dir {
             return Err(
                 "error: `--diff-spec-guard` path kind mismatch: base `" ++ base_path
-                ++ "` and head `" ++ head_path ++ "` must both be files or both be directories"
+                    ++ "` and head `" ++ head_path ++ "` must both be files or both be directories"
             )
         }
         let base_snap = DiffSpecCliRunner.load_snapshot_path(base_path)?
@@ -127,7 +127,7 @@ impl DiffSpecCliRunner {
     }
 
     /// CLI handler for `tautc check --diff-spec-guard <base> [--json|--ai-json] <head>`.
-    pub fn run_cli(base_path Text, head_path Text, opts CompileOptions) Int
+    pub fn run_cli(base_path Text, head_path Text, opts CompileOptions) int
         ensures result >= 0 && result <= 1
     {
         match DiffSpecCliRunner.compare_paths(base_path, head_path) {

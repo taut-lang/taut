@@ -31,14 +31,14 @@ pub enum BrcRej {
 }
 
 pub record BrcState {
-    owner_refs Int
-    peer_refs Int
-    local_rc Int
-    shared_rc Int
-    promoted Bool
-    owner_merged Bool
-    free_count Int
-    where 0 <= owner_refs && owner_refs <= 2
+    owner_refs int
+    peer_refs int
+    local_rc int
+    shared_rc int
+    promoted bool
+    owner_merged bool
+    free_count int
+        where 0 <= owner_refs && owner_refs <= 2
         && 0 <= peer_refs && peer_refs <= 2
         && 0 <= local_rc && local_rc <= 2
         && 0 <= shared_rc && shared_rc <= 2
@@ -67,11 +67,11 @@ pub pure fn brc_evs(s BrcState) List[BrcEv] {
     ]
 }
 
-pub pure fn inv_brc_no_uaf(s BrcState) Bool {
+pub pure fn inv_brc_no_uaf(s BrcState) bool {
     !(s.free_count > 0 && (s.owner_refs > 0 || s.peer_refs > 0))
 }
 
-pub pure fn inv_brc_no_double_free_no_leak(s BrcState) Bool {
+pub pure fn inv_brc_no_double_free_no_leak(s BrcState) bool {
     s.free_count <= 1
         && (!(s.owner_refs == 0 && s.peer_refs == 0) || s.free_count == 1)
 }
@@ -99,26 +99,26 @@ impl StateMachine for BrcState {
                 if next_lr == 0 {
                     if !self.promoted {
                         Ok(BrcState {
-                            ..self,
-                            owner_refs = next_or,
-                            local_rc = 0,
-                            owner_merged = true,
-                            free_count = next_fc
+                                ..self,
+                                owner_refs = next_or,
+                                local_rc = 0,
+                                owner_merged = true,
+                                free_count = next_fc
                         })
                     } else if self.shared_rc == 0 {
                         Ok(BrcState {
-                            ..self,
-                            owner_refs = next_or,
-                            local_rc = 0,
-                            owner_merged = true,
-                            free_count = next_fc
+                                ..self,
+                                owner_refs = next_or,
+                                local_rc = 0,
+                                owner_merged = true,
+                                free_count = next_fc
                         })
                     } else {
                         Ok(BrcState {
-                            ..self,
-                            owner_refs = next_or,
-                            local_rc = 0,
-                            owner_merged = true
+                                ..self,
+                                owner_refs = next_or,
+                                local_rc = 0,
+                                owner_merged = true
                         })
                     }
                 } else {
@@ -127,17 +127,17 @@ impl StateMachine for BrcState {
             } else { Err(Blocked) }
             OwnerShareToPeer => if self.owner_refs >= 1 && !self.owner_merged && self.peer_refs < 2 && self.shared_rc < 2 {
                 Ok(BrcState {
-                    ..self,
-                    promoted = true,
-                    peer_refs = self.peer_refs + 1,
-                    shared_rc = self.shared_rc + 1
+                        ..self,
+                        promoted = true,
+                        peer_refs = self.peer_refs + 1,
+                        shared_rc = self.shared_rc + 1
                 })
             } else { Err(Blocked) }
             PeerCloneAtomic => if self.promoted && self.peer_refs >= 1 && self.peer_refs < 2 && self.shared_rc < 2 {
                 Ok(BrcState {
-                    ..self,
-                    peer_refs = self.peer_refs + 1,
-                    shared_rc = self.shared_rc + 1
+                        ..self,
+                        peer_refs = self.peer_refs + 1,
+                        shared_rc = self.shared_rc + 1
                 })
             } else { Err(Blocked) }
             PeerDropAtomic => if self.promoted && self.peer_refs >= 1 && self.shared_rc >= 1 {
@@ -146,10 +146,10 @@ impl StateMachine for BrcState {
                 let next_fc = if self.free_count < 2 { self.free_count + 1 } else { 2 }
                 if next_sr == 0 && self.owner_merged {
                     Ok(BrcState {
-                        ..self,
-                        peer_refs = next_pr,
-                        shared_rc = 0,
-                        free_count = next_fc
+                            ..self,
+                            peer_refs = next_pr,
+                            shared_rc = 0,
+                            free_count = next_fc
                     })
                 } else {
                     Ok(BrcState { ..self, peer_refs = next_pr, shared_rc = next_sr })
@@ -166,7 +166,7 @@ pub pure fn step_ok(s BrcState, ev BrcEv) BrcState {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let s0 = init_brc()
     let s1 = step_ok(s0, OwnerShareToPeer)
     let s2 = step_ok(s1, OwnerCloneLocal)

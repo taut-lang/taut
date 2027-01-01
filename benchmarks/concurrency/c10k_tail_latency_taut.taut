@@ -11,29 +11,29 @@ import std.sync
 import std.collections as algo
 
 pub record SessionNode {
-    id      Int
-    account Int
-    balance Int
-    epoch   Int
+    id      int
+    account int
+    balance int
+    epoch   int
     tag     Text
     region  Text
 }
 
 pub record RespEnvelope {
-    req_id  Int
-    sess_id Int
-    digest  Int
+    req_id  int
+    sess_id int
+    digest  int
     payload Text
 }
 
-pub pure fn mix64(x Int) Int {
+pub pure fn mix64(x int) int {
     var z = x.wrapping_add(-7046029254386353131)
     z = (z ^ (z >> 30)).wrapping_mul(-4658895280553007687)
     z = (z ^ (z >> 27)).wrapping_mul(-7723592293110705685)
     z ^ (z >> 31)
 }
 
-pub fn build_sessions(live_n Int) List[SessionNode] {
+pub fn build_sessions(live_n int) List[SessionNode] {
     let regions = ["us-east", "eu-west", "ap-sgp", "ap-tok"]
     var sessions List[SessionNode] = []
     var i = 0
@@ -54,7 +54,7 @@ pub fn build_sessions(live_n Int) List[SessionNode] {
     sessions
 }
 
-pub fn main() Int {
+pub fn main() int {
     let live_n = 500000
     let workers = 8
     let streams_per_worker = 1250 // 8 * 1250 = 10,000 concurrent in-flight slots (C10K!)
@@ -62,7 +62,7 @@ pub fn main() Int {
 
     let sessions = build_sessions(live_n)
     let total_chk = AtomicInt.new(0)
-    let lat_ch Channel[List[Int]] = Channel.new()
+    let lat_ch Channel[List[int]] = Channel.new()
     let t_start = tm.monotonic_ns()
 
     var threads List[sync.Thread] = []
@@ -71,7 +71,7 @@ pub fn main() Int {
         let wid = wi
         let t = sync.thread_start(|| {
                 let total_local = streams_per_worker * waves
-                var local_lats List[Int] = List.filled(total_local, 0)
+                var local_lats List[int] = List.filled(total_local, 0)
                 // Active C10K in-flight response window (1,250 escaping heap envelopes per worker)
                 let empty_env = RespEnvelope { req_id = 0, sess_id = 0, digest = 0, payload = "" }
                 var inflight List[RespEnvelope] = List.filled(streams_per_worker, empty_env)
@@ -117,7 +117,7 @@ pub fn main() Int {
         wi += 1
     }
 
-    var lat_batches List[List[Int]] = []
+    var lat_batches List[List[int]] = []
     var ci = 0
     while ci < workers {
         match lat_ch.recv() {
@@ -135,7 +135,7 @@ pub fn main() Int {
     }
     let elapsed_ns = tm.monotonic_ns() - t_start
 
-    var all_lats List[Int] = []
+    var all_lats List[int] = []
     var li = 0
     while li < len(lat_batches) {
         let batch = lat_batches[li]

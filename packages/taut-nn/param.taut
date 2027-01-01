@@ -2,10 +2,10 @@
 // Companion module to `autograd.taut` within the `taut_nn` package (keeps `autograd.taut <= 1,450 LOC`).
 
 pub record ParamData {
-    rows Int
-    cols Int
-    data List[Float]
-    grad List[Float]
+    rows int
+    cols int
+    data List[float]
+    grad List[float]
 }
 
 /// Learnable weight/bias tensor cell (mirrors `torch.nn.Parameter`) carrying static `rows`/`cols: Dim`.
@@ -16,7 +16,7 @@ pub record Parameter {
 }
 
 impl Parameter {
-    pub fn new(rows Dim, cols Dim, data List[Float]) Parameter
+    pub fn new(rows Dim, cols Dim, data List[float]) Parameter
         ensures result.rows == rows && result.cols == cols
     {
         Parameter {
@@ -32,19 +32,19 @@ impl Parameter {
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_param_cell_contract")
-    pub fn data(self) List[Float] {
+    pub fn data(self) List[float] {
         self.cell.get().data
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_param_cell_contract")
-    pub fn set_data(self, data List[Float]) {
+    pub fn set_data(self, data List[float]) {
         var pd = self.cell.get()
         pd.data = data
         self.cell.set(pd)
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_param_cell_contract")
-    pub fn grad(self) List[Float] {
+    pub fn grad(self) List[float] {
         self.cell.get().grad
     }
 
@@ -72,7 +72,7 @@ impl Parameter {
 
     /// Creates a differentiable view using custom forward values (e.g. FP16 quantized shadow weights)
     /// while accumulating analytical backward gradients directly into this master `Parameter`!
-    pub fn tensor_with_values(self, values List[Float]) GradTensor
+    pub fn tensor_with_values(self, values List[float]) GradTensor
         ensures result.rows == self.rows && result.cols == self.cols
     {
         GradTensor {
@@ -107,7 +107,7 @@ impl ParamGroup {
         ParamGroup { items = out }
     }
 
-    pub pure fn len(self) Int
+    pub pure fn len(self) int
         ensures result == self.items.len() && result >= 0
     {
         self.items.len()

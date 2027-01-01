@@ -2,8 +2,8 @@
 // Provenance: Clean-room MIT Taut port of Dijkstra shortest-path triangle-inequality relaxation.
 // License: MIT
 
-pub alias Dist = Int where 0 <= self && self <= 1000000000
-pub alias Weight = Int where 0 <= self && self <= 1000000
+pub alias Dist = int where 0 <= self && self <= 1000000000
+pub alias Weight = int where 0 <= self && self <= 1000000
 
 pub pure fn dijkstra_relax_edge(du Dist, dv Dist, w Weight) Dist
     ensures result <= dv
@@ -18,7 +18,7 @@ pub pure fn dijkstra_relax_edge(du Dist, dv Dist, w Weight) Dist
     }
 }
 
-pub pure fn relax_neighbors(inout dist List[Dist], u Int, weights List[Weight]) Int
+pub pure fn relax_neighbors(inout dist List[Dist], u int, weights List[Weight]) int
     requires len(dist) >= 1 && len(dist) <= 1000
     requires len(weights) == len(dist)
     requires 0 <= u && u < len(dist)
@@ -44,7 +44,7 @@ pub pure fn relax_neighbors(inout dist List[Dist], u Int, weights List[Weight]) 
     updated
 }
 
-pub fn main() Int {
+pub fn main() int {
     var d List[Dist] = [0, 100, 100, 100]
     let w List[Weight] = [0, 7, 15, 200]
     let u = relax_neighbors(d, 0, w)

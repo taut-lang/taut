@@ -32,7 +32,7 @@ impl BuiltinDeriveKit {
                 let bv = b.fresh_ident("bb")
                 let cur_e = b.ex_ident(arena, cur_nm)
                 let ix_e = b.ex_ident_index(arena, bs_nm, cur_e)
-                let read_b = b.ex_cast(arena, ix_e, ".as", "Int")
+                let read_b = b.ex_cast(arena, ix_e, ".as", "int")
                 let st_bv = b.st_let(arena, bv, syntax.TypeId.none(), read_b)
                 stmts.push(st_bv)
                 let ne0 = b.ex_ident_cmp_int(arena, bv, syntax.BinOpKind.BinNe, "!=", 0)
@@ -120,8 +120,8 @@ impl BuiltinDeriveKit {
                 let st_bits = b.st_let(arena, bits_nm, syntax.TypeId.none(), le_e)
                 stmts.push(st_bits)
                 let bits_ref = b.ex_ident(arena, bits_nm)
-                let u32_e = b.ex_cast(arena, bits_ref, ".wrapping_as", "UInt32")
-                let f32_e = b.ex_ident_method(arena, "Float32", "from_bits", [u32_e])
+                let u32_e = b.ex_cast(arena, bits_ref, ".wrapping_as", "u32")
+                let f32_e = b.ex_ident_method(arena, "f32", "from_bits", [u32_e])
                 let out_st = b.st_let(arena, out_var, syntax.TypeId.none(), f32_e)
                 stmts.push(out_st)
                 let inc_st = b.st_inc_var(arena, cur_nm, 4)
@@ -142,8 +142,8 @@ impl BuiltinDeriveKit {
                 let st_bits = b.st_let(arena, bits_nm, syntax.TypeId.none(), le_e)
                 stmts.push(st_bits)
                 let bits_ref = b.ex_ident(arena, bits_nm)
-                let u64_e = b.ex_cast(arena, bits_ref, ".wrapping_as", "UInt64")
-                let f64_e = b.ex_ident_method(arena, "Float", "from_bits", [u64_e])
+                let u64_e = b.ex_cast(arena, bits_ref, ".wrapping_as", "u64")
+                let f64_e = b.ex_ident_method(arena, "float", "from_bits", [u64_e])
                 let out_st = b.st_let(arena, out_var, syntax.TypeId.none(), f64_e)
                 stmts.push(out_st)
                 let inc_st = b.st_inc_var(arena, cur_nm, 8)
@@ -187,7 +187,7 @@ impl BuiltinDeriveKit {
                 let inv = b.ex_range_inv(arena, idx_v, len_nm)
                 let pos_e = b.ex_ident_cmp_ident(arena, cur_nm, syntax.BinOpKind.BinAdd, "+", idx_v)
                 let raw_ix = b.ex_ident_index(arena, bs_nm, pos_e)
-                let elem_u8 = b.ex_cast(arena, raw_ix, ".wrapping_as", "UInt8")
+                let elem_u8 = b.ex_cast(arena, raw_ix, ".wrapping_as", "u8")
                 let push_e = b.ex_ident_method(arena, buf_v, "push", [elem_u8])
                 let p_st = b.st_expr(arena, push_e)
                 let inc_st = b.st_inc_var(arena, idx_v, 1)
@@ -243,7 +243,7 @@ impl BuiltinDeriveKit {
         let tag_v = b.fresh_ident("otag")
         let cur_e = b.ex_ident(arena, cur_nm)
         let ix_e = b.ex_ident_index(arena, bs_nm, cur_e)
-        let tag_e = b.ex_cast(arena, ix_e, ".as", "Int")
+        let tag_e = b.ex_cast(arena, ix_e, ".as", "int")
         let st_tag = b.st_let(arena, tag_v, syntax.TypeId.none(), tag_e)
         stmts.push(st_tag)
         let inc1 = b.st_inc_var(arena, cur_nm, 1)
@@ -286,7 +286,7 @@ impl BuiltinDeriveKit {
         cur_nm Text,
         out_var Text,
         inner_ty_str Text,
-        min_bytes Int,
+        min_bytes int,
         inout stmts List[syntax.StmtId]
     ) (Text, Text) {
         BuiltinDeriveKit.emit_bounds_guard_const(
@@ -359,9 +359,9 @@ impl BuiltinDeriveKit {
         cur_nm Text,
         out_var Text,
         plan CodecPlan,
-        depth Int,
+        depth int,
         inout stmts List[syntax.StmtId]
-    ) Result[Bool, ComptimeError] {
+    ) Result[bool, ComptimeError] {
         if depth > 16 {
             return Err(ComptimeError.budget_exceeded("BinaryCodec decode nesting limit exceeded", b.sp))
         }
@@ -445,7 +445,7 @@ impl BuiltinDeriveKit {
         let n_v = b.fresh_ident("n")
         let out_v = b.fresh_ident("out")
         let i_v = b.fresh_ident("i")
-        let list_u8 = b.ty_generic1(arena, "List", "UInt8")
+        let list_u8 = b.ty_generic1(arena, "List", "u8")
         let empty_l = b.ex_list(arena, [])
         let st0 = b.st_var(arena, buf_v, list_u8, empty_l)
         let buf_arg = b.ex_ident(arena, buf_v)
@@ -578,7 +578,7 @@ impl BuiltinDeriveKit {
         let vis = BuiltinDeriveKit.method_vis_for_decl(d)
         let self_param = b.mk_param("self", syntax.TypeId.none(), false)
         let buf_nm = b.fresh_ident("buf")
-        let list_u8 = b.ty_generic1(ctx.arena, "List", "UInt8")
+        let list_u8 = b.ty_generic1(ctx.arena, "List", "u8")
         let buf_param = b.mk_param(buf_nm, list_u8, true)
 
         // 1. `encode_into(self, inout buf List[UInt8])`
@@ -665,13 +665,13 @@ impl BuiltinDeriveKit {
         dec_stmts.push(ok_st)
 
         let t_self = b.ty_named(ctx.arena, d.name)
-        let t_int = b.ty_named(ctx.arena, "Int")
+        let t_int = b.ty_named(ctx.arena, "int")
         let ret_tup = b.ty_tuple(ctx.arena, [t_self, t_int])
         let t_txt = b.ty_named(ctx.arena, "Text")
         let ret_res = b.ty_generic(ctx.arena, "Result", [ret_tup, t_txt])
         let dec_ens = BuiltinDeriveKit.build_decode_at_ensures(b, ctx.arena, bs_nm, off_nm)
         let t_bs = b.ty_named(ctx.arena, "Bytes")
-        let t_off = b.ty_named(ctx.arena, "Int")
+        let t_off = b.ty_named(ctx.arena, "int")
         let fn_dec_at = b.mk_pure_fn(
             ctx.arena,
             vis,
@@ -691,8 +691,8 @@ impl BuiltinDeriveKit {
     pure fn enum_wire_tag_width(
         ctx ComptimeContext,
         d syntax.DeclNode,
-        discrs List[Int]
-    ) Result[Int, ComptimeError] {
+        discrs List[int]
+    ) Result[int, ComptimeError] {
         var repr = ""
         var ai = 0
         while ai < d.attrs.len() {
@@ -702,7 +702,7 @@ impl BuiltinDeriveKit {
             ai = ct_step_inc(ai)
         }
         let crepr = ct_canonical_prim_name(repr)
-        let width = if crepr.match("UInt8" | "Byte" | "Int8") {
+        let width = if crepr == "UInt8" || crepr == "Byte" || crepr == "Int8" {
             1
         } else if crepr == "UInt16" || crepr == "Int16" {
             2
@@ -754,7 +754,7 @@ impl BuiltinDeriveKit {
         discard BuiltinDeriveKit.validate_enum_variants_common(ctx, d, "BinaryCodec")?
         let root_key = ctx.active_pkg ++ "::" ++ d.name
         let vcount = d.variants.len()
-        var discrs List[Int] = []
+        var discrs List[int] = []
         var next_d = 0
         var vi = 0
         while vi < vcount {
@@ -768,7 +768,7 @@ impl BuiltinDeriveKit {
         let vis = BuiltinDeriveKit.method_vis_for_decl(d)
         let self_param = b.mk_param("self", syntax.TypeId.none(), false)
         let buf_nm = b.fresh_ident("buf")
-        let list_u8 = b.ty_generic1(ctx.arena, "List", "UInt8")
+        let list_u8 = b.ty_generic1(ctx.arena, "List", "u8")
         let buf_param = b.mk_param(buf_nm, list_u8, true)
 
         // Pre-validate all variant payload/field types before emitting AST
@@ -965,13 +965,13 @@ impl BuiltinDeriveKit {
         dec_stmts.push(bad_tag_st)
 
         let t_self = b.ty_named(ctx.arena, d.name)
-        let t_int = b.ty_named(ctx.arena, "Int")
+        let t_int = b.ty_named(ctx.arena, "int")
         let ret_tup = b.ty_tuple(ctx.arena, [t_self, t_int])
         let t_txt = b.ty_named(ctx.arena, "Text")
         let ret_res = b.ty_generic(ctx.arena, "Result", [ret_tup, t_txt])
         let dec_ens = BuiltinDeriveKit.build_decode_at_ensures(b, ctx.arena, bs_nm, off_nm)
         let t_bs = b.ty_named(ctx.arena, "Bytes")
-        let t_off = b.ty_named(ctx.arena, "Int")
+        let t_off = b.ty_named(ctx.arena, "int")
         let fn_dec_at = b.mk_pure_fn(
             ctx.arena,
             vis,

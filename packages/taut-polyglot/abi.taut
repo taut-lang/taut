@@ -13,26 +13,26 @@ attr lean_model(pin Text)
 // =========================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type AbiVersion = Int where self >= 1
+pub type AbiVersion = int where self >= 1
 
 @derive(Eq, Ord, Hash, Display)
-pub type FuncIdx = Int where self >= 0
+pub type FuncIdx = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type RecordIdx = Int where self >= 0
+pub type RecordIdx = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type StructIdx = Int where self >= 0
+pub type StructIdx = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type EnumIdx = Int where self >= 0
+pub type EnumIdx = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type FieldIdx = Int where self >= 0
+pub type FieldIdx = int where self >= 0
 
-pub const ABI_SCHEMA_VERSION Int = 1
+pub const ABI_SCHEMA_VERSION int = 1
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum TargetKind {
     TargetC       = 0
     TargetTs      = 1
@@ -118,7 +118,7 @@ impl TargetKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum AbiTypeKind {
     TyVoid        = 0
     TyInt         = 1
@@ -162,21 +162,21 @@ pub record AbiType {
     pub inner     Text
     pub err_inner Text
     pub c_type    Text
-    pub is_rc     Bool
+    pub is_rc     bool
 }
 
 pub record AbiParam {
     pub name     Text
     pub ty       AbiType
-    pub is_inout Bool
+    pub is_inout bool
 }
 
 pub record AbiFunc {
     pub idx      FuncIdx
     pub name     Text
     pub c_symbol Text
-    pub is_async Bool
-    pub is_pure  Bool
+    pub is_async bool
+    pub is_pure  bool
     pub params   List[AbiParam]
     pub ret      AbiType
 }
@@ -190,9 +190,9 @@ pub record AbiField {
 pub record AbiMethod {
     pub name        Text
     pub c_symbol    Text
-    pub is_async    Bool
-    pub is_pure     Bool
-    pub param_count Int
+    pub is_async    bool
+    pub is_pure     bool
+    pub param_count int
     pub params      List[AbiParam]
     pub ret         AbiType
 }
@@ -200,7 +200,7 @@ pub record AbiMethod {
 pub record AbiRecord {
     pub idx     RecordIdx
     pub name    Text
-    pub rc_mask Int
+    pub rc_mask int
     pub fields  List[AbiField]
     pub methods List[AbiMethod]
 }
@@ -208,22 +208,22 @@ pub record AbiRecord {
 pub record AbiCField {
     pub name        Text
     pub ty          AbiType
-    pub byte_offset Int
-    pub byte_size   Int
-    pub align       Int
+    pub byte_offset int
+    pub byte_size   int
+    pub align       int
 }
 
 pub record AbiCStruct {
     pub idx         StructIdx
     pub name        Text
-    pub size_bytes  Int
-    pub align_bytes Int
-    pub is_packed   Bool
+    pub size_bytes  int
+    pub align_bytes int
+    pub is_packed   bool
     pub fields      List[AbiCField]
 }
 
 pub record AbiVariant {
-    pub tag           Int
+    pub tag           int
     pub name          Text
     pub payload_types List[AbiType]
 }
@@ -259,15 +259,15 @@ impl GeneratedFile {
 // 3. Shared Identifier Sanitization & Escaping Helpers
 // =========================================================================
 
-pure fn poly_is_ident_char(ch Int) Bool {
+pure fn poly_is_ident_char(ch int) bool {
     (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'_'
 }
 
-pure fn poly_is_digit(ch Int) Bool {
+pure fn poly_is_digit(ch int) bool {
     ch >= b'0' && ch <= b'9'
 }
 
-pure fn poly_hex_digit(nibble Int) Int {
+pure fn poly_hex_digit(nibble int) int {
     let v = nibble & 15
     if v < 10 { b'0' + v } else { b'a' + (v - 10) }
 }
@@ -406,7 +406,7 @@ pub pure fn to_pascal_case(raw Text) Text {
 }
 
 /// Finds the first top-level `,` outside nested `[...]` brackets (e.g. inside `Result[T, E]`).
-pub pure fn split_top_level_comma(s Text) Option[Int]
+pub pure fn split_top_level_comma(s Text) Option[int]
     ensures match result { Some(p) => p >= 0 && p < s.len(), None => true }
 {
     let n = s.len()
@@ -432,7 +432,7 @@ pub pure fn split_top_level_comma(s Text) Option[Int]
     None
 }
 
-pure fn poly_list_contains_text(xs List[Text], target Text) Bool {
+pure fn poly_list_contains_text(xs List[Text], target Text) bool {
     for x in xs {
         if x == target {
             return true
@@ -511,7 +511,7 @@ impl AbiType {
         }
     }
 
-    pub pure fn default_is_rc_for_kind(kind AbiTypeKind) Bool {
+    pub pure fn default_is_rc_for_kind(kind AbiTypeKind) bool {
         match kind {
             TyText => true
             TyBytes => true
@@ -541,8 +541,8 @@ impl AbiType {
     pub pure fn from_raw(
         ty_str Text,
         explicit_c_type Text,
-        has_is_rc Bool,
-        explicit_is_rc Bool,
+        has_is_rc bool,
+        explicit_is_rc bool,
         c_structs List[Text],
         enums List[Text],
         records List[Text]
@@ -690,7 +690,7 @@ impl AbiType {
         }
     }
 
-    pub pure fn is_int_family(self) Bool {
+    pub pure fn is_int_family(self) bool {
         match self.kind {
             TyInt => true
             TyInt8 => true
@@ -762,7 +762,7 @@ impl AbiModule {
         sanitize_ident(self.module_name)
     }
 
-    pub pure fn has_c_struct(self, name Text) Bool {
+    pub pure fn has_c_struct(self, name Text) bool {
         for cs in self.c_structs {
             if cs.name == name {
                 return true
@@ -780,7 +780,7 @@ impl AbiModule {
         None
     }
 
-    pub pure fn has_record(self, name Text) Bool {
+    pub pure fn has_record(self, name Text) bool {
         for r in self.records {
             if r.name == name {
                 return true
@@ -789,7 +789,7 @@ impl AbiModule {
         false
     }
 
-    pub pure fn has_enum(self, name Text) Bool {
+    pub pure fn has_enum(self, name Text) bool {
         for e in self.enums {
             if e.name == name {
                 return true

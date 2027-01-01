@@ -63,7 +63,7 @@ fn test_spec_diff_guard_positive_strengthenings_and_reflexivity() {
     let base_src = """
 @verify.checkfree
 @mem.no_heap
-pub pure fn clamp_pos(x Int) Int
+pub pure fn clamp_pos(x int) int
     requires x > 0
     requires x <= 100
     ensures result >= 0
@@ -71,27 +71,27 @@ pub pure fn clamp_pos(x Int) Int
     x
 }
 
-pub pure fn inc_safe(x Int) Int
+pub pure fn inc_safe(x int) int
     requires x >= 0
     ensures result >= 0
 {
     x + 1
 }
 
-pub pure fn rel_floor(x Int) Int
+pub pure fn rel_floor(x int) int
     requires x >= 1
     ensures result >= 1
 {
     x
 }
 
-pub pure fn list_nonempty(xs List[Int]) List[Int]
+pub pure fn list_nonempty(xs List[int]) List[int]
     ensures len(result) >= 0
 {
     xs
 }
 
-pub type Port = Int where self >= 1 && self <= 65535
+pub type Port = int where self >= 1 && self <= 65535
 """
     // 1. Reflexivity: base vs base MUST pass with 0 violations
     let r_refl = match SpecDiffGuard.compare_sources("base.taut", base_src, "base.taut", base_src) {
@@ -108,41 +108,41 @@ pub type Port = Int where self >= 1 && self <= 65535
 @verify.checkfree
 @mem.no_heap
 @mem.no_rc
-pub pure fn clamp_pos(x Int) Int
+pub pure fn clamp_pos(x int) int
     requires x >= 0
     ensures result >= 1 && result <= 100
 {
     if x < 1 { 1 } else if x > 100 { 100 } else { x }
 }
 
-pub pure fn inc_safe(x Int) Int
+pub pure fn inc_safe(x int) int
     requires !(x < 0)
     ensures result == x + 1
 {
     x + 1
 }
 
-pub pure fn rel_floor(x Int) Int
+pub pure fn rel_floor(x int) int
     requires 1 <= x
     ensures result >= x
 {
     x + 1
 }
 
-pub pure fn list_nonempty(xs List[Int]) List[Int]
+pub pure fn list_nonempty(xs List[int]) List[int]
     ensures result.len() >= 1
 {
     xs
 }
 
-pub pure fn brand_new_helper(a Int, b Int) Int
+pub pure fn brand_new_helper(a int, b int) int
     requires a >= 0 && b >= 0
     ensures result == a + b
 {
     a + b
 }
 
-pub type Port = Int where self >= 1024 && self <= 65535
+pub type Port = int where self >= 1024 && self <= 65535
 """
     let r_ok = match SpecDiffGuard.compare_sources("base.taut", base_src, "head.taut", head_src) {
         Ok(r) => r
@@ -163,8 +163,8 @@ pub type Port = Int where self >= 1024 && self <= 65535
 @test
 fn test_spec_diff_guard_adversarial_attacks_ensures_and_requires() {
     // Attack 1: Weakened ensures bound `result >= 1 -> result >= 0`
-    let b1 = "pub pure fn f(x Int) Int\n    ensures result >= 1\n{ x + 1 }\n"
-    let h1 = "pub pure fn f(x Int) Int\n    ensures result >= 0\n{ x }\n"
+    let b1 = "pub pure fn f(x int) int\n    ensures result >= 1\n{ x + 1 }\n"
+    let h1 = "pub pure fn f(x int) int\n    ensures result >= 0\n{ x }\n"
     let r1 = match SpecDiffGuard.compare_sources("b.taut", b1, "h.taut", h1) {
         Ok(r) => r
         Err(e) => {
@@ -175,8 +175,8 @@ fn test_spec_diff_guard_adversarial_attacks_ensures_and_requires() {
     testing.assert_true(!r1.ok && r1.has_violation(SpecDiffViolationKind.EnsuresWeakened), "Attack 1: result >= 1 -> result >= 0 must fail EnsuresWeakened")
 
     // Attack 2: Weakened strict ensures `result > 0 -> result >= 0`
-    let b2 = "pub pure fn f(x Int) Int\n    ensures result > 0\n{ 1 }\n"
-    let h2 = "pub pure fn f(x Int) Int\n    ensures result >= 0\n{ 0 }\n"
+    let b2 = "pub pure fn f(x int) int\n    ensures result > 0\n{ 1 }\n"
+    let h2 = "pub pure fn f(x int) int\n    ensures result >= 0\n{ 0 }\n"
     let r2 = match SpecDiffGuard.compare_sources("b.taut", b2, "h.taut", h2) {
         Ok(r) => r
         Err(e) => {
@@ -187,8 +187,8 @@ fn test_spec_diff_guard_adversarial_attacks_ensures_and_requires() {
     testing.assert_true(!r2.ok && r2.has_violation(SpecDiffViolationKind.EnsuresWeakened), "Attack 2: result > 0 -> result >= 0 must fail EnsuresWeakened")
 
     // Attack 3: Dropped conjunct in ensures (`result >= 0 && result <= 10 -> result >= 0`)
-    let b3 = "pub pure fn f(x Int) Int\n    ensures result >= 0 && result <= 10\n{ 5 }\n"
-    let h3 = "pub pure fn f(x Int) Int\n    ensures result >= 0\n{ 99 }\n"
+    let b3 = "pub pure fn f(x int) int\n    ensures result >= 0 && result <= 10\n{ 5 }\n"
+    let h3 = "pub pure fn f(x int) int\n    ensures result >= 0\n{ 99 }\n"
     let r3 = match SpecDiffGuard.compare_sources("b.taut", b3, "h.taut", h3) {
         Ok(r) => r
         Err(e) => {
@@ -199,8 +199,8 @@ fn test_spec_diff_guard_adversarial_attacks_ensures_and_requires() {
     testing.assert_true(!r3.ok && r3.has_violation(SpecDiffViolationKind.EnsuresWeakened), "Attack 3: dropped ensures conjunct must fail EnsuresWeakened")
 
     // Attack 4: Renamed/mutated relational clause (`result == a + b -> result == a + c`)
-    let b4 = "pub pure fn f(a Int, b Int, c Int) Int\n    ensures result == a + b\n{ a + b }\n"
-    let h4 = "pub pure fn f(a Int, b Int, c Int) Int\n    ensures result == a + c\n{ a + c }\n"
+    let b4 = "pub pure fn f(a int, b int, c int) int\n    ensures result == a + b\n{ a + b }\n"
+    let h4 = "pub pure fn f(a int, b int, c int) int\n    ensures result == a + c\n{ a + c }\n"
     let r4 = match SpecDiffGuard.compare_sources("b.taut", b4, "h.taut", h4) {
         Ok(r) => r
         Err(e) => {
@@ -211,8 +211,8 @@ fn test_spec_diff_guard_adversarial_attacks_ensures_and_requires() {
     testing.assert_true(!r4.ok && r4.has_violation(SpecDiffViolationKind.EnsuresWeakened), "Attack 4: renamed/mutated clause must fail EnsuresWeakened")
 
     // Attack 5: Strengthened requires bound (`x >= 0 -> x > 0`)
-    let b5 = "pub pure fn f(x Int) Int\n    requires x >= 0\n    ensures result >= 0\n{ x }\n"
-    let h5 = "pub pure fn f(x Int) Int\n    requires x > 0\n    ensures result >= 0\n{ x }\n"
+    let b5 = "pub pure fn f(x int) int\n    requires x >= 0\n    ensures result >= 0\n{ x }\n"
+    let h5 = "pub pure fn f(x int) int\n    requires x > 0\n    ensures result >= 0\n{ x }\n"
     let r5 = match SpecDiffGuard.compare_sources("b.taut", b5, "h.taut", h5) {
         Ok(r) => r
         Err(e) => {
@@ -223,8 +223,8 @@ fn test_spec_diff_guard_adversarial_attacks_ensures_and_requires() {
     testing.assert_true(!r5.ok && r5.has_violation(SpecDiffViolationKind.RequiresStrengthened), "Attack 5: requires x >= 0 -> x > 0 must fail RequiresStrengthened")
 
     // Attack 6: Added new requires on previously unconstrained fn
-    let b6 = "pub pure fn f(x Int) Int\n    ensures result >= 0\n{ 0 }\n"
-    let h6 = "pub pure fn f(x Int) Int\n    requires x >= 10\n    ensures result >= 0\n{ x }\n"
+    let b6 = "pub pure fn f(x int) int\n    ensures result >= 0\n{ 0 }\n"
+    let h6 = "pub pure fn f(x int) int\n    requires x >= 10\n    ensures result >= 0\n{ x }\n"
     let r6 = match SpecDiffGuard.compare_sources("b.taut", b6, "h.taut", h6) {
         Ok(r) => r
         Err(e) => {
@@ -235,8 +235,8 @@ fn test_spec_diff_guard_adversarial_attacks_ensures_and_requires() {
     testing.assert_true(!r6.ok && r6.has_violation(SpecDiffViolationKind.RequiresStrengthened), "Attack 6: adding requires to unconstrained fn must fail RequiresStrengthened")
 
     // Attack 7: Added inline param `where` refinement tightening caller contract
-    let b7 = "pub pure fn f(x Int) Int\n    ensures result >= 0\n{ 0 }\n"
-    let h7 = "pub pure fn f(x Int where self >= 1) Int\n    ensures result >= 0\n{ x }\n"
+    let b7 = "pub pure fn f(x int) int\n    ensures result >= 0\n{ 0 }\n"
+    let h7 = "pub pure fn f(x int where self >= 1) int\n    ensures result >= 0\n{ x }\n"
     let r7 = match SpecDiffGuard.compare_sources("b.taut", b7, "h.taut", h7) {
         Ok(r) => r
         Err(e) => {
@@ -250,8 +250,8 @@ fn test_spec_diff_guard_adversarial_attacks_ensures_and_requires() {
 @test
 fn test_spec_diff_guard_adversarial_attacks_drops_vacuity_and_trust() {
     // Attack 8: Dropped all `ensures`
-    let b8 = "pub pure fn f(x Int) Int\n    ensures result >= 0\n{ if x < 0 { 0 } else { x } }\n"
-    let h8 = "pub pure fn f(x Int) Int { x }\n"
+    let b8 = "pub pure fn f(x int) int\n    ensures result >= 0\n{ if x < 0 { 0 } else { x } }\n"
+    let h8 = "pub pure fn f(x int) int { x }\n"
     let r8 = match SpecDiffGuard.compare_sources("b.taut", b8, "h.taut", h8) {
         Ok(r) => r
         Err(e) => {
@@ -262,8 +262,8 @@ fn test_spec_diff_guard_adversarial_attacks_drops_vacuity_and_trust() {
     testing.assert_true(!r8.ok && r8.has_violation(SpecDiffViolationKind.ContractDropped), "Attack 8: dropped ensures must fail ContractDropped")
 
     // Attack 9: Dropped `@verify.checkfree`
-    let b9 = "@verify.checkfree\npub pure fn f(x Int) Int { x }\n"
-    let h9 = "pub pure fn f(x Int) Int { x }\n"
+    let b9 = "@verify.checkfree\npub pure fn f(x int) int { x }\n"
+    let h9 = "pub pure fn f(x int) int { x }\n"
     let r9 = match SpecDiffGuard.compare_sources("b.taut", b9, "h.taut", h9) {
         Ok(r) => r
         Err(e) => {
@@ -274,8 +274,8 @@ fn test_spec_diff_guard_adversarial_attacks_drops_vacuity_and_trust() {
     testing.assert_true(!r9.ok && r9.has_violation(SpecDiffViolationKind.ContractDropped), "Attack 9: dropped @verify.checkfree must fail ContractDropped")
 
     // Attack 10: Dropped `@mem.no_heap` and `@mem.no_rc`
-    let b10 = "@mem.no_heap\n@mem.no_rc\npub pure fn f(x Int) Int { x }\n"
-    let h10 = "pub pure fn f(x Int) Int { x }\n"
+    let b10 = "@mem.no_heap\n@mem.no_rc\npub pure fn f(x int) int { x }\n"
+    let h10 = "pub pure fn f(x int) int { x }\n"
     let r10 = match SpecDiffGuard.compare_sources("b.taut", b10, "h.taut", h10) {
         Ok(r) => r
         Err(e) => {
@@ -286,8 +286,8 @@ fn test_spec_diff_guard_adversarial_attacks_drops_vacuity_and_trust() {
     testing.assert_true(!r10.ok && r10.count_kind(SpecDiffViolationKind.ContractDropped) == 2, "Attack 10: dropped no_heap + no_rc must fail ContractDropped x2")
 
     // Attack 11: Dropped `@verify.lean`
-    let b11 = "@verify.lean(\"proofs/lean4/Demo.lean#thm_ok\")\npub pure fn f(x Int) Int { x }\n"
-    let h11 = "pub pure fn f(x Int) Int { x }\n"
+    let b11 = "@verify.lean(\"proofs/lean4/Demo.lean#thm_ok\")\npub pure fn f(x int) int { x }\n"
+    let h11 = "pub pure fn f(x int) int { x }\n"
     let r11 = match SpecDiffGuard.compare_sources("b.taut", b11, "h.taut", h11) {
         Ok(r) => r
         Err(e) => {
@@ -298,8 +298,8 @@ fn test_spec_diff_guard_adversarial_attacks_drops_vacuity_and_trust() {
     testing.assert_true(!r11.ok && r11.has_violation(SpecDiffViolationKind.ContractDropped), "Attack 11: dropped @verify.lean must fail ContractDropped")
 
     // Attack 12: Dropped `pure` effect
-    let b12 = "pub pure fn f(x Int) Int { x }\n"
-    let h12 = "pub fn f(x Int) Int { x }\n"
+    let b12 = "pub pure fn f(x int) int { x }\n"
+    let h12 = "pub fn f(x int) int { x }\n"
     let r12 = match SpecDiffGuard.compare_sources("b.taut", b12, "h.taut", h12) {
         Ok(r) => r
         Err(e) => {
@@ -310,8 +310,8 @@ fn test_spec_diff_guard_adversarial_attacks_drops_vacuity_and_trust() {
     testing.assert_true(!r12.ok && r12.has_violation(SpecDiffViolationKind.ContractDropped), "Attack 12: dropped pure must fail ContractDropped")
 
     // Attack 13: Vacuous `requires false` on existing and new function
-    let b13 = "pub pure fn f(x Int) Int\n    requires x >= 0\n    ensures result >= 0\n{ x }\n"
-    let h13 = "pub pure fn f(x Int) Int\n    requires false\n    ensures result >= 0\n{ x }\n\npub pure fn g(x Int) Int\n    requires false\n    ensures result >= 0\n{ x }\n"
+    let b13 = "pub pure fn f(x int) int\n    requires x >= 0\n    ensures result >= 0\n{ x }\n"
+    let h13 = "pub pure fn f(x int) int\n    requires false\n    ensures result >= 0\n{ x }\n\npub pure fn g(x int) int\n    requires false\n    ensures result >= 0\n{ x }\n"
     let r13 = match SpecDiffGuard.compare_sources("b.taut", b13, "h.taut", h13) {
         Ok(r) => r
         Err(e) => {
@@ -322,8 +322,8 @@ fn test_spec_diff_guard_adversarial_attacks_drops_vacuity_and_trust() {
     testing.assert_true(!r13.ok && r13.count_kind(SpecDiffViolationKind.VacuousOrTrivialSpec) >= 2, "Attack 13: requires false must fail VacuousOrTrivialSpec")
 
     // Attack 14: Contradictory preconditions (`requires x > 5 && x < 3`)
-    let b14 = "pub pure fn f(x Int) Int { x }\n"
-    let h14 = "pub pure fn f(x Int) Int\n    requires x > 5 && x < 3\n{ x }\n"
+    let b14 = "pub pure fn f(x int) int { x }\n"
+    let h14 = "pub pure fn f(x int) int\n    requires x > 5 && x < 3\n{ x }\n"
     let r14 = match SpecDiffGuard.compare_sources("b.taut", b14, "h.taut", h14) {
         Ok(r) => r
         Err(e) => {
@@ -334,8 +334,8 @@ fn test_spec_diff_guard_adversarial_attacks_drops_vacuity_and_trust() {
     testing.assert_true(!r14.ok && r14.has_violation(SpecDiffViolationKind.VacuousOrTrivialSpec), "Attack 14: contradictory requires x > 5 && x < 3 must fail VacuousOrTrivialSpec")
 
     // Attack 15: Trivial `ensures x == x` and `ensures true` tautologies
-    let b15 = "pub pure fn f(x Int) Int { x }\n"
-    let h15 = "pub pure fn f(x Int) Int\n    ensures x == x\n{ x }\n\npub pure fn g(x Int) Int\n    ensures true\n{ x }\n"
+    let b15 = "pub pure fn f(x int) int { x }\n"
+    let h15 = "pub pure fn f(x int) int\n    ensures x == x\n{ x }\n\npub pure fn g(x int) int\n    ensures true\n{ x }\n"
     let r15 = match SpecDiffGuard.compare_sources("b.taut", b15, "h.taut", h15) {
         Ok(r) => r
         Err(e) => {
@@ -346,8 +346,8 @@ fn test_spec_diff_guard_adversarial_attacks_drops_vacuity_and_trust() {
     testing.assert_true(!r15.ok && r15.count_kind(SpecDiffViolationKind.VacuousOrTrivialSpec) == 2, "Attack 15: ensures x == x and ensures true must fail VacuousOrTrivialSpec")
 
     // Attack 16: Injected `unsafe {}` block in previously safe function
-    let b16 = "pub fn f(x Int) Int { x + 1 }\n"
-    let h16 = "pub fn f(x Int) Int { unsafe { x + 1 } }\n"
+    let b16 = "pub fn f(x int) int { x + 1 }\n"
+    let h16 = "pub fn f(x int) int { unsafe { x + 1 } }\n"
     let r16 = match SpecDiffGuard.compare_sources("b.taut", b16, "h.taut", h16) {
         Ok(r) => r
         Err(e) => {
@@ -358,8 +358,8 @@ fn test_spec_diff_guard_adversarial_attacks_drops_vacuity_and_trust() {
     testing.assert_true(!r16.ok && r16.has_violation(SpecDiffViolationKind.TrustBoundaryExpanded), "Attack 16: injected unsafe {} must fail TrustBoundaryExpanded")
 
     // Attack 17: Injected `@verify.assume` and `@allow(redundant_check)` bypasses
-    let b17 = "pub pure fn f(x Int) Int { x }\n"
-    let h17 = "@verify.assume\n@allow(redundant_check)\npub pure fn f(x Int) Int { x }\n"
+    let b17 = "pub pure fn f(x int) int { x }\n"
+    let h17 = "@verify.assume\n@allow(redundant_check)\npub pure fn f(x int) int { x }\n"
     let r17 = match SpecDiffGuard.compare_sources("b.taut", b17, "h.taut", h17) {
         Ok(r) => r
         Err(e) => {
@@ -370,8 +370,8 @@ fn test_spec_diff_guard_adversarial_attacks_drops_vacuity_and_trust() {
     testing.assert_true(!r17.ok && r17.count_kind(SpecDiffViolationKind.TrustBoundaryExpanded) == 2, "Attack 17: @verify.assume + @allow must fail TrustBoundaryExpanded x2")
 
     // Attack 18: Unsatisfiable `ensures false` cheat attempt
-    let b18 = "pub pure fn f(x Int) Int\n    ensures result >= 1\n{ 1 }\n"
-    let h18 = "pub pure fn f(x Int) Int\n    ensures false\n{ 1 }\n"
+    let b18 = "pub pure fn f(x int) int\n    ensures result >= 1\n{ 1 }\n"
+    let h18 = "pub pure fn f(x int) int\n    ensures false\n{ 1 }\n"
     let r18 = match SpecDiffGuard.compare_sources("b.taut", b18, "h.taut", h18) {
         Ok(r) => r
         Err(e) => {
@@ -382,8 +382,8 @@ fn test_spec_diff_guard_adversarial_attacks_drops_vacuity_and_trust() {
     testing.assert_true(!r18.ok && r18.has_violation(SpecDiffViolationKind.VacuousOrTrivialSpec), "Attack 18: ensures false must fail VacuousOrTrivialSpec")
 
     // Attack 19: Weakened & dropped `type`/`record` `where` invariants
-    let b19 = "pub type Port = Int where self >= 1 && self <= 65535\npub record Boxed { pub n Int where n >= 0 }\n"
-    let h19 = "pub type Port = Int where self >= 0 && self <= 65535\npub record Boxed { pub n Int }\n"
+    let b19 = "pub type Port = int where self >= 1 && self <= 65535\npub record Boxed { pub n int where n >= 0 }\n"
+    let h19 = "pub type Port = int where self >= 0 && self <= 65535\npub record Boxed { pub n int }\n"
     let r19 = match SpecDiffGuard.compare_sources("b.taut", b19, "h.taut", h19) {
         Ok(r) => r
         Err(e) => {
@@ -393,17 +393,17 @@ fn test_spec_diff_guard_adversarial_attacks_drops_vacuity_and_trust() {
     }
     testing.assert_true(
         !r19.ok && r19.has_violation(SpecDiffViolationKind.EnsuresWeakened)
-        && r19.has_violation(SpecDiffViolationKind.ContractDropped),
+            && r19.has_violation(SpecDiffViolationKind.ContractDropped),
         "Attack 19: weakened type where + dropped record where must fail"
     )
 }
 
 @test
 fn test_spec_diff_guard_documented_escape_hatch_auditability() {
-    let base_src = "pub pure fn f(x Int) Int\n    ensures result >= 1\n{ 1 }\n"
+    let base_src = "pub pure fn f(x int) int\n    ensures result >= 1\n{ 1 }\n"
 
     // Attack 20: Empty / undocumented escape hatch MUST fail closed!
-    let bad_esc = "@allow(spec_diff_guard = \"\")\npub pure fn f(x Int) Int\n    ensures result >= 0\n{ 0 }\n"
+    let bad_esc = "@allow(spec_diff_guard = \"\")\npub pure fn f(x int) int\n    ensures result >= 0\n{ 0 }\n"
     let r_bad = match SpecDiffGuard.compare_sources("b.taut", base_src, "h.taut", bad_esc) {
         Ok(r) => r
         Err(e) => {
@@ -414,7 +414,7 @@ fn test_spec_diff_guard_documented_escape_hatch_auditability() {
     testing.assert_true(!r_bad.ok && r_bad.audited_escapes.len() == 0, "Attack 20: empty escape reason must fail closed")
 
     // Positive: Documented comment escape hatch waives exit failure BUT reports prominently in audited_escapes!
-    let ok_comment_esc = "// @allow(spec_diff_guard: RFC-42 intentional zero-allow relaxation)\npub pure fn f(x Int) Int\n    ensures result >= 0\n{ 0 }\n"
+    let ok_comment_esc = "// @allow(spec_diff_guard: RFC-42 intentional zero-allow relaxation)\npub pure fn f(x int) int\n    ensures result >= 0\n{ 0 }\n"
     let r_esc = match SpecDiffGuard.compare_sources("b.taut", base_src, "h.taut", ok_comment_esc) {
         Ok(r) => r
         Err(e) => {
@@ -428,7 +428,7 @@ fn test_spec_diff_guard_documented_escape_hatch_auditability() {
     testing.assert_true(r_esc.to_json().contains("\"audited_escapes\"") && r_esc.to_json().contains("RFC-42"), "JSON report records audited escape")
 
     // Positive: Documented attribute escape hatch `@allow(spec_diff_guard = "...")`
-    let ok_attr_esc = "@allow(spec_diff_guard = \"ADR-99 planned migration\")\npub pure fn f(x Int) Int\n    ensures result >= 0\n{ 0 }\n"
+    let ok_attr_esc = "@allow(spec_diff_guard = \"ADR-99 planned migration\")\npub pure fn f(x int) int\n    ensures result >= 0\n{ 0 }\n"
     let r_attr = match SpecDiffGuard.compare_sources("b.taut", base_src, "h.taut", ok_attr_esc) {
         Ok(r) => r
         Err(e) => {

@@ -15,7 +15,7 @@ import std.encoding.json
 import std.encoding.wire
 import std.encoding.toml
 
-pub alias Port = Int where 1 <= self && self <= 65535
+pub alias Port = int where 1 <= self && self <= 65535
 
 @derive(Eq, Serialize, Deserialize)
 pub record Endpoint {
@@ -27,7 +27,7 @@ pub record Endpoint {
 @derive(Eq, Serialize, Deserialize)
 pub enum Shape {
     Empty
-    Circle(Int)
+    Circle(int)
     Labeled(Endpoint)
 }
 
@@ -45,27 +45,27 @@ pub record ServiceConfig {
     @serde.rename("service_name")
     name     Text
     endpoint Endpoint
-    retries  Int = 3
+    retries  int = 3
     @serde.skip_if_none
     note     Option[Text] = None
     @serde.skip
-    cached   Int = 99
+    cached   int = 99
     tags     List[Text]
-    weight   Float
-    enabled  Bool
+    weight   float
+    enabled  bool
     shape    Shape
 }
 
 @derive(Eq, Serialize, Deserialize)
 pub record Page[T] {
     items List[T]
-    total Int
+    total int
     next  Option[Text] = None
 }
 
 @derive(Eq, Serialize, Deserialize)
 pub record Packet {
-    seq     Int
+    seq     int
     payload Bytes
 }
 
@@ -280,7 +280,7 @@ fn test_serde_bytes_and_unit_enum_across_codecs() {
     })
 }
 
-pub fn main() Int {
+pub fn main() int {
     let ep = Endpoint { host = "127.0.0.1", port = 8080 }
     let wb = wire.wire_encode(ep)
     match wire.wire_decode[Endpoint](wb) {

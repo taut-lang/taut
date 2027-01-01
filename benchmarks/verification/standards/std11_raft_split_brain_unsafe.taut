@@ -18,12 +18,12 @@ pub enum BadRaftRej {
 }
 
 pub record BadRaftState {
-    v0 Int
-    v1 Int
-    v2 Int
-    l0 Bool
-    l1 Bool
-    where 0 <= v0 && v0 <= 2 && 0 <= v1 && v1 <= 2 && 0 <= v2 && v2 <= 2
+    v0 int
+    v1 int
+    v2 int
+    l0 bool
+    l1 bool
+        where 0 <= v0 && v0 <= 2 && 0 <= v1 && v1 <= 2 && 0 <= v2 && v2 <= 2
 }
 
 pub pure fn init_bad_raft() BadRaftState {
@@ -34,7 +34,7 @@ pub pure fn bad_raft_evs(s BadRaftState) List[BadRaftEv] {
     [V0VoteN0, V1VoteN0, V1ChangeVoteN1, V2VoteN1, ElectN0, ElectN1]
 }
 
-pub pure fn bad_votes(s BadRaftState, cand Int) Int
+pub pure fn bad_votes(s BadRaftState, cand int) int
     requires 1 <= cand && cand <= 2
     ensures 0 <= result && result <= 3
 {
@@ -44,7 +44,7 @@ pub pure fn bad_votes(s BadRaftState, cand Int) Int
 }
 
 // Violated: both Node0 and Node1 become leaders in the same term!
-pub pure fn inv_bad_election_safety(s BadRaftState) Bool {
+pub pure fn inv_bad_election_safety(s BadRaftState) bool {
     !(s.l0 && s.l1)
 }
 

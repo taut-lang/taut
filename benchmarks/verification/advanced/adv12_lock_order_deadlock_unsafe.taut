@@ -12,6 +12,6 @@ pub enum BenchLocks {
 
 // BUG: acquires `LockB` then `LockA` against lattice order `LockA < LockB` (AB-BA deadlock risk)!
 @lock.acquires("LockB", "LockA")
-pub fn ab_ba_deadlock_inversion(x Int) Int {
+pub fn ab_ba_deadlock_inversion(x int) int {
     x + 1
 }

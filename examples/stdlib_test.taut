@@ -28,7 +28,7 @@ pub record FilePatchReq {
     @doc("Workspace-relative path")
     path        path.SafeRelPath
     @doc("Line number (1-based)")
-    line_no     types.Positive[Int]
+    line_no     types.Positive[int]
     @serde.rename("new_text")
     @doc("Replacement content")
     replacement Text
@@ -46,14 +46,14 @@ pub enum AgentEvent {
 @derive(ToJson, FromJson, JsonSchema)
 pub record SensorReading {
     sensor Text
-    temp   Float
-    humid  Float
+    temp   float
+    humid  float
 }
 
 @derive(Eq, Hash)
 pub record Point {
-    x   Int
-    y   Int
+    x   int
+    y   int
     tag Text
 }
 
@@ -63,7 +63,7 @@ pub enum Tree[T] {
     Node(Tree[T], T, Tree[T])
 }
 
-pub pure fn tree_sum(t Tree[Int]) Int {
+pub pure fn tree_sum(t Tree[int]) int {
     match t {
         Empty => 0
         Leaf(v) => v
@@ -80,7 +80,7 @@ pub pure fn tree_join(t Tree[Text]) Text {
     }
 }
 
-pub pure fn make_adder(base Int) fn(Int) Int {
+pub pure fn make_adder(base int) fn(int) int {
     |x| x + base
 }
 
@@ -88,7 +88,7 @@ pub pure fn make_prefixer(prefix Text) fn(Text) Text {
     |s| prefix ++ s
 }
 
-pub pure fn parse_sum_pair(a Text, b Text) Result[Int, Text] {
+pub pure fn parse_sum_pair(a Text, b Text) Result[int, Text] {
     let keep = "alive:" ++ a
     let x = a.parse_int()?
     let y = b.parse_int()?
@@ -98,7 +98,7 @@ pub pure fn parse_sum_pair(a Text, b Text) Result[Int, Text] {
     Ok(x + y)
 }
 
-pub pure fn lookup_double(m map.Map[Text, Int], k Text) Option[Int] {
+pub pure fn lookup_double(m map.Map[Text, int], k Text) Option[int] {
     let note = "lookup:" ++ k
     let v = m.get(k)?
     if note.len() == 0 {
@@ -107,18 +107,18 @@ pub pure fn lookup_double(m map.Map[Text, Int], k Text) Option[Int] {
     Some(v * 2)
 }
 
-pub pure fn swap_pair(a Int, b Text) (Text, Int) {
+pub pure fn swap_pair(a int, b Text) (Text, int) {
     (b, a)
 }
 
-pub fn write_labeled[W ops.Writer](inout w W, label Text, body Text) Int {
+pub fn write_labeled[W ops.Writer](inout w W, label Text, body Text) int {
     let a = w.write_str(label)
     let b = w.write_byte(58)
     let c = w.write_str(body)
     a + b + c
 }
 
-pub fn write_dyn(inout w dyn ops.Writer, text Text) Int {
+pub fn write_dyn(inout w dyn ops.Writer, text Text) int {
     w.write_line(text)
 }
 
@@ -130,7 +130,7 @@ pub fn roundtrip_fs(inout storage dyn fs.FileSystem, path Text, content Text) Re
     storage.read_text(path)
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Layer 0: `List[T]` OOP methods (`filled`, `push`, `set`, `pop`, `len`, `get`, `first`, `last`, `clear`) — zero leaks!
     var nums = List.filled(3, 7)
     assert nums.len() == 3
@@ -181,7 +181,7 @@ pub fn main() Int {
     assert "a b a".replace_first("a", "X") == "X b a"
     assert "a'b'c".replace_all("'", "'\\''") == "a'\\''b'\\''c"
     assert (-42).to_text() == "-42"
-    assert Int.parse("  -12345 ").unwrap_or(0) == -12345
+    assert int.parse("  -12345 ").unwrap_or(0) == -12345
     assert "12x".parse_int().is_err()
     assert types.div_exact(21, 3) == 7
 
@@ -203,7 +203,7 @@ pub fn main() Int {
     assert m.is_empty()
 
     // Generic monomorphization across distinct concrete `(K, V)` pairs (`Map[Text, Int]` and `Map[Int, Text]`)
-    var scores map.Map[Text, Int] = map.Map.new()
+    var scores map.Map[Text, int] = map.Map.new()
     scores.set("alice", 95)
     scores.set("bob", 88)
     scores.set("alice", 99)
@@ -212,7 +212,7 @@ pub fn main() Int {
     assert scores.remove("bob").unwrap_or(0) == 88
     assert scores.len() == 1
 
-    var by_id = map.Map[Int, Text].with_capacity(8)
+    var by_id = map.Map[int, Text].with_capacity(8)
     by_id.set(1, "one")
     by_id.set(42, "answer")
     assert by_id.get(42).unwrap_or("") == "answer"
@@ -382,7 +382,7 @@ pub fn main() Int {
     assert (7).to_float() == 7.0
     assert (3.75).to_int() == 3
     assert 1.5e-2 > 0.01 && 1.5e-2 < 0.02
-    assert Float.parse("3.25").unwrap_or(0.0) == 3.25
+    assert float.parse("3.25").unwrap_or(0.0) == 3.25
     assert "-0.5".parse_float().unwrap_or(0.0) == -0.5
     assert "not-a-float".parse_float().is_err()
 
@@ -431,13 +431,13 @@ pub fn main() Int {
     let labels = xs.map(|x| tag_prefix ++ x.to_text())
     assert labels.len() == 5 && labels[2] == "item:3"
 
-    let opt_v Option[Int] = Some(5)
+    let opt_v Option[int] = Some(5)
     assert opt_v.map(|x| x * 4).unwrap_or(0) == 20
     assert opt_v.and_then(|x| if x > 0 { Some(x + 1) } else { None }).unwrap_or(0) == 6
-    let res_ok Result[Int, Text] = Ok(10)
+    let res_ok Result[int, Text] = Ok(10)
     assert res_ok.map(|x| x + 5).unwrap_or(0) == 15
     assert res_ok.and_then(|x| Ok(x * 2)).unwrap_or(0) == 20
-    let res_err Result[Int, Text] = Err("boom")
+    let res_err Result[int, Text] = Err("boom")
     let res_err2 = res_err.map_err(|e| "err:" ++ e)
     let err_txt = match res_err2 {
         Ok(_) => ""
@@ -473,7 +473,7 @@ pub fn main() Int {
     }
     assert word_concat == "abc"
 
-    var kv_map = map.Map[Text, Int].new()
+    var kv_map = map.Map[Text, int].new()
     kv_map.set("alpha", 10)
     kv_map.set("beta", 20)
     var kv_sum = 0
@@ -513,7 +513,7 @@ pub fn main() Int {
     assert ta == 10 && tb_str == "taut" && tc == 2.5
     let (swapped_s, swapped_n) = swap_pair(7, "lucky")
     assert swapped_s == "lucky" && swapped_n == 7
-    let pairs List[(Int, Text)] = [(1, "x"), (2, "yy"), (3, "zzz")]
+    let pairs List[(int, Text)] = [(1, "x"), (2, "yy"), (3, "zzz")]
     var pair_acc = 0
     for (pid, plabel) in pairs {
         pair_acc += pid + plabel.len()
@@ -521,12 +521,12 @@ pub fn main() Int {
     assert pair_acc == 12
 
     // 12. Generic `enum Tree[T]` + Multi-Payload & Nested Pattern Matching
-    let int_tree Tree[Int] = Node(Node(Leaf(1), 2, Leaf(3)), 4, Leaf(5))
+    let int_tree Tree[int] = Node(Node(Leaf(1), 2, Leaf(3)), 4, Leaf(5))
     assert tree_sum(int_tree) == 15
     let txt_tree Tree[Text] = Node(Leaf("ta"), "u", Node(Leaf("t"), "", Empty))
     assert tree_join(txt_tree) == "taut"
 
-    let nested Option[Result[(Int, Text), Text]] = Some(Ok((9, "ok")))
+    let nested Option[Result[(int, Text), Text]] = Some(Ok((9, "ok")))
     let nested_score = match nested {
         Some(Ok((n, s))) => n + s.len()
         Some(Err(_)) => -1
@@ -554,7 +554,7 @@ pub fn main() Int {
     assert pmap.get(p2).unwrap_or("") == "first"
     assert pmap.len() == 2
 
-    var iset = set.Set[Int].new()
+    var iset = set.Set[int].new()
     assert iset.insert(10)
     assert !iset.insert(10)
     assert iset.insert(20)

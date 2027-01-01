@@ -24,38 +24,38 @@ pub record MutantOutcome {
 
 pub record FnMutateSummary {
     pub fn_name       Text
-    pub killed        Int
-    pub equivalent    Int
-    pub survived      Int
-    pub skipped       Int
-    pub unknown       Int
+    pub killed        int
+    pub equivalent    int
+    pub survived      int
+    pub skipped       int
+    pub unknown       int
     pub score_pct     PctTenths
     pub strength      ContractStrength
     pub spec_strength SpecMutateStrength
-    where killed >= 0 && equivalent >= 0 && survived >= 0 && skipped >= 0 && unknown >= 0
+        where killed >= 0 && equivalent >= 0 && survived >= 0 && skipped >= 0 && unknown >= 0
 }
 
 pub record SpecMutateReport {
     pub target         Text
-    pub total_mutants  Int
-    pub killed         Int
-    pub equivalent     Int
-    pub survived       Int
-    pub skipped        Int
-    pub unknown        Int
+    pub total_mutants  int
+    pub killed         int
+    pub equivalent     int
+    pub survived       int
+    pub skipped        int
+    pub unknown        int
     pub score_pct      PctTenths
     pub spec_strength  SpecMutateStrength
     pub functions      List[FnMutateSummary]
     pub outcomes       List[MutantOutcome]
-    where total_mutants >= 0 && killed >= 0 && equivalent >= 0 && survived >= 0 && skipped >= 0 && unknown >= 0
+        where total_mutants >= 0 && killed >= 0 && equivalent >= 0 && survived >= 0 && skipped >= 0 && unknown >= 0
 }
 
 pub record SpecMutateScorer {
-    pub schema_version Int
-    where schema_version >= 1
+    pub schema_version int
+        where schema_version >= 1
 }
 
-pure fn find_fn_idx(names List[Text], target Text) Int {
+pure fn find_fn_idx(names List[Text], target Text) int {
     var i = 0
     while i < names.len() {
         if names[i] == target {
@@ -104,11 +104,11 @@ impl SpecMutateScorer {
             }
         }
         var fn_names List[Text] = []
-        var fn_killed List[Int] = []
-        var fn_equiv List[Int] = []
-        var fn_survived List[Int] = []
-        var fn_skipped List[Int] = []
-        var fn_unknown List[Int] = []
+        var fn_killed List[int] = []
+        var fn_equiv List[int] = []
+        var fn_survived List[int] = []
+        var fn_skipped List[int] = []
+        var fn_unknown List[int] = []
 
         var total_killed = 0
         var total_equiv = 0
@@ -303,7 +303,7 @@ impl SpecMutateScorer {
 }
 
 impl SpecMutateReport {
-    pub pure fn has_weak_specs(self) Bool
+    pub pure fn has_weak_specs(self) bool
         ensures self.functions.len() == 0 => !result
     {
         if self.functions.len() == 0 {
@@ -328,7 +328,7 @@ impl SpecMutateReport {
     /// Fail-closed `--require-strong-specs` gate: accepts ONLY when at least one function
     /// was audited and EVERY audited function achieved `SpecMutateStrength.Strong` (rejects both
     /// `WeakSpec` and `Partial`).
-    pub pure fn require_strong_specs(self) Result[Bool, KernelErr]
+    pub pure fn require_strong_specs(self) Result[bool, KernelErr]
         ensures match result {
         Ok(_) => self.functions.len() > 0 && self.survived == 0
             && self.unknown == 0 && self.skipped == 0
@@ -358,7 +358,7 @@ impl SpecMutateReport {
                     KernelErr.new(
                         InvalidInput,
                         "require-strong-specs failed: `" ++ f.fn_name ++ "` has strength `"
-                        ++ f.spec_strength.label() ++ "`"
+                            ++ f.spec_strength.label() ++ "`"
                     )
                 )
             }

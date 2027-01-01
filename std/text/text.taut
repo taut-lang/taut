@@ -5,7 +5,7 @@ import std.core as types
 import std.core as ops
 import std.verify
 
-pub pure fn str_slice_checked(s Text, start types.NonNegative[Int], end types.NonNegative[Int]) Text
+pub pure fn str_slice_checked(s Text, start types.NonNegative[int], end types.NonNegative[int]) Text
     requires start <= end
     ensures s.len() != 0 || result.len() == 0
 {
@@ -18,7 +18,7 @@ pub pure fn str_slice_checked(s Text, start types.NonNegative[Int], end types.No
     s[start..end]
 }
 
-pure fn buf_push_u8_digits(b Int, val Int, pad_eight Bool) {
+pure fn buf_push_u8_digits(b int, val int, pad_eight bool) {
     var v = if val < 0 { 0 } else { val }
     var packed = 0
     var count = 0
@@ -53,7 +53,7 @@ pure fn buf_push_u8_digits(b Int, val Int, pad_eight Bool) {
 }
 
 /// Writes base-10 integer digits directly into a `TextBuilder` handle with zero temporary `Text` allocation.
-pub pure fn buf_push_int(b Int, n Int) {
+pub pure fn buf_push_int(b int, n int) {
     if n >= 0 && n < 10 {
         buf_push_byte(b, 48 + n)
         return
@@ -85,7 +85,7 @@ pub pure fn buf_push_int(b Int, n Int) {
     }
 }
 
-pure fn _from_int_impl(n Int) Text {
+pure fn _from_int_impl(n int) Text {
     if n >= 0 && n < 10 {
         return match n {
             0 => "0"
@@ -128,35 +128,35 @@ pure fn _from_int_impl(n Int) Text {
     buf_finish(b)
 }
 
-pub pure fn from_int(n Int) Text {
+pub pure fn from_int(n int) Text {
     _from_int_impl(n)
 }
 
-pub pure fn from_float(x Float) Text {
+pub pure fn from_float(x float) Text {
     float_to_text(x)
 }
 
-pub pure fn from_f32(x Float32) Text {
+pub pure fn from_f32(x f32) Text {
     f32_to_text(x)
 }
 
-pub pure fn from_byte(b Int) Text {
+pub pure fn from_byte(b int) Text {
     byte_to_text(b)
 }
 
-impl Int {
+impl int {
     pub pure fn to_text(self) Text {
         from_int(self)
     }
 
-    pub pure fn to_float(self) Float
+    pub pure fn to_float(self) float
         ensures is_finite(result)
     {
-        let v = self.as(Float)
+        let v = self.as(float)
         if is_finite(v) { v } else { 0.0 }
     }
 
-    pub pure fn parse(s Text) Result[Int, Text]
+    pub pure fn parse(s Text) Result[int, Text]
         ensures match result { Ok(_) => s.len() != 0 || s.byte_len() > 0, Err(_) => true }
     {
         if s.len() == 0 {
@@ -171,33 +171,33 @@ impl Int {
 
 impl Text {
     @verify.checkfree
-    pub pure fn len(self) types.NonNegative[Int]
+    pub pure fn len(self) types.NonNegative[int]
         ensures result == len(self) && result >= 0
     {
         len(self)
     }
 
     @verify.checkfree
-    pub pure fn byte_len(self) types.NonNegative[Int]
+    pub pure fn byte_len(self) types.NonNegative[int]
         ensures result == len(self) && result >= 0
     {
         len(self)
     }
 
-    pub pure fn is_empty(self) Bool
+    pub pure fn is_empty(self) bool
         ensures result == (len(self) == 0)
     {
         len(self) == 0
     }
 
-    pub pure fn byte_at(self, idx Int) Int
+    pub pure fn byte_at(self, idx int) int
         ensures result >= -1 && result <= 255
     {
-        let b Int = byte_at(self, idx)
+        let b int = byte_at(self, idx)
         if b < -1 { -1 } else if b > 255 { 255 } else { b }
     }
 
-    pub pure fn slice(self, start types.NonNegative[Int], end types.NonNegative[Int]) Text
+    pub pure fn slice(self, start types.NonNegative[int], end types.NonNegative[int]) Text
         requires start <= end
         ensures self.len() != 0 || result.len() == 0
     {
@@ -228,7 +228,7 @@ impl Text {
     }
 
     @verify.checkfree
-    pub pure fn starts_with(self, prefix Text) Bool
+    pub pure fn starts_with(self, prefix Text) bool
         ensures !result || len(prefix) <= len(self)
     {
         let slen = len(self)
@@ -249,7 +249,7 @@ impl Text {
     }
 
     @verify.checkfree
-    pub pure fn ends_with(self, suffix Text) Bool
+    pub pure fn ends_with(self, suffix Text) bool
         ensures !result || len(suffix) <= len(self)
     {
         let slen = len(self)
@@ -314,7 +314,7 @@ impl Text {
         str_slice_checked(self, s_ok, e_ok)
     }
 
-    pub pure fn find_byte(self, target Int) Option[types.NonNegative[Int]]
+    pub pure fn find_byte(self, target int) Option[types.NonNegative[int]]
         ensures match result {
         Some(idx) => idx >= 0 && idx < len(self)
         None => true
@@ -348,7 +348,7 @@ impl Text {
         None
     }
 
-    pub pure fn count_byte(self, target Int) types.NonNegative[Int]
+    pub pure fn count_byte(self, target int) types.NonNegative[int]
         ensures result >= 0 && result <= len(self)
     {
         let slen = len(self)
@@ -386,7 +386,7 @@ impl Text {
     }
 
     @verify.checkfree
-    pure fn matches_tail(self, needle Text, cand Int, nlen Int) Bool {
+    pure fn matches_tail(self, needle Text, cand int, nlen int) bool {
         let slen = self.len()
         let mlen = needle.len()
         if cand < 0 || nlen < 1 || cand > slen || nlen > slen - cand || nlen > mlen {
@@ -405,7 +405,7 @@ impl Text {
     }
 
     @verify.checkfree
-    pub pure fn find_from(self, needle Text, start types.NonNegative[Int]) Option[types.NonNegative[Int]]
+    pub pure fn find_from(self, needle Text, start types.NonNegative[int]) Option[types.NonNegative[int]]
         ensures match result {
         Some(idx) => idx >= 0 && idx <= len(self)
         None => len(needle) > 0
@@ -469,7 +469,7 @@ impl Text {
     }
 
     @verify.checkfree
-    pub pure fn find(self, needle Text) Option[types.NonNegative[Int]]
+    pub pure fn find(self, needle Text) Option[types.NonNegative[int]]
         ensures match result {
         Some(idx) => idx >= 0 && idx <= len(self)
         None => len(needle) > 0
@@ -492,7 +492,7 @@ impl Text {
     }
 
     @verify.checkfree
-    pub pure fn contains(self, needle Text) Bool
+    pub pure fn contains(self, needle Text) bool
         ensures len(needle) != 0 || result
     {
         if needle.len() == 0 {
@@ -567,7 +567,7 @@ impl Text {
         prefix ++ "\n... (truncated, total " ++ self.len().to_text() ++ " bytes)"
     }
 
-    pub pure fn parse_int(self) Result[Int, Text]
+    pub pure fn parse_int(self) Result[int, Text]
         ensures match result { Ok(_) => self.len() != 0 || self.byte_len() > 0, Err(_) => true }
     {
         if self.len() == 0 {
@@ -626,13 +626,13 @@ impl Text {
         Ok(acc)
     }
 
-    pub pure fn parse_float(self) Result[Float, Text]
+    pub pure fn parse_float(self) Result[float, Text]
         ensures match result { Ok(_) => self.len() != 0 || self.byte_len() > 0, Err(_) => true }
     {
         if self.len() == 0 {
             return Err("invalid float")
         }
-        match Float.parse(self) {
+        match float.parse(self) {
             Ok(v) => Ok(v)
             Err(e) => Err(e)
         }
@@ -694,7 +694,7 @@ impl Text {
     }
 
     /// Finds the last occurrence of `needle` in `self`.
-    pub pure fn rfind(self, needle Text) Option[types.NonNegative[Int]]
+    pub pure fn rfind(self, needle Text) Option[types.NonNegative[int]]
         ensures match result {
         Some(idx) => idx >= 0 && idx <= len(self)
         None => len(needle) > 0
@@ -838,7 +838,7 @@ impl Text {
         b.finish()
     }
 
-    pub pure fn repeat(self, count types.NonNegative[Int]) Text
+    pub pure fn repeat(self, count types.NonNegative[int]) Text
         ensures self.len() != 0 || result.len() == 0
     {
         if self.len() == 0 {
@@ -858,7 +858,7 @@ impl Text {
         b.finish()
     }
 
-    pub pure fn pad_left(self, width types.NonNegative[Int], ch types.ByteVal) Text
+    pub pure fn pad_left(self, width types.NonNegative[int], ch types.ByteVal) Text
         ensures width != 0 || result.len() == self.len()
     {
         if width == 0 || self.len() >= width {
@@ -877,7 +877,7 @@ impl Text {
         b.finish()
     }
 
-    pub pure fn pad_right(self, width types.NonNegative[Int], ch types.ByteVal) Text
+    pub pure fn pad_right(self, width types.NonNegative[int], ch types.ByteVal) Text
         ensures width != 0 || result.len() == self.len()
     {
         if width == 0 || self.len() >= width {

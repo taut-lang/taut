@@ -184,7 +184,7 @@ pure fn split_lean_top_space_args(s Text) List[Text] {
 
 /// Canonical injective encoder from Lean 4 term syntax to `taut-kernel` `EufChecker` term syntax
 /// (`f(a1, ..., an)` / `proj.field(t)` / `add(a, b)`), shared by export & semantic audit!
-pub pure fn lean_term_to_euf_term(raw Text, depth Int) Text
+pub pure fn lean_term_to_euf_term(raw Text, depth int) Text
     ensures raw.len() == 0 => result.len() == 0
 {
     if raw.len() == 0 { return raw }
@@ -315,7 +315,7 @@ pure fn build_frame_kernel_steps_json(thm_name Text, blk Text) Result[Text, Text
 
 record LeanFarkasRow {
     pub lin LinExpr
-    pub rhs Int
+    pub rhs int
 }
 
 pure fn canonicalize_farkas_row(r LeanFarkasRow) LeanFarkasRow {
@@ -349,7 +349,7 @@ pure fn canonicalize_farkas_row(r LeanFarkasRow) LeanFarkasRow {
     LeanFarkasRow { lin = LinExpr { const_val = 0, terms = mapped }, rhs = r.rhs }
 }
 
-pure fn lean_row_from_lin_le(a LinExpr, b LinExpr, strict Bool) Option[LeanFarkasRow] {
+pure fn lean_row_from_lin_le(a LinExpr, b LinExpr, strict bool) Option[LeanFarkasRow] {
     match a.sub(b) {
         Some(diff) => {
             let rhs0 = match v_checked_sub(0, diff.const_val) {
@@ -373,10 +373,10 @@ pure fn lean_row_from_lin_le(a LinExpr, b LinExpr, strict Bool) Option[LeanFarka
 pure fn lean_collect_cmp_rows(
     arena syntax.AstArena,
     eid syntax.ExprId,
-    polarity Bool,
+    polarity bool,
     inout out List[LeanFarkasRow],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 12 || !eid.is_some() { return false }
     let en = match arena_get_expr(arena, eid) {
         Some(n) => n
@@ -406,16 +406,40 @@ pure fn lean_collect_cmp_rows(
         None => { return false }
     }
     if op_tag == syntax.BinOpKind.BinLe.tag() {
-        match lean_row_from_lin_le(llin, rlin, false) { Some(r) => { out.push(r); return true } None => { return false } }
+        match lean_row_from_lin_le(llin, rlin, false) {
+            Some(r) => {
+                out.push(r)
+                return true
+            }
+            None => { return false }
+        }
     }
     if op_tag == syntax.BinOpKind.BinLt.tag() {
-        match lean_row_from_lin_le(llin, rlin, true) { Some(r) => { out.push(r); return true } None => { return false } }
+        match lean_row_from_lin_le(llin, rlin, true) {
+            Some(r) => {
+                out.push(r)
+                return true
+            }
+            None => { return false }
+        }
     }
     if op_tag == syntax.BinOpKind.BinGe.tag() {
-        match lean_row_from_lin_le(rlin, llin, false) { Some(r) => { out.push(r); return true } None => { return false } }
+        match lean_row_from_lin_le(rlin, llin, false) {
+            Some(r) => {
+                out.push(r)
+                return true
+            }
+            None => { return false }
+        }
     }
     if op_tag == syntax.BinOpKind.BinGt.tag() {
-        match lean_row_from_lin_le(rlin, llin, true) { Some(r) => { out.push(r); return true } None => { return false } }
+        match lean_row_from_lin_le(rlin, llin, true) {
+            Some(r) => {
+                out.push(r)
+                return true
+            }
+            None => { return false }
+        }
     }
     if op_tag == syntax.BinOpKind.BinEq.tag() {
         match lean_row_from_lin_le(llin, rlin, false) {
@@ -433,7 +457,7 @@ pure fn lean_collect_cmp_rows(
     false
 }
 
-pure fn lean_row_var_coeff(r LeanFarkasRow, vname Text) Int {
+pure fn lean_row_var_coeff(r LeanFarkasRow, vname Text) int {
     var i = 0
     while i < r.lin.terms.len() {
         if r.lin.terms[i].name == vname { return r.lin.terms[i].coeff }
@@ -466,7 +490,7 @@ pure fn lean_farkas_row_to_json(r LeanFarkasRow) Text {
 /// (verified internally to have exact zero variable sum and strictly negative RHS sum!).
 pure fn synthesize_farkas_step_json(assumps List[LeanFarkasRow], neg_goal LeanFarkasRow) Option[Text] {
     var used_rows List[LeanFarkasRow] = [canonicalize_farkas_row(neg_goal)]
-    var used_w List[Int] = [1]
+    var used_w List[int] = [1]
     var cur_lin = used_rows[0].lin
     var cur_rhs = used_rows[0].rhs
     var step = 0
@@ -549,7 +573,7 @@ pure fn synthesize_farkas_step_json(assumps List[LeanFarkasRow], neg_goal LeanFa
     Some(b.finish())
 }
 
-pure fn collect_ensures_conjuncts(arena syntax.AstArena, eid syntax.ExprId, inout out List[syntax.ExprId], depth Int) {
+pure fn collect_ensures_conjuncts(arena syntax.AstArena, eid syntax.ExprId, inout out List[syntax.ExprId], depth int) {
     if depth > 12 || !eid.is_some() { return }
     match arena_get_expr(arena, eid) {
         Some(en) => {
@@ -570,19 +594,19 @@ pure fn collect_ensures_conjuncts(arena syntax.AstArena, eid syntax.ExprId, inou
 // ============================================================================
 
 pub record LeanBoolCnf {
-    pub clauses      List[List[Int]]
-    pub primary_vars List[Int]
+    pub clauses      List[List[int]]
+    pub primary_vars List[int]
 }
 
 record LeanCnfState {
     pub var_names    List[Text]
-    pub primary_vars List[Int]
-    pub const_true_v Int
-    pub next_var     Int
-    pub clauses      List[List[Int]]
+    pub primary_vars List[int]
+    pub const_true_v int
+    pub next_var     int
+    pub clauses      List[List[int]]
 }
 
-pure fn cnf_find_or_add_atom(inout st LeanCnfState, name Text) Int {
+pure fn cnf_find_or_add_atom(inout st LeanCnfState, name Text) int {
     var i = 0
     while i < st.var_names.len() {
         if st.var_names[i] == name {
@@ -599,14 +623,14 @@ pure fn cnf_find_or_add_atom(inout st LeanCnfState, name Text) Int {
     vid
 }
 
-pure fn cnf_fresh_gate(inout st LeanCnfState) Int {
+pure fn cnf_fresh_gate(inout st LeanCnfState) int {
     let vid = st.next_var
     st.next_var = v_inc(st.next_var)
     st.var_names.push("$g_" ++ text.from_int(vid))
     vid
 }
 
-pure fn cnf_const_true_var(inout st LeanCnfState) Int {
+pure fn cnf_const_true_var(inout st LeanCnfState) int {
     if st.const_true_v > 0 {
         return st.const_true_v
     }
@@ -646,7 +670,7 @@ pure fn strip_outer_parens_lean(s Text) Text {
 }
 
 /// Finds the first occurrence of multi-byte operator `op` at parenthesis depth 0.
-pure fn find_top_level_op_lean(s Text, op Text) Option[Int] {
+pure fn find_top_level_op_lean(s Text, op Text) Option[int] {
     let n = s.len()
     let m = op.len()
     if m == 0 || m > n {
@@ -669,7 +693,7 @@ pure fn find_top_level_op_lean(s Text, op Text) Option[Int] {
     None
 }
 
-pure fn is_lean_simple_ident(s Text) Bool {
+pure fn is_lean_simple_ident(s Text) bool {
     if s.is_empty() { return false }
     var i = 0
     while i < s.len() {
@@ -686,7 +710,7 @@ pure fn is_lean_simple_ident(s Text) Bool {
 
 /// Recursively encodes a canonical Lean 4 Boolean/Prop expression string into Tseitin CNF,
 /// returning a non-zero signed DIMACS literal.
-pure fn cnf_encode_lean_bool_expr(inout st LeanCnfState, raw Text, depth Int) Result[Int, Text] {
+pure fn cnf_encode_lean_bool_expr(inout st LeanCnfState, raw Text, depth int) Result[int, Text] {
     if depth > 32 {
         return Err("FAIL-CLOSED: Boolean CNF nesting depth exceeded")
     }
@@ -913,7 +937,7 @@ pub pure fn encode_lean_bool_obligation_cnf(
     Ok(out_cnf)
 }
 
-pure fn rup_int_list_has(xs List[Int], v Int) Bool {
+pure fn rup_int_list_has(xs List[int], v int) bool {
     var i = 0
     while i < xs.len() {
         if xs[i] == v { return true }
@@ -923,8 +947,8 @@ pure fn rup_int_list_has(xs List[Int], v Int) Bool {
 }
 
 /// Pure RUP check matching `taut-kernel`'s `rup_check_clause` (verifies `target` is unit-implied).
-pure fn synth_rup_check_clause(db List[List[Int]], target List[Int]) Bool {
-    var assigned List[Int] = []
+pure fn synth_rup_check_clause(db List[List[int]], target List[int]) bool {
+    var assigned List[int] = []
     var ti = 0
     while ti < target.len() {
         let lit = target[ti]
@@ -979,12 +1003,12 @@ pure fn synth_rup_check_clause(db List[List[Int]], target List[Int]) Bool {
 /// Recursive case-splitting RUP lemma synthesizer: proves `prefix` by unit propagation or
 /// branches on primary atoms (up to 4 atoms = 16 leaves) to build a complete verified RUP trace!
 pure fn synth_rup_split(
-    inout db List[List[Int]],
-    inout lemmas List[List[Int]],
-    atoms List[Int],
-    idx Int,
-    prefix List[Int]
-) Bool {
+    inout db List[List[int]],
+    inout lemmas List[List[int]],
+    atoms List[int],
+    idx int,
+    prefix List[int]
+) bool {
     if synth_rup_check_clause(db, prefix) {
         lemmas.push(prefix)
         db.push(prefix)
@@ -994,7 +1018,7 @@ pure fn synth_rup_split(
         return false
     }
     let v = atoms[idx]
-    var p_pos List[Int] = []
+    var p_pos List[int] = []
     var i = 0
     while i < prefix.len() {
         p_pos.push(prefix[i])
@@ -1004,7 +1028,7 @@ pure fn synth_rup_split(
     if !synth_rup_split(db, lemmas, atoms, v_inc(idx), p_pos) {
         return false
     }
-    var p_neg List[Int] = []
+    var p_neg List[int] = []
     i = 0
     while i < prefix.len() {
         p_neg.push(prefix[i])
@@ -1022,7 +1046,7 @@ pure fn synth_rup_split(
     true
 }
 
-pure fn cnf_int_matrix_to_json(rows List[List[Int]]) Text {
+pure fn cnf_int_matrix_to_json(rows List[List[int]]) Text {
     let b = text.TextBuilder.new()
     b.push("[")
     var i = 0
@@ -1058,7 +1082,7 @@ pure fn build_contract_kernel_steps_json(
     req_leans List[Text],
     ens_cid syntax.ExprId,
     ens_lean Text,
-    ens_is_eq_body Bool
+    ens_is_eq_body bool
 ) Result[Text, Text] {
     if ens_is_eq_body {
         let cb = lean_term_to_euf_term(body_lean, 0)
@@ -1241,13 +1265,13 @@ pure fn build_contract_kernel_steps_json(
     if ret_lean_ty == "Bool" {
         match encode_lean_bool_obligation_cnf(req_leans, body_lean, ens_lean) {
             Ok(cnf) => {
-                var db List[List[Int]] = []
+                var db List[List[int]] = []
                 var ci = 0
                 while ci < cnf.clauses.len() {
                     db.push(cnf.clauses[ci])
                     ci = v_inc(ci)
                 }
-                var lemmas List[List[Int]] = []
+                var lemmas List[List[int]] = []
                 if synth_rup_split(db, lemmas, cnf.primary_vars, 0, []) && lemmas.len() > 0 {
                     let out = "[{\"rule\":\"resolution_unsat\",\"clauses\":"
                         ++ cnf_int_matrix_to_json(cnf.clauses)

@@ -10,7 +10,7 @@ import std.sync
 
 /// RAII guard for the CPython Global Interpreter Lock (`PyGILState_Ensure` / `PyGILState_Release`).
 pub record GilGuard {
-    state Int
+    state int
     held  AtomicInt
 }
 
@@ -25,7 +25,7 @@ impl GilGuard {
     }
 
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_raii_handle_lifecycle")
-    pub fn is_held(self) Bool {
+    pub fn is_held(self) bool {
         self.held.load(sync.ORDER_ACQUIRE) != 0
     }
 
@@ -47,15 +47,15 @@ impl ops.Drop for GilGuard {
 
 /// Owned RAII handle to a CPython `PyObject*` (`ops.Drop` calls `Py_DecRef` idempotently).
 pub record PyObject {
-    raw   Int
+    raw   int
     owned AtomicInt
 }
 
 impl PyObject {
     /// Wraps a newly created (owned) CPython `PyObject*` handle.
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_raii_handle_lifecycle")
-    pub fn from_owned_ptr(p Ptr[UInt8]) PyObject {
-        let addr = p.as(Int)
+    pub fn from_owned_ptr(p Ptr[u8]) PyObject {
+        let addr = p.as(int)
         let init_own = if addr != 0 { 1 } else { 0 }
         PyObject {
             raw = addr,
@@ -64,8 +64,8 @@ impl PyObject {
     }
 
     /// Wraps a borrowed CPython `PyObject*` by incrementing its reference count first.
-    pub fn from_borrowed_ptr(p Ptr[UInt8]) PyObject {
-        let addr = p.as(Int)
+    pub fn from_borrowed_ptr(p Ptr[u8]) PyObject {
+        let addr = p.as(int)
         if addr != 0 {
             unsafe { tpy_incref(p) }
             return PyObject {
@@ -85,27 +85,27 @@ impl PyObject {
     }
 
     /// Boxes a 64-bit signed integer as a Python `int`.
-    pub fn from_int(v Int) PyObject {
+    pub fn from_int(v int) PyObject {
         PyObject.from_owned_ptr(unsafe { tpy_from_int(v) })
     }
 
     /// Boxes an IEEE-754 `Float` (`Float64`) as a Python `float`.
-    pub fn from_float(v Float) PyObject {
+    pub fn from_float(v float) PyObject {
         PyObject.from_owned_ptr(unsafe { tpy_from_float(v) })
     }
 
     /// Boxes a `Bool` as a Python `bool`.
-    pub fn from_bool(b Bool) PyObject {
+    pub fn from_bool(b bool) PyObject {
         let flag = if b { 1 } else { 0 }
         PyObject.from_owned_ptr(unsafe { tpy_from_bool(flag) })
     }
 
     /// Boxes a UTF-8 Taut `Text` as a Python `str`.
     pub fn from_text(s Text) PyObject {
-        let addr = ffi.with_text_cstr(s, |p Ptr[UInt8], n Int| {
-                unsafe { tpy_from_utf8(p, n).as(Int) }
+        let addr = ffi.with_text_cstr(s, |p Ptr[u8], n int| {
+                unsafe { tpy_from_utf8(p, n).as(int) }
         })
-        PyObject.from_owned_ptr(addr.as(Ptr[UInt8]))
+        PyObject.from_owned_ptr(addr.as(Ptr[u8]))
     }
 
     /// Creates a new empty Python `list`.
@@ -118,7 +118,7 @@ impl PyObject {
         PyObject.from_owned_ptr(unsafe { tpy_dict_new() })
     }
 
-    pub fn is_valid(self) Bool
+    pub fn is_valid(self) bool
         ensures self.raw == 0 => !result
     {
         if self.raw == 0 {
@@ -127,12 +127,12 @@ impl PyObject {
         self.owned.load(sync.ORDER_ACQUIRE) != 0
     }
 
-    pub pure fn raw_addr(self) Int {
+    pub pure fn raw_addr(self) int {
         self.raw
     }
 
-    pub pure fn as_ptr(self) Ptr[UInt8] {
-        self.raw.as(Ptr[UInt8])
+    pub pure fn as_ptr(self) Ptr[u8] {
+        self.raw.as(Ptr[u8])
     }
 
     /// Increments the CPython reference count and returns an independent owned `PyObject`.
@@ -140,7 +140,7 @@ impl PyObject {
         if self.raw == 0 {
             return PyObject { raw = 0, owned = AtomicInt.new(0) }
         }
-        let p = self.raw.as(Ptr[UInt8])
+        let p = self.raw.as(Ptr[u8])
         unsafe { tpy_incref(p) }
         PyObject {
             raw = self.raw,
@@ -151,20 +151,20 @@ impl PyObject {
     /// Transfers CPython reference ownership out of Taut (prevents `Py_DecRef` on `ops.Drop`).
     /// Used when returning an owned `PyObject*` from a Taut-exported Python function.
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_raii_handle_lifecycle")
-    pub fn into_raw_ptr(self) Ptr[UInt8] {
+    pub fn into_raw_ptr(self) Ptr[u8] {
         discard self.owned.swap(0, sync.ORDER_ACQ_REL)
-        self.raw.as(Ptr[UInt8])
+        self.raw.as(Ptr[u8])
     }
 
     /// Explicitly decrements the CPython reference count early (idempotent).
     pub fn release(self) {
         if self.raw != 0 && self.owned.swap(0, sync.ORDER_ACQ_REL) != 0 {
-            unsafe { tpy_decref(self.raw.as(Ptr[UInt8])) }
+            unsafe { tpy_decref(self.raw.as(Ptr[u8])) }
         }
     }
 
     /// Extracts a borrowed `PyObject*` directly as `Int` without incrementing its refcount (`METH_O` fast-path).
-    pub fn borrowed_to_int(p Ptr[UInt8]) Result[Int, Text] {
+    pub fn borrowed_to_int(p Ptr[u8]) Result[int, Text] {
         if p.is_null() {
             return Err("cannot convert null PyObject to Int")
         }
@@ -177,7 +177,7 @@ impl PyObject {
     }
 
     /// Extracts a borrowed `PyObject*` directly as `Float` without incrementing its refcount (`METH_O` fast-path).
-    pub fn borrowed_to_float(p Ptr[UInt8]) Result[Float, Text] {
+    pub fn borrowed_to_float(p Ptr[u8]) Result[float, Text] {
         if p.is_null() {
             return Err("cannot convert null PyObject to Float")
         }
@@ -190,12 +190,12 @@ impl PyObject {
     }
 
     /// Converts a Python `int` to Taut `Int`.
-    pub fn to_int(self) Result[Int, Text] {
+    pub fn to_int(self) Result[int, Text] {
         if self.raw == 0 {
             return Err("cannot convert null PyObject to Int")
         }
         var ok = 0
-        let v = unsafe { tpy_to_int(self.raw.as(Ptr[UInt8]), MutPtr.of(ok)) }
+        let v = unsafe { tpy_to_int(self.raw.as(Ptr[u8]), MutPtr.of(ok)) }
         if ok == 0 {
             return Err("PyObject is not convertible to Int")
         }
@@ -203,12 +203,12 @@ impl PyObject {
     }
 
     /// Converts a Python numeric object to Taut `Float`.
-    pub fn to_float(self) Result[Float, Text] {
+    pub fn to_float(self) Result[float, Text] {
         if self.raw == 0 {
             return Err("cannot convert null PyObject to Float")
         }
         var ok = 0
-        let v = unsafe { tpy_to_float(self.raw.as(Ptr[UInt8]), MutPtr.of(ok)) }
+        let v = unsafe { tpy_to_float(self.raw.as(Ptr[u8]), MutPtr.of(ok)) }
         if ok == 0 {
             return Err("PyObject is not convertible to Float")
         }
@@ -216,12 +216,12 @@ impl PyObject {
     }
 
     /// Evaluates Python truthiness (`bool(obj)`).
-    pub fn to_bool(self) Result[Bool, Text] {
+    pub fn to_bool(self) Result[bool, Text] {
         if self.raw == 0 {
             return Err("cannot convert null PyObject to Bool")
         }
         var ok = 0
-        let v = unsafe { tpy_to_bool(self.raw.as(Ptr[UInt8]), MutPtr.of(ok)) }
+        let v = unsafe { tpy_to_bool(self.raw.as(Ptr[u8]), MutPtr.of(ok)) }
         if ok == 0 {
             return Err("failed to evaluate Python truthiness")
         }
@@ -233,7 +233,7 @@ impl PyObject {
         if self.raw == 0 {
             return Err("cannot convert null PyObject to Text")
         }
-        let s_ptr = unsafe { tpy_obj_str(self.raw.as(Ptr[UInt8])) }
+        let s_ptr = unsafe { tpy_obj_str(self.raw.as(Ptr[u8])) }
         if s_ptr.is_null() {
             unsafe { tpy_err_clear() }
             return Err("PyObject_Str failed")
@@ -248,11 +248,11 @@ impl PyObject {
     }
 
     /// Returns `len(obj)` for sized Python containers.
-    pub fn py_len(self) Result[Int, Text] {
+    pub fn py_len(self) Result[int, Text] {
         if self.raw == 0 {
             return Err("cannot query len() of null PyObject")
         }
-        let n = unsafe { tpy_len(self.raw.as(Ptr[UInt8])) }
+        let n = unsafe { tpy_len(self.raw.as(Ptr[u8])) }
         if n < 0 {
             return Err("PyObject has no len()")
         }
@@ -265,14 +265,14 @@ impl PyObject {
             return Err("cannot read attribute `" ++ name ++ "` on null PyObject")
         }
         let target = self.raw
-        let res_addr = ffi.with_text_cstr(name, |p Ptr[UInt8], _n Int| {
-                unsafe { tpy_getattr(target.as(Ptr[UInt8]), p).as(Int) }
+        let res_addr = ffi.with_text_cstr(name, |p Ptr[u8], _n int| {
+                unsafe { tpy_getattr(target.as(Ptr[u8]), p).as(int) }
         })
         if res_addr == 0 {
             unsafe { tpy_err_clear() }
             return Err("attribute `" ++ name ++ "` not found")
         }
-        Ok(PyObject.from_owned_ptr(res_addr.as(Ptr[UInt8])))
+        Ok(PyObject.from_owned_ptr(res_addr.as(Ptr[u8])))
     }
 
     /// Sets attribute `setattr(self, name, val)`.
@@ -282,8 +282,8 @@ impl PyObject {
         }
         let target = self.raw
         let vraw = val.raw
-        let rc = ffi.with_text_cstr(name, |p Ptr[UInt8], _n Int| {
-                unsafe { tpy_setattr(target.as(Ptr[UInt8]), p, vraw.as(Ptr[UInt8])) }
+        let rc = ffi.with_text_cstr(name, |p Ptr[u8], _n int| {
+                unsafe { tpy_setattr(target.as(Ptr[u8]), p, vraw.as(Ptr[u8])) }
         })
         if rc != 0 {
             unsafe { tpy_err_clear() }
@@ -297,7 +297,7 @@ impl PyObject {
         if self.raw == 0 || key.raw == 0 {
             return Err("cannot index null PyObject")
         }
-        let p = unsafe { tpy_getitem(self.raw.as(Ptr[UInt8]), key.raw.as(Ptr[UInt8])) }
+        let p = unsafe { tpy_getitem(self.raw.as(Ptr[u8]), key.raw.as(Ptr[u8])) }
         if p.is_null() {
             unsafe { tpy_err_clear() }
             return Err("PyObject_GetItem failed")
@@ -310,7 +310,7 @@ impl PyObject {
         if self.raw == 0 || key.raw == 0 || val.raw == 0 {
             return Err("cannot set item on null PyObject")
         }
-        let rc = unsafe { tpy_setitem(self.raw.as(Ptr[UInt8]), key.raw.as(Ptr[UInt8]), val.raw.as(Ptr[UInt8])) }
+        let rc = unsafe { tpy_setitem(self.raw.as(Ptr[u8]), key.raw.as(Ptr[u8]), val.raw.as(Ptr[u8])) }
         if rc != 0 {
             unsafe { tpy_err_clear() }
             return Err("PyObject_SetItem failed")
@@ -323,7 +323,7 @@ impl PyObject {
         if self.raw == 0 || item.raw == 0 {
             return Err("cannot append to null PyObject")
         }
-        let rc = unsafe { tpy_list_append(self.raw.as(Ptr[UInt8]), item.raw.as(Ptr[UInt8])) }
+        let rc = unsafe { tpy_list_append(self.raw.as(Ptr[u8]), item.raw.as(Ptr[u8])) }
         if rc != 0 {
             unsafe { tpy_err_clear() }
             return Err("PyList_Append failed")
@@ -337,7 +337,7 @@ impl PyObject {
             return Err("cannot call null PyObject")
         }
         let dummy = 0
-        let p = unsafe { tpy_call_n(self.raw.as(Ptr[UInt8]), Ptr.of(dummy), 0) }
+        let p = unsafe { tpy_call_n(self.raw.as(Ptr[u8]), Ptr.of(dummy), 0) }
         if p.is_null() {
             unsafe { tpy_err_clear() }
             return Err("Python call0() raised an exception")
@@ -351,7 +351,7 @@ impl PyObject {
             return Err("cannot call1() with null PyObject")
         }
         let a0 = a.raw
-        let p = unsafe { tpy_call_n(self.raw.as(Ptr[UInt8]), Ptr.of(a0), 1) }
+        let p = unsafe { tpy_call_n(self.raw.as(Ptr[u8]), Ptr.of(a0), 1) }
         if p.is_null() {
             unsafe { tpy_err_clear() }
             return Err("Python call1() raised an exception")
@@ -364,16 +364,16 @@ impl PyObject {
         if self.raw == 0 || a.raw == 0 || b.raw == 0 {
             return Err("cannot call2() with null PyObject")
         }
-        let raw_args List[Int] = [a.raw, b.raw]
+        let raw_args List[int] = [a.raw, b.raw]
         let callee = self.raw
-        let res_addr = ffi.with_list_int_slice(raw_args, |p Ptr[Int], n Int| {
-                unsafe { tpy_call_n(callee.as(Ptr[UInt8]), p, n).as(Int) }
+        let res_addr = ffi.with_list_int_slice(raw_args, |p Ptr[int], n int| {
+                unsafe { tpy_call_n(callee.as(Ptr[u8]), p, n).as(int) }
         })
         if res_addr == 0 {
             unsafe { tpy_err_clear() }
             return Err("Python call2() raised an exception")
         }
-        Ok(PyObject.from_owned_ptr(res_addr.as(Ptr[UInt8])))
+        Ok(PyObject.from_owned_ptr(res_addr.as(Ptr[u8])))
     }
 
     /// Calls `self(*args)` with an arbitrary list of `PyObject` arguments.
@@ -382,7 +382,7 @@ impl PyObject {
             return Err("cannot call_args() on null PyObject")
         }
         let n = args.len()
-        var raw_args List[Int] = []
+        var raw_args List[int] = []
         var i = 0
         while i < n
             invariant 0 <= i && i <= n
@@ -395,19 +395,19 @@ impl PyObject {
             i += 1
         }
         let callee = self.raw
-        let res_addr = ffi.with_list_int_slice(raw_args, |p Ptr[Int], cnt Int| {
-                unsafe { tpy_call_n(callee.as(Ptr[UInt8]), p, cnt).as(Int) }
+        let res_addr = ffi.with_list_int_slice(raw_args, |p Ptr[int], cnt int| {
+                unsafe { tpy_call_n(callee.as(Ptr[u8]), p, cnt).as(int) }
         })
         if res_addr == 0 {
             unsafe { tpy_err_clear() }
             return Err("Python call_args() raised an exception")
         }
-        Ok(PyObject.from_owned_ptr(res_addr.as(Ptr[UInt8])))
+        Ok(PyObject.from_owned_ptr(res_addr.as(Ptr[u8])))
     }
 
     /// Acquires a zero-copy `PyBufferView` over this object (`bytes`, `bytearray`, `memoryview`, `array`, NumPy).
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_py_ffi_result_bridge")
-    pub fn buffer(self, writable Bool = false) Result[PyBufferView, Text] {
+    pub fn buffer(self, writable bool = false) Result[PyBufferView, Text] {
         PyBufferView.acquire(self, writable)
     }
 }
@@ -415,14 +415,14 @@ impl PyObject {
 impl ops.Drop for PyObject {
     fn drop(inout self) {
         if self.raw != 0 && self.owned.swap(0, sync.ORDER_ACQ_REL) != 0 {
-            unsafe { tpy_decref(self.raw.as(Ptr[UInt8])) }
+            unsafe { tpy_decref(self.raw.as(Ptr[u8])) }
         }
     }
 }
 
 /// High-level OOP handle to the dynamically resolved CPython runtime.
 pub record Python {
-    embedded Bool
+    embedded bool
 }
 
 impl Python {
@@ -447,11 +447,11 @@ impl Python {
         Ok(Python { embedded = emb })
     }
 
-    pub fn is_initialized() Bool {
+    pub fn is_initialized() bool {
         unsafe { tpy_is_initialized() != 0 }
     }
 
-    pub pure fn is_embedded(self) Bool {
+    pub pure fn is_embedded(self) bool {
         self.embedded
     }
 
@@ -473,31 +473,31 @@ impl Python {
 
     /// Imports a Python module by dotted name (`Python.import_module("math")`).
     pub fn import_module(name Text) Result[PyObject, Text] {
-        let addr = ffi.with_text_cstr(name, |p Ptr[UInt8], _n Int| {
-                unsafe { tpy_import_module(p).as(Int) }
+        let addr = ffi.with_text_cstr(name, |p Ptr[u8], _n int| {
+                unsafe { tpy_import_module(p).as(int) }
         })
         if addr == 0 {
             unsafe { tpy_err_clear() }
             return Err("failed to import Python module `" ++ name ++ "`")
         }
-        Ok(PyObject.from_owned_ptr(addr.as(Ptr[UInt8])))
+        Ok(PyObject.from_owned_ptr(addr.as(Ptr[u8])))
     }
 
     /// Evaluates a Python expression in `__main__` and returns its owned `PyObject` result.
     pub fn eval(expr Text) Result[PyObject, Text] {
-        let addr = ffi.with_text_cstr(expr, |p Ptr[UInt8], _n Int| {
-                unsafe { tpy_eval(p).as(Int) }
+        let addr = ffi.with_text_cstr(expr, |p Ptr[u8], _n int| {
+                unsafe { tpy_eval(p).as(int) }
         })
         if addr == 0 {
             unsafe { tpy_err_clear() }
             return Err("Python eval failed for `" ++ expr ++ "`")
         }
-        Ok(PyObject.from_owned_ptr(addr.as(Ptr[UInt8])))
+        Ok(PyObject.from_owned_ptr(addr.as(Ptr[u8])))
     }
 
     /// Executes one or more Python statements in `__main__`.
     pub fn exec(code Text) Result[Unit, Text] {
-        let rc = ffi.with_text_cstr(code, |p Ptr[UInt8], _n Int| {
+        let rc = ffi.with_text_cstr(code, |p Ptr[u8], _n int| {
                 unsafe { tpy_exec(p) }
         })
         if rc != 0 {
@@ -507,7 +507,7 @@ impl Python {
         Ok(())
     }
 
-    pub fn has_error() Bool {
+    pub fn has_error() bool {
         unsafe { tpy_err_occurred() != 0 }
     }
 
@@ -516,26 +516,26 @@ impl Python {
     }
 
     /// Sets Python `ValueError(msg)` and returns a null `PyObject*` for extension functions.
-    pub fn raise_value_error(msg Text) Ptr[UInt8] {
-        let addr = ffi.with_text_cstr(msg, |p Ptr[UInt8], _n Int| {
-                unsafe { tpy_err_set_string(PY_ERR_VALUE, p).as(Int) }
+    pub fn raise_value_error(msg Text) Ptr[u8] {
+        let addr = ffi.with_text_cstr(msg, |p Ptr[u8], _n int| {
+                unsafe { tpy_err_set_string(PY_ERR_VALUE, p).as(int) }
         })
-        addr.as(Ptr[UInt8])
+        addr.as(Ptr[u8])
     }
 
     /// Sets Python `TypeError(msg)` and returns a null `PyObject*` for extension functions.
-    pub fn raise_type_error(msg Text) Ptr[UInt8] {
-        let addr = ffi.with_text_cstr(msg, |p Ptr[UInt8], _n Int| {
-                unsafe { tpy_err_set_string(PY_ERR_TYPE, p).as(Int) }
+    pub fn raise_type_error(msg Text) Ptr[u8] {
+        let addr = ffi.with_text_cstr(msg, |p Ptr[u8], _n int| {
+                unsafe { tpy_err_set_string(PY_ERR_TYPE, p).as(int) }
         })
-        addr.as(Ptr[UInt8])
+        addr.as(Ptr[u8])
     }
 
     /// Sets Python `RuntimeError(msg)` and returns a null `PyObject*` for extension functions.
-    pub fn raise_runtime_error(msg Text) Ptr[UInt8] {
-        let addr = ffi.with_text_cstr(msg, |p Ptr[UInt8], _n Int| {
-                unsafe { tpy_err_set_string(PY_ERR_RUNTIME, p).as(Int) }
+    pub fn raise_runtime_error(msg Text) Ptr[u8] {
+        let addr = ffi.with_text_cstr(msg, |p Ptr[u8], _n int| {
+                unsafe { tpy_err_set_string(PY_ERR_RUNTIME, p).as(int) }
         })
-        addr.as(Ptr[UInt8])
+        addr.as(Ptr[u8])
     }
 }

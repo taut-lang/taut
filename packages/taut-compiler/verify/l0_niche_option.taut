@@ -54,7 +54,7 @@ pure fn match_some_ctor_call(arena syntax.AstArena, eid syntax.ExprId) Option[sy
 }
 
 /// Checks if `eid` is literal `None`.
-pure fn expr_is_none_literal(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn expr_is_none_literal(arena syntax.AstArena, eid syntax.ExprId) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == "None"
         None => false
@@ -62,7 +62,7 @@ pure fn expr_is_none_literal(arena syntax.AstArena, eid syntax.ExprId) Bool {
 }
 
 /// Records `#opt_is_some:<name> = want_some` and marks `env.unreachable` on contradiction.
-pure fn set_option_tag_fact_checked(name Text, want_some Bool, inout env L0Env) {
+pure fn set_option_tag_fact_checked(name Text, want_some bool, inout env L0Env) {
     if name.is_empty() { return }
     let key = "#opt_is_some:" ++ name
     match env.get_bool_fact(key) {
@@ -80,7 +80,7 @@ pure fn set_option_tag_fact_checked(name Text, want_some Bool, inout env L0Env) 
 pure fn refine_env_from_option_cond(
     arena syntax.AstArena,
     cond_id syntax.ExprId,
-    polarity Bool,
+    polarity bool,
     inout env L0Env
 ) {
     if !cond_id.is_some() {
@@ -151,8 +151,8 @@ pure fn verify_ne_excluded_const_pred(
     arena syntax.AstArena,
     lhs_eid syntax.ExprId,
     rhs_eid syntax.ExprId,
-    lhs_is_res Bool,
-    rhs_is_res Bool,
+    lhs_is_res bool,
+    rhs_is_res bool,
     ens_eval_env L0Env,
     env L0Env,
     ret_eid syntax.ExprId
@@ -204,11 +204,11 @@ pure fn refine_env_method_or_binary_pre(
     arena syntax.AstArena,
     cn syntax.ExprNode,
     eff_eid syntax.ExprId,
-    polarity Bool,
+    polarity bool,
     eff_snames List[Text],
     eff_sexprs List[syntax.ExprId],
     inout env L0Env
-) Bool {
+) bool {
     if cn.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
         refine_env_from_option_cond(arena, eff_eid, polarity, env)
         refine_env_float_cond(arena, eff_eid, polarity, eff_snames, eff_sexprs, env)
@@ -227,8 +227,8 @@ pure fn refine_env_method_or_binary_pre(
 pure fn match_arms_diverge_all_paths(
     arena syntax.AstArena,
     arms List[syntax.MatchArmNode],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if !match_has_unguarded_wild(arena, arms) {
         return false
     }
@@ -289,7 +289,7 @@ impl L0Verifier {
         self_eid syntax.ExprId,
         env L0Env,
         types TypeTable
-    ) Bool {
+    ) bool {
         prove_callee_requires_in_caller_env(arena, cid, pnames, ord_args, self_eid, env)
             || self.verify_callee_req_via_disj(arena, cid, self_eid, pnames, ord_args, env, types)
     }
@@ -304,7 +304,7 @@ impl L0Verifier {
         ord_args List[syntax.ExprId],
         env L0Env,
         types TypeTable
-    ) Bool {
+    ) bool {
         if env.ext.assumed_disjs.len() == 0 {
             return false
         }
@@ -337,11 +337,11 @@ impl L0Verifier {
         arena syntax.AstArena,
         en syntax.ExprNode,
         lhs_iv Interval,
-        lhs_is_some_ctor Bool,
-        lhs_is_none_lit Bool,
+        lhs_is_some_ctor bool,
+        lhs_is_none_lit bool,
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) Interval {
         let opt_tag = self.option_expr_known_tag(arena, en.lhs, env, types)
         let lhs_is_some = lhs_is_some_ctor || opt_tag == 1
@@ -425,7 +425,7 @@ impl L0Verifier {
             || (ok_under.is_empty() && ty.kind.match(TyKind.TyInt | TyKind.TyInt64))
         let ok_is_int_arr = ty.kind.tag() == TyKind.TyBytes.tag()
             || (ty.kind.tag() == TyKind.TyList.tag() && ty.elem.raw() > 0
-            && is_scalar_int_type_head(types.get(ty.elem).name, types))
+                && is_scalar_int_type_head(types.get(ty.elem).name, types))
         let ok_is_non_int = ty.kind.is_float_scalar()
         arm_env.record_var_type_tags(nm, ok_is_int, ok_is_i64, ok_is_int_arr, ok_is_non_int)
         self.seed_nominal_var_facts(arena, nm, ty.name, arm_env, types)
@@ -490,8 +490,8 @@ impl L0Verifier {
                 self.add_diag(
                     DiagCode.E0411,
                     "`" ++ from_tname ++ ".from(...)` violates `@layout.niche(" ++ text.from_int(di.niche_val)
-                    ++ ")` exclusion: argument " ++ arg_iv.format() ++ " may equal niche sentinel "
-                    ++ text.from_int(di.niche_val),
+                        ++ ")` exclusion: argument " ++ arg_iv.format() ++ " may equal niche sentinel "
+                        ++ text.from_int(di.niche_val),
                     "prove `arg != " ++ text.from_int(di.niche_val) ++ "` or use `" ++ from_tname ++ ".try_from(arg)`",
                     sp
                 )
@@ -512,7 +512,7 @@ impl L0Verifier {
         arg_iv Interval,
         env L0Env,
         sp syntax.Span,
-        depth Int
+        depth int
     ) {
         if depth > 16 || !wexpr.is_some() {
             return
@@ -546,7 +546,7 @@ impl L0Verifier {
                         self.add_diag(
                             DiagCode.E0411,
                             "`" ++ from_tname ++ ".from(...)` refinement `self != " ++ text.from_int(k)
-                            ++ "` unproved for " ++ arg_iv.format(),
+                                ++ "` unproved for " ++ arg_iv.format(),
                             "prove `arg != " ++ text.from_int(k) ++ "` or use `" ++ from_tname ++ ".try_from(arg)`",
                             sp
                         )
@@ -580,9 +580,9 @@ impl L0Verifier {
                         self.add_diag(
                             DiagCode.E0411,
                             "`" ++ from_tname ++ ".from(...)` alignment refinement (mod "
-                            ++ text.from_int(mod_d) ++ " == 0) unproved",
+                                ++ text.from_int(mod_d) ++ " == 0) unproved",
                             "prove alignment before calling `" ++ from_tname ++ ".from(...)` or use `"
-                            ++ from_tname ++ ".try_from(...)`",
+                                ++ from_tname ++ ".try_from(...)`",
                             sp
                         )
                     }
@@ -599,7 +599,7 @@ impl L0Verifier {
         eid syntax.ExprId,
         env L0Env,
         types TypeTable
-    ) Int {
+    ) int {
         if !eid.is_some() {
             return -1
         }
@@ -660,7 +660,7 @@ impl L0Verifier {
         arena syntax.AstArena,
         scrut_eid syntax.ExprId,
         ret_eid syntax.ExprId,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable
     ) Option[DistinctInfo] {
         let is_res = allow_result && expr_is_ident_named(arena, scrut_eid, "result")
@@ -711,10 +711,10 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         env L0Env,
         ret_eid syntax.ExprId,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable
     ) Option[AtomicCheckRes] {
         let en = match arena_get_expr(arena, eid) {
@@ -779,9 +779,9 @@ impl L0Verifier {
         arena syntax.AstArena,
         scrut_eid syntax.ExprId,
         ret_eid syntax.ExprId,
-        allow_result Bool,
+        allow_result bool,
         pat_id syntax.PatId,
-        has_guard Bool,
+        has_guard bool,
         types TypeTable,
         inout arm_env L0Env,
         inout rem_env L0Env
@@ -795,7 +795,7 @@ impl L0Verifier {
         }
         let is_none_pat = (pn.kind.tag() == syntax.PatKind.PatIdent.tag() && pn.name == "None")
             || (pn.kind.tag() == syntax.PatKind.PatVariant.tag()
-            && scope_pat_short_variant(pn.name) == "None" && pn.sub_pats.len() == 0)
+                && scope_pat_short_variant(pn.name) == "None" && pn.sub_pats.len() == 0)
         let is_some_pat = pn.kind.tag() == syntax.PatKind.PatVariant.tag()
             && scope_pat_short_variant(pn.name) == "Some" && pn.sub_pats.len() == 1
         if !is_none_pat && !is_some_pat {

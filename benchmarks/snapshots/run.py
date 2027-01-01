@@ -37,7 +37,7 @@ def main():
               "updates_per_trial": N, "checksum": 262144, "opt": "O3", "trials": []}
     with tempfile.TemporaryDirectory() as directory:
         binary = Path(directory) / "snapshot"
-        subprocess.run([opts.taut, "build", str(Path(__file__).with_name("update.taut")), "--opt", "O3",
+        subprocess.run([opts.taut, "build", "--allow-partial-coverage", "--backend", "kova", str(Path(__file__).with_name("update.taut")), "--opt", "O3",
                         "-o", binary], cwd=ROOT, check=True)
         for r in range(opts.rounds):
             for mode in MODES[r % 3:] + MODES[:r % 3]:

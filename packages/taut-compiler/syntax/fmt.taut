@@ -4,7 +4,7 @@
 import std.text
 
 pub record SyntaxFmt {
-    pub indent_width Int
+    pub indent_width int
 }
 
 impl SyntaxFmt {
@@ -12,7 +12,7 @@ impl SyntaxFmt {
         SyntaxFmt { indent_width = 4 }
     }
 
-    pure fn push_indent(b text.TextBuilder, level Int) {
+    pure fn push_indent(b text.TextBuilder, level int) {
         var i = 0
         while i < level {
             b.push("    ")
@@ -60,22 +60,30 @@ impl SyntaxFmt {
     }
 
     pub pure fn type_to_text(arena AstArena, tid TypeId) Text {
-        let b = text.TextBuilder.new(); SyntaxFmt.fmt_type(arena, tid, b, 0); b.finish()
+        let b = text.TextBuilder.new()
+        SyntaxFmt.fmt_type(arena, tid, b, 0)
+        b.finish()
     }
 
     pub pure fn expr_to_text(arena AstArena, eid ExprId) Text {
-        let b = text.TextBuilder.new(); SyntaxFmt.fmt_expr(arena, eid, b, 0); b.finish()
+        let b = text.TextBuilder.new()
+        SyntaxFmt.fmt_expr(arena, eid, b, 0)
+        b.finish()
     }
 
     pub pure fn stmts_to_text(arena AstArena, stmts List[StmtId]) Text {
-        let b = text.TextBuilder.new(); SyntaxFmt.fmt_stmts_inline(arena, stmts, b, 0); b.finish()
+        let b = text.TextBuilder.new()
+        SyntaxFmt.fmt_stmts_inline(arena, stmts, b, 0)
+        b.finish()
     }
 
     pub pure fn generic_params_to_text(arena AstArena, d DeclNode) Text {
-        let b = text.TextBuilder.new(); SyntaxFmt.fmt_generic_params(arena, d, b, 0); b.finish()
+        let b = text.TextBuilder.new()
+        SyntaxFmt.fmt_generic_params(arena, d, b, 0)
+        b.finish()
     }
 
-    pure fn fmt_generic_arg(arena AstArena, ga GenericArgNode, b text.TextBuilder, depth Int) {
+    pure fn fmt_generic_arg(arena AstArena, ga GenericArgNode, b text.TextBuilder, depth int) {
         match ga.label {
             Some(lbl) => {
                 b.push(lbl)
@@ -109,7 +117,7 @@ impl SyntaxFmt {
         gargs List[GenericArgNode],
         fallback_types List[TypeId],
         b text.TextBuilder,
-        depth Int
+        depth int
     ) {
         if gargs.len() > 0 {
             b.push("[")
@@ -132,7 +140,7 @@ impl SyntaxFmt {
         }
     }
 
-    pure fn fmt_type(arena AstArena, tid TypeId, b text.TextBuilder, depth Int) {
+    pure fn fmt_type(arena AstArena, tid TypeId, b text.TextBuilder, depth int) {
         if !tid.is_some() || depth > 256 {
             return
         }
@@ -203,7 +211,7 @@ impl SyntaxFmt {
         }
     }
 
-    pure fn fmt_sub_expr(arena AstArena, eid ExprId, b text.TextBuilder, depth Int, postfix Bool) {
+    pure fn fmt_sub_expr(arena AstArena, eid ExprId, b text.TextBuilder, depth int, postfix bool) {
         if !eid.is_some() || depth > 256 {
             return
         }
@@ -215,7 +223,7 @@ impl SyntaxFmt {
         let k = en.kind.tag()
         let low = k == ExprKind.ExCoalesce.tag() || k == ExprKind.ExRange.tag() || k == ExprKind.ExImplies.tag()
         let post_only = postfix && ((k == ExprKind.ExUnary.tag() && en.un_op.tag() != UnOpKind.UnAwait.tag())
-            || k == ExprKind.ExIf.tag() || k == ExprKind.ExMatch.tag() || k == ExprKind.ExLambda.tag())
+                || k == ExprKind.ExIf.tag() || k == ExprKind.ExMatch.tag() || k == ExprKind.ExLambda.tag())
         if low || post_only {
             b.push("(")
             SyntaxFmt.fmt_expr(arena, eid, b, depth)
@@ -225,7 +233,7 @@ impl SyntaxFmt {
         }
     }
 
-    pure fn fmt_expr(arena AstArena, eid ExprId, b text.TextBuilder, depth Int) {
+    pure fn fmt_expr(arena AstArena, eid ExprId, b text.TextBuilder, depth int) {
         if !eid.is_some() || depth > 256 {
             return
         }
@@ -674,7 +682,7 @@ impl SyntaxFmt {
         }
     }
 
-    pure fn fmt_pat(arena AstArena, pid PatId, b text.TextBuilder, depth Int) {
+    pure fn fmt_pat(arena AstArena, pid PatId, b text.TextBuilder, depth int) {
         if !pid.is_some() || depth > 256 {
             return
         }
@@ -773,7 +781,7 @@ impl SyntaxFmt {
         }
     }
 
-    pure fn fmt_proof_block_body(arena AstArena, bs StmtNode, prefix Text, b text.TextBuilder, depth Int) {
+    pure fn fmt_proof_block_body(arena AstArena, bs StmtNode, prefix Text, b text.TextBuilder, depth int) {
         if bs.body.len() > 0 {
             b.push(prefix)
             b.push(" { ")
@@ -790,7 +798,7 @@ impl SyntaxFmt {
         }
     }
 
-    pure fn fmt_assert_block_as_ghost(arena AstArena, body List[StmtId], b text.TextBuilder, depth Int) {
+    pure fn fmt_assert_block_as_ghost(arena AstArena, body List[StmtId], b text.TextBuilder, depth int) {
         b.push("ghost { ")
         let n = body.len()
         var i = 0
@@ -810,7 +818,7 @@ impl SyntaxFmt {
         b.push(" }")
     }
 
-    pure fn fmt_stmts_inline(arena AstArena, stmts List[StmtId], b text.TextBuilder, depth Int) {
+    pure fn fmt_stmts_inline(arena AstArena, stmts List[StmtId], b text.TextBuilder, depth int) {
         if depth > 256 {
             return
         }
@@ -914,6 +922,10 @@ impl SyntaxFmt {
                         } else {
                             b.push("assert ")
                             SyntaxFmt.fmt_expr(arena, s.expr, b, step_inc(depth))
+                            if s.lhs.is_some() {
+                                b.push(", ")
+                                SyntaxFmt.fmt_expr(arena, s.lhs, b, step_inc(depth))
+                            }
                             if s.body.len() > 0 {
                                 let bidx = s.body[0].raw() - 1
                                 if bidx >= 0 && bidx < arena.stmts.len()
@@ -961,7 +973,7 @@ impl SyntaxFmt {
         }
     }
 
-    pure fn fmt_doc_lines(doc Text, b text.TextBuilder, indent Int) {
+    pure fn fmt_doc_lines(doc Text, b text.TextBuilder, indent int) {
         if doc.is_empty() {
             return
         }
@@ -984,7 +996,7 @@ impl SyntaxFmt {
         }
     }
 
-    pure fn fmt_attrs(arena AstArena, attrs List[AttrNode], b text.TextBuilder, indent Int, depth Int) {
+    pure fn fmt_attrs(arena AstArena, attrs List[AttrNode], b text.TextBuilder, indent int, depth int) {
         var i = 0
         while i < attrs.len() {
             let a = attrs[i]
@@ -1013,7 +1025,7 @@ impl SyntaxFmt {
         }
     }
 
-    pure fn fmt_generic_params(arena AstArena, d DeclNode, b text.TextBuilder, depth Int) {
+    pure fn fmt_generic_params(arena AstArena, d DeclNode, b text.TextBuilder, depth int) {
         if d.generic_params.len() > 0 {
             b.push("[")
             var emitted_star = false
@@ -1065,7 +1077,7 @@ impl SyntaxFmt {
         }
     }
 
-    pure fn fmt_decl(arena AstArena, did DeclId, b text.TextBuilder, indent Int, depth Int) {
+    pure fn fmt_decl(arena AstArena, did DeclId, b text.TextBuilder, indent int, depth int) {
         if !did.is_some() || depth > 16 {
             return
         }

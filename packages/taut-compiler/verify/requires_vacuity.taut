@@ -17,7 +17,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Closed vacuity audit outcome (0 `_ =>`).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum VacuityOutcome {
     VacSat   = 0
@@ -26,10 +26,10 @@ pub enum VacuityOutcome {
 
 /// Exact optional-endpoint integer bound (`u64`/`usize(64)`/`Nat` keep `has_hi = false` for honesty).
 record ExactBound {
-    has_lo Bool
-    lo     Int
-    has_hi Bool
-    hi     Int
+    has_lo bool
+    lo     int
+    has_hi bool
+    hi     int
 }
 
 impl ExactBound {
@@ -37,19 +37,19 @@ impl ExactBound {
         ExactBound { has_lo = false, lo = 0, has_hi = false, hi = 0 }
     }
 
-    pure fn range(lo Int, hi Int) ExactBound {
+    pure fn range(lo int, hi int) ExactBound {
         ExactBound { has_lo = true, lo = lo, has_hi = true, hi = hi }
     }
 
-    pure fn ge_only(lo Int) ExactBound {
+    pure fn ge_only(lo int) ExactBound {
         ExactBound { has_lo = true, lo = lo, has_hi = false, hi = 0 }
     }
 
-    pure fn le_only(hi Int) ExactBound {
+    pure fn le_only(hi int) ExactBound {
         ExactBound { has_lo = false, lo = 0, has_hi = true, hi = hi }
     }
 
-    pure fn is_empty(self) Bool
+    pure fn is_empty(self) bool
         ensures result == (self.has_lo && self.has_hi && self.lo > self.hi)
     {
         self.has_lo && self.has_hi && self.lo > self.hi
@@ -76,7 +76,7 @@ impl ExactBound {
     }
 
     /// Exact Rule-1 parameter bound for `MachineScalarKind` (`u64`/`usize(64)` leave `has_hi = false`).
-    pure fn for_machine_scalar(ms MachineScalarKind, ptr_bits Int) ExactBound {
+    pure fn for_machine_scalar(ms MachineScalarKind, ptr_bits int) ExactBound {
         match ms {
             MachineScalarKind.MsI8 => ExactBound.range(-128, 127)
             MachineScalarKind.MsI16 => ExactBound.range(-32768, 32767)
@@ -106,31 +106,31 @@ impl ExactBound {
 
 /// Difference-constraint edge `v[src] - v[dst] <= weight`.
 record VacDiffEdge {
-    src    Int
-    dst    Int
-    weight Int
+    src    int
+    dst    int
+    weight int
 }
 
 record VacNeConst {
-    var_idx Int
-    val     Int
+    var_idx int
+    val     int
 }
 
 record VacNePair {
-    lhs_idx Int
-    rhs_idx Int
+    lhs_idx int
+    rhs_idx int
 }
 
 record VacState {
     var_names   List[Text]
     bounds      List[ExactBound]
-    is_float    List[Bool]
+    is_float    List[bool]
     edges       List[VacDiffEdge]
     ne_consts   List[VacNeConst]
     ne_pairs    List[VacNePair]
     bool_true   List[Text]
     bool_false  List[Text]
-    unsat       Bool
+    unsat       bool
     reason      Text
 }
 
@@ -157,7 +157,7 @@ impl VacState {
         }
     }
 
-    pure fn intern_var(inout self, name Text) Int
+    pure fn intern_var(inout self, name Text) int
         ensures result >= 0 && result < self.var_names.len()
     {
         var i = 0
@@ -176,7 +176,7 @@ impl VacState {
         idx
     }
 
-    pure fn find_var(self, name Text) Int {
+    pure fn find_var(self, name Text) int {
         var i = 0
         while i < self.var_names.len()
             invariant i >= 0
@@ -189,7 +189,7 @@ impl VacState {
         -1
     }
 
-    pure fn is_var_float(self, name Text) Bool {
+    pure fn is_var_float(self, name Text) bool {
         let idx = self.find_var(name)
         idx >= 0 && idx < self.is_float.len() && self.is_float[idx]
     }
@@ -202,13 +202,13 @@ impl VacState {
             if nb.is_empty() {
                 self.mark_unsat(
                     "contradictory bounds on `" ++ name ++ "` (" ++ text.from_int(nb.lo)
-                    ++ " > " ++ text.from_int(nb.hi) ++ ")"
+                        ++ " > " ++ text.from_int(nb.hi) ++ ")"
                 )
             }
         }
     }
 
-    pure fn add_edge(inout self, u_name Text, v_name Text, weight Int) {
+    pure fn add_edge(inout self, u_name Text, v_name Text, weight int) {
         let ui = self.intern_var(u_name)
         let vi = self.intern_var(v_name)
         if ui == vi {
@@ -222,7 +222,7 @@ impl VacState {
         }
     }
 
-    pure fn add_ne_const(inout self, name Text, c Int) {
+    pure fn add_ne_const(inout self, name Text, c int) {
         let idx = self.intern_var(name)
         if self.ne_consts.len() < 128 {
             self.ne_consts.push(VacNeConst { var_idx = idx, val = c })
@@ -241,7 +241,7 @@ impl VacState {
         }
     }
 
-    pure fn record_bool_atom(inout self, atom Text, polarity Bool) {
+    pure fn record_bool_atom(inout self, atom Text, polarity bool) {
         if atom.is_empty() {
             return
         }
@@ -348,8 +348,8 @@ impl VacState {
             invariant nci >= 0
         {
             let nc = self.ne_consts[nci]
-            let idx Int = nc.var_idx
-            let c Int = nc.val
+            let idx int = nc.var_idx
+            let c int = nc.val
             if idx >= 0 && idx < self.bounds.len() {
                 let b = self.bounds[idx]
                 if b.has_lo && b.has_hi && b.lo == c && b.hi == c {
@@ -405,8 +405,8 @@ impl VacState {
             invariant npi >= 0
         {
             let np = self.ne_pairs[npi]
-            let ui Int = np.lhs_idx
-            let vi Int = np.rhs_idx
+            let ui int = np.lhs_idx
+            let vi int = np.rhs_idx
             if self.forces_le_zero(ui, vi) && self.forces_le_zero(vi, ui) {
                 let unm = if ui >= 0 && ui < self.var_names.len() { self.var_names[ui] } else { "?" }
                 let vnm = if vi >= 0 && vi < self.var_names.len() { self.var_names[vi] } else { "?" }
@@ -418,7 +418,7 @@ impl VacState {
         VacuityOutcome.VacSat
     }
 
-    pure fn forces_le_zero(self, src_idx Int, dst_idx Int) Bool {
+    pure fn forces_le_zero(self, src_idx int, dst_idx int) bool {
         if src_idx == dst_idx {
             return true
         }
@@ -474,7 +474,7 @@ impl VacState {
 pub record RequiresVacuityChecker {}
 
 impl RequiresVacuityChecker {
-    pure fn eval_const_int_simple(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[Int] {
+    pure fn eval_const_int_simple(arena syntax.AstArena, eid syntax.ExprId, depth int) Option[int] {
         if depth > 12 || !eid.is_some() {
             return None
         }
@@ -515,7 +515,7 @@ impl RequiresVacuityChecker {
         None
     }
 
-    pure fn eval_const_cmp(op_tag UInt8, a Int, b Int) Option[Bool] {
+    pure fn eval_const_cmp(op_tag u8, a int, b int) Option[bool] {
         if op_tag == syntax.BinOpKind.BinEq.tag() { return Some(a == b) }
         if op_tag == syntax.BinOpKind.BinNe.tag() { return Some(a != b) }
         if op_tag == syntax.BinOpKind.BinLt.tag() { return Some(a < b) }
@@ -526,7 +526,7 @@ impl RequiresVacuityChecker {
     }
 
     /// Extracts `(var_key, offset)` from `x`, `len(xs)`, `xs.len()`, `x + k`, or `x - k`.
-    pure fn extract_var_plus_const(arena syntax.AstArena, eid syntax.ExprId) Option[(Text, Int)] {
+    pure fn extract_var_plus_const(arena syntax.AstArena, eid syntax.ExprId) Option[(Text, int)] {
         if !eid.is_some() {
             return None
         }
@@ -589,7 +589,7 @@ impl RequiresVacuityChecker {
         None
     }
 
-    pure fn apply_cmp_var_const(inout st VacState, vname Text, op_tag UInt8, c Int) {
+    pure fn apply_cmp_var_const(inout st VacState, vname Text, op_tag u8, c int) {
         if op_tag == syntax.BinOpKind.BinEq.tag() {
             st.tighten_var(vname, ExactBound.range(c, c))
         } else if op_tag == syntax.BinOpKind.BinNe.tag() {
@@ -625,9 +625,9 @@ impl RequiresVacuityChecker {
     pure fn apply_pred(
         arena syntax.AstArena,
         eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         inout st VacState,
-        depth Int
+        depth int
     ) {
         if depth > 24 || !eid.is_some() || st.unsat {
             return
@@ -830,7 +830,7 @@ impl RequiresVacuityChecker {
         arena syntax.AstArena,
         p syntax.ParamNode,
         types TypeTable,
-        ptr_bits Int,
+        ptr_bits int,
         inout st VacState
     ) {
         if p.name.is_empty() || !p.ty.is_some() {
@@ -914,7 +914,7 @@ impl RequiresVacuityChecker {
         arena syntax.AstArena,
         d syntax.DeclNode,
         types TypeTable,
-        ptr_bits Int,
+        ptr_bits int,
         src Text,
         inout diags List[Diag]
     ) {
@@ -975,7 +975,7 @@ impl RequiresVacuityChecker {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         types TypeTable,
-        ptr_bits Int,
+        ptr_bits int,
         src Text,
         inout diags List[Diag]
     ) {
@@ -1015,8 +1015,9 @@ impl RequiresVacuityChecker {
     }
 }
 
-/// Runs D-89 `main()` validation plus all Default-ON D-90 soundness guards (Coherence Guard `E0506`,
-/// Rule-4 Math↔Machine Reverse Barrier `E0703`, and Fast `requires` Vacuity Audit `E0415`).
+/// Runs D-89 `main()` validation plus all Default-ON D-90 soundness guards:
+/// Zero-Legacy Primitive Cutover (`E0460`), Coherence Guard (`E0506`),
+/// Rule-4 Math↔Machine Reverse Barrier (`E0703`), and Fast `requires` Vacuity Audit (`E0415`).
 pure fn run_d90_guards(
     np syntax.ParseOutput,
     types TypeTable,
@@ -1024,6 +1025,7 @@ pure fn run_d90_guards(
     src Text,
     inout diags List[Diag]
 ) {
+    ZeroLegacyPrimGuard.check_program(np.arena, np.program, opts.is_defining_std_proof_pkg, diags)
     MainReturnValidator.check_program(np.arena, np.program, types, !opts.no_runtime, diags)
     CoherenceGuard.check_program(np.arena, np.program, diags)
     MathMachineBarrierChecker.check_program(np.arena, np.program, diags)

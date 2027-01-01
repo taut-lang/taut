@@ -5,12 +5,12 @@
 import std.text
 import taut_compiler.syntax
 
-pure fn pat_ident_is_var_name(name Text) Bool {
+pure fn pat_ident_is_var_name(name Text) bool {
     if name.is_empty() || name == "_" {
         return false
     }
     let b0 = name.byte_at(0)
-    !(b0 >= (b'A'.as(Int)) && b0 <= (b'Z'.as(Int)))
+    !(b0 >= (b'A'.as(int)) && b0 <= (b'Z'.as(int)))
 }
 
 pure fn scope_push_unique(inout xs List[Text], name Text) {
@@ -38,7 +38,7 @@ pure fn clone_text_list(xs List[Text]) List[Text] {
 }
 
 /// Collects all local variable names bound by pattern `pid`.
-pure fn collect_pat_bound_names(arena syntax.AstArena, pid syntax.PatId, depth Int) List[Text] {
+pure fn collect_pat_bound_names(arena syntax.AstArena, pid syntax.PatId, depth int) List[Text] {
     if depth > 16 || !pid.is_some() {
         return []
     }
@@ -68,7 +68,7 @@ pure fn collect_pat_bound_names(arena syntax.AstArena, pid syntax.PatId, depth I
 }
 
 /// True iff `arms` contains at least one unguarded wildcard or catch-all identifier pattern.
-pure fn match_has_unguarded_wild(arena syntax.AstArena, arms List[syntax.MatchArmNode]) Bool {
+pure fn match_has_unguarded_wild(arena syntax.AstArena, arms List[syntax.MatchArmNode]) bool {
     var i = 0
     while i < arms.len() {
         let arm = arms[i]
@@ -96,8 +96,8 @@ pure fn match_has_unguarded_wild(arena syntax.AstArena, arms List[syntax.MatchAr
 pure fn stmt_list_diverges_all_paths(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 64 {
         return false
     }
@@ -129,7 +129,7 @@ pure fn flatten_or_pats(
     arena syntax.AstArena,
     pid syntax.PatId,
     inout out List[syntax.PatId],
-    depth Int
+    depth int
 ) {
     if depth > 16 || !pid.is_some() { return }
     match arena_get_pat(arena, pid) {
@@ -168,8 +168,8 @@ pure fn pats_are_exhaustive_for_ty(
     pats List[syntax.PatId],
     ty Ty,
     types TypeTable,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 8 || pats.len() == 0 {
         return false
     }
@@ -261,9 +261,9 @@ pure fn pats_are_exhaustive_for_ty(
             fi = v_inc(fi)
         }
         let ok_cov = ok_irref || (ok_subs.len() > 0 && ty.elem.raw() > 0
-            && pats_are_exhaustive_for_ty(arena, ok_subs, types.get(ty.elem), types, v_inc(depth)))
+                && pats_are_exhaustive_for_ty(arena, ok_subs, types.get(ty.elem), types, v_inc(depth)))
         let err_cov = err_irref || (err_subs.len() > 0 && ty.extra.raw() > 0
-            && pats_are_exhaustive_for_ty(arena, err_subs, types.get(ty.extra), types, v_inc(depth)))
+                && pats_are_exhaustive_for_ty(arena, err_subs, types.get(ty.extra), types, v_inc(depth)))
         return ok_cov && err_cov
     }
     if ty.kind.tag() == TyKind.TyEnum.tag() {
@@ -298,7 +298,7 @@ pure fn match_is_exhaustive_for_ty(
     arms List[syntax.MatchArmNode],
     scrut_t Ty,
     types TypeTable
-) Bool {
+) bool {
     if match_has_unguarded_wild(arena, arms) {
         return true
     }
@@ -313,7 +313,7 @@ pure fn match_is_exhaustive_for_ty(
     pats_are_exhaustive_for_ty(arena, unguarded, scrut_t, types, 0)
 }
 
-pure fn pat_is_irrefutable(arena syntax.AstArena, pid syntax.PatId, depth Int) Bool {
+pure fn pat_is_irrefutable(arena syntax.AstArena, pid syntax.PatId, depth int) bool {
     if depth > 16 || !pid.is_some() {
         return false
     }
@@ -344,7 +344,7 @@ pure fn collect_pat_variant_names(
     arena syntax.AstArena,
     pid syntax.PatId,
     inout covered List[Text],
-    depth Int
+    depth int
 ) {
     if depth > 16 || !pid.is_some() { return }
     match arena_get_pat(arena, pid) {
@@ -380,7 +380,7 @@ pure fn collect_pat_variant_names(
 
 /// Conservative `must_diverge` predicate over an expression (sound without type info:
 /// only treats `match` as exhaustive if an unguarded wildcard arm is present).
-pure fn expr_diverges_all_paths(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn expr_diverges_all_paths(arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
     if depth > 64 || !eid.is_some() {
         return false
     }
@@ -412,7 +412,7 @@ pure fn expr_diverges_all_paths(arena syntax.AstArena, eid syntax.ExprId, depth 
 }
 
 /// Returns true iff every execution path through `stmts` terminates via `return`.
-pure fn stmt_list_returns_all_paths(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+pure fn stmt_list_returns_all_paths(arena syntax.AstArena, stmts List[syntax.StmtId], depth int) bool {
     if depth > 16 || stmts.len() == 0 {
         return false
     }
@@ -434,7 +434,7 @@ pure fn stmt_list_returns_all_paths(arena syntax.AstArena, stmts List[syntax.Stm
     }
 }
 
-pure fn expr_returns_all_paths(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn expr_returns_all_paths(arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
     if depth > 16 {
         return false
     }
@@ -453,7 +453,7 @@ pure fn expr_returns_all_paths(arena syntax.AstArena, eid syntax.ExprId, depth I
     }
 }
 
-pure fn scope_expr_root_ident(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+pure fn scope_expr_root_ident(arena syntax.AstArena, eid syntax.ExprId, depth int) Text {
     if depth > 12 || !eid.is_some() {
         return ""
     }
@@ -499,7 +499,7 @@ pure fn collect_block_local_decls(arena syntax.AstArena, stmts List[syntax.StmtI
 /// Replaces all ad-hoc partial AST walkers for outer writes, break/continue/return tracking,
 /// monotonic decrement validation, `D-20` counting loops, defer effects, and `&&`/`||` RHS purity.
 impl L0Env {
-    pure fn has_binding(self, name Text) Bool {
+    pure fn has_binding(self, name Text) bool {
         self.has_local_binding(name) || self.consts.has_int(name)
     }
 
@@ -687,7 +687,7 @@ impl L0Env {
                         || eqlen_token_mentions_any_root(b.idx_var, local_decls) {
                         if !has_ow_roots
                             || (!list_has_text(outer_write_roots, ir) && !list_has_text(outer_write_roots, ar)
-                            && !eqlen_token_mentions_any_root(b.idx_var, outer_write_roots)) {
+                                && !eqlen_token_mentions_any_root(b.idx_var, outer_write_roots)) {
                             next_eq.push(b)
                         }
                     }
@@ -911,13 +911,13 @@ impl L0Env {
 // ============================================================================
 
 pub record CountedLoopInfo {
-    pub ctr Text, pub arr Text, pub lim Text, pub inclusive Bool, pub lim_hi Int, pub is_const_lim Bool, pub is_twoptr_dec Bool
+    pub ctr Text, pub arr Text, pub lim Text, pub inclusive bool, pub lim_hi int, pub is_const_lim bool, pub is_twoptr_dec bool
 }
 
 /// Collects upward counted loop guard candidates (`i < len(xs)`, `i < n`, `i < C`, `i <= bound`)
 /// and two-pointer shrinking guards (`hi > lo` where `lo` is a non-negative variable) across `&&`.
 pure fn collect_counted_loop_guards(
-    a syntax.AstArena, cond syntax.ExprId, env L0Env, d Int, inout out List[CountedLoopInfo]
+    a syntax.AstArena, cond syntax.ExprId, env L0Env, d int, inout out List[CountedLoopInfo]
 ) {
     if d > 8 || !cond.is_some() { return }
     let en = match arena_get_expr(a, cond) { Some(n) => n, None => { return } }
@@ -998,9 +998,9 @@ pure fn collect_counted_loop_guards(
 }
 
 pure fn expr_mut_or_cnt(
-    a syntax.AstArena, eid syntax.ExprId, v Text, chk_cnt Bool,
+    a syntax.AstArena, eid syntax.ExprId, v Text, chk_cnt bool,
     fs L0FrameIndex, nio List[Text], hio List[Text]
-) Bool {
+) bool {
     if !eid.is_some() { return false }
     let e = summarize_expr_effects_indexed(a, eid, fs, nio, hio)
     e.has_unknown_node || e.may_mutate(v) || (chk_cnt && (e.has_unlabeled_cnt || e.has_labeled_cnt))
@@ -1011,7 +1011,7 @@ pure fn expr_mut_or_cnt(
 pure fn loop_body_mutates_container_len(
     a syntax.AstArena, stmts List[syntax.StmtId], arr Text,
     fs L0FrameIndex, nio List[Text], hio List[Text]
-) Bool {
+) bool {
     let eff = summarize_stmts_effects_indexed(a, stmts, fs, nio, hio)
     let rt = key_root_ident(arr)
     if !eff.has_unknown_node && !eff.may_mutate(rt) { return false }
@@ -1019,7 +1019,7 @@ pure fn loop_body_mutates_container_len(
 }
 
 /// Matches exact `-1` step on `ctr` (`ctr - 1` or `step_dec(ctr)` via `pos_dec_fns`).
-pure fn match_unit_dec_expr(a syntax.AstArena, eid syntax.ExprId, ctr Text) Bool {
+pure fn match_unit_dec_expr(a syntax.AstArena, eid syntax.ExprId, ctr Text) bool {
     match arena_get_expr(a, eid) {
         Some(en) => en.kind.tag() == syntax.ExprKind.ExBinary.tag()
             && en.bin_op.tag() == syntax.BinOpKind.BinSub.tag()
@@ -1032,11 +1032,13 @@ pure fn match_unit_dec_expr(a syntax.AstArena, eid syntax.ExprId, ctr Text) Bool
 /// Fail-closed check (`0 _ =>`): verifies every non-exiting fall-through and `continue` path
 /// steps `ctr` by exact `+1` (or `-1` when `is_dec == true`), and never mutates `ctr` otherwise.
 pure fn stmts_uncond_unit_step_ctr(
-    a syntax.AstArena, stmts List[syntax.StmtId], ctr Text, prior Int, is_dec Bool, allow_wrap Bool,
-    av List[Text], uinc List[Text], fs L0FrameIndex, nio List[Text], hio List[Text], d Int
-) (Bool, Int) {
+    a syntax.AstArena, stmts List[syntax.StmtId], ctr Text, prior int, is_dec bool, allow_wrap bool,
+    av List[Text], uinc List[Text], fs L0FrameIndex, nio List[Text], hio List[Text], d int
+) (bool, int) {
     if d > 10 { return (false, 0) }
-    var step = prior; var dec_alias = ""; var i = 0
+    var step = prior
+    var dec_alias = ""
+    var i = 0
     while i < stmts.len() {
         let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return (false, 0) } }
         match st.kind {
@@ -1063,7 +1065,7 @@ pure fn stmts_uncond_unit_step_ctr(
                                 match eval_const_int_expr(a, st.expr, 0) { Some(c) => c == 1, None => false }
                             } else if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
                                 match_unit_dec_with_pos_dec(a, st.expr, ctr, av, uinc)
-                                || (!dec_alias.is_empty() && expr_is_ident_named(a, st.expr, dec_alias))
+                                    || (!dec_alias.is_empty() && expr_is_ident_named(a, st.expr, dec_alias))
                             } else { false }
                         } else if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
                             match eval_const_int_expr(a, st.expr, 0) { Some(c) => c == 1, None => false }
@@ -1166,9 +1168,9 @@ pure fn stmts_uncond_unit_step_ctr(
 /// Exhaustive fail-closed check (0 `_ =>`): verifies EVERY self-call to `fn_name` passes
 /// `param + 1` (or verified unit-inc) in slot `pidx`, and finds at least 1 self-call.
 pure fn rec_check_expr(
-    a syntax.AstArena, eid syntax.ExprId, fn_nm Text, pnm Text, pidx Int,
-    av List[Text], uinc List[Text], d Int, inout hits Int
-) Bool {
+    a syntax.AstArena, eid syntax.ExprId, fn_nm Text, pnm Text, pidx int,
+    av List[Text], uinc List[Text], d int, inout hits int
+) bool {
     if !eid.is_some() { return true }
     if d > 40 { return false }
     let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
@@ -1218,12 +1220,13 @@ pure fn rec_check_expr(
 }
 
 pure fn rec_check_stmts(
-    a syntax.AstArena, stmts List[syntax.StmtId], fn_nm Text, pnm Text, pidx Int,
-    av List[Text], uinc List[Text], d Int, inout hits Int
-) Bool {
+    a syntax.AstArena, stmts List[syntax.StmtId], fn_nm Text, pnm Text, pidx int,
+    av List[Text], uinc List[Text], d int, inout hits int
+) bool {
     if stmts.len() == 0 { return true }
     if d > 40 { return false }
-    let nd = v_inc(d); var i = 0
+    let nd = v_inc(d)
+    var i = 0
     while i < stmts.len() {
         let st = match arena_get_stmt(a, stmts[i]) { Some(v) => v, None => { return false } }
         if !rec_check_expr(a, st.lhs, fn_nm, pnm, pidx, av, uinc, nd, hits)
@@ -1237,7 +1240,7 @@ pure fn rec_check_stmts(
     true
 }
 
-pure fn env_has_rel_le(env L0Env, lhs Text, rhs Text, max_d Int) Bool {
+pure fn env_has_rel_le(env L0Env, lhs Text, rhs Text, max_d int) bool {
     var i = 0
     while i < env.rel_le.len() {
         let r = env.rel_le[i]
@@ -1314,10 +1317,10 @@ impl L0Verifier {
                 let entry_le_ok = entry_nonneg && (
                     if !info.inclusive {
                         ce.hi == 0 || (!info.arr.is_empty() && entry_env.proves_le_len(info.ctr, info.arr))
-                        || (info.is_const_lim && ce.hi <= info.lim_hi)
-                        || (!info.is_const_lim && !info.lim.is_empty() && (
+                            || (info.is_const_lim && ce.hi <= info.lim_hi)
+                            || (!info.is_const_lim && !info.lim.is_empty() && (
                                 env_has_rel_le(entry_env, info.ctr, info.lim, 0)
-                                || (!entry_env.get(info.lim).empty && ce.hi <= entry_env.get(info.lim).lo)
+                                    || (!entry_env.get(info.lim).empty && ce.hi <= entry_env.get(info.lim).lo)
                         ))
                     } else { ce.hi == 0 || ce.hi <= info.lim_hi }
                 )

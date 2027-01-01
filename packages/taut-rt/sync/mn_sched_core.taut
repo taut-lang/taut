@@ -13,90 +13,90 @@ import std.mem
 import std.verify
 
 // --- ABI Constants matching `taut_sync.c` (`_Static_assert`-checked!) ---
-const TN_INJ_SHARDS Int = 8
-const TN_DEQUE_CAP Int = 4096
-const TN_STEAL_BATCH Int = 32
+const TN_INJ_SHARDS int = 8
+const TN_DEQUE_CAP int = 4096
+const TN_STEAL_BATCH int = 32
 
-const TN_P_IDLE Int = 0
-const TN_P_SCHED Int = 1
-const TN_P_USER Int = 2
-const TN_P_SYSCALL Int = 3
-const TN_P_HANDOFF Int = 4
+const TN_P_IDLE int = 0
+const TN_P_SCHED int = 1
+const TN_P_USER int = 2
+const TN_P_SYSCALL int = 3
+const TN_P_HANDOFF int = 4
 
-const TN_TASK_SYNC_CLOSURE Int = 0
-const TN_TASK_ASYNC_FRAME Int = 1
+const TN_TASK_SYNC_CLOSURE int = 0
+const TN_TASK_ASYNC_FRAME int = 1
 
 // `TautTask` (64B-aligned, exact 64B in hosted AOT)
-const TASK_OFF_CLOSURE Int = 0
-const TASK_OFF_RESULT Int = 8
-const TASK_OFF_DONE Int = 16
-const TASK_OFF_REFCOUNT Int = 24
-const TASK_OFF_KIND Int = 32
-const TASK_OFF_WAIT_DL Int = 40
-const TASK_OFF_NEXT_WAIT Int = 48
-const TASK_SIZE Int = 64
+const TASK_OFF_CLOSURE int = 0
+const TASK_OFF_RESULT int = 8
+const TASK_OFF_DONE int = 16
+const TASK_OFF_REFCOUNT int = 24
+const TASK_OFF_KIND int = 32
+const TASK_OFF_WAIT_DL int = 40
+const TASK_OFF_NEXT_WAIT int = 48
+const TASK_SIZE int = 64
 
 // `TautP` (OS-independent hot prefix before `pthread_mutex_t wake_mu`)
-const P_OFF_HEAD Int = 0
-const P_OFF_TAIL Int = 64
-const P_OFF_CACHED_HEAD Int = 72
-const P_OFF_STATUS Int = 128
-const P_OFF_PREEMPT_FLAG Int = 136
-const P_OFF_RUN_EPOCH Int = 144
-const P_OFF_RUN_START_NS Int = 160
-const P_OFF_SYSCALL_NS Int = 168
-const TN_ASYNC_POLL_BUDGET Int = 64
-const TN_WAIT_PAYLOAD_MASK Int = 72057594037927935
-const P_OFF_SLEEPING Int = 176
-const P_OFF_ID Int = 184
-const P_OFF_PRIV_COUNT Int = 192
-const P_OFF_LOCAL_COMPLETED Int = 200
-const P_OFF_LOCAL_STEALS Int = 208
-const P_OFF_PRIV Int = 216
-const P_OFF_RING Int = 472
+const P_OFF_HEAD int = 0
+const P_OFF_TAIL int = 64
+const P_OFF_CACHED_HEAD int = 72
+const P_OFF_STATUS int = 128
+const P_OFF_PREEMPT_FLAG int = 136
+const P_OFF_RUN_EPOCH int = 144
+const P_OFF_RUN_START_NS int = 160
+const P_OFF_SYSCALL_NS int = 168
+const TN_ASYNC_POLL_BUDGET int = 64
+const TN_WAIT_PAYLOAD_MASK int = 72057594037927935
+const P_OFF_SLEEPING int = 176
+const P_OFF_ID int = 184
+const P_OFF_PRIV_COUNT int = 192
+const P_OFF_LOCAL_COMPLETED int = 200
+const P_OFF_LOCAL_STEALS int = 208
+const P_OFF_PRIV int = 216
+const P_OFF_RING int = 472
 
 // `TautM` (OS-independent hot prefix before `pthread_t th`)
-const M_OFF_P Int = 8
-const M_OFF_IS_MAIN Int = 24
-const M_OFF_BLOCKING_DEPTH Int = 32
-const M_OFF_PREEMPT_DEPTH Int = 40
-const M_OFF_IN_ASYNC_TASK Int = 48
-const M_OFF_POLL_BUDGET Int = 56
+const M_OFF_P int = 8
+const M_OFF_IS_MAIN int = 24
+const M_OFF_BLOCKING_DEPTH int = 32
+const M_OFF_PREEMPT_DEPTH int = 40
+const M_OFF_IN_ASYNC_TASK int = 48
+const M_OFF_POLL_BUDGET int = 56
 
 // `TautSchedDesc` (populated in `tn_sched_init_slow` before Release store to `inited`)
-const DESC_INITED Int = 0
-const DESC_WORKERS_BASE Int = 8
-const DESC_WORKER_STRIDE Int = 16
-const DESC_NUM_WORKERS Int = 24
-const DESC_NUM_QUEUES Int = 32
-const DESC_TASK_POOL_BASE Int = 40
-const DESC_TASK_POOL_END Int = 48
-const DESC_SLEEPING_PTR Int = 56
-const DESC_SPINNING_PTR Int = 64
-const DESC_PREEMPTIONS_PTR Int = 72
-const DESC_DETACHES_PTR Int = 80
-const DESC_TASK_POOL_CUR_PTR Int = 88
-const DESC_MAIN_TASK_CUR_PTR Int = 96
-const DESC_MAIN_STRIPE_PTR Int = 104
-const DESC_EXT_MU_PTR Int = 112
+const DESC_INITED int = 0
+const DESC_WORKERS_BASE int = 8
+const DESC_WORKER_STRIDE int = 16
+const DESC_NUM_WORKERS int = 24
+const DESC_NUM_QUEUES int = 32
+const DESC_TASK_POOL_BASE int = 40
+const DESC_TASK_POOL_END int = 48
+const DESC_SLEEPING_PTR int = 56
+const DESC_SPINNING_PTR int = 64
+const DESC_PREEMPTIONS_PTR int = 72
+const DESC_DETACHES_PTR int = 80
+const DESC_TASK_POOL_CUR_PTR int = 88
+const DESC_MAIN_TASK_CUR_PTR int = 96
+const DESC_MAIN_STRIPE_PTR int = 104
+const DESC_EXT_MU_PTR int = 112
 
 @ffi.repr(C)
 record StealBatch32 {
-    w0 Int,  w1 Int,  w2 Int,  w3 Int,  w4 Int,  w5 Int,  w6 Int,  w7 Int,
-    w8 Int,  w9 Int,  w10 Int, w11 Int, w12 Int, w13 Int, w14 Int, w15 Int,
-    w16 Int, w17 Int, w18 Int, w19 Int, w20 Int, w21 Int, w22 Int, w23 Int,
-    w24 Int, w25 Int, w26 Int, w27 Int, w28 Int, w29 Int, w30 Int, w31 Int,
+    w0 int,  w1 int,  w2 int,  w3 int,  w4 int,  w5 int,  w6 int,  w7 int,
+    w8 int,  w9 int,  w10 int, w11 int, w12 int, w13 int, w14 int, w15 int,
+    w16 int, w17 int, w18 int, w19 int, w20 int, w21 int, w22 int, w23 int,
+    w24 int, w25 int, w26 int, w27 int, w28 int, w29 int, w30 int, w31 int,
 }
 
 @inline
 @mem.no_heap
-fn mn_worker_ptr(desc SyncAddr, idx Int) SyncAddr {
+fn mn_worker_ptr(desc SyncAddr, idx int) SyncAddr {
     SyncAddr.from(desc.offset(DESC_WORKERS_BASE).rd() + idx * desc.offset(DESC_WORKER_STRIDE).rd())
 }
 
 @inline
 @mem.no_heap
-fn mn_sched_is_inited(desc SyncAddr) Bool {
+fn mn_sched_is_inited(desc SyncAddr) bool {
     !desc.is_null() && unsafe { atomic_load_raw(desc.as_mut_i64(), 1) != 0 }
 }
 
@@ -114,7 +114,7 @@ fn mn_task_alloc_main(desc SyncAddr) TaskPtr {
         unsafe { discard atomic_store_raw(st_ptr, MnTaskState.Running.code(), 2) }
         return slot
     }
-    let heap_t = TaskPtr.from(unsafe { calloc(1usize, 64usize).as(Int) })
+    let heap_t = TaskPtr.from(unsafe { calloc(1usize, 64usize).as(int) })
     if heap_t.is_null() { return NULL_TASK_PTR }
     heap_t.field_addr(TASK_OFF_DONE).wr(MnTaskState.Running.code())
     heap_t
@@ -130,7 +130,7 @@ fn mn_task_alloc(desc SyncAddr) TaskPtr {
     if unsafe { atomic_cas_val_raw(st_ptr, MnTaskState.Free.code(), MnTaskState.Running.code(), 3, 0) } == MnTaskState.Free.code() {
         return slot
     }
-    let heap_t = TaskPtr.from(unsafe { calloc(1usize, 64usize).as(Int) })
+    let heap_t = TaskPtr.from(unsafe { calloc(1usize, 64usize).as(int) })
     if heap_t.is_null() { return NULL_TASK_PTR }
     heap_t.field_addr(TASK_OFF_DONE).wr(MnTaskState.Running.code())
     heap_t
@@ -138,12 +138,12 @@ fn mn_task_alloc(desc SyncAddr) TaskPtr {
 
 @mem.no_heap
 @ffi.export("taut_sched_task_release_abi")
-pub fn rt_sched_task_release_abi(t Int) {
+pub fn rt_sched_task_release_abi(t int) {
     if t == 0 { return }
     let desc = mn_sched_desc()
     let pool_base = desc.offset(DESC_TASK_POOL_BASE).rd()
     let pool_end = desc.offset(DESC_TASK_POOL_END).rd()
-    let st_ptr = (t + TASK_OFF_DONE).as(MutPtr[Int])
+    let st_ptr = (t + TASK_OFF_DONE).as(MutPtr[int])
     var st = unsafe { atomic_load_raw(st_ptr, 1) }
     while true {
         if st == MnTaskState.Done.code() {
@@ -169,7 +169,7 @@ pub fn rt_sched_task_release_abi(t Int) {
 
 @mem.no_heap
 @ffi.export("taut_sched_deque_push_owner_abi")
-pub fn rt_sched_deque_push_owner_abi(w Int, t Int) Int {
+pub fn rt_sched_deque_push_owner_abi(w int, t int) int {
     let wp = SyncAddr.from(w)
     let b = unsafe { atomic_load_raw(wp.offset(P_OFF_TAIL).as_mut_i64(), 0) }
     var ch = wp.offset(P_OFF_CACHED_HEAD).rd()
@@ -187,8 +187,8 @@ pub fn rt_sched_deque_push_owner_abi(w Int, t Int) Int {
 }
 
 @mem.no_heap
-fn mn_ring_take_batch_into(buf_ptr MutPtr[UInt8], desc SyncAddr, src SyncAddr, dst SyncAddr, is_steal Int) TaskPtr {
-    let buf_base = SyncAddr.from(buf_ptr.as(Int))
+fn mn_ring_take_batch_into(buf_ptr MutPtr[u8], desc SyncAddr, src SyncAddr, dst SyncAddr, is_steal int) TaskPtr {
+    let buf_base = SyncAddr.from(buf_ptr.as(int))
     let nw = desc.offset(DESC_NUM_WORKERS).rd()
     let src_id = src.offset(P_OFF_ID).rd()
     while true {
@@ -241,18 +241,18 @@ fn mn_ring_take_batch_into(buf_ptr MutPtr[UInt8], desc SyncAddr, src SyncAddr, d
 }
 
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_ring_batch_take_bounded")
-fn mn_ring_take_batch(desc SyncAddr, src SyncAddr, dst SyncAddr, is_steal Int) TaskPtr {
+fn mn_ring_take_batch(desc SyncAddr, src SyncAddr, dst SyncAddr, is_steal int) TaskPtr {
     var buf = StealBatch32 {
         w0 = 0,  w1 = 0,  w2 = 0,  w3 = 0,  w4 = 0,  w5 = 0,  w6 = 0,  w7 = 0,
         w8 = 0,  w9 = 0,  w10 = 0, w11 = 0, w12 = 0, w13 = 0, w14 = 0, w15 = 0,
         w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
         w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
     }
-    mn_ring_take_batch_into(mut_ptr_of(buf).as(MutPtr[UInt8]), desc, src, dst, is_steal)
+    mn_ring_take_batch_into(mut_ptr_of(buf).as(MutPtr[u8]), desc, src, dst, is_steal)
 }
 
 @ffi.export("taut_sched_deque_pop_owner_abi")
-pub fn rt_sched_deque_pop_owner_abi(w Int) Int {
+pub fn rt_sched_deque_pop_owner_abi(w int) int {
     let wp = SyncAddr.from(w)
     if unsafe { atomic_load_raw(wp.offset(P_OFF_RUNNEXT).as_mut_i64(), 0) } != 0 {
         let rn = unsafe { atomic_xchg_raw(wp.offset(P_OFF_RUNNEXT).as_mut_i64(), 0, 3) }
@@ -280,7 +280,7 @@ pub fn rt_sched_deque_pop_owner_abi(w Int) Int {
 }
 
 @ffi.export("taut_sched_deque_steal_batch_abi")
-pub fn rt_sched_deque_steal_batch_abi(victim Int, thief Int) Int {
+pub fn rt_sched_deque_steal_batch_abi(victim int, thief int) int {
     // Sentinel `victim == 0`: steal `g_main_runnext` L1-hot single-slot handoff without extra `unsafe` in callers.
     if victim == 0 {
         if unsafe { atomic_load_raw(static_addr(g_main_runnext), 0) } != 0 {
@@ -329,7 +329,7 @@ pub fn rt_sched_deque_steal_batch_abi(victim Int, thief Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_sched_any_work_abi")
-pub fn rt_sched_any_work_abi() Int {
+pub fn rt_sched_any_work_abi() int {
     if unsafe { atomic_load_raw(static_addr(g_main_runnext), 1) } != 0 { return 1 }
     if unsafe { atomic_load_raw(static_addr(g_ext_runnable), 1) } > 0 { return 1 }
     let desc = mn_sched_desc()
@@ -364,7 +364,7 @@ pub fn rt_sched_any_work_abi() Int {
 
 @ffi.export("taut_sched_find_work_abi")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_ring_batch_take_bounded")
-pub fn rt_sched_find_work_abi(self_p Int) Int {
+pub fn rt_sched_find_work_abi(self_p int) int {
     let desc = mn_sched_desc()
     let sp = SyncAddr.from(self_p)
     let my_id = if !sp.is_null() { sp.offset(P_OFF_ID).rd() } else { SyncWorkerId.None.code() }
@@ -406,7 +406,7 @@ pub fn rt_sched_find_work_abi(self_p Int) Int {
 @ffi.export("taut_sched_wake_one_sleeper_abi")
 pub fn rt_sched_wake_one_sleeper_abi() {
     let desc = mn_sched_desc()
-    let slp_ptr = desc.offset(DESC_SLEEPING_PTR).rd().as(MutPtr[Int])
+    let slp_ptr = desc.offset(DESC_SLEEPING_PTR).rd().as(MutPtr[int])
     if unsafe { atomic_load_raw(slp_ptr, 1) } > 0 {
         let nw = desc.offset(DESC_NUM_WORKERS).rd()
         var i = 0
@@ -427,7 +427,7 @@ pub fn rt_sched_wake_one_sleeper_abi() {
 
 @mem.no_heap
 @ffi.export("taut_sched_wake_async_task_abi")
-pub fn rt_sched_wake_async_task_abi(t Int) {
+pub fn rt_sched_wake_async_task_abi(t int) {
     if t == 0 { return }
     let desc = mn_sched_desc()
     let ext_mu = OsMutexPtr.from(desc.offset(DESC_EXT_MU_PTR).rd())
@@ -518,7 +518,7 @@ pub fn rt_sched_consume_poll_budget() {
 
 @mem.no_heap
 @ffi.export("__pure_taut_async_should_preempt")
-pub fn rt_async_should_preempt() Int {
+pub fn rt_async_should_preempt() int {
     let m = mn_tls_get_m()
     if !m.is_null() && m.offset(M_OFF_IN_ASYNC_TASK).rd() != 0 {
         if m.offset(M_OFF_POLL_BUDGET).rd() <= 0 { return 1 }
@@ -535,7 +535,7 @@ pub fn rt_async_should_preempt() Int {
 
 @mem.no_heap
 @ffi.export("taut_sched_should_preempt")
-pub fn rt_sched_should_preempt() Int {
+pub fn rt_sched_should_preempt() int {
     let m = mn_tls_get_m()
     if !m.is_null() {
         let p = SyncAddr.from(m.offset(M_OFF_P).rd())
@@ -604,11 +604,11 @@ pub fn rt_sched_preempt_point() {
         unsafe {
             discard atomic_store_raw(p.offset(P_OFF_PREEMPT_FLAG).as_mut_i64(), 0, 0)
             taut_sched_set_preempt_flag_abi(0)
-            discard atomic_fetch_add_raw(desc.offset(DESC_PREEMPTIONS_PTR).rd().as(MutPtr[Int]), 1, 0)
+            discard atomic_fetch_add_raw(desc.offset(DESC_PREEMPTIONS_PTR).rd().as(MutPtr[int]), 1, 0)
         }
     }
-    if unsafe { atomic_load_raw(desc.offset(DESC_SLEEPING_PTR).rd().as(MutPtr[Int]), 0) } > 0
-        && unsafe { atomic_load_raw(desc.offset(DESC_SPINNING_PTR).rd().as(MutPtr[Int]), 0) } == 0 {
+    if unsafe { atomic_load_raw(desc.offset(DESC_SLEEPING_PTR).rd().as(MutPtr[int]), 0) } > 0
+        && unsafe { atomic_load_raw(desc.offset(DESC_SPINNING_PTR).rd().as(MutPtr[int]), 0) } == 0 {
         rt_sched_wake_one_sleeper_abi()
     }
     unsafe { taut_os_yield_abi() }
@@ -680,7 +680,10 @@ fn mn_sched_enqueue_task(desc SyncAddr, t TaskPtr, m SyncAddr) TaskPtr {
                     unsafe { discard atomic_fetch_add_raw(static_addr(g_ext_runnable), 1, 2) }
                 }
                 unsafe { taut_os_mu_unlock(ext_mu) }
-                if ok != 0 { pushed = 1 } else { spill = prev; pushed = 1 }
+                if ok != 0 { pushed = 1 } else {
+                    spill = prev
+                    pushed = 1
+                }
             }
         } else {
             m.offset(M_OFF_P).wr(0)
@@ -707,10 +710,10 @@ fn mn_sched_enqueue_task(desc SyncAddr, t TaskPtr, m SyncAddr) TaskPtr {
     if pushed == 0 {
         rt_sched_run_task_abi(t.raw(), 0)
     } else {
-        let slp = unsafe { atomic_load_raw(desc.offset(DESC_SLEEPING_PTR).rd().as(MutPtr[Int]), 1) }
+        let slp = unsafe { atomic_load_raw(desc.offset(DESC_SLEEPING_PTR).rd().as(MutPtr[int]), 1) }
         if slp >= nw
             || (!used_main_rn && slp > 0 && ((wake_seq & 63) == 0)
-            && unsafe { atomic_load_raw(desc.offset(DESC_SPINNING_PTR).rd().as(MutPtr[Int]), 0) } == 0) {
+                && unsafe { atomic_load_raw(desc.offset(DESC_SPINNING_PTR).rd().as(MutPtr[int]), 0) } == 0) {
             rt_sched_wake_one_sleeper_abi()
         }
     }
@@ -718,7 +721,7 @@ fn mn_sched_enqueue_task(desc SyncAddr, t TaskPtr, m SyncAddr) TaskPtr {
 }
 
 @ffi.export("__pure_taut_sched_spawn_owned")
-pub fn rt_sched_spawn_owned(closure_obj SyncObjPtr) Int {
+pub fn rt_sched_spawn_owned(closure_obj SyncObjPtr) int {
     if closure_obj.is_null() { return 0 }
     unsafe { taut_rc_mark_shared(closure_obj) }
     let desc = mn_sched_ensure_init()
@@ -735,7 +738,7 @@ pub fn rt_sched_spawn_owned(closure_obj SyncObjPtr) Int {
 }
 
 @ffi.export("taut_sched_spawn_async_owned")
-pub fn rt_sched_spawn_async_owned(frame_obj SyncObjPtr) Int {
+pub fn rt_sched_spawn_async_owned(frame_obj SyncObjPtr) int {
     if frame_obj.is_null() { return 0 }
     unsafe { taut_rc_mark_shared(frame_obj) }
     let desc = mn_sched_ensure_init()
@@ -752,7 +755,7 @@ pub fn rt_sched_spawn_async_owned(frame_obj SyncObjPtr) Int {
 }
 
 @ffi.export("taut_sched_join")
-pub fn rt_sched_join(task TaskPtr) Int {
+pub fn rt_sched_join(task TaskPtr) int {
     if task.is_null() { return 0 }
     let st_ptr = task.field_addr(TASK_OFF_DONE).as_mut_i64()
     let desc = mn_sched_desc()
@@ -842,30 +845,30 @@ pub fn rt_sched_join(task TaskPtr) Int {
 
 @ffi.export("taut_sched_workers")
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_shutdown_joins_all_workers")
-pub fn rt_sched_workers() Int {
+pub fn rt_sched_workers() int {
     let desc = mn_sched_ensure_init()
     desc.offset(DESC_NUM_WORKERS).rd()
 }
 
 @mem.no_heap
 @ffi.export("taut_sched_preemptions")
-pub fn rt_sched_preemptions() Int {
+pub fn rt_sched_preemptions() int {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return 0 }
-    unsafe { atomic_load_raw(desc.offset(DESC_PREEMPTIONS_PTR).rd().as(MutPtr[Int]), 0) }
+    unsafe { atomic_load_raw(desc.offset(DESC_PREEMPTIONS_PTR).rd().as(MutPtr[int]), 0) }
 }
 
 @mem.no_heap
 @ffi.export("taut_sched_detaches")
-pub fn rt_sched_detaches() Int {
+pub fn rt_sched_detaches() int {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return 0 }
-    unsafe { atomic_load_raw(desc.offset(DESC_DETACHES_PTR).rd().as(MutPtr[Int]), 0) }
+    unsafe { atomic_load_raw(desc.offset(DESC_DETACHES_PTR).rd().as(MutPtr[int]), 0) }
 }
 
 @mem.no_heap
 @ffi.export("taut_sched_steals")
-pub fn rt_sched_steals() Int {
+pub fn rt_sched_steals() int {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return 0 }
     let nq = desc.offset(DESC_NUM_QUEUES).rd()
@@ -881,7 +884,7 @@ pub fn rt_sched_steals() Int {
 
 @mem.no_heap
 @ffi.export("taut_sched_tasks_completed")
-pub fn rt_sched_tasks_completed() Int {
+pub fn rt_sched_tasks_completed() int {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return 0 }
     let nq = desc.offset(DESC_NUM_QUEUES).rd()
@@ -900,7 +903,7 @@ pub fn rt_sched_tasks_completed() Int {
 // unified `AcqRel` `xchg(TS_DONE)` completion (zero `SeqCst`, zero `g_j_waiters` load, zero dual RC RMW!).
 
 @ffi.export("taut_sched_run_task_abi")
-pub fn rt_sched_run_task_abi(t Int, m Int) {
+pub fn rt_sched_run_task_abi(t int, m int) {
     let task = TaskPtr.from(t)
     if task.is_null() { return }
     let desc = mn_sched_desc()
@@ -996,7 +999,7 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
         }
     } else {
         if was_preempted != 0 {
-            unsafe { discard atomic_fetch_add_raw(desc.offset(DESC_PREEMPTIONS_PTR).rd().as(MutPtr[Int]), 1, 0) }
+            unsafe { discard atomic_fetch_add_raw(desc.offset(DESC_PREEMPTIONS_PTR).rd().as(MutPtr[int]), 1, 0) }
         }
         let kind = (wait_hint >> 56) & 7
         let payload = wait_hint & TN_WAIT_PAYLOAD_MASK
@@ -1020,7 +1023,7 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
         } else if kind == 3 {
             rt_poller_park_timer(task, payload)
         } else if kind == 1 || kind == 2 {
-            rt_poller_park_fd(task, payload.as!(Int32), if kind == 2 { 1 } else { 0 })
+            rt_poller_park_fd(task, payload.as!(i32), if kind == 2 { 1 } else { 0 })
         } else {
             rt_sched_wake_async_task_abi(t)
         }
@@ -1029,7 +1032,7 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
 
 @mem.no_heap
 @ffi.export("taut_sched_try_claim_idle_p_abi")
-pub fn rt_sched_try_claim_idle_p_abi() Int {
+pub fn rt_sched_try_claim_idle_p_abi() int {
     let desc = mn_sched_desc()
     let nw = desc.offset(DESC_NUM_WORKERS).rd()
     var i = 0
@@ -1052,7 +1055,7 @@ pub fn rt_sched_try_claim_idle_p_abi() Int {
 // --- Pure-Taut OS Thread Spawn / Join / Sleep ---
 
 @mem.no_heap
-pub fn rt_thread_trampoline(rec Int) Int {
+pub fn rt_thread_trampoline(rec int) int {
     let rp = SyncAddr.from(rec)
     if rp.is_null() { return 0 }
     let cl = SyncObjPtr.from(rp.rd())
@@ -1070,14 +1073,14 @@ pub fn rt_thread_trampoline(rec Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_thread_spawn")
-pub fn rt_thread_spawn(cl_obj SyncObjPtr) Int {
+pub fn rt_thread_spawn(cl_obj SyncObjPtr) int {
     if cl_obj.is_null() { return 0 }
     unsafe { taut_rc_mark_shared(cl_obj) }
-    let rec = SyncAddr.from(unsafe { calloc(1usize, 24usize).as(Int) })
+    let rec = SyncAddr.from(unsafe { calloc(1usize, 24usize).as(int) })
     if rec.is_null() { return 0 }
     rec.wr(unsafe { taut_rc_inc(cl_obj) }.raw())
-    let tramp = OsFnPtr.from(unsafe { c_fn_ptr(rt_thread_trampoline).as(USize) })
-    let os_h = unsafe { taut_os_thread_spawn_joinable_abi(tramp, rec) }.raw().wrapping_as(Int)
+    let tramp = OsFnPtr.from(unsafe { c_fn_ptr(rt_thread_trampoline).as(usize) })
+    let os_h = unsafe { taut_os_thread_spawn_joinable_abi(tramp, rec) }.raw().wrapping_as(int)
     if os_h == 0 {
         unsafe {
             taut_rc_dec(SyncObjPtr.from(rec.rd()))
@@ -1091,9 +1094,9 @@ pub fn rt_thread_spawn(cl_obj SyncObjPtr) Int {
 
 @mem.no_heap
 @ffi.export("taut_thread_join")
-pub fn rt_thread_join(handle SyncAddr) Int {
+pub fn rt_thread_join(handle SyncAddr) int {
     if handle.is_null() { return 0 }
-    let os_h = OsThreadHandle.from(handle.offset(16).rd().wrapping_as(USize))
+    let os_h = OsThreadHandle.from(handle.offset(16).rd().wrapping_as(usize))
     rt_sched_enter_blocking()
     unsafe { taut_os_thread_join_abi(os_h) }
     rt_sched_exit_blocking()
@@ -1104,7 +1107,7 @@ pub fn rt_thread_join(handle SyncAddr) Int {
 
 @mem.no_heap
 @ffi.export("taut_thread_sleep_ms")
-pub fn rt_thread_sleep_ms(ms Int) Int {
+pub fn rt_thread_sleep_ms(ms int) int {
     if ms > 0 {
         rt_sched_enter_blocking()
         unsafe { taut_os_sleep_ms_abi(ms) }

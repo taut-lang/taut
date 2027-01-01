@@ -19,7 +19,7 @@ fn assert_tokens_bit_exact(label Text, src Text) {
             if ts.len() != tc.len() {
                 io.println(
                     "TOKEN_LEN_MISMATCH [" ++ label ++ "]: simd=" ++ ts.len().to_text()
-                    ++ " scalar=" ++ tc.len().to_text()
+                        ++ " scalar=" ++ tc.len().to_text()
                 )
                 assert false
                 return
@@ -37,9 +37,9 @@ fn assert_tokens_bit_exact(label Text, src Text) {
                 {
                     io.println(
                         "TOKEN_DIFF [" ++ label ++ "] idx=" ++ i.to_text()
-                        ++ " simd=(" ++ a.kind.name() ++ "," ++ a.text ++ "," ++ a.span.line.to_text()
-                        ++ ":" ++ a.span.col.to_text() ++ ") scalar=(" ++ b.kind.name() ++ "," ++ b.text
-                        ++ "," ++ b.span.line.to_text() ++ ":" ++ b.span.col.to_text() ++ ")"
+                            ++ " simd=(" ++ a.kind.name() ++ "," ++ a.text ++ "," ++ a.span.line.to_text()
+                            ++ ":" ++ a.span.col.to_text() ++ ") scalar=(" ++ b.kind.name() ++ "," ++ b.text
+                            ++ "," ++ b.span.line.to_text() ++ ":" ++ b.span.col.to_text() ++ ")"
                     )
                     assert false
                     return
@@ -179,7 +179,7 @@ fn collect_taut_files_recursive(root_dir Text, inout out List[Text]) {
         return
     }
     var stack List[Text] = [root_dir]
-    var depths List[Int] = [0]
+    var depths List[int] = [0]
     var head = 0
     while head < stack.len() && head < depths.len() {
         let dir = stack[head]
@@ -254,9 +254,9 @@ fn test_fast_hash64_determinism_avalanche_unaligned_and_merkle() {
     assert hex1 != FastHash64.hash_text_hex32(sample ++ "!")
 
     // Sweep unaligned lengths 0..131 (testing 32B/8B/4B/tail boundaries) & zero collisions across distinct lengths
-    var seen = collections.Set[Int].new()
-    var seen_simd = collections.Set[Int].new()
-    var seen_merkle = collections.Set[Int].new()
+    var seen = collections.Set[int].new()
+    var seen_simd = collections.Set[int].new()
+    var seen_merkle = collections.Set[int].new()
     var buf = Bytes.with_capacity(140)
     var n = 0
     while n <= 131 {
@@ -271,7 +271,7 @@ fn test_fast_hash64_determinism_avalanche_unaligned_and_merkle() {
         assert seen.insert(hs)
         assert seen_simd.insert(hv)
         assert seen_merkle.insert(hm)
-        buf.push(((n * 37 + 13) & 255).wrapping_as(UInt8))
+        buf.push(((n * 37 + 13) & 255).wrapping_as(u8))
         n = step_inc(n)
     }
 
@@ -286,7 +286,7 @@ fn test_fast_hash64_determinism_avalanche_unaligned_and_merkle() {
         var k = 0
         while k < base_buf.len() {
             let b = base_buf.get(k)
-            mut_buf.set(k, if k == pos { (b.as(Int) ^ 1).wrapping_as(UInt8) } else { b })
+            mut_buf.set(k, if k == pos { (b.as(int) ^ 1).wrapping_as(u8) } else { b })
             k = step_inc(k)
         }
         assert FastHash64.hash_bytes(mut_buf) != bh

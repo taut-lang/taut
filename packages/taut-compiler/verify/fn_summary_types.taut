@@ -7,7 +7,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Verified bounds-safe suffix slice helper (`0 <= start <= s.len()` proved in L0-fast).
-pure fn text_tail_from(s Text, start Int) Text {
+pure fn text_tail_from(s Text, start int) Text {
     let n = s.len()
     if start >= 0 && start <= n {
         s.slice(start, n)
@@ -20,7 +20,7 @@ pure fn text_tail_from(s Text, start Int) Text {
 // 1. Data Structures (`@ffi.repr` Tag + Summary Records)
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum PrecondKind {
     PreParamRange = 0
@@ -32,12 +32,12 @@ pub enum PrecondKind {
 
 pub record HelperPrecond {
     pub kind      PrecondKind
-    pub param_idx Int
+    pub param_idx int
     pub op        syntax.BinOpKind
     pub lhs       LinExpr
     pub rhs       LinExpr
-    pub req_lo    Int
-    pub req_hi    Int
+    pub req_lo    int
+    pub req_hi    int
     pub expr_id   syntax.ExprId
     pub label     Text
 }
@@ -45,7 +45,7 @@ pub record HelperPrecond {
 /// Exact affine transition `param[param_idx].field_path' == rhs` (or scalar `param[param_idx]' == rhs`
 /// when `field_path == ""`), expressed in canonical formal entry keys (`"param:<k>"`, `"pfield:<k>:<path>"`).
 pub record FieldTransition {
-    pub param_idx  Int
+    pub param_idx  int
     pub param_name Text
     pub field_path Text
     pub rhs        LinExpr
@@ -55,19 +55,19 @@ pub record PrivateFnSummary {
     pub fn_name            Text
     pub qualified_name     Text
     pub owner_ty           Text
-    pub is_eligible        Bool
+    pub is_eligible        bool
     pub ineligible_reason  Text
-    pub is_recursive       Bool
-    pub is_opaque          Bool
-    pub call_count         Int
-    pub escapes_as_value   Bool
-    pub has_narrow_arith   Bool
+    pub is_recursive       bool
+    pub is_opaque          bool
+    pub call_count         int
+    pub escapes_as_value   bool
+    pub has_narrow_arith   bool
     pub param_names        List[Text]
-    pub param_inout        List[Bool]
+    pub param_inout        List[bool]
     pub param_type_names   List[Text]
     pub preconds           List[HelperPrecond]
     pub transitions        List[FieldTransition]
-    pub has_ret_transition Bool
+    pub has_ret_transition bool
     pub ret_transition     LinExpr
 }
 
@@ -77,10 +77,10 @@ impl PrivateFnSummary {
         qualified_name Text,
         owner_ty Text,
         reason Text,
-        is_recursive Bool,
-        is_opaque Bool,
-        call_count Int,
-        escapes_as_value Bool
+        is_recursive bool,
+        is_opaque bool,
+        call_count int,
+        escapes_as_value bool
     ) PrivateFnSummary {
         PrivateFnSummary {
             fn_name = fn_name
@@ -105,11 +105,11 @@ impl PrivateFnSummary {
 
     /// True iff this private helper's caller-dependent checked-overflow / field-refinement
     /// preconditions may be discharged at its verified call sites (never when uncalled or escaping).
-    pub pure fn defers_preconds_to_callers(self) Bool {
+    pub pure fn defers_preconds_to_callers(self) bool {
         self.is_eligible && self.call_count > 0 && !self.escapes_as_value
     }
 
-    pure fn find_transition(self, param_idx Int, field_path Text) Option[FieldTransition] {
+    pure fn find_transition(self, param_idx int, field_path Text) Option[FieldTransition] {
         var i = 0
         while i < len(self.transitions) {
             let t = self.transitions[i]
@@ -201,7 +201,7 @@ impl SymState {
 
     pure fn set_transition(
         inout self,
-        param_idx Int,
+        param_idx int,
         param_name Text,
         field_path Text,
         lin LinExpr
@@ -246,16 +246,16 @@ record FnCallEdge {
 
 record UsageCounts {
     names   List[Text]
-    calls   List[Int]
-    escapes List[Bool]
+    calls   List[int]
+    escapes List[bool]
     idx_map StrIndex
 }
 
 impl UsageCounts {
     pure fn new(cands List[FnCandEntry]) UsageCounts {
         var nms List[Text] = []
-        var cs List[Int] = []
-        var es List[Bool] = []
+        var cs List[int] = []
+        var es List[bool] = []
         var im = StrIndex.with_capacity(len(cands))
         var i = 0
         while i < len(cands) {
@@ -269,7 +269,7 @@ impl UsageCounts {
         UsageCounts { names = nms, calls = cs, escapes = es, idx_map = im }
     }
 
-    pure fn find_idx(self, name Text) Int {
+    pure fn find_idx(self, name Text) int {
         self.idx_map.get(name)
     }
 
@@ -287,12 +287,12 @@ impl UsageCounts {
         }
     }
 
-    pure fn get_calls(self, name Text) Int {
+    pure fn get_calls(self, name Text) int {
         let idx = self.find_idx(name)
         if idx >= 0 && idx < len(self.calls) { self.calls[idx] } else { 0 }
     }
 
-    pure fn get_escapes(self, name Text) Bool {
+    pure fn get_escapes(self, name Text) bool {
         let idx = self.find_idx(name)
         if idx >= 0 && idx < len(self.escapes) { self.escapes[idx] } else { false }
     }
@@ -304,7 +304,7 @@ pure fn scan_stmts_calls_and_escapes(
     stmts List[syntax.StmtId],
     inout edges List[FnCallEdge],
     inout usage UsageCounts,
-    depth Int
+    depth int
 ) {
     if depth > VERIFY_MAX_DEPTH {
         return
@@ -362,10 +362,10 @@ pure fn scan_expr_calls_and_escapes(
     arena syntax.AstArena,
     caller Text,
     eid syntax.ExprId,
-    is_direct_callee Bool,
+    is_direct_callee bool,
     inout edges List[FnCallEdge],
     inout usage UsageCounts,
-    depth Int
+    depth int
 ) {
     if depth > VERIFY_MAX_DEPTH || !eid.is_some() {
         return
@@ -470,7 +470,7 @@ pure fn scan_expr_calls_and_escapes(
 
 /// Exact O(|V| + |E|) iterative BFS reachability check on the intra-module call graph
 /// (replaces exponential path-cloning DFS on dense mutually-recursive compiler call graphs).
-pure fn fn_can_reach(edges List[FnCallEdge], start Text, target Text, visited List[Text], depth Int) Bool {
+pure fn fn_can_reach(edges List[FnCallEdge], start Text, target Text, visited List[Text], depth int) bool {
     discard depth
     var seen List[Text] = []
     var vi = 0
@@ -503,7 +503,7 @@ pure fn fn_can_reach(edges List[FnCallEdge], start Text, target Text, visited Li
 }
 
 pub record ParsedPFieldKey {
-    pub param_idx  Int
+    pub param_idx  int
     pub field_path Text
 }
 
@@ -589,7 +589,7 @@ pure fn resolve_call_args_by_param_order(
 }
 
 /// Conservative MVS place-overlap test (`s` vs `s`, `s` vs `s.x`, `xs[i]` vs `xs[j]`).
-pure fn place_paths_overlap(a Text, b Text) Bool {
+pure fn place_paths_overlap(a Text, b Text) bool {
     if a.is_empty() || b.is_empty() {
         return false
     }
@@ -607,7 +607,7 @@ pure fn place_paths_overlap(a Text, b Text) Bool {
 }
 
 /// Returns `true` iff ANY user method named `raw` exists in the program.
-pure fn program_has_user_raw_method(frames List[FnFrameSummary], types TypeTable) Bool {
+pure fn program_has_user_raw_method(frames List[FnFrameSummary], types TypeTable) bool {
     var mi = 0
     while mi < len(types.methods) {
         if types.methods[mi].name == "raw" {
@@ -646,7 +646,7 @@ pure fn unwrap_underlying_int_head_name(
     arena syntax.AstArena,
     types TypeTable,
     head Text,
-    depth Int
+    depth int
 ) Text {
     let ch = canonical_prim_type_name(head)
     if depth > 8 || ch.is_empty() {
@@ -688,7 +688,7 @@ pure fn unwrap_underlying_int_head_tid(
     arena syntax.AstArena,
     types TypeTable,
     tid syntax.TypeId,
-    depth Int
+    depth int
 ) Text {
     if depth > 8 || !tid.is_some() {
         return ""
@@ -716,11 +716,11 @@ pure fn order_call_arg_indices(
     args List[syntax.ExprId],
     arg_names List[Text],
     pnames List[Text],
-    arg_offset Int
-) Result[List[Int], Text] {
+    arg_offset int
+) Result[List[int], Text] {
     let off = if arg_offset < 0 { 0 } else { arg_offset }
     let avail = if len(pnames) >= off { len(pnames) - off } else { 0 }
-    var perm List[Int] = []
+    var perm List[int] = []
     var k = 0
     while k < avail {
         perm.push(-1)
@@ -768,7 +768,7 @@ pure fn order_call_arg_indices(
 }
 
 /// Returns `true` iff any argument in `arg_names` is non-empty (named call syntax).
-pure fn call_has_named_args(arg_names List[Text]) Bool {
+pure fn call_has_named_args(arg_names List[Text]) bool {
     var i = 0
     while i < len(arg_names) {
         if !arg_names[i].is_empty() {
@@ -780,7 +780,7 @@ pure fn call_has_named_args(arg_names List[Text]) Bool {
 }
 
 /// Returns `true` iff a positional argument appears after a named argument.
-pure fn has_pos_after_named(arg_names List[Text]) Bool {
+pure fn has_pos_after_named(arg_names List[Text]) bool {
     var seen_named = false
     var i = 0
     while i < len(arg_names) {
@@ -803,7 +803,7 @@ pure fn collect_record_where_obligations(
     inout out_recs List[Text],
     inout out_prefixes List[Text],
     inout out_exprs List[syntax.ExprId],
-    depth Int
+    depth int
 ) {
     if depth > 6 || rec_name.is_empty() || prefix.is_empty() {
         return
@@ -844,7 +844,7 @@ pure fn collect_record_where_obligations(
 }
 
 /// Returns `true` iff `head` is a narrow or unsigned integer primitive narrower/different from signed `Int`.
-pub pure fn is_narrow_int_type_head(head Text) Bool {
+pub pure fn is_narrow_int_type_head(head Text) bool {
     canonical_prim_type_name(head).match(
         "Int8" | "UInt8" | "Byte" | "Int16" | "UInt16" | "Int32" | "UInt32" | "UInt64" | "USize"
     )
@@ -852,17 +852,17 @@ pub pure fn is_narrow_int_type_head(head Text) Bool {
 
 /// Exact arithmetic overflow bounds for an integer type head.
 pub pure fn int_width_bounds_for_head(head Text) Interval {
-    let ms = MachineScalarKind.from_name(head)
+    let ms = MachineScalarKind.from_internal_canon_name(head)
     if ms.tag() == MachineScalarKind.MsBool.tag() { Interval.top() } else { ms.rule1_interval(64) }
 }
 
 /// Returns `true` iff `head` is a scalar integer type (never a record/enum/container).
-pure fn is_scalar_int_type_head(head Text, types TypeTable) Bool {
+pure fn is_scalar_int_type_head(head Text, types TypeTable) bool {
     let ch = canonical_prim_type_name(head)
     if ch.match(
         "Int" | "Int64" | "ISize" | "Int8" | "Int16" | "Int32"
-        | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Char"
-        | "Positive" | "NonNegative" | "NonZero"
+            | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Char"
+            | "Positive" | "NonNegative" | "NonZero"
     ) {
         return true
     }
@@ -877,7 +877,7 @@ pure fn is_scalar_int_type_head(head Text, types TypeTable) Bool {
 
 /// Returns `true` iff `tn` is a nominal `type Name = Base` wrapper (`is_distinct == true`,
 /// NEVER a transparent `alias Name = Base`) with NO user-defined `raw` method override.
-pure fn is_unoverridden_nominal_raw(tn Text, types TypeTable, frames List[FnFrameSummary]) Bool {
+pure fn is_unoverridden_nominal_raw(tn Text, types TypeTable, frames List[FnFrameSummary]) bool {
     if tn.is_empty() {
         return false
     }
@@ -901,8 +901,8 @@ pure fn record_has_narrow_int_field(
     arena syntax.AstArena,
     types TypeTable,
     rec_name Text,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 6 || rec_name.is_empty() {
         return false
     }
@@ -1148,7 +1148,7 @@ pure fn resolve_field_path_owner_records(
     recs
 }
 
-pure fn param_index_by_name(pnames List[Text], name Text) Int {
+pure fn param_index_by_name(pnames List[Text], name Text) int {
     var i = 0
     while i < len(pnames) {
         if pnames[i] == name {
@@ -1274,7 +1274,7 @@ pure fn infer_summary_expr_type_head(
     pnames List[Text],
     ptnames List[Text],
     types TypeTable,
-    depth Int
+    depth int
 ) Text {
     if depth > 16 || !eid.is_some() {
         return ""
@@ -1344,7 +1344,7 @@ pure fn infer_summary_expr_narrow_head(
     ptnames List[Text],
     pt_under List[Text],
     types TypeTable,
-    depth Int
+    depth int
 ) Text {
     if depth > 16 || !eid.is_some() {
         return ""

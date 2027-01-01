@@ -8,7 +8,7 @@ import std.ffi
 import std.text
 import std.verify
 
-pub const MAX_DRIVER_INT Int = 9223372036854775807
+pub const MAX_DRIVER_INT int = 9223372036854775807
 
 // ============================================================================
 // Pinned Formal Verification Kernels (DriverDdcMetatheory.lean, 0 sorry)
@@ -17,7 +17,7 @@ pub const MAX_DRIVER_INT Int = 9223372036854775807
 /// Pinned kernel: fail-closed verification gate — emitting `.kbc` is allowed iff
 /// verification succeeded OR the user explicitly passed `--skip-verify`.
 @verify.lean("proofs/lean4/DriverDdcMetatheory.lean#thm_verify_gate_allows_emit")
-pub pure fn verify_gate_allows_emit(verify_ok Bool, skip_verify Bool) Bool
+pub pure fn verify_gate_allows_emit(verify_ok bool, skip_verify bool) bool
     ensures result == (verify_ok || skip_verify)
 {
     verify_ok || skip_verify
@@ -25,7 +25,7 @@ pub pure fn verify_gate_allows_emit(verify_ok Bool, skip_verify Bool) Bool
 
 /// Pinned kernel: strict fail-closed emission invariant (`!verify_ok -> !emit_kbc`).
 @verify.lean("proofs/lean4/DriverDdcMetatheory.lean#thm_verify_gate_fail_closed")
-pub pure fn verify_gate_fail_closed(verify_ok Bool) Bool
+pub pure fn verify_gate_fail_closed(verify_ok bool) bool
     ensures result == verify_ok
 {
     verify_ok
@@ -34,10 +34,10 @@ pub pure fn verify_gate_fail_closed(verify_ok Bool) Bool
 /// Strict fail-closed clause gate (`DEF-228`): emitting `.kbc` requires BOTH overall
 /// verification success AND zero refuted / zero unsupported contract clauses.
 pub pure fn verify_gate_all_clauses_proved(
-    verify_ok Bool,
-    refuted_count Int,
-    unsupported_count Int
-) Bool
+    verify_ok bool,
+    refuted_count int,
+    unsupported_count int
+) bool
     ensures result == (verify_ok && refuted_count == 0 && unsupported_count == 0)
 {
     verify_ok && refuted_count == 0 && unsupported_count == 0
@@ -47,7 +47,7 @@ pub pure fn verify_gate_all_clauses_proved(
 /// both independent Stage-1 builds (`S1_kova` and `S1_llvm`) succeeded with valid
 /// 64-char SHA-256 digests and produced bit-identical outputs.
 @verify.lean("proofs/lean4/DriverDdcMetatheory.lean#thm_ddc_hashes_match")
-pub pure fn ddc_hashes_match(h_kova_ok Bool, h_llvm_ok Bool, hashes_eq Bool) Bool
+pub pure fn ddc_hashes_match(h_kova_ok bool, h_llvm_ok bool, hashes_eq bool) bool
     ensures result == (h_kova_ok && h_llvm_ok && hashes_eq)
 {
     h_kova_ok && h_llvm_ok && hashes_eq
@@ -57,7 +57,7 @@ pub pure fn ddc_hashes_match(h_kova_ok Bool, h_llvm_ok Bool, hashes_eq Bool) Boo
 /// cross-compiler Stage-1 equivalence AND Stage-2 fixed-point (`S2A == S2B`)
 /// jointly establish trusted self-hosting artifact equivalence.
 @verify.lean("proofs/lean4/DriverDdcMetatheory.lean#thm_ddc_fixed_point_holds")
-pub pure fn ddc_fixed_point_holds(s1_equiv Bool, s2a_eq_s2b Bool) Bool
+pub pure fn ddc_fixed_point_holds(s1_equiv bool, s2a_eq_s2b bool) bool
     ensures result == (s1_equiv && s2a_eq_s2b)
 {
     s1_equiv && s2a_eq_s2b
@@ -65,7 +65,7 @@ pub pure fn ddc_fixed_point_holds(s1_equiv Bool, s2a_eq_s2b Bool) Bool
 
 /// Pinned kernel: monotonic 3-stage bootstrap progression (`S0(0) -> S1(1) -> S2A(2) -> S2B(3)`).
 @verify.lean("proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub pure fn stage_monotonic_advance(stage Int) Int
+pub pure fn stage_monotonic_advance(stage int) int
     requires stage >= 0 && stage <= 3
     ensures result >= stage && result <= 3
 {
@@ -78,7 +78,7 @@ pub pure fn stage_monotonic_advance(stage Int) Int
 
 /// Pinned kernel: canonical 64-character lowercase SHA-256 hex digest length check.
 @verify.lean("proofs/lean4/DriverDdcMetatheory.lean#thm_sha256_hex_len_ok")
-pub pure fn sha256_hex_len_ok(n Int) Bool
+pub pure fn sha256_hex_len_ok(n int) bool
     ensures result == (n == 64)
 {
     n == 64
@@ -89,12 +89,12 @@ pub pure fn sha256_hex_len_ok(n Int) Bool
 /// zero forbidden axioms/sorry, solver verification pass, and non-empty obligations (`> 0`).
 @verify.lean("proofs/lean4/DriverDdcMetatheory.lean#thm_proof_bundle_gate_ok")
 pub pure fn proof_bundle_gate_ok(
-    manifest_ok Bool,
-    hashes_ok Bool,
-    axioms_clean Bool,
-    solver_ok Bool,
-    non_empty Bool
-) Bool
+    manifest_ok bool,
+    hashes_ok bool,
+    axioms_clean bool,
+    solver_ok bool,
+    non_empty bool
+) bool
     ensures result == (manifest_ok && hashes_ok && axioms_clean && solver_ok && non_empty)
 {
     manifest_ok && hashes_ok && axioms_clean && solver_ok && non_empty
@@ -104,7 +104,7 @@ pub pure fn proof_bundle_gate_ok(
 // @ffi.repr(UInt8) Tag Enums
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum DriverCmd {
     CmdHelp = 0
@@ -172,7 +172,7 @@ impl DriverCmd {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum ProofSolver {
     SolverKernel = 0
@@ -195,7 +195,7 @@ impl ProofSolver {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum OptLevel {
     OptO0 = 0
@@ -207,7 +207,7 @@ pub enum OptLevel {
 }
 
 impl OptLevel {
-    pub pure fn is_valid_str(s Text) Bool {
+    pub pure fn is_valid_str(s Text) bool {
         s.match("O0" | "-O0" | "O1" | "-O1" | "O2" | "-O2" | "O3" | "-O3" | "Os" | "-Os" | "Oz" | "-Oz")
     }
 
@@ -231,7 +231,7 @@ impl OptLevel {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_size_opt(self) Bool {
+    pub pure fn is_size_opt(self) bool {
         match self {
             OptOs | OptOz => true
             OptO0 | OptO1 | OptO2 | OptO3 => false
@@ -274,7 +274,7 @@ impl OptLevel {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum GateVerdict {
     GateBlocked = 0
@@ -282,7 +282,7 @@ pub enum GateVerdict {
     GateSkipped = 2
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum BootstrapEvidenceKind {
     EvUntested = 0
@@ -291,7 +291,7 @@ pub enum BootstrapEvidenceKind {
     TrueS2ToS3Bootstrap = 3
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum DdcStatus {
     DdcUnchecked = 0
@@ -308,9 +308,9 @@ pub enum DdcStatus {
 @verify.lean("proofs/lean4/DriverDdcMetatheory.lean#thm_ddc_status_from_evidence_sound")
 pub pure fn ddc_status_from_evidence(
     kind BootstrapEvidenceKind,
-    determinism_ok Bool,
-    independent_ok Bool,
-    exec_ok Bool
+    determinism_ok bool,
+    independent_ok bool,
+    exec_ok bool
 ) DdcStatus {
     match kind {
         BootstrapEvidenceKind.EvUntested => DdcStatus.DdcUnchecked

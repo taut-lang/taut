@@ -19,16 +19,16 @@ pure fn mm_f32_2x3_3x4(a gtensor.Matrix[2, 3], b gtensor.Matrix[3, 4]) gtensor.M
 }
 
 pure fn mm_f32_named_equiv(
-    a gtensor.Matrix[2, 3, DType = Float32],
-    b gtensor.Matrix[3, 4, Float32]
-) gtensor.Matrix[2, 4, DType = Float32] {
+    a gtensor.Matrix[2, 3, DType = f32],
+    b gtensor.Matrix[3, 4, f32]
+) gtensor.Matrix[2, 4, DType = f32] {
     a @ b
 }
 
 pure fn mm_f16_2x3_3x4(
-    a gtensor.Matrix[2, 3, Float16],
-    b gtensor.Matrix[3, 4, DType = Float16]
-) gtensor.Matrix[2, 4, Float16] {
+    a gtensor.Matrix[2, 3, f16],
+    b gtensor.Matrix[3, 4, DType = f16]
+) gtensor.Matrix[2, 4, f16] {
     a @ b
 }
 
@@ -538,7 +538,7 @@ fn test_part_a_matrix_default_f32_and_f16_heterogeneous_matmul_runtime() {
             1.0f32, 1.0f32, 0.0f32, 2.0f32,
     ])
     let c gtensor.Matrix[2, 4] = mm_f32_2x3_3x4(a, b)
-    let c_named gtensor.Matrix[2, 4, DType = Float32] = mm_f32_named_equiv(a, b)
+    let c_named gtensor.Matrix[2, 4, DType = f32] = mm_f32_named_equiv(a, b)
     testing.assert_eq(c.rows, 2, "c.rows == 2")
     testing.assert_eq(c.cols, 4, "c.cols == 4")
     // Row 0: [1+0+3, 0+2+3, 2+2+0, 1+0+6] = [4, 5, 4, 7]
@@ -548,10 +548,10 @@ fn test_part_a_matrix_default_f32_and_f16_heterogeneous_matmul_runtime() {
     testing.assert_true(c_named.data[7] == 16.0f32, "named DType = Float32 equivalence exact")
 
     // 2. Explicit `Float16`: `Matrix[2, 3, Float16] @ Matrix[3, 4, DType = Float16] -> Matrix[2, 4, Float16]`
-    let ah gtensor.Matrix[2, 3, Float16] = a.to_f16()
-    let bh gtensor.Matrix[3, 4, DType = Float16] = b.to_f16()
-    let ch gtensor.Matrix[2, 4, Float16] = mm_f16_2x3_3x4(ah, bh)
+    let ah gtensor.Matrix[2, 3, f16] = a.to_f16()
+    let bh gtensor.Matrix[3, 4, DType = f16] = b.to_f16()
+    let ch gtensor.Matrix[2, 4, f16] = mm_f16_2x3_3x4(ah, bh)
     testing.assert_eq(ch.rows, 2, "ch.rows == 2")
     testing.assert_eq(ch.cols, 4, "ch.cols == 4")
-    testing.assert_true(ch.data[0].as(Float32) == 4.0f32 && ch.data[7].as(Float32) == 16.0f32, "f16 matmul exact")
+    testing.assert_true(ch.data[0].as(f32) == 4.0f32 && ch.data[7].as(f32) == 16.0f32, "f16 matmul exact")
 }

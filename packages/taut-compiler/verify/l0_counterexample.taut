@@ -7,10 +7,10 @@ import taut_compiler.syntax
 
 pub record ConcBinding {
     pub name Text
-    pub val  Int
+    pub val  int
 }
 
-pure fn conc_lookup(vals List[ConcBinding], name Text) Option[Int] {
+pure fn conc_lookup(vals List[ConcBinding], name Text) Option[int] {
     var i = len(vals)
     while i > 0 {
         let idx = v_dec(i)
@@ -26,8 +26,8 @@ pure fn eval_conc_int(
     arena syntax.AstArena,
     eid syntax.ExprId,
     vals List[ConcBinding],
-    depth Int
-) Option[Int] {
+    depth int
+) Option[int] {
     if depth > 24 {
         return None
     }
@@ -92,14 +92,14 @@ pure fn eval_conc_int(
 }
 
 pub record ConcStepRes {
-    pub ok      Bool
-    pub has_ret Bool
-    pub ret_val Int
-    pub has_val Bool
-    pub val     Int
+    pub ok      bool
+    pub has_ret bool
+    pub ret_val int
+    pub has_val bool
+    pub val     int
 }
 
-pure fn conc_update(inout cur List[ConcBinding], name Text, val Int) Bool {
+pure fn conc_update(inout cur List[ConcBinding], name Text, val int) bool {
     var i = len(cur)
     while i > 0 {
         let idx = v_dec(i)
@@ -112,7 +112,7 @@ pure fn conc_update(inout cur List[ConcBinding], name Text, val Int) Bool {
     false
 }
 
-pure fn conc_truncate(inout cur List[ConcBinding], target_len Int) {
+pure fn conc_truncate(inout cur List[ConcBinding], target_len int) {
     var kept List[ConcBinding] = []
     var i = 0
     while i < target_len && i < len(cur) {
@@ -126,7 +126,7 @@ pure fn eval_conc_stmts_mut(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
     inout cur List[ConcBinding],
-    depth Int
+    depth int
 ) ConcStepRes {
     if depth > 24 {
         return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
@@ -297,7 +297,7 @@ pure fn eval_conc_expr_mut(
     arena syntax.AstArena,
     eid syntax.ExprId,
     inout cur List[ConcBinding],
-    depth Int
+    depth int
 ) ConcStepRes {
     if depth > 24 {
         return ConcStepRes { ok = false, has_ret = false, ret_val = 0, has_val = false, val = 0 }
@@ -336,8 +336,8 @@ pure fn eval_conc_stmts(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
     init_vals List[ConcBinding],
-    depth Int
-) Option[Int] {
+    depth int
+) Option[int] {
     if depth > 24 || len(stmts) == 0 {
         return None
     }
@@ -364,8 +364,8 @@ pure fn eval_conc_bool(
     arena syntax.AstArena,
     eid syntax.ExprId,
     vals List[ConcBinding],
-    depth Int
-) Option[Bool] {
+    depth int
+) Option[bool] {
     if depth > 24 {
         return None
     }
@@ -435,11 +435,11 @@ pure fn eval_conc_bool(
     None
 }
 
-pure fn build_param_candidates(iv Interval) List[Int] {
-    var raw List[Int] = [0, 1, -1, 2, 10, 100, 110, iv.lo, iv.hi]
+pure fn build_param_candidates(iv Interval) List[int] {
+    var raw List[int] = [0, 1, -1, 2, 10, 100, 110, iv.lo, iv.hi]
     if iv.lo < VERIFY_I64_MAX { raw.push(wrapping { iv.lo + 1 }) }
     if iv.hi > VERIFY_I64_MIN { raw.push(wrapping { iv.hi - 1 }) }
-    var out List[Int] = []
+    var out List[int] = []
     var i = 0
     while i < len(raw) {
         let v = raw[i]
@@ -463,7 +463,7 @@ pure fn check_all_requires_conc(
     arena syntax.AstArena,
     req_clauses List[syntax.ExprId],
     vals List[ConcBinding]
-) Bool {
+) bool {
     var i = 0
     while i < len(req_clauses) {
         match eval_conc_bool(arena, req_clauses[i], vals, 0) {
@@ -549,7 +549,7 @@ pure fn probe_contract_counterexample(
                             Some(false) => {
                                 return Some(
                                     p0 ++ " = " ++ text.from_int(v0) ++ ", " ++ p1 ++ " = " ++ text.from_int(v1)
-                                    ++ " => result = " ++ text.from_int(res) ++ " violates `ensures`"
+                                        ++ " => result = " ++ text.from_int(res) ++ " violates `ensures`"
                                 )
                             }
                             Some(true) | None => {}
@@ -566,7 +566,7 @@ pure fn probe_contract_counterexample(
 }
 
 /// True iff `stmts` contains any control-flow branch/loop/assert guard that could narrow path feasibility.
-pure fn stmt_list_has_control_guard(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+pure fn stmt_list_has_control_guard(arena syntax.AstArena, stmts List[syntax.StmtId], depth int) bool {
     if depth > 16 {
         return true
     }
@@ -576,7 +576,7 @@ pure fn stmt_list_has_control_guard(arena syntax.AstArena, stmts List[syntax.Stm
             Some(st) => {
                 if st.kind.match(
                     syntax.StmtKind.StWhile | syntax.StmtKind.StFor | syntax.StmtKind.StAssert
-                    | syntax.StmtKind.StReturn | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
+                        | syntax.StmtKind.StReturn | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
                 ) {
                     return true
                 }
@@ -597,7 +597,7 @@ pure fn stmt_list_has_control_guard(arena syntax.AstArena, stmts List[syntax.Stm
     false
 }
 
-pure fn expr_has_control_guard(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn expr_has_control_guard(arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
     if depth > 16 {
         return true
     }
@@ -643,8 +643,8 @@ pure fn expr_mentions_place_or_root(
     arena syntax.AstArena,
     eid syntax.ExprId,
     target_key Text,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 24 || !eid.is_some() {
         return false
     }
@@ -693,7 +693,7 @@ pure fn expr_mentions_place_or_root(
 // ============================================================================
 
 impl L0Env {
-    pure fn has_subfield_mutation(self, pfx Text) Bool {
+    pure fn has_subfield_mutation(self, pfx Text) bool {
         let dot = pfx ++ "."
         var i = 0
         while i < len(self.mutated_vars) {
@@ -728,7 +728,7 @@ impl L0Verifier {
         types TypeTable,
         label Text,
         sp syntax.Span
-    ) Bool {
+    ) bool {
         if !oblig.has_any() || self.suppress_diags || self.defer_helper_ovf || env.is_unreachable() || val_iv.empty {
             return true
         }
@@ -743,9 +743,10 @@ impl L0Verifier {
             return false
         }
         if oblig.is_distinct { return true }
-        if oblig.is_narrow_only && is_canon_u64_ty(oblig.display_name) && val_eid.is_some() {
+        if oblig.is_narrow_only && canonical_prim_type_name(oblig.display_name).match("UInt64" | "USize") && val_eid.is_some() {
             if expr_is_nonneg_u64_lit(arena, val_eid)
-                || is_canon_uint_ty(self.infer_l0_ty_name(arena, val_eid, types, 0)) {
+                || canonical_prim_type_name(self.infer_l0_ty_name(arena, val_eid, types, 0)).match("UInt64" | "USize" | "UInt32" | "UInt16" |
+                "UInt8" | "Byte") {
                 return true
             }
         }
@@ -820,7 +821,7 @@ impl L0Verifier {
         arena syntax.AstArena,
         lhs syntax.ExprId,
         op_desc Text,
-        ovf_ok Bool,
+        ovf_ok bool,
         next_iv Interval,
         types TypeTable,
         sp syntax.Span
@@ -948,7 +949,7 @@ impl L0Verifier {
         decl_id syntax.DeclId,
         param_names List[Text],
         param_tys List[SemTypeId],
-        off Int,
+        off int,
         ord_args List[syntax.ExprId],
         ord_ivs List[Interval],
         env L0Env,
@@ -1058,7 +1059,7 @@ impl L0Verifier {
                 discard self.check_ag_value_against_oblig(arena, "elem", en.lhs, eiv, oblig, env, types, lbl, sp)
             } else if len(en.args) == 2
                 && ((en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "filled" && expr_is_ident_named(arena, en.lhs, "List"))
-                || (en.kind.tag() == syntax.ExprKind.ExCall.tag() && expr_is_ident_named(arena, en.lhs, "list_filled"))) {
+                    || (en.kind.tag() == syntax.ExprKind.ExCall.tag() && expr_is_ident_named(arena, en.lhs, "list_filled"))) {
                 let eiv = self.eval_expr_silent(arena, en.args[1], env, types)
                 discard self.check_ag_value_against_oblig(arena, "elem", en.args[1], eiv, oblig, env, types, lbl, sp)
             }
@@ -1090,7 +1091,7 @@ impl L0Verifier {
             arm_env.unreachable = true
             return
         }
-        var derived List[(Text, Bool)] = []
+        var derived List[(Text, bool)] = []
         if tiv.hi <= 0 {
             var ri = 0
             while ri < len(arm_env.rel_le) {
@@ -1103,7 +1104,8 @@ impl L0Verifier {
         while li < len(arm_env.ext.lin_le_facts) {
             let f = arm_env.ext.lin_le_facts[li].lin
             if len(f.terms) == 2 {
-                let t0 = f.terms[0]; let t1 = f.terms[1]
+                let t0 = f.terms[0]
+                let t1 = f.terms[1]
                 if f.const_val == 0 && t0.name == target_k && t0.coeff == 1 && t1.coeff < 0 && tiv.lo >= 1 {
                     derived.push((t1.name, true))
                 }
@@ -1152,18 +1154,24 @@ impl L0Verifier {
         env.record_parity(vname, self.eval_expr_parity(arena, init_eid, pre_env, types, 0))
         let en = match arena_get_expr(arena, init_eid) { Some(n) => n, None => { return } }
         if en.kind.tag() == syntax.ExprKind.ExMatch.tag() && len(en.arms) == 2 {
-            let a0 = en.arms[0]; let a1 = en.arms[1]
+            let a0 = en.arms[0]
+            let a1 = en.arms[1]
             let b0 = match arena_get_expr(arena, a0.body) { Some(n) => if n.kind.tag() == syntax.ExprKind.ExBool.tag() { if n.text == "true" { 1 } else { 0 } } else { -1 }, None => -1 }
             let b1 = match arena_get_expr(arena, a1.body) { Some(n) => if n.kind.tag() == syntax.ExprKind.ExBool.tag() { if n.text == "true" { 1 } else { 0 } } else { -1 }, None => -1 }
             if b0 == 0 && b1 == 1 {
                 match extract_ident_or_raw_in_env(arena, en.lhs, pre_env) {
                     Some(ek) => {
-                        var e0 = ""; var d0 List[Int] = []; var e1 = ""; var d1 List[Int] = []
+                        var e0 = ""
+                        var d0 List[int] = []
+                        var e1 = ""
+                        var d1 List[int] = []
                         if collect_repr_enum_pat_discrs(arena, self.repr_enum_index, a0.pat, e0, d0, 0) && len(d0) == 1
                             && d0[0] == 0
                             && collect_repr_enum_pat_discrs(arena, self.repr_enum_index, a1.pat, e1, d1, 0)
                             && len(d1) >= 1 {
-                            var min1 = d1[0]; var max1 = d1[0]; var k = 1
+                            var min1 = d1[0]
+                            var max1 = d1[0]
+                            var k = 1
                             while k < len(d1) {
                                 if d1[k] < min1 { min1 = d1[k] }
                                 if d1[k] > max1 { max1 = d1[k] }
@@ -1291,14 +1299,14 @@ impl L0Verifier {
         arena syntax.AstArena,
         lhs_eid syntax.ExprId,
         rhs_eid syntax.ExprId,
-        op_tag UInt8,
+        op_tag u8,
         env L0Env,
         ret_eid syntax.ExprId,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable
     ) Option[AtomicCheckRes] {
         var mod_eid = syntax.ExprId.none()
-        var r_opt Option[Int] = None
+        var r_opt Option[int] = None
         var eff_op = op_tag
         match arena_get_expr(arena, lhs_eid) {
             Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExBinary.tag()

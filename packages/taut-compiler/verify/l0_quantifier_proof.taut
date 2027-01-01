@@ -16,7 +16,7 @@ pub enum QuantRangeKind {
 }
 
 impl QuantRangeKind {
-    pub pure fn tag(self) Int {
+    pub pure fn tag(self) int {
         match self {
             QuantRangeKind.QKindRangeBounds => 0
             QuantRangeKind.QKindNonDec => 1
@@ -36,7 +36,7 @@ pub record QuantRangeFact {
 pub record QuantElemBoundFact {
     pub arr      Text
     pub idx_var  Text
-    pub is_upper Bool
+    pub is_upper bool
     pub bound    LinExpr
 }
 
@@ -51,7 +51,7 @@ pub record QuantRangeState {
     pub nondec_steps List[QuantNonDecStepFact]
 }
 
-pure fn quant_range_fact_eq(a QuantRangeFact, b QuantRangeFact) Bool {
+pure fn quant_range_fact_eq(a QuantRangeFact, b QuantRangeFact) bool {
     a.kind.tag() == b.kind.tag()
         && a.arr == b.arr
         && lin_eq_exact(a.lo_lin, b.lo_lin)
@@ -60,7 +60,7 @@ pure fn quant_range_fact_eq(a QuantRangeFact, b QuantRangeFact) Bool {
         && lin_eq_exact(a.elem_hi, b.elem_hi)
 }
 
-pure fn quant_elem_bound_eq(a QuantElemBoundFact, b QuantElemBoundFact) Bool {
+pure fn quant_elem_bound_eq(a QuantElemBoundFact, b QuantElemBoundFact) bool {
     a.arr == b.arr && a.idx_var == b.idx_var && a.is_upper == b.is_upper
         && lin_eq_exact(a.bound, b.bound)
 }
@@ -70,7 +70,7 @@ impl QuantRangeState {
         QuantRangeState { range_facts = [], elem_bounds = [], nondec_steps = [] }
     }
 
-    pub pure fn has_any(self) Bool {
+    pub pure fn has_any(self) bool {
         self.range_facts.len() > 0 || self.elem_bounds.len() > 0 || self.nondec_steps.len() > 0
     }
 
@@ -84,7 +84,7 @@ impl QuantRangeState {
         self.range_facts.push(f)
     }
 
-    pub pure fn add_elem_bound(inout self, arr Text, idx_var Text, is_upper Bool, bound LinExpr) {
+    pub pure fn add_elem_bound(inout self, arr Text, idx_var Text, is_upper bool, bound LinExpr) {
         if self.elem_bounds.len() >= 24 || arr.is_empty() || idx_var.is_empty() { return }
         let cand = QuantElemBoundFact { arr, idx_var, is_upper, bound }
         var i = 0
@@ -105,7 +105,7 @@ impl QuantRangeState {
         self.nondec_steps.push(QuantNonDecStepFact { arr, idx_var })
     }
 
-    pure fn has_nondec_step(self, arr Text, idx_var Text) Bool {
+    pure fn has_nondec_step(self, arr Text, idx_var Text) bool {
         var i = 0
         while i < self.nondec_steps.len() {
             if self.nondec_steps[i].arr == arr && self.nondec_steps[i].idx_var == idx_var { return true }
@@ -119,9 +119,9 @@ impl QuantRangeState {
     pure fn clear_for_key(
         inout self,
         target Text,
-        reset_own_binding Bool,
-        reset_own_len Bool,
-        reset_nested Bool
+        reset_own_binding bool,
+        reset_own_len bool,
+        reset_nested bool
     ) {
         if !self.has_any() { return }
         if self.range_facts.len() > 0 {
@@ -305,7 +305,7 @@ pure fn extract_elem_bound_cmp(
     cmp_eid syntax.ExprId,
     bvar Text,
     env L0Env
-) Option[(Text, Bool, LinExpr)] {
+) Option[(Text, bool, LinExpr)] {
     let cn = match arena_get_expr(arena, unwrap_single_stmt_block_expr(arena, cmp_eid)) {
         Some(n) => n
         None => { return None }
@@ -418,7 +418,7 @@ pure fn refine_quant_elem_cond(
     arena syntax.AstArena,
     lhs syntax.ExprId,
     rhs syntax.ExprId,
-    op_tag UInt8,
+    op_tag u8,
     inout env L0Env
 ) {
     if op_tag != syntax.BinOpKind.BinLe.tag() && op_tag != syntax.BinOpKind.BinGe.tag()
@@ -590,7 +590,7 @@ pure fn env_proves_elem_in_range(
     elo LinExpr,
     ehi LinExpr,
     env L0Env
-) Bool {
+) bool {
     var has_lo = false
     var has_hi = false
     var i = 0
@@ -610,7 +610,7 @@ pure fn resolve_forall_result_arr(
     arena syntax.AstArena,
     raw_arr Text,
     ret_eid syntax.ExprId,
-    allow_result Bool,
+    allow_result bool,
     env L0Env
 ) Text {
     if allow_result && raw_arr == "result" && ret_eid.is_some() {
@@ -651,7 +651,7 @@ pure fn env_proves_quant_range_bounds(
     elo LinExpr,
     ehi LinExpr,
     env L0Env
-) Bool {
+) bool {
     if hi_lin.le_in_env(lo_lin, env) { return true }
     var i = 0
     while i < env.ext.qrange.range_facts.len() {
@@ -672,7 +672,7 @@ pure fn env_proves_quant_nondec(
     lo_lin LinExpr,
     hi_lin LinExpr,
     env L0Env
-) Bool {
+) bool {
     if hi_lin.le_in_env(lo_lin, env) { return true }
     var i = 0
     while i < env.ext.qrange.range_facts.len() {
@@ -692,9 +692,9 @@ pure fn env_proves_quant_nondec(
 pure fn verify_quant_forall_pred(
     arena syntax.AstArena,
     eid syntax.ExprId,
-    polarity Bool,
+    polarity bool,
     ret_eid syntax.ExprId,
-    allow_result Bool,
+    allow_result bool,
     env L0Env
 ) Option[AtomicCheckRes] {
     if !polarity { return None }
@@ -755,9 +755,9 @@ pure fn split_ascending_unit_step_body(
         Some(ls) => ls.kind.tag() == syntax.StmtKind.StAssign.tag()
             && expr_is_ident_named(arena, ls.lhs, ctr)
             && ((ls.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag()
-                && match eval_const_int_expr(arena, ls.expr, 0) { Some(c) => c == 1, None => false })
-            || (ls.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag()
-                && match_guarded_unit_inc_expr(arena, ls.expr, ctr, active_vars, unit_inc_fns, false)))
+                    && match eval_const_int_expr(arena, ls.expr, 0) { Some(c) => c == 1, None => false })
+                || (ls.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag()
+                    && match_guarded_unit_inc_expr(arena, ls.expr, ctr, active_vars, unit_inc_fns, false)))
         None => false
     }
     if !last_ok { return None }
@@ -777,7 +777,7 @@ pure fn split_ascending_unit_step_body(
 
 /// Checks whether `eid` is a pure scalar/container-length/byte-element comparison operand
 /// safe for biconditional `result == (...)` decomposition (`bytes_len(a)`, `bytes_get(a, k)`).
-pure fn expr_is_pure_bool_operand(arena syntax.AstArena, eid syntax.ExprId, env L0Env) Bool {
+pure fn expr_is_pure_bool_operand(arena syntax.AstArena, eid syntax.ExprId, env L0Env) bool {
     expr_is_pure_subst_arg(arena, eid, env, 0)
         || extract_len_target_name(arena, eid).is_some()
         || extract_array_elem_key_ext(arena, eid, env).is_some()
@@ -798,7 +798,7 @@ impl L0Verifier {
         inout loop_env L0Env,
         body_eff AstEffectSummary,
         types TypeTable,
-        depth Int
+        depth int
     ) {
         let hi_raw = extract_forall_raw_hi(arena, inv_eid) ?? hi_e
         if !hi_e.le_in_env(lo_e, entry_env)
@@ -849,7 +849,7 @@ impl L0Verifier {
         body_writes List[Text],
         body_eff AstEffectSummary,
         types TypeTable,
-        depth Int
+        depth int
     ) {
         let hi_raw = extract_forall_raw_hi(arena, inv_eid) ?? hi_e
         let bounds_unmut = !lo_e.mentions_any_root(body_writes) && !lo_e.mentions_any_root(body_eff.writes)
@@ -921,7 +921,7 @@ impl L0Verifier {
         body_writes List[Text],
         body_eff AstEffectSummary,
         types TypeTable,
-        depth Int
+        depth int
     ) {
         let hi_raw = extract_forall_raw_hi(arena, inv_eid) ?? hi_e
         if !hi_e.le_in_env(lo_e, entry_env)
@@ -970,8 +970,8 @@ impl L0Verifier {
         body_writes List[Text],
         body_eff AstEffectSummary,
         types TypeTable,
-        depth Int
-    ) Bool {
+        depth int
+    ) bool {
         match extract_forall_arr_eq(arena, inv_eid, entry_env) {
             Some((arr_a, arr_b, lo_e, hi_e)) => {
                 self.try_verify_forall_arr_eq_asc(
@@ -1011,8 +1011,8 @@ impl L0Verifier {
         en syntax.ExprNode,
         env L0Env,
         types TypeTable,
-        depth Int
-    ) Bool {
+        depth int
+    ) bool {
         if en.args.len() != 1 || !en.lhs.is_some() { return false }
         let rng = match arena_get_expr(arena, en.args[0]) { Some(r) => r, None => { return false } }
         if rng.kind.tag() != syntax.ExprKind.ExRange.tag() { return false }
@@ -1030,15 +1030,15 @@ pure fn expr_call_is_pure_subst_arg(
     arena syntax.AstArena,
     en syntax.ExprNode,
     env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     match arena_get_expr(arena, en.lhs) {
         Some(cn) => cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
             && ((cn.text.match("len" | "bytes_len" | "slice_len" | "str_len" | "list_len")
-                && en.args.len() == 1 && expr_is_pure_subst_arg(arena, en.args[0], env, v_inc(depth)))
-            || (cn.text.match("bytes_get" | "byte_at" | "slice_get")
-                && en.args.len() == 2 && expr_is_pure_subst_arg(arena, en.args[0], env, v_inc(depth))
-                && expr_is_pure_subst_arg(arena, en.args[1], env, v_inc(depth))))
+                    && en.args.len() == 1 && expr_is_pure_subst_arg(arena, en.args[0], env, v_inc(depth)))
+                || (cn.text.match("bytes_get" | "byte_at" | "slice_get")
+                    && en.args.len() == 2 && expr_is_pure_subst_arg(arena, en.args[0], env, v_inc(depth))
+                    && expr_is_pure_subst_arg(arena, en.args[1], env, v_inc(depth))))
         None => false
     }
 }
@@ -1049,14 +1049,15 @@ pure fn ptac_unwrap_succ(s Text) Option[Text] {
 }
 
 pure fn ptac_fold_const(op Text, ln Text, rn Text) Option[Text] {
-    let lv = parse_int_lit(ln)?; let rv = parse_int_lit(rn)?
+    let lv = parse_int_lit(ln)?
+    let rv = parse_int_lit(rn)?
     if op == "+" && lv >= 0 && rv >= 0 { return Some(text.from_int(v_checked_add(lv, rv)?)) }
     if op == "-" { return Some(text.from_int(v_checked_sub(lv, rv)?)) }
     if op == "*" && lv >= 0 && rv >= 0 { return Some(text.from_int(v_checked_mul(lv, rv)?)) }
     None
 }
 
-pure fn ptac_norm_term(raw Text, simp Bool, depth Int) Text {
+pure fn ptac_norm_term(raw Text, simp bool, depth int) Text {
     let s = syntax.d85_strip_parens(raw)
     if depth > 24 || s.is_empty() { return s }
     match ptac_unwrap_succ(s) { Some(x) => { return "succ(" ++ ptac_norm_term(x, simp, v_inc(depth)) ++ ")" }, None => {} }
@@ -1087,19 +1088,22 @@ pure fn ptac_norm_term(raw Text, simp Bool, depth Int) Text {
     s
 }
 
-pub pure fn ptac_peano_norm(raw Text, depth Int) Text { ptac_norm_term(raw, false, depth) }
-pub pure fn ptac_simp_term(raw Text, depth Int) Text { ptac_norm_term(raw, true, depth) }
+pub pure fn ptac_peano_norm(raw Text, depth int) Text { ptac_norm_term(raw, false, depth) }
+pub pure fn ptac_simp_term(raw Text, depth int) Text { ptac_norm_term(raw, true, depth) }
 
-pure fn ptac_match_pat(pat Text, term Text, params List[Text], inout bn List[Text], inout bv List[Text], d Int) Bool {
+pure fn ptac_match_pat(pat Text, term Text, params List[Text], inout bn List[Text], inout bv List[Text], d int) bool {
     if d > 20 { return false }
-    let p = syntax.d85_strip_parens(pat); let t = syntax.d85_strip_parens(term)
+    let p = syntax.d85_strip_parens(pat)
+    let t = syntax.d85_strip_parens(term)
     if list_has_text(params, p) {
         var i = 0
         while i < bn.len() && i < bv.len() {
             if bn[i] == p { return bv[i] == t }
             i = v_inc(i)
         }
-        bn.push(p); bv.push(t); return true
+        bn.push(p)
+        bv.push(t)
+        return true
     }
     if p == t { return true }
     match ptac_unwrap_succ(p) {
@@ -1123,10 +1127,13 @@ pure fn ptac_match_pat(pat Text, term Text, params List[Text], inout bn List[Tex
 }
 
 /// Rewrites one occurrence of pattern `(pat_lhs -> pat_rhs)` in `term` (handling `params`).
-pure fn ptac_rewrite_term(term Text, pat_lhs Text, pat_rhs Text, params List[Text], d Int) Option[Text] {
+pure fn ptac_rewrite_term(term Text, pat_lhs Text, pat_rhs Text, params List[Text], d int) Option[Text] {
     if d > 20 { return None }
-    let t = ptac_peano_norm(term, 0); let pl = ptac_peano_norm(pat_lhs, 0); let pr = ptac_peano_norm(pat_rhs, 0)
-    var bn List[Text] = []; var bv List[Text] = []
+    let t = ptac_peano_norm(term, 0)
+    let pl = ptac_peano_norm(pat_lhs, 0)
+    let pr = ptac_peano_norm(pat_rhs, 0)
+    var bn List[Text] = []
+    var bv List[Text] = []
     if ptac_match_pat(pl, t, params, bn, bv, 0) {
         return Some(ptac_peano_norm(syntax.d85_subst_many(pr, bn, bv), 0))
     }
@@ -1148,7 +1155,7 @@ pure fn ptac_rewrite_term(term Text, pat_lhs Text, pat_rhs Text, params List[Tex
 }
 
 /// Parses a linear arithmetic term text into exact `LinExpr` (for `omega()` in `proof { ... }`).
-pure fn ptac_text_to_lin(raw Text, d Int) Option[LinExpr] {
+pure fn ptac_text_to_lin(raw Text, d int) Option[LinExpr] {
     if d > 20 { return None }
     let s = syntax.d85_strip_parens(raw)
     if s.is_empty() { return None }
@@ -1190,7 +1197,7 @@ pure fn ptac_eq_to_lin_pair(raw Text) Option[(LinExpr, LinExpr)] {
     Some((ptac_text_to_lin(p.0, 0)?, ptac_text_to_lin(p.1, 0)?))
 }
 
-pure fn ptac_lin_implies_le(hyp_le LinExpr, goal_le LinExpr) Bool {
+pure fn ptac_lin_implies_le(hyp_le LinExpr, goal_le LinExpr) bool {
     if hyp_le.terms.len() == 0 && hyp_le.const_val > 0 { return true }
     var k = 1
     while k <= 4 {
@@ -1204,9 +1211,10 @@ pure fn ptac_lin_implies_le(hyp_le LinExpr, goal_le LinExpr) Bool {
     false
 }
 
-pure fn ptac_hles_imply(hles List[LinExpr], goal_le LinExpr) Bool {
+pure fn ptac_hles_imply(hles List[LinExpr], goal_le LinExpr) bool {
     if goal_le.terms.len() == 0 && goal_le.const_val <= 0 { return true }
-    let nh = hles.len(); var i = 0
+    let nh = hles.len()
+    var i = 0
     while i < nh {
         if ptac_lin_implies_le(hles[i], goal_le) { return true }
         var j = i
@@ -1230,9 +1238,10 @@ pure fn ptac_hles_imply(hles List[LinExpr], goal_le LinExpr) Bool {
 }
 
 /// Sound linear arithmetic checker for `omega()` inside `proof { ... }`.
-pure fn ptac_omega_proves(hyps List[D85Hyp], target Text) Bool {
+pure fn ptac_omega_proves(hyps List[D85Hyp], target Text) bool {
     let tgt = syntax.d85_strip_parens(target)
-    var hles List[LinExpr] = []; var hi = 0
+    var hles List[LinExpr] = []
+    var hi = 0
     while hi < hyps.len() {
         ptac_collect_conjunct_hles(hyps[hi].prop, hles)
         hi = v_inc(hi)
@@ -1249,13 +1258,14 @@ pure fn ptac_omega_proves(hyps List[D85Hyp], target Text) Bool {
 }
 
 /// True iff `hyps` contains a direct contradiction (`False`, `P` & `!P`, `a != b` with `a == b`, or linear UNSAT).
-pure fn ptac_hyps_contradictory(hyps List[D85Hyp]) Bool {
+pure fn ptac_hyps_contradictory(hyps List[D85Hyp]) bool {
     var i = 0
     while i < hyps.len() {
         let p = syntax.d85_strip_parens(hyps[i].prop)
         if p == "False" || p == "false" { return true }
         if p.starts_with("!") {
-            let pos = syntax.d85_strip_parens(syntax.d85_slice(p, 1, p.len())); var j = 0
+            let pos = syntax.d85_strip_parens(syntax.d85_slice(p, 1, p.len()))
+            var j = 0
             while j < hyps.len() {
                 if syntax.d85_strip_parens(hyps[j].prop) == pos { return true }
                 j = v_inc(j)
@@ -1263,7 +1273,8 @@ pure fn ptac_hyps_contradictory(hyps List[D85Hyp]) Bool {
         }
         match syntax.d85_split_binop(p, "!=", false) {
             Some((l, r)) => {
-                let nl = ptac_peano_norm(l, 0); let nr = ptac_peano_norm(r, 0)
+                let nl = ptac_peano_norm(l, 0)
+                let nr = ptac_peano_norm(r, 0)
                 if nl == nr { return true }
                 var j = 0
                 while j < hyps.len() {

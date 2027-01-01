@@ -60,12 +60,12 @@ pure fn ext_collect_import_aliases(
     aliases
 }
 
-pure fn ext_tok_at_or_after(tokens List[syntax.Token], byte_off Int) Int
+pure fn ext_tok_at_or_after(tokens List[syntax.Token], byte_off int) int
     ensures result >= 0
 {
     let n = tokens.len()
-    var lo Int = 0
-    var hi Int = n
+    var lo int = 0
+    var hi int = n
     while lo < hi && lo >= 0 && hi <= n
         invariant lo >= 0
     {
@@ -228,7 +228,7 @@ pure fn ext_format_float_lit(raw Text) Text {
     }
 }
 
-pub pure fn ext_binop_prec(op syntax.BinOpKind) Int {
+pub pure fn ext_binop_prec(op syntax.BinOpKind) int {
     match op {
         BinOr => 2
         BinAnd => 3
@@ -371,7 +371,7 @@ pure fn ext_format_type(
     }
 }
 
-pure fn ext_slice_tokens_for_range(tokens List[syntax.Token], start_idx Int, end_idx Int) List[syntax.Token] {
+pure fn ext_slice_tokens_for_range(tokens List[syntax.Token], start_idx int, end_idx int) List[syntax.Token] {
     var out List[syntax.Token] = []
     let n = tokens.len()
     var i = if start_idx < 0 { 0 } else { start_idx }
@@ -387,8 +387,8 @@ pure fn ext_slice_tokens_for_range(tokens List[syntax.Token], start_idx Int, end
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_ext_generic_inst_suffix_between_contract")
 pure fn ext_generic_inst_suffix_between(
     tokens List[syntax.Token],
-    after_byte Int,
-    before_byte Int,
+    after_byte int,
+    before_byte int,
     aliases collections.Map[Text, Text]
 ) Text {
     let n = tokens.len()
@@ -454,7 +454,7 @@ pure fn ext_format_quantifier(
     arena syntax.AstArena,
     tokens List[syntax.Token],
     node syntax.ExprNode,
-    is_forall Bool,
+    is_forall bool,
     aliases collections.Map[Text, Text]
 ) Text {
     let kw = if is_forall { "forall" } else { "exists" }
@@ -516,7 +516,7 @@ pure fn ext_format_expr(
     tokens List[syntax.Token],
     eid syntax.ExprId,
     aliases collections.Map[Text, Text],
-    parent_prec Int
+    parent_prec int
 ) Text {
     if !eid.is_some() {
         return "<expr>"

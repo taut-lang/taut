@@ -27,41 +27,41 @@ import formats as vllm_scheduler
 // 1. Execution Context & Core `GpuModule` Interface
 // =========================================================================
 
-pub const EXEC_DECODE_B1    Int = 0
-pub const EXEC_DECODE_BATCH Int = 1
-pub const EXEC_PREFILL      Int = 2
+pub const EXEC_DECODE_B1    int = 0
+pub const EXEC_DECODE_BATCH int = 1
+pub const EXEC_PREFILL      int = 2
 
 pub record GpuContext {
     pipes            AiPipelines
     arena            tensor_nn.ArenaAlloc
-    b_split          Int
+    b_split          int
     // PagedAttention KV-cache & per-step metadata bindings (set once per forward step!)
-    exec_mode        Int
-    b_kpool          Int
-    b_vpool          Int
-    kv_layer_bytes   Int
-    rope_freqs_buf   Int
-    rope_freqs_off   Int
-    has_rope_freqs   Int
-    rope_theta       Float
-    b_pos            Int
-    b_slots          Int
-    b_bt             Int
-    b_slens          Int
-    max_blks_per_seq Int
-    prefill_start    Int
+    exec_mode        int
+    b_kpool          int
+    b_vpool          int
+    kv_layer_bytes   int
+    rope_freqs_buf   int
+    rope_freqs_off   int
+    has_rope_freqs   int
+    rope_theta       float
+    b_pos            int
+    b_slots          int
+    b_bt             int
+    b_slens          int
+    max_blks_per_seq int
+    prefill_start    int
     // Argmax reusable scratch
-    b_pv             Int
-    b_pi             Int
-    b_tok            Int
+    b_pv             int
+    b_pi             int
+    b_tok            int
 }
 
 impl GpuContext {
     pub fn new(
         pipes AiPipelines,
-        arena_bytes Int,
-        split_bytes Int,
-        max_batch Int,
+        arena_bytes int,
+        split_bytes int,
+        max_batch int,
     ) GpuContext {
         // Compact single MTLBuffer scratch arena (reused O(1) across all layers via mark()/rewind()).
         let cap = if arena_bytes > 0 { arena_bytes } else { 32 * 1024 * 1024 }
@@ -94,14 +94,14 @@ impl GpuContext {
     /// per-buffer Metal hazard barriers between parallel Q/K/V and Gate/Up projections!
     pub fn new_multi_slab(
         pipes AiPipelines,
-        n_slabs Int,
-        slab_bytes Int,
-        split_bytes Int,
-        max_batch Int,
+        n_slabs int,
+        slab_bytes int,
+        split_bytes int,
+        max_batch int,
     ) GpuContext {
         let count = if n_slabs > 0 { n_slabs } else { 1 }
         let cap = if slab_bytes > 0 { slab_bytes } else { 8 * 1024 * 1024 }
-        var slabs List[Int] = []
+        var slabs List[int] = []
         var i = 0
         while i < count {
             slabs = push(slabs, gpu_buf_alloc(cap))
@@ -171,7 +171,7 @@ impl Sequential {
         Sequential { layers = push(self.layers, layer) }
     }
 
-    pub pure fn depth(self) Int {
+    pub pure fn depth(self) int {
         len(self.layers)
     }
 }
@@ -227,12 +227,12 @@ impl GpuModule for Residual {
 
 pub record RMSNorm {
     weight  tensor_nn.GpuTensor
-    d_model Int
-    eps     Float
+    d_model int
+    eps     float
 }
 
 impl RMSNorm {
-    pub pure fn load(vb tensor_nn.VarBuilder, name Text, d_model Int, eps Float) Result[RMSNorm, Text] {
+    pub pure fn load(vb tensor_nn.VarBuilder, name Text, d_model int, eps float) Result[RMSNorm, Text] {
         match vb.tensor_1d(name, tensor_nn.DTYPE_F32, d_model) {
             Ok(w) => Ok(RMSNorm { weight = w, d_model, eps })
             Err(e) => Err(e)
@@ -277,12 +277,12 @@ impl GpuModule for RMSNorm {
 
 pub record RMSNormF16 {
     weight  tensor_nn.GpuTensor
-    d_model Int
-    eps     Float
+    d_model int
+    eps     float
 }
 
 impl RMSNormF16 {
-    pub pure fn load(vb tensor_nn.VarBuilder, d_model Int, eps Float) Result[RMSNormF16, Text] {
+    pub pure fn load(vb tensor_nn.VarBuilder, d_model int, eps float) Result[RMSNormF16, Text] {
         match vb.tensor_1d("weight", tensor_nn.DTYPE_F16, d_model) {
             Ok(w) => Ok(RMSNormF16 { weight = w, d_model, eps })
             Err(e) => Err(e)
@@ -310,12 +310,12 @@ impl GpuModule for RMSNormF16 {
 pub record LayerNorm {
     weight  tensor_nn.GpuTensor
     bias    tensor_nn.GpuTensor
-    d_model Int
-    eps     Float
+    d_model int
+    eps     float
 }
 
 impl LayerNorm {
-    pub pure fn load(vb tensor_nn.VarBuilder, d_model Int, eps Float) Result[LayerNorm, Text] {
+    pub pure fn load(vb tensor_nn.VarBuilder, d_model int, eps float) Result[LayerNorm, Text] {
         let w = vb.tensor_1d("weight", tensor_nn.DTYPE_F16, d_model)?
         let b = vb.tensor_1d("bias", tensor_nn.DTYPE_F16, d_model)?
         Ok(LayerNorm { weight = w, bias = b, d_model, eps })
@@ -387,26 +387,26 @@ impl GpuModule for GELUExact {
 pub record Conv1d {
     weight       tensor_nn.GpuTensor
     bias         tensor_nn.GpuTensor
-    in_channels  Int
-    out_channels Int
-    stride       Int
+    in_channels  int
+    out_channels int
+    stride       int
 }
 
 impl Conv1d {
     pub pure fn load(
         vb tensor_nn.VarBuilder,
-        in_channels Int,
-        out_channels Int,
-        stride Int,
+        in_channels int,
+        out_channels int,
+        stride int,
     ) Result[Conv1d, Text] {
         let w = vb.tensor_3d("weight", tensor_nn.DTYPE_F16, out_channels, in_channels, 3)?
         let b = vb.tensor_1d("bias", tensor_nn.DTYPE_F16, out_channels)?
         Ok(Conv1d {
-            weight = w,
-            bias = b,
-            in_channels,
-            out_channels,
-            stride,
+                weight = w,
+                bias = b,
+                in_channels,
+                out_channels,
+                stride,
         })
     }
 }
@@ -432,31 +432,31 @@ impl GpuModule for Conv1d {
 
 pub record Q8Linear {
     weight       tensor_nn.GpuTensor
-    in_features  Int
-    out_features Int
-    k_splits     Int
+    in_features  int
+    out_features int
+    k_splits     int
 }
 
 impl Q8Linear {
     pub pure fn load(
         vb tensor_nn.VarBuilder,
         name Text,
-        in_features Int,
-        out_features Int,
-        k_splits Int,
+        in_features int,
+        out_features int,
+        k_splits int,
     ) Result[Q8Linear, Text] {
         match vb.tensor_2d(name, tensor_nn.DTYPE_Q8_0, out_features, in_features) {
             Ok(w) => Ok(Q8Linear {
-                weight = w,
-                in_features,
-                out_features,
-                k_splits,
+                    weight = w,
+                    in_features,
+                    out_features,
+                    k_splits,
             })
             Err(e) => Err(e)
         }
     }
 
-    fn dispatch_into(self, ctx GpuContext, x tensor_nn.GpuTensor, out tensor_nn.GpuTensor, add_out Int) {
+    fn dispatch_into(self, ctx GpuContext, x tensor_nn.GpuTensor, out tensor_nn.GpuTensor, add_out int) {
         let m_dim = x.d0
         let n_dim = self.out_features
         let k_dim = self.in_features
@@ -519,12 +519,12 @@ impl GpuModule for Q8Linear {
 pub record Linear {
     pub weight       tensor_nn.GpuTensor
     pub bias         Option[tensor_nn.GpuTensor]
-    pub in_features  Int
-    pub out_features Int
+    pub in_features  int
+    pub out_features int
 }
 
 impl Linear {
-    pub pure fn load(vb tensor_nn.VarBuilder, in_features Int, out_features Int, with_bias Bool) Result[Linear, Text] {
+    pub pure fn load(vb tensor_nn.VarBuilder, in_features int, out_features int, with_bias bool) Result[Linear, Text] {
         let w = vb.tensor_2d("weight", tensor_nn.DTYPE_F16, out_features, in_features)?
         let b = if with_bias {
             vb.tensor_opt_1d("bias", tensor_nn.DTYPE_F16, out_features)
@@ -534,11 +534,11 @@ impl Linear {
         Ok(Linear { weight = w, bias = b, in_features, out_features })
     }
 
-    pub pure fn from_weight(weight tensor_nn.GpuTensor, bias Option[tensor_nn.GpuTensor], in_features Int, out_features Int) Linear {
+    pub pure fn from_weight(weight tensor_nn.GpuTensor, bias Option[tensor_nn.GpuTensor], in_features int, out_features int) Linear {
         Linear { weight, bias, in_features, out_features }
     }
 
-    fn dispatch_into(self, ctx GpuContext, x tensor_nn.GpuTensor, out tensor_nn.GpuTensor, add_out Int) {
+    fn dispatch_into(self, ctx GpuContext, x tensor_nn.GpuTensor, out tensor_nn.GpuTensor, add_out int) {
         let m_dim = x.d0
         let n_dim = self.out_features
         let k_dim = self.in_features
@@ -627,7 +627,7 @@ pub record LoRALinear {
     base   Linear
     lora_a Linear
     lora_b Linear
-    scale  Float
+    scale  float
 }
 
 impl GpuModule for LoRALinear {
@@ -653,18 +653,18 @@ impl GpuModule for LoRALinear {
 
 pub record EmbeddingQ8 {
     weight  tensor_nn.GpuTensor
-    d_model Int
+    d_model int
 }
 
 impl EmbeddingQ8 {
-    pub pure fn load(vb tensor_nn.VarBuilder, name Text, vocab_size Int, d_model Int) Result[EmbeddingQ8, Text] {
+    pub pure fn load(vb tensor_nn.VarBuilder, name Text, vocab_size int, d_model int) Result[EmbeddingQ8, Text] {
         match vb.tensor_2d(name, tensor_nn.DTYPE_Q8_0, vocab_size, d_model) {
             Ok(w) => Ok(EmbeddingQ8 { weight = w, d_model })
             Err(e) => Err(e)
         }
     }
 
-    pub fn forward_single(self, ctx GpuContext, tok_id Int, dst tensor_nn.GpuTensor) tensor_nn.GpuTensor {
+    pub fn forward_single(self, ctx GpuContext, tok_id int, dst tensor_nn.GpuTensor) tensor_nn.GpuTensor {
         gpu_dispatch(ctx.pipes.embed_q8_0,
             b0=self.weight.buf, o0=self.weight.off, b1=dst.buf, o1=dst.off,
             p0=tok_id, p1=self.d_model,
@@ -673,7 +673,7 @@ impl EmbeddingQ8 {
         dst
     }
 
-    pub fn forward_batch(self, ctx GpuContext, ids_buf Int, n_tok Int, dst tensor_nn.GpuTensor) tensor_nn.GpuTensor {
+    pub fn forward_batch(self, ctx GpuContext, ids_buf int, n_tok int, dst tensor_nn.GpuTensor) tensor_nn.GpuTensor {
         gpu_dispatch(ctx.pipes.embed_q8_0_batch,
             b0=self.weight.buf, o0=self.weight.off, b1=ids_buf, b2=dst.buf, o2=dst.off,
             p0=n_tok, p1=self.d_model,
@@ -690,7 +690,7 @@ pub record SwiGLUMLP {
 }
 
 impl SwiGLUMLP {
-    pub pure fn load(vb tensor_nn.VarBuilder, d_model Int, d_ff Int) Result[SwiGLUMLP, Text] {
+    pub pure fn load(vb tensor_nn.VarBuilder, d_model int, d_ff int) Result[SwiGLUMLP, Text] {
         let g = Q8Linear.load(vb, "ffn_gate.weight", d_model, d_ff, 2)?
         let u = Q8Linear.load(vb, "ffn_up.weight", d_model, d_ff, 2)?
         let d = Q8Linear.load(vb, "ffn_down.weight", d_ff, d_model, 8)?
@@ -747,20 +747,20 @@ pub record PagedGQAAttn {
     wk        Q8Linear
     wv        Q8Linear
     wo        Q8Linear
-    layer_idx Int
-    n_heads   Int
-    n_kv      Int
-    head_dim  Int
+    layer_idx int
+    n_heads   int
+    n_kv      int
+    head_dim  int
 }
 
 impl PagedGQAAttn {
     pub pure fn load(
         vb tensor_nn.VarBuilder,
-        layer_idx Int,
-        d_model Int,
-        n_heads Int,
-        n_kv Int,
-        head_dim Int,
+        layer_idx int,
+        d_model int,
+        n_heads int,
+        n_kv int,
+        head_dim int,
     ) Result[PagedGQAAttn, Text] {
         let kv_dim = n_kv * head_dim
         let wq = Q8Linear.load(vb, "attn_q.weight", d_model, d_model, 4)?
@@ -768,8 +768,8 @@ impl PagedGQAAttn {
         let wv = Q8Linear.load(vb, "attn_v.weight", d_model, kv_dim, 8)?
         let wo = Q8Linear.load(vb, "attn_output.weight", d_model, d_model, 4)?
         Ok(PagedGQAAttn {
-            wq, wk, wv, wo,
-            layer_idx, n_heads, n_kv, head_dim,
+                wq, wk, wv, wo,
+                layer_idx, n_heads, n_kv, head_dim,
         })
     }
 
@@ -834,7 +834,7 @@ pub record LlamaBlock {
 }
 
 impl LlamaBlock {
-    pub pure fn load(vb tensor_nn.VarBuilder, layer_idx Int, meta pure_gguf.GgufModelMeta) Result[LlamaBlock, Text] {
+    pub pure fn load(vb tensor_nn.VarBuilder, layer_idx int, meta pure_gguf.GgufModelMeta) Result[LlamaBlock, Text] {
         let d = meta.d_model
         let hd = if meta.n_heads > 0 { d / meta.n_heads } else { 64 }
         let an = RMSNorm.load(vb, "attn_norm.weight", d, meta.rms_eps)?
@@ -864,8 +864,8 @@ pub record LlamaModel {
     blocks   Sequential
     out_norm RMSNorm
     lm_head  Q8Linear
-    vocab    Int
-    d_model  Int
+    vocab    int
+    d_model  int
 }
 
 impl LlamaModel {
@@ -883,12 +883,12 @@ impl LlamaModel {
             l += 1
         }
         Ok(LlamaModel {
-            embed = emb,
-            blocks = seq,
-            out_norm = on,
-            lm_head = lm,
-            vocab = meta.vocab_size,
-            d_model = d,
+                embed = emb,
+                blocks = seq,
+                out_norm = on,
+                lm_head = lm,
+                vocab = meta.vocab_size,
+                d_model = d,
         })
     }
 
@@ -899,7 +899,7 @@ impl LlamaModel {
         inout ctx GpuContext,
         x_in tensor_nn.GpuTensor,
         logits_dst tensor_nn.GpuTensor,
-        only_last_row Bool,
+        only_last_row bool,
     ) {
         let h = self.blocks.forward(ctx, x_in)
         let n_out = if only_last_row { 1 } else { h.d0 }
@@ -929,12 +929,12 @@ impl LlamaModel {
 pub record LinearF32 {
     weight       tensor_nn.GpuTensor
     bias         Option[tensor_nn.GpuTensor]
-    in_features  Int
-    out_features Int
+    in_features  int
+    out_features int
 }
 
 impl LinearF32 {
-    pub pure fn load(vb tensor_nn.VarBuilder, in_features Int, out_features Int, with_bias Bool) Result[LinearF32, Text] {
+    pub pure fn load(vb tensor_nn.VarBuilder, in_features int, out_features int, with_bias bool) Result[LinearF32, Text] {
         let w = vb.tensor_2d("weight", tensor_nn.DTYPE_F32, out_features, in_features)?
         let b = if with_bias {
             vb.tensor_opt_1d("bias", tensor_nn.DTYPE_F32, out_features)
@@ -944,11 +944,11 @@ impl LinearF32 {
         Ok(LinearF32 { weight = w, bias = b, in_features, out_features })
     }
 
-    pub pure fn from_weight(weight tensor_nn.GpuTensor, bias Option[tensor_nn.GpuTensor], in_features Int, out_features Int) LinearF32 {
+    pub pure fn from_weight(weight tensor_nn.GpuTensor, bias Option[tensor_nn.GpuTensor], in_features int, out_features int) LinearF32 {
         LinearF32 { weight, bias, in_features, out_features }
     }
 
-    fn dispatch_into(self, ctx GpuContext, x tensor_nn.GpuTensor, out tensor_nn.GpuTensor, add_out Int) {
+    fn dispatch_into(self, ctx GpuContext, x tensor_nn.GpuTensor, out tensor_nn.GpuTensor, add_out int) {
         let m_dim = x.d0
         let n_dim = self.out_features
         let k_dim = self.in_features
@@ -993,18 +993,18 @@ impl GpuModule for LinearF32 {
 pub record LayerNormF32 {
     weight  tensor_nn.GpuTensor
     bias    tensor_nn.GpuTensor
-    d_model Int
-    eps     Float
+    d_model int
+    eps     float
 }
 
 impl LayerNormF32 {
-    pub pure fn load(vb tensor_nn.VarBuilder, d_model Int, eps Float) Result[LayerNormF32, Text] {
+    pub pure fn load(vb tensor_nn.VarBuilder, d_model int, eps float) Result[LayerNormF32, Text] {
         let w = vb.tensor_1d("weight", tensor_nn.DTYPE_F32, d_model)?
         let b = vb.tensor_1d("bias", tensor_nn.DTYPE_F32, d_model)?
         Ok(LayerNormF32 { weight = w, bias = b, d_model, eps })
     }
 
-    pub pure fn load_gamma_beta(vb tensor_nn.VarBuilder, d_model Int, eps Float) Result[LayerNormF32, Text] {
+    pub pure fn load_gamma_beta(vb tensor_nn.VarBuilder, d_model int, eps float) Result[LayerNormF32, Text] {
         let w = vb.tensor_1d("gamma", tensor_nn.DTYPE_F32, d_model)?
         let b = vb.tensor_1d("beta", tensor_nn.DTYPE_F32, d_model)?
         Ok(LayerNormF32 { weight = w, bias = b, d_model, eps })
@@ -1043,7 +1043,7 @@ impl GpuModule for GELUTanhF32 {
 }
 
 pub record LeakyReLUF32 {
-    slope Float
+    slope float
 }
 
 impl GpuModule for LeakyReLUF32 {
@@ -1062,35 +1062,35 @@ impl GpuModule for LeakyReLUF32 {
 pub record Conv1dF32 {
     weight       tensor_nn.GpuTensor
     bias         tensor_nn.GpuTensor
-    in_channels  Int
-    out_channels Int
-    kernel_size  Int
-    stride       Int
-    padding      Int
-    dilation     Int
+    in_channels  int
+    out_channels int
+    kernel_size  int
+    stride       int
+    padding      int
+    dilation     int
 }
 
 impl Conv1dF32 {
     pub pure fn load(
         vb tensor_nn.VarBuilder,
-        in_channels Int,
-        out_channels Int,
-        kernel_size Int,
-        stride Int,
-        padding Int,
-        dilation Int,
+        in_channels int,
+        out_channels int,
+        kernel_size int,
+        stride int,
+        padding int,
+        dilation int,
     ) Result[Conv1dF32, Text] {
         let w = vb.tensor_3d("weight", tensor_nn.DTYPE_F32, out_channels, in_channels, kernel_size)?
         let b = vb.tensor_1d("bias", tensor_nn.DTYPE_F32, out_channels)?
         Ok(Conv1dF32 {
-            weight = w,
-            bias = b,
-            in_channels,
-            out_channels,
-            kernel_size,
-            stride,
-            padding,
-            dilation,
+                weight = w,
+                bias = b,
+                in_channels,
+                out_channels,
+                kernel_size,
+                stride,
+                padding,
+                dilation,
         })
     }
 

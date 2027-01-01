@@ -6,14 +6,14 @@ import std.ffi
 import std.mem
 
 @mem.no_heap
-extern "C" fn taut_rc_alloc_raw_abi(tag Int, len ISize, cap_words Int) ObjPtr
+extern "C" fn taut_rc_alloc_raw_abi(tag int, len isize, cap_words int) ObjPtr
 
-const TAG_ATOMIC Int = 13
-const OBJ_FIELDS_OFF Int = 40
+const TAG_ATOMIC int = 13
+const OBJ_FIELDS_OFF int = 40
 
 @mem.no_heap
 @ffi.export("taut_atomic_new")
-pub fn rt_atomic_new(init_val Int) Int {
+pub fn rt_atomic_new(init_val int) int {
     unsafe {
         let obj = taut_rc_alloc_raw_abi(TAG_ATOMIC, 1isize, 1)
         if !obj.is_null() {
@@ -25,7 +25,7 @@ pub fn rt_atomic_new(init_val Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_atomic_load")
-pub fn rt_atomic_load(a_raw Int, ord Int) Int {
+pub fn rt_atomic_load(a_raw int, ord int) int {
     let a = ObjPtr.from(a_raw)
     if a.is_null() { return 0 }
     let p = a.payload().as_mut_i64()
@@ -41,7 +41,7 @@ pub fn rt_atomic_load(a_raw Int, ord Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_atomic_store")
-pub fn rt_atomic_store(a_raw Int, val Int, ord Int) Int {
+pub fn rt_atomic_store(a_raw int, val int, ord int) int {
     let a = ObjPtr.from(a_raw)
     if a.is_null() { return 0 }
     let p = a.payload().as_mut_i64()
@@ -58,7 +58,7 @@ pub fn rt_atomic_store(a_raw Int, val Int, ord Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_atomic_fetch_add")
-pub fn rt_atomic_fetch_add(a_raw Int, delta Int, ord Int) Int {
+pub fn rt_atomic_fetch_add(a_raw int, delta int, ord int) int {
     let a = ObjPtr.from(a_raw)
     if a.is_null() { return 0 }
     let p = a.payload().as_mut_i64()
@@ -75,7 +75,7 @@ pub fn rt_atomic_fetch_add(a_raw Int, delta Int, ord Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_atomic_fetch_sub")
-pub fn rt_atomic_fetch_sub(a_raw Int, delta Int, ord Int) Int {
+pub fn rt_atomic_fetch_sub(a_raw int, delta int, ord int) int {
     let a = ObjPtr.from(a_raw)
     if a.is_null() { return 0 }
     let p = a.payload().as_mut_i64()
@@ -92,7 +92,7 @@ pub fn rt_atomic_fetch_sub(a_raw Int, delta Int, ord Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_atomic_cas")
-pub fn rt_atomic_cas(a_raw Int, expected Int, desired Int, ord Int) Int {
+pub fn rt_atomic_cas(a_raw int, expected int, desired int, ord int) int {
     let a = ObjPtr.from(a_raw)
     if a.is_null() { return 0 }
     let p = a.payload().as_mut_i64()
@@ -110,7 +110,7 @@ pub fn rt_atomic_cas(a_raw Int, expected Int, desired Int, ord Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_atomic_swap")
-pub fn rt_atomic_swap(a_raw Int, val Int, ord Int) Int {
+pub fn rt_atomic_swap(a_raw int, val int, ord int) int {
     let a = ObjPtr.from(a_raw)
     if a.is_null() { return 0 }
     let p = a.payload().as_mut_i64()
@@ -127,7 +127,7 @@ pub fn rt_atomic_swap(a_raw Int, val Int, ord Int) Int {
 
 @mem.no_heap
 @ffi.export("taut_atomic_mem_fence")
-pub fn rt_atomic_mem_fence(ord Int) Int {
+pub fn rt_atomic_mem_fence(ord int) int {
     unsafe {
         match ord {
             1 => atomic_fence(1),

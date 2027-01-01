@@ -31,27 +31,27 @@ import taut_verify_pure as tv
 
 pub const VERIFY_SHARD_SPEC_SCHEMA Text = "taut-verify-shard-spec-v1"
 pub const VERIFY_SHARD_OUT_SCHEMA Text = "taut-verify-shard-out-v1"
-pub const VERIFY_PARALLEL_MIN_FNS Int = 24
-pub const VERIFY_PARALLEL_MAX_WORKERS Int = 12
+pub const VERIFY_PARALLEL_MIN_FNS int = 24
+pub const VERIFY_PARALLEL_MAX_WORKERS int = 12
 
 pub record SpeculatedEnsuresPlan {
-    pub mask   List[Bool]
+    pub mask   List[bool]
     pub qnames List[Text]
 }
 
 pub record ParallelShardBatch {
     pub outcomes_by_oi     List[Option[tv.ShardFnOutcome]]
-    pub speculated_ensures List[Bool]
-    pub num_shards_used    Int
+    pub speculated_ensures List[bool]
+    pub num_shards_used    int
 }
 
 pub record EntryCachedVerifyResult {
     pub report             tv.VerifyReport
-    pub is_target_dep      Bool
+    pub is_target_dep      bool
     pub target_key         Text
-    pub entry_tautmeta_hit Bool
-    pub entry_fns_cached   Int
-    pub entry_fns_verified Int
+    pub entry_tautmeta_hit bool
+    pub entry_fns_cached   int
+    pub entry_fns_verified int
 }
 
 pub record DepPrefixCoreOut {
@@ -60,19 +60,19 @@ pub record DepPrefixCoreOut {
     pub own_trap    List[Text]
     pub own_frames  List[tv.FnFrameSummary]
     pub saved_seeds List[tv.CachedFnProofSeed]
-    pub active_cnt  Int
+    pub active_cnt  int
 }
 
 pub record ParallelFnStepResult {
     pub seed     Option[tv.CachedFnProofSeed]
-    pub mismatch Bool
+    pub mismatch bool
 }
 
 pub record VerifyParallelRunner {}
 
 impl VerifyParallelRunner {
     /// Deterministic round-robin shard assignment (`0 <= shard < num_shards`).
-    pub pure fn shard_owner(rank Int, num_shards Int) Int
+    pub pure fn shard_owner(rank int, num_shards int) int
         requires rank >= 0 && num_shards >= 1
         ensures result >= 0 && result < num_shards
     {
@@ -85,7 +85,7 @@ impl VerifyParallelRunner {
     ///   2. `TAUT_VERIFY_JOBS` env var (strictly validated `1..=256`, fail-closed on invalid)
     ///   3. Explicit `--max-jobs <N>` / `TAUT_MAX_JOBS` (clamped `1..=8`)
     ///   4. Host default `min(default_cap, max(1, hw_concurrency / 2))`
-    pub fn resolve_verify_jobs(opts CompileOptions, default_cap Int = 4) Result[VerifyJobLimit, Text]
+    pub fn resolve_verify_jobs(opts CompileOptions, default_cap int = 4) Result[VerifyJobLimit, Text]
         ensures match result { Ok(_) => default_cap >= 1, Err(_) => true }
     {
         if default_cap < 1 {
@@ -103,14 +103,14 @@ impl VerifyParallelRunner {
                     None => {
                         return Err(
                             "error: invalid `TAUT_VERIFY_JOBS=" ++ raw_env
-                            ++ "` (expected integer in 1..=256)"
+                                ++ "` (expected integer in 1..=256)"
                         )
                     }
                 }
                 Err(_) => {
                     return Err(
                         "error: invalid `TAUT_VERIFY_JOBS=" ++ raw_env
-                        ++ "` (expected integer >= 1)"
+                            ++ "` (expected integer >= 1)"
                     )
                 }
             }
@@ -280,7 +280,7 @@ impl VerifyParallelRunner {
         if order.len() == 0 {
             return SpeculatedEnsuresPlan { mask = [], qnames = [] }
         }
-        var mask List[Bool] = []
+        var mask List[bool] = []
         var qnames List[Text] = []
         var oi = 0
         while oi < order.len() {
@@ -331,10 +331,10 @@ impl VerifyParallelRunner {
         pre_verified_ensures List[Text],
         pre_may_trap List[Text],
         dep_frames List[tv.FnFrameSummary],
-        dep_prefix_end_line Int,
-        uncached_order_indices List[Int],
-        shard_id Int,
-        num_shards Int
+        dep_prefix_end_line int,
+        uncached_order_indices List[int],
+        shard_id int,
+        num_shards int
     ) List[tv.ShardFnOutcome]
         ensures (num_shards < 1 || shard_id < 0 || shard_id >= num_shards) => result.len() == 0
     {
@@ -414,7 +414,7 @@ impl VerifyParallelRunner {
         parsed syntax.ParseOutput,
         exp_src Text,
         vopts tv.VerifyOptions,
-        num_shards Int
+        num_shards int
     ) tv.VerifyReport
         ensures !result.ok || result.diagnostics.len() == 0
     {
@@ -426,7 +426,7 @@ impl VerifyParallelRunner {
         let sorry_taint = tv.SorryTaintAnalyzer.analyze_program(norm_p.arena, norm_p.program)
         let spec_plan = VerifyParallelRunner.compute_speculated_ensures_mask(norm_p, order, sorry_taint)
         let spec_mask = spec_plan.mask
-        var all_indices List[Int] = []
+        var all_indices List[int] = []
         var ai = 0
         while ai < order.len() {
             all_indices.push(ai)
@@ -525,9 +525,9 @@ impl VerifyParallelRunner {
         pre_verified_ensures List[Text],
         pre_may_trap List[Text],
         dep_frames List[tv.FnFrameSummary],
-        dep_prefix_end_line Int,
-        uncached_indices List[Int],
-        num_shards Int
+        dep_prefix_end_line int,
+        uncached_indices List[int],
+        num_shards int
     ) Text {
         var emb_arr List[json.JsonValue] = []
         var ei = 0
@@ -568,14 +568,14 @@ impl VerifyParallelRunner {
     pub fn run_parallel_shards_subprocess(
         exp_src Text,
         vopts tv.VerifyOptions,
-        order_len Int,
-        uncached_indices List[Int],
-        spec_mask List[Bool],
+        order_len int,
+        uncached_indices List[int],
+        spec_mask List[bool],
         pre_verified_ensures List[Text],
         pre_may_trap List[Text],
         dep_frames List[tv.FnFrameSummary],
-        dep_prefix_end_line Int,
-        n_jobs Int
+        dep_prefix_end_line int,
+        n_jobs int
     ) Option[ParallelShardBatch]
         ensures match result { Some(b) => b.num_shards_used >= 2, None => true }
     {
@@ -662,7 +662,7 @@ impl VerifyParallelRunner {
     }
 
     /// Internal worker CLI entrypoint: `tautc __verify-shard <spec.json> <shard_id> <out.json>`.
-    pub fn run_shard_worker_cli(argv List[Text]) Int
+    pub fn run_shard_worker_cli(argv List[Text]) int
         ensures result >= 0
     {
         if argv.len() != 4 {
@@ -758,7 +758,7 @@ impl VerifyParallelRunner {
         dep_verified_ensures List[Text],
         dep_may_trap List[Text],
         dep_frames List[tv.FnFrameSummary],
-        dep_prefix_end_line Int
+        dep_prefix_end_line int
     ) DepPrefixCoreOut
         ensures result.active_cnt >= 0
     {
@@ -775,7 +775,7 @@ impl VerifyParallelRunner {
         dep_verified_ensures List[Text],
         dep_may_trap List[Text],
         dep_frames List[tv.FnFrameSummary],
-        dep_prefix_end_line Int
+        dep_prefix_end_line int
     ) DepPrefixCoreOut
         ensures result.active_cnt >= 0
     {
@@ -797,7 +797,7 @@ impl VerifyParallelRunner {
         }
 
         // Collect all entry-package order indices (`span.line > dep_prefix_end_line`) to verify live!
-        var active_indices List[Int] = []
+        var active_indices List[int] = []
         var oi = 0
         while oi < order.len() {
             let ent = order[oi]
@@ -941,7 +941,7 @@ impl VerifyParallelRunner {
         dep_verified_ensures List[Text],
         dep_may_trap List[Text],
         dep_frames List[tv.FnFrameSummary],
-        dep_prefix_end_line Int,
+        dep_prefix_end_line int,
         upstream_seals_sha Text,
         pkg_name Text
     ) EntryCachedVerifyResult
@@ -1090,7 +1090,7 @@ impl VerifyParallelRunner {
             || VerifyFineCache.program_imports_lean(norm_p.arena, norm_p.program) {
             return None
         }
-        var uncached List[Int] = []
+        var uncached List[int] = []
         var oi = 0
         while oi < order.len() {
             let ent = order[oi]
@@ -1158,11 +1158,11 @@ impl VerifyParallelRunner {
         self_ty Text,
         d syntax.DeclNode,
         qn Text,
-        has_ens Bool,
+        has_ens bool,
         inout sess tv.IncrVerifySession,
         par_batch_opt Option[ParallelShardBatch],
-        order_idx Int,
-        prev_mismatch Bool
+        order_idx int,
+        prev_mismatch bool
     ) ParallelFnStepResult
         ensures prev_mismatch => result.mismatch
     {
@@ -1201,8 +1201,8 @@ impl VerifyParallelRunner {
         exp_src Text,
         vo_fast tv.VerifyOptions,
         opts CompileOptions,
-        has_std_proof Bool,
-        has_lean_import Bool
+        has_std_proof bool,
+        has_lean_import bool
     ) tv.VerifyReport
         ensures !result.ok || result.diagnostics.len() == 0
     {
@@ -1235,7 +1235,7 @@ impl VerifyFineCache {
         dep_verified_ensures List[Text],
         dep_may_trap List[Text],
         dep_frames List[tv.FnFrameSummary],
-        dep_prefix_end_line Int
+        dep_prefix_end_line int
     ) DepPrefixCoreOut
         ensures result.active_cnt >= 0
     {

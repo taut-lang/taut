@@ -68,12 +68,12 @@ impl TautPkgPubSigs {
 /// Section 2 (`SecKbcObj`): pre-lowered link-clean `.kbc` v1 binary module and optional
 /// target-pinned native `.o` slice for direct multi-`.o` link or `KbcPkgMerger.merge_units`.
 pub record TautPkgKbcObj {
-    pub has_kbc    Bool
+    pub has_kbc    bool
     pub kbc_bytes  Bytes
     pub kbc_sha256 Text
-    pub fn_count   Int
-    pub rc_plans   Int
-    pub has_obj    Bool
+    pub fn_count   int
+    pub rc_plans   int
+    pub has_obj    bool
     pub kova_ver   Text
     pub obj_bytes  Bytes
     pub obj_sha256 Text
@@ -129,8 +129,8 @@ pub record TautPkgIndexEntry {
     pub pkg_sha256         Text
     pub source_tree_sha256 Text
     pub dep_closure_sha256 Text
-    pub has_kbc            Bool
-    pub has_obj            Bool
+    pub has_kbc            bool
+    pub has_obj            bool
     pub kova_ver           Text
     pub obj_sha256         Text
     pub proof_status       TautPkgProofStatus
@@ -148,7 +148,7 @@ pub record TautPkgStdIndex {
 // Pure Binary Codec Helpers (Slice, Equality, Digest, Frames)
 // ============================================================================
 
-pure fn tpkg_slice_bytes(buf Bytes, start Int, lim Int) Bytes
+pure fn tpkg_slice_bytes(buf Bytes, start int, lim int) Bytes
     ensures result.len() >= 0
 {
     let s = if start < 0 { 0 } else if start > buf.len() { buf.len() } else { start }
@@ -164,7 +164,7 @@ pure fn tpkg_slice_bytes(buf Bytes, start Int, lim Int) Bytes
     out
 }
 
-pure fn tpkg_bytes_eq(a Bytes, b Bytes) Bool
+pure fn tpkg_bytes_eq(a Bytes, b Bytes) bool
     ensures a.len() != b.len() => !result
 {
     if a.len() != b.len() {
@@ -185,7 +185,7 @@ pure fn tpkg_bytes_eq(a Bytes, b Bytes) Bool
     }
 }
 
-pure fn tpkg_opt_from_code(code Int) Option[spec.OptLevel]
+pure fn tpkg_opt_from_code(code int) Option[spec.OptLevel]
     ensures match result { Some(_) => code >= 0 && code <= 5, None => true }
 {
     if code == 0 { Some(spec.OptLevel.OptO0) }
@@ -197,7 +197,7 @@ pure fn tpkg_opt_from_code(code Int) Option[spec.OptLevel]
     else { None }
 }
 
-pure fn tpkg_push_hex64(inout out Bytes, hex Text) Bool
+pure fn tpkg_push_hex64(inout out Bytes, hex Text) bool
     ensures result => hex.len() == 64
 {
     let bs = hex.to_bytes()
@@ -230,12 +230,18 @@ impl TautPkgCodec {
             invariant i >= 0
         {
             let e = syms[i]
-            b.push("|"); b.push(e.name)
-            b.push(":"); b.push_int(e.decl_tag)
-            b.push(":"); b.push_int(e.w0)
-            b.push(":"); b.push_int(e.w1)
-            b.push(":"); b.push_int(e.w2)
-            b.push(":"); b.push_int(e.w3)
+            b.push("|")
+            b.push(e.name)
+            b.push(":")
+            b.push_int(e.decl_tag)
+            b.push(":")
+            b.push_int(e.w0)
+            b.push(":")
+            b.push_int(e.w1)
+            b.push(":")
+            b.push_int(e.w2)
+            b.push(":")
+            b.push_int(e.w3)
             i = d_inc(i)
         }
         crypto.crypto_sha256_hex(b.finish())
@@ -277,7 +283,7 @@ impl TautPkgCodec {
         let b3 = if fr.is_readonly { 8 } else { 0 }
         let b4 = if fr.is_readnone { 16 } else { 0 }
         let fbits = b0 | b1 | b2 | b3 | b4
-        out.push(fbits.wrapping_as(UInt8))
+        out.push(fbits.wrapping_as(u8))
         TpkgWriter.push_u32_le(out, fr.params.len())
         var pi = 0
         while pi < fr.params.len()
@@ -382,8 +388,8 @@ impl TautPkgCodec {
 
     pure fn decode_pub_sigs_section(
         buf Bytes,
-        start Int,
-        lim Int,
+        start int,
+        lim int,
         expected_status TautPkgProofStatus
     ) Result[TautPkgPubSigs, TautPkgVerifyError]
         ensures match result {
@@ -490,7 +496,7 @@ impl TautPkgCodec {
     {
         var out = Bytes.with_capacity(64)
         let fl = (if ko.has_kbc { 1 } else { 0 }) | (if ko.has_obj { 2 } else { 0 })
-        out.push(fl.wrapping_as(UInt8))
+        out.push(fl.wrapping_as(u8))
         TpkgWriter.push_u32_le(out, ko.fn_count)
         TpkgWriter.push_u32_le(out, ko.rc_plans)
         TpkgWriter.push_str(out, ko.kbc_sha256)
@@ -503,10 +509,10 @@ impl TautPkgCodec {
 
     pure fn decode_kbc_obj_section(
         buf Bytes,
-        start Int,
-        lim Int,
-        expected_has_kbc Bool,
-        expected_has_obj Bool
+        start int,
+        lim int,
+        expected_has_kbc bool,
+        expected_has_obj bool
     ) Result[TautPkgKbcObj, TautPkgVerifyError]
         ensures match result {
         Ok(_) => start >= 0 && lim >= start && lim <= buf.len()
@@ -589,8 +595,8 @@ impl TautPkgCodec {
 
     pure fn decode_dep_manifest_section(
         buf Bytes,
-        start Int,
-        lim Int,
+        start int,
+        lim int,
         expected_closure_sha Text
     ) Result[TautPkgDepManifest, TautPkgVerifyError]
         ensures match result { Ok(_) => start >= 0 && lim >= start && lim <= buf.len(), Err(_) => true }
@@ -687,9 +693,9 @@ impl TautPkgCodec {
         var hdr_prefix = Bytes.with_capacity(384)
         tpkg_push_magic(hdr_prefix)
         TpkgWriter.push_u16_le(hdr_prefix, h.policy.abi_ver.raw())
-        hdr_prefix.push(h.policy.packed_flags().wrapping_as(UInt8))
+        hdr_prefix.push(h.policy.packed_flags().wrapping_as(u8))
         let aflags = (if ko.has_kbc { 1 } else { 0 }) | (if ko.has_obj { 2 } else { 0 })
-        hdr_prefix.push(aflags.wrapping_as(UInt8))
+        hdr_prefix.push(aflags.wrapping_as(u8))
         hdr_prefix.push(ps.proof_receipt.status.tag())
         TpkgWriter.push_u16_le(hdr_prefix, TAUTPKG_SECTION_COUNT)
         TpkgWriter.push_str(hdr_prefix, h.pkg_name)
@@ -706,12 +712,21 @@ impl TautPkgCodec {
         let off2 = d_add(off1, s1.len())
 
         var sec_tbl = Bytes.with_capacity(TAUTPKG_SECTION_COUNT * TPKG_SECTION_ENTRY_LEN)
-        sec_tbl.push(TautPkgSectionId.SecPubSigs.tag()); sec_tbl.push(0u8)
-        TpkgWriter.push_u32_le(sec_tbl, off0); TpkgWriter.push_u32_le(sec_tbl, s0.len()); sec_tbl.append(sha0)
-        sec_tbl.push(TautPkgSectionId.SecKbcObj.tag()); sec_tbl.push(aflags.wrapping_as(UInt8))
-        TpkgWriter.push_u32_le(sec_tbl, off1); TpkgWriter.push_u32_le(sec_tbl, s1.len()); sec_tbl.append(sha1)
-        sec_tbl.push(TautPkgSectionId.SecDepManifest.tag()); sec_tbl.push(0u8)
-        TpkgWriter.push_u32_le(sec_tbl, off2); TpkgWriter.push_u32_le(sec_tbl, s2.len()); sec_tbl.append(sha2)
+        sec_tbl.push(TautPkgSectionId.SecPubSigs.tag())
+        sec_tbl.push(0u8)
+        TpkgWriter.push_u32_le(sec_tbl, off0)
+        TpkgWriter.push_u32_le(sec_tbl, s0.len())
+        sec_tbl.append(sha0)
+        sec_tbl.push(TautPkgSectionId.SecKbcObj.tag())
+        sec_tbl.push(aflags.wrapping_as(u8))
+        TpkgWriter.push_u32_le(sec_tbl, off1)
+        TpkgWriter.push_u32_le(sec_tbl, s1.len())
+        sec_tbl.append(sha1)
+        sec_tbl.push(TautPkgSectionId.SecDepManifest.tag())
+        sec_tbl.push(0u8)
+        TpkgWriter.push_u32_le(sec_tbl, off2)
+        TpkgWriter.push_u32_le(sec_tbl, s2.len())
+        sec_tbl.append(sha2)
         let sec_tbl_sha = CompilerPipeline.sha256_hex_bytes(sec_tbl)
         if sec_tbl_sha.len() != 64 { return Err(TautPkgVerifyError.ErrSectionTableCorrupt) }
 
@@ -735,7 +750,7 @@ impl TautPkgCodec {
     /// 126-byte section table (SHA-256 + contiguous bounds).
     pub pure fn decode_header_only(
         raw Bytes
-    ) Result[(TautPkgHeader, List[TautPkgSectionEntry], Int), TautPkgVerifyError]
+    ) Result[(TautPkgHeader, List[TautPkgSectionEntry], int), TautPkgVerifyError]
         ensures match result {
         Ok(_) => raw.len() >= 163
         Err(_) => true
@@ -871,7 +886,7 @@ impl TautPkgCodec {
         raw Bytes,
         hdr TautPkgHeader,
         entries List[TautPkgSectionEntry],
-        payload_start Int
+        payload_start int
     ) Result[TautPkgBundle, TautPkgVerifyError]
         ensures match result {
         Ok(_) => entries.len() == 3 && payload_start >= 0 && payload_start <= raw.len()
@@ -909,7 +924,7 @@ impl TautPkgCodec {
         var out = Bytes.with_capacity(512)
         tidx_push_magic(out)
         TpkgWriter.push_u16_le(out, idx.policy.abi_ver.raw())
-        out.push(idx.policy.packed_flags().wrapping_as(UInt8))
+        out.push(idx.policy.packed_flags().wrapping_as(u8))
         TpkgWriter.push_str(out, idx.policy.compiler_ver)
         TpkgWriter.push_str(out, idx.policy.target_triple)
         TpkgWriter.push_str(out, idx.std_tree_sha)
@@ -926,7 +941,7 @@ impl TautPkgCodec {
             TpkgWriter.push_str(out, e.source_tree_sha256)
             TpkgWriter.push_str(out, e.dep_closure_sha256)
             let afl = (if e.has_kbc { 1 } else { 0 }) | (if e.has_obj { 2 } else { 0 })
-            out.push(afl.wrapping_as(UInt8))
+            out.push(afl.wrapping_as(u8))
             out.push(e.proof_status.tag())
             TpkgWriter.push_str(out, e.kova_ver)
             TpkgWriter.push_str(out, e.obj_sha256)
@@ -946,7 +961,7 @@ impl TautPkgCodec {
     pub pure fn decode_std_index_verified(
         raw Bytes,
         expected_policy TautPkgPolicy,
-        require_exact_policy Bool
+        require_exact_policy bool
     ) Option[TautPkgStdIndex]
         ensures match result { Some(_) => raw.len() >= 40, None => true }
     {

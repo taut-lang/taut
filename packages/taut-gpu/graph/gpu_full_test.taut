@@ -7,7 +7,7 @@
 import std.testing
 import taut_gpu.tile
 
-fn must_shape(r Int, c Int, dt tile.TileDType) TensorShape {
+fn must_shape(r int, c int, dt tile.TileDType) TensorShape {
     match TensorShape.row_major(r, c, dt) {
         Ok(s) => s
         Err(e) => {

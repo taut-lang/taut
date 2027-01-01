@@ -10,10 +10,10 @@ pub record AuditCovCli {
     pub std_dir        Text
     pub cache_dir      Text
     pub allowlist_path Text
-    pub check_all      Bool
+    pub check_all      bool
     pub json_out       Text
     pub root_dir       Text
-    pub show_help      Bool
+    pub show_help      bool
 }
 
 impl AuditCovCli {
@@ -118,7 +118,7 @@ impl AuditCovCli {
         io.println("  --root ROOT            Repository root directory (default: .)")
     }
 
-    pub fn run(self) Int {
+    pub fn run(self) int {
         if self.show_help {
             AuditCovCli.print_help()
             return 0
@@ -174,7 +174,7 @@ impl AuditCovCli {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let cli = match AuditCovCli.parse(args.program_args()) {
         Ok(c) => c
         Err(msg) => {

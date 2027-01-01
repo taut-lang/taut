@@ -19,33 +19,33 @@ record FrameRecField {
 record FrameFnMeta {
     fn_name     Text
     owner_ty    Text
-    is_opaque   Bool
-    is_extern   Bool
-    has_body    Bool
+    is_opaque   bool
+    is_extern   bool
+    has_body    bool
     param_names List[Text]
-    param_inout List[Bool]
+    param_inout List[bool]
     param_tys   List[Text]
     body        List[syntax.StmtId]
 }
 
 record FrameParamCallEdge {
-    caller_idx       Int
+    caller_idx       int
     callee_key       Text
-    caller_param_idx Int
+    caller_param_idx int
     prefix           Text
-    callee_param_idx Int
+    callee_param_idx int
 }
 
 record FrameFnCallEdge {
-    caller_idx Int
+    caller_idx int
     callee_key Text
 }
 
 record ParamPathHit {
-    param_idx     Int
+    param_idx     int
     rel_path      Text
-    is_whole      Bool
-    through_index Bool
+    is_whole      bool
+    through_index bool
 }
 
 // ============================================================================
@@ -77,7 +77,7 @@ impl FrameAnalyzer {
         }
     }
 
-    pure fn find_fn_idx(self, key Text) Option[Int] {
+    pure fn find_fn_idx(self, key Text) Option[int] {
         let hit = self.fn_idx_map.get(key)
         if hit >= 0 && hit < len(self.fns) {
             return Some(hit)
@@ -226,12 +226,12 @@ impl FrameAnalyzer {
         d syntax.DeclNode,
         full_name Text,
         owner_ty Text,
-        is_extern Bool
+        is_extern bool
     ) {
         let is_opaque = attrs_has(d.attrs, "verify.opaque")
         let has_body = len(d.body) > 0
         var pnames List[Text] = []
-        var pinout List[Bool] = []
+        var pinout List[bool] = []
         var ptys List[Text] = []
         var pframes List[ParamFrame] = []
         var pi = 0
@@ -274,7 +274,7 @@ impl FrameAnalyzer {
         self.summaries.push(summary)
     }
 
-    pure fn find_param_idx(pnames List[Text], shadowed List[Text], name Text) Option[Int] {
+    pure fn find_param_idx(pnames List[Text], shadowed List[Text], name Text) Option[int] {
         if frame_text_list_contains(shadowed, name) {
             return None
         }
@@ -293,7 +293,7 @@ impl FrameAnalyzer {
         eid syntax.ExprId,
         pnames List[Text],
         shadowed List[Text],
-        depth Int
+        depth int
     ) Option[ParamPathHit] {
         if depth > FRAME_MAX_DEPTH || !eid.is_some() {
             return None
@@ -359,7 +359,7 @@ impl FrameAnalyzer {
         }
     }
 
-    pure fn record_param_read(inout self, fn_idx Int, hit ParamPathHit) {
+    pure fn record_param_read(inout self, fn_idx int, hit ParamPathHit) {
         if fn_idx < 0 || fn_idx >= len(self.summaries) {
             return
         }
@@ -373,7 +373,7 @@ impl FrameAnalyzer {
         }
     }
 
-    pure fn record_param_write(inout self, fn_idx Int, hit ParamPathHit) {
+    pure fn record_param_write(inout self, fn_idx int, hit ParamPathHit) {
         if fn_idx < 0 || fn_idx >= len(self.summaries) {
             return
         }
@@ -398,7 +398,7 @@ impl FrameAnalyzer {
 
     /// Fail-closed fallback for an entire function (used when recursion depth cap is hit
     /// or analysis cannot safely bound effects): widens all `inout` params to `All` and globals.
-    pure fn fail_closed_fn(inout self, fn_idx Int) {
+    pure fn fail_closed_fn(inout self, fn_idx int) {
         if fn_idx < 0 || fn_idx >= len(self.summaries) {
             return
         }
@@ -421,11 +421,11 @@ impl FrameAnalyzer {
     pure fn walk_lvalue_indices(
         inout self,
         arena syntax.AstArena,
-        fn_idx Int,
+        fn_idx int,
         eid syntax.ExprId,
         pnames List[Text],
         shadowed List[Text],
-        depth Int
+        depth int
     ) {
         if depth > FRAME_MAX_DEPTH {
             self.fail_closed_fn(fn_idx)
@@ -449,11 +449,11 @@ impl FrameAnalyzer {
     pure fn walk_stmts(
         inout self,
         arena syntax.AstArena,
-        fn_idx Int,
+        fn_idx int,
         stmts List[syntax.StmtId],
         pnames List[Text],
         shadowed List[Text],
-        depth Int
+        depth int
     ) {
         if depth > FRAME_MAX_DEPTH {
             self.fail_closed_fn(fn_idx)
@@ -549,11 +549,11 @@ impl FrameAnalyzer {
     pure fn fail_closed_unknown_call(
         inout self,
         arena syntax.AstArena,
-        fn_idx Int,
+        fn_idx int,
         args List[syntax.ExprId],
         pnames List[Text],
         shadowed List[Text],
-        depth Int
+        depth int
     ) {
         self.summaries[fn_idx].reads_global = true
         self.summaries[fn_idx].writes_global = true
@@ -577,14 +577,14 @@ impl FrameAnalyzer {
     pure fn bind_known_call_args(
         inout self,
         arena syntax.AstArena,
-        fn_idx Int,
+        fn_idx int,
         callee_key Text,
-        arg_offset Int,
+        arg_offset int,
         args List[syntax.ExprId],
         arg_names List[Text],
         pnames List[Text],
         shadowed List[Text],
-        depth Int
+        depth int
     ) {
         self.fn_edges.push(FrameFnCallEdge { caller_idx = fn_idx, callee_key = callee_key })
         let callee_idx_opt = self.find_fn_idx(callee_key)
@@ -639,11 +639,11 @@ impl FrameAnalyzer {
     pure fn walk_expr(
         inout self,
         arena syntax.AstArena,
-        fn_idx Int,
+        fn_idx int,
         eid syntax.ExprId,
         pnames List[Text],
         shadowed List[Text],
-        depth Int
+        depth int
     ) {
         if depth > FRAME_MAX_DEPTH {
             self.fail_closed_fn(fn_idx)
@@ -802,11 +802,11 @@ impl FrameAnalyzer {
     pure fn walk_method_call_expr(
         inout self,
         arena syntax.AstArena,
-        fn_idx Int,
+        fn_idx int,
         en syntax.ExprNode,
         pnames List[Text],
         shadowed List[Text],
-        depth Int
+        depth int
     ) {
         // Case A: Receiver is rooted at a parameter (e.g. `acc.bump()`, `s.inner.advance()`, `acc.items.push(x)`)
         match FrameAnalyzer.extract_param_path(arena, en.lhs, pnames, shadowed, 0) {
@@ -917,13 +917,13 @@ impl FrameAnalyzer {
     pure fn run_fixpoint(inout self) {
         let n_fns = len(self.summaries)
         // Pre-resolve callee indices ONCE before fixpoint loop (eliminates repeated hash lookups)
-        var fe_cidx List[Int] = []
+        var fe_cidx List[int] = []
         var rfi = 0
         while rfi < len(self.fn_edges) {
             fe_cidx.push(self.find_fn_idx(self.fn_edges[rfi].callee_key) ?? -1)
             rfi = v_inc(rfi)
         }
-        var pe_cidx List[Int] = []
+        var pe_cidx List[int] = []
         var rpi = 0
         while rpi < len(self.param_edges) {
             pe_cidx.push(self.find_fn_idx(self.param_edges[rpi].callee_key) ?? -1)
@@ -1033,11 +1033,13 @@ impl FrameAnalyzer {
             iter = v_inc(iter)
         }
         if !converged {
-            var si = 0; let n_s = len(self.summaries)
+            var si = 0
+            let n_s = len(self.summaries)
             while si < n_s && si < len(self.summaries) {
                 self.summaries[si].reads_global = true
                 self.summaries[si].writes_global = true
-                var pi = 0; let n_sp = len(self.summaries[si].params)
+                var pi = 0
+                let n_sp = len(self.summaries[si].params)
                 while pi < n_sp && pi < len(self.summaries[si].params) {
                     discard self.summaries[si].params[pi].reads.set_all()
                     if self.summaries[si].params[pi].is_inout {
@@ -1049,7 +1051,8 @@ impl FrameAnalyzer {
                 si = v_inc(si)
             }
         }
-        var si = 0; let n_s2 = len(self.summaries)
+        var si = 0
+        let n_s2 = len(self.summaries)
         while si < n_s2 && si < len(self.summaries) && si < len(self.fns) {
             self.summaries[si].finalize(self.fns[si].param_tys)
             si = v_inc(si)
@@ -1101,7 +1104,7 @@ impl FrameAnalyzer {
         b FnFrameSummary,
         args_a List[Text],
         args_b List[Text]
-    ) Bool {
+    ) bool {
         if a.writes_global && (b.reads_global || b.writes_global) {
             return false
         }

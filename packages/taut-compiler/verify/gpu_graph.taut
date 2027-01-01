@@ -9,7 +9,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Static classification of a Stage-3 `@gpu.graph` function's fusion shape.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum GpuFusionKind {
     GfNone = 0
@@ -20,10 +20,10 @@ pub enum GpuFusionKind {
 
 /// Verified `@gpu.graph` analysis plan produced by Stage-3 `verify/`.
 pub record GpuGraphPlan {
-    pub is_gpu_graph Bool
+    pub is_gpu_graph bool
     pub mode         Text
     pub fusion_kind  GpuFusionKind
-    pub arg_count    Int
+    pub arg_count    int
 }
 
 impl GpuGraphPlan {
@@ -40,12 +40,12 @@ impl GpuGraphPlan {
 }
 
 /// Returns `true` iff `mode` is an accepted `@gpu.graph("<mode>")` graph mode.
-pub pure fn gpu_graph_mode_valid(mode Text) Bool {
+pub pure fn gpu_graph_mode_valid(mode Text) bool {
     mode.match("" | "tensor_dataflow" | "autograd" | "linear_relu" | "mlp")
 }
 
 /// Returns `true` iff expression `eid` contains any `unsafe { ... }` block (forbidden inside `@gpu.graph`).
-pure fn expr_contains_unsafe(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn expr_contains_unsafe(arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
     if !eid.is_some() || depth > 48 {
         return false
     }
@@ -93,7 +93,7 @@ pure fn expr_contains_unsafe(arena syntax.AstArena, eid syntax.ExprId, depth Int
 }
 
 /// Returns `true` iff any statement in `stmts` contains an `unsafe { ... }` block.
-pure fn stmts_contain_unsafe(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+pure fn stmts_contain_unsafe(arena syntax.AstArena, stmts List[syntax.StmtId], depth int) bool {
     if depth > 48 {
         return false
     }
@@ -143,7 +143,7 @@ pure fn gpu_v_resolve_binding(
     eid syntax.ExprId,
     bnames List[Text],
     bexprs List[syntax.ExprId],
-    depth Int
+    depth int
 ) syntax.ExprId {
     if !eid.is_some() || depth > 16 {
         return eid
@@ -187,8 +187,8 @@ pure fn gpu_v_match_matmul(
     eid syntax.ExprId,
     bnames List[Text],
     bexprs List[syntax.ExprId],
-    depth Int
-) (Bool, syntax.ExprId, syntax.ExprId) {
+    depth int
+) (bool, syntax.ExprId, syntax.ExprId) {
     let cur = gpu_v_resolve_binding(arena, eid, bnames, bexprs, depth)
     match arena_get_expr(arena, cur) {
         Some(en) => {
@@ -216,8 +216,8 @@ pure fn gpu_v_match_linear_relu(
     eid syntax.ExprId,
     bnames List[Text],
     bexprs List[syntax.ExprId],
-    depth Int
-) (Bool, syntax.ExprId, syntax.ExprId, syntax.ExprId) {
+    depth int
+) (bool, syntax.ExprId, syntax.ExprId, syntax.ExprId) {
     if depth > 12 {
         return (false, syntax.ExprId.none(), syntax.ExprId.none(), syntax.ExprId.none())
     }

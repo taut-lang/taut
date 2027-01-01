@@ -19,7 +19,7 @@ impl ScratchArena {
     /// Fallibly creates a scratch arena with exact byte capacity `cap` (no clamping or hidden growth).
     /// Returns `Err(AllocErr.InvalidLayout)` if `cap <= 0 || cap > 1073741824`,
     /// or `Err(AllocErr.OutOfMemory)` if the OS allocator returns null.
-    pub fn try_with_capacity(cap Int) Result[ScratchArena, AllocErr]
+    pub fn try_with_capacity(cap int) Result[ScratchArena, AllocErr]
         ensures match result {
         Ok(a) => a.cap == cap && a.used == 0 && a.cap > 0 && a.cap <= 1073741824
         Err(_) => true
@@ -39,7 +39,7 @@ impl ScratchArena {
     /// NEVER grows implicitly on the heap: returns `Err(AllocErr.CapacityExceeded)` when full,
     /// `Err(AllocErr.InvalidLayout)` when `n < 0 || n > 1073741824` or `align` is not a power of
     /// two in `1..=4096`, and `Err(AllocErr.OutOfMemory)` if the arena has no backing buffer.
-    pub fn try_alloc_aligned(inout self, n Int, align Int) Result[ArenaSlice, AllocErr]
+    pub fn try_alloc_aligned(inout self, n int, align int) Result[ArenaSlice, AllocErr]
         ensures match result {
         Ok(sl) => sl.off >= 0 && sl.len == n && self.used <= self.cap
         Err(_) => true
@@ -69,7 +69,7 @@ impl ScratchArena {
     }
 
     /// Fallible 8-byte-aligned bump allocation (zero implicit heap growth).
-    pub fn try_alloc(inout self, n Int) Result[ArenaSlice, AllocErr]
+    pub fn try_alloc(inout self, n int) Result[ArenaSlice, AllocErr]
         ensures match result {
         Ok(sl) => sl.off >= 0 && sl.len == n
         Err(_) => true
@@ -77,8 +77,8 @@ impl ScratchArena {
     {
         match self.try_alloc_aligned(n, 8) {
             Ok(sl) => {
-                let off Int = sl.off
-                let slen Int = sl.len
+                let off int = sl.off
+                let slen int = sl.len
                 if off >= 0 && slen == n {
                     Ok(ArenaSlice { off = off, len = slen })
                 } else {
@@ -90,7 +90,7 @@ impl ScratchArena {
     }
 
     /// Fallible 8-byte-aligned zero-initialized bump allocation (zero implicit heap growth).
-    pub fn try_alloc_zeroed(inout self, n Int) Result[ArenaSlice, AllocErr]
+    pub fn try_alloc_zeroed(inout self, n int) Result[ArenaSlice, AllocErr]
         ensures match result {
         Ok(sl) => sl.off >= 0 && sl.len == n
         Err(_) => true
@@ -111,12 +111,12 @@ impl ScratchArena {
 // Allocator B: Scoped TLS Context Bump Allocator (`AllocScope`, `with_bump_scope`)
 // =========================================================================
 
-extern "C" fn taut_alloc_scope_prepare(cap_bytes Int) Int
+extern "C" fn taut_alloc_scope_prepare(cap_bytes int) int
 extern "C" fn taut_alloc_scope_commit()
-extern "C" fn taut_alloc_scope_enter(cap_bytes Int) Int
-extern "C" fn taut_alloc_scope_exit(mark Int)
-extern "C" fn taut_alloc_scope_used() Int
-extern "C" fn taut_alloc_scope_active() Int
+extern "C" fn taut_alloc_scope_enter(cap_bytes int) int
+extern "C" fn taut_alloc_scope_exit(mark int)
+extern "C" fn taut_alloc_scope_used() int
+extern "C" fn taut_alloc_scope_active() int
 
 /// Linear-typestate scoped TLS bump allocator handle (`E0821` guarantees balanced exit).
 /// While an `AllocScope` is active on the current thread, temporary Perceus allocations
@@ -127,15 +127,15 @@ extern "C" fn taut_alloc_scope_active() Int
 @mem.thread_local
 @linear
 pub record AllocScope {
-    mark Int
-    cap  Int
+    mark int
+    cap  int
 }
 
 impl AllocScope {
     /// Enters a thread-local scoped bump allocator ensuring at least `cap_bytes` of slab space.
     /// Returns `Err(AllocErr.InvalidLayout)` for non-positive or > 1 GiB capacities,
     /// `Err(AllocErr.CapacityExceeded)` if scope nesting exceeds 64, or `Err(AllocErr.OutOfMemory)`.
-    pub fn enter(cap_bytes Int) Result[AllocScope, AllocErr] {
+    pub fn enter(cap_bytes int) Result[AllocScope, AllocErr] {
         if cap_bytes <= 0 || cap_bytes > 1073741824 {
             return Err(AllocErr.InvalidLayout)
         }
@@ -159,14 +159,14 @@ impl AllocScope {
     /// Returns `true` if any bump scope is currently active on the calling thread.
     @no_heap
     @no_cow
-    pub fn is_active() Bool {
+    pub fn is_active() bool {
         unsafe { taut_alloc_scope_active() } != 0
     }
 
     /// Bytes bump-allocated inside the innermost active scope on the calling thread.
     @no_heap
     @no_cow
-    pub fn current_used_bytes() Int
+    pub fn current_used_bytes() int
         ensures result >= 0
     {
         let u = _alloc_scope_used_raw()
@@ -177,7 +177,7 @@ impl AllocScope {
     @borrow
     @no_heap
     @no_cow
-    pub fn used_bytes(self) Int
+    pub fn used_bytes(self) int
         ensures result >= 0
     {
         let u = _alloc_scope_used_raw()
@@ -188,7 +188,7 @@ impl AllocScope {
     @borrow
     @no_heap
     @no_cow
-    pub pure fn capacity(self) Int
+    pub pure fn capacity(self) int
         ensures result >= 0
     {
         if self.cap >= 0 { self.cap } else { 0 }
@@ -208,7 +208,7 @@ impl AllocScope {
 /// reclaiming all temporary bump allocations in O(1) before returning `Ok(result)`.
 /// `R` should be a scalar or non-bump-allocated value (temporary allocations inside `body`
 /// must not escape past the scope exit).
-pub fn with_bump_scope[R](cap_bytes Int, body fn() R) Result[R, AllocErr] {
+pub fn with_bump_scope[R](cap_bytes int, body fn() R) Result[R, AllocErr] {
     if cap_bytes <= 0 || cap_bytes > 1073741824 {
         return Err(AllocErr.InvalidLayout)
     }
@@ -233,75 +233,75 @@ pub fn with_bump_scope[R](cap_bytes Int, body fn() R) Result[R, AllocErr] {
 // Minimal Encapsulated Memory FFI Leaves (`ScratchArena` & `AllocScope`)
 // =========================================================================
 
-fn _arena_alloc_buf_raw(cap Int) Int {
+fn _arena_alloc_buf_raw(cap int) int {
     if cap <= 0 {
         return 0
     }
-    unsafe { raw_alloc(cap).as(Int) }
+    unsafe { raw_alloc(cap).as(int) }
 }
 
 /// Allocates a `new_cap`-byte buffer, copies `copy_len` bytes from `old_buf` when non-null,
 /// and frees `old_buf` ONLY after `new_buf != 0` succeeds (fail-closed OOM safety: zero NULL deref).
-fn _arena_grow_buf_raw(old_buf Int, old_cap Int, copy_len Int, new_cap Int) Int {
+fn _arena_grow_buf_raw(old_buf int, old_cap int, copy_len int, new_cap int) int {
     if new_cap <= 0 {
         return 0
     }
-    let new_buf = unsafe { raw_alloc(new_cap).as(Int) }
+    let new_buf = unsafe { raw_alloc(new_cap).as(int) }
     if new_buf == 0 {
         return 0
     }
     if old_buf != 0 && copy_len > 0 && copy_len <= new_cap {
         unsafe {
-            discard raw_memcpy(new_buf.as(MutPtr[UInt8]), old_buf.as(Ptr[UInt8]), copy_len)
+            discard raw_memcpy(new_buf.as(MutPtr[u8]), old_buf.as(Ptr[u8]), copy_len)
         }
     }
     if old_buf != 0 && old_cap > 0 {
         unsafe {
-            discard raw_free(old_buf.as(MutPtr[UInt8]), old_cap)
+            discard raw_free(old_buf.as(MutPtr[u8]), old_cap)
         }
     }
     new_buf
 }
 
-fn _arena_zero_slice_raw(buf Int, off Int, n Int) {
+fn _arena_zero_slice_raw(buf int, off int, n int) {
     if buf == 0 || off < 0 || n <= 0 {
         return
     }
     unsafe {
-        discard raw_memset(buf.wrapping_add(off).as(MutPtr[UInt8]), 0, n)
+        discard raw_memset(buf.wrapping_add(off).as(MutPtr[u8]), 0, n)
     }
 }
 
-fn _arena_read_u8_raw(buf Int, off Int) Int
+fn _arena_read_u8_raw(buf int, off int) int
     ensures 0 <= result && result <= 255
 {
     if buf == 0 || off < 0 {
         return 0
     }
-    let b = unsafe { (ptr_read(buf.wrapping_add(off).as(Ptr[UInt8])).as(Int)) & 255 }
+    let b = unsafe { (ptr_read(buf.wrapping_add(off).as(Ptr[u8])).as(int)) & 255 }
     if b < 0 { 0 } else if b > 255 { 255 } else { b }
 }
 
-fn _arena_write_u8_raw(buf Int, off Int, val Int) {
+fn _arena_write_u8_raw(buf int, off int, val int) {
     if buf == 0 || off < 0 {
         return
     }
     unsafe {
-        ptr_write(buf.wrapping_add(off).as(MutPtr[UInt8]), (val & 255).as(UInt8))
+        ptr_write(buf.wrapping_add(off).as(MutPtr[u8]), (val & 255).as(u8))
     }
 }
 
-fn _arena_copy_from_bytes_raw(buf Int, off Int, src Bytes, n Int) {
+fn _arena_copy_from_bytes_raw(buf int, off int, src Bytes, n int) {
     if buf == 0 || off < 0 || n <= 0 || n > src.len() {
         return
     }
     let sp = unsafe { bytes_ptr(src) }
     unsafe {
-        discard raw_memcpy(buf.wrapping_add(off).as(MutPtr[UInt8]), sp, n)
+        discard raw_memcpy(buf.wrapping_add(off).as(MutPtr[u8]), sp, n)
     }
 }
 
-fn _arena_copy_to_bytes_raw(buf Int, off Int, n Int) Bytes
+fn _arena_copy_to_bytes_raw(buf int, off int, n int) Bytes
     requires n >= 0
 {
     if n <= 0 {
@@ -309,9 +309,9 @@ fn _arena_copy_to_bytes_raw(buf Int, off Int, n Int) Bytes
     }
     let out = bytes_filled(n, 0)
     if buf != 0 && off >= 0 {
-        let dp = unsafe { bytes_ptr(out).as(MutPtr[UInt8]) }
+        let dp = unsafe { bytes_ptr(out).as(MutPtr[u8]) }
         unsafe {
-            discard raw_memcpy(dp, buf.wrapping_add(off).as(Ptr[UInt8]), n)
+            discard raw_memcpy(dp, buf.wrapping_add(off).as(Ptr[u8]), n)
         }
     }
     out
@@ -319,6 +319,6 @@ fn _arena_copy_to_bytes_raw(buf Int, off Int, n Int) Bytes
 
 @no_heap
 @no_cow
-fn _alloc_scope_used_raw() Int {
+fn _alloc_scope_used_raw() int {
     unsafe { taut_alloc_scope_used() }
 }

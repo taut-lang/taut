@@ -7,7 +7,7 @@
 import std.text
 import std.verify
 
-pure fn tc_is_metal(t TileTarget) Bool {
+pure fn tc_is_metal(t TileTarget) bool {
     match t {
         TtMsl => true
         _ => false
@@ -152,7 +152,7 @@ pure fn tc_emit_flash_attn(b text.TextBuilder, k TileKernelSpec, t TileTarget) {
     tc_emit_flash_attn_ex(b, k, t, false)
 }
 
-pure fn tc_emit_flash_attn_ex(b text.TextBuilder, k TileKernelSpec, t TileTarget, start_row_arg Bool) {
+pure fn tc_emit_flash_attn_ex(b text.TextBuilder, k TileKernelSpec, t TileTarget, start_row_arg bool) {
     let kn = tile_sanitize_ident(k.name)
     let ty = tc_ty(k.dtype, t)
     let seq = if k.dim_m >= 1 && k.dim_m <= 65536 { k.dim_m } else { 1 }
@@ -612,7 +612,7 @@ pure fn tc_emit_pointwise_or_match(b text.TextBuilder, k TileKernelSpec, t TileT
 
 impl TileModule {
     /// Emits only the MSL kernel bodies (without `#include` header) for composing into a combined module.
-    pub pure fn emit_msl_body_ex(self, start_row_arg Bool) Text {
+    pub pure fn emit_msl_body_ex(self, start_row_arg bool) Text {
         let b = text.TextBuilder.new()
         for k in self.kernels {
             match k.kind {
@@ -653,7 +653,7 @@ impl TileModule {
     }
 
     /// Emits only the CUDA/HIP kernel bodies (without `#include` headers) for composing into a combined module.
-    pub pure fn emit_cuda_body_ex(self, target TileTarget, start_row_arg Bool) Text {
+    pub pure fn emit_cuda_body_ex(self, target TileTarget, start_row_arg bool) Text {
         let b = text.TextBuilder.new()
         for k in self.kernels {
             match k.kind {

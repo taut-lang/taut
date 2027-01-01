@@ -23,17 +23,17 @@ pub trait MatMul[Rhs = Self] {
     type Output
     pure fn matmul(self, other Rhs) Self.Output
 }
-pub record Matrix[M Int, N Int, DType = Float32] {
-    pub tag Int
+pub record Matrix[M int, N int, DType = f32] {
+    pub tag int
 }
-impl[M Int, K Int, N Int, DType] MatMul[Matrix[K, N, DType]] for Matrix[M, K, DType] {
+impl[M int, K int, N int, DType] MatMul[Matrix[K, N, DType]] for Matrix[M, K, DType] {
     type Output = Matrix[M, N, DType]
     pub pure fn matmul(self, other Matrix[K, N, DType]) Matrix[M, N, DType] {
         Matrix { tag = self.tag + other.tag }
     }
 }
 pub record Square2 {
-    pub v Int
+    pub v int
 }
 impl MatMul for Square2 {
     type Output = Square2
@@ -41,9 +41,9 @@ impl MatMul for Square2 {
         Square2 { v = self.v * other.v }
     }
 }
-pub record Mat2x3 { pub v Int }
-pub record Vec3 { pub v Int }
-pub record Vec2 { pub v Int }
+pub record Mat2x3 { pub v int }
+pub record Vec3 { pub v int }
+pub record Vec2 { pub v int }
 impl MatMul[Vec3] for Mat2x3 {
     type Output = Vec2
     pub pure fn matmul(self, other Vec3) Vec2 {
@@ -57,16 +57,16 @@ impl MatMul[Vec3] for Mat2x3 {
 pub pure fn mm_f32_default(a Matrix[2, 3], b Matrix[3, 4]) Matrix[2, 4] {
     a @ b
 }
-pub pure fn mm_f32_equiv(a Matrix[2, 3, Float32], b Matrix[3, 4, DType = Float32]) Matrix[2, 4, DType = Float32] {
+pub pure fn mm_f32_equiv(a Matrix[2, 3, f32], b Matrix[3, 4, DType = f32]) Matrix[2, 4, DType = f32] {
     a @ b
 }
-pub pure fn mm_f16(a Matrix[2, 3, Float16], b Matrix[3, 4, DType = Float16]) Matrix[2, 4, Float16] {
+pub pure fn mm_f16(a Matrix[2, 3, f16], b Matrix[3, 4, DType = f16]) Matrix[2, 4, f16] {
     a @ b
 }
 pub pure fn mm_chained(a Matrix[2, 3], b Matrix[3, 4], c Matrix[4, 5]) Matrix[2, 5] {
     (a @ b) @ c
 }
-pub pure fn mm_poly[M Int, K Int, N Int, DType](a Matrix[M, K, DType], b Matrix[K, N, DType]) Matrix[M, N, DType] {
+pub pure fn mm_poly[M int, K int, N int, DType](a Matrix[M, K, DType], b Matrix[K, N, DType]) Matrix[M, N, DType] {
     a @ b
 }
 pub pure fn mm_square_default_rhs(a Square2, b Square2) Square2 {
@@ -104,7 +104,7 @@ pub pure fn bad_dim(a Matrix[2, 3], b Matrix[5, 4]) Matrix[2, 4] {
 
     // 3. Negative 2: DType mismatch (`Matrix[2, 3, Float32] @ Matrix[3, 4, Float16]`) -> E0205
     let bad_dtype = hdr ++ """
-pub pure fn bad_dt(a Matrix[2, 3, Float32], b Matrix[3, 4, Float16]) Matrix[2, 4] {
+pub pure fn bad_dt(a Matrix[2, 3, f32], b Matrix[3, 4, f16]) Matrix[2, 4] {
     a @ b
 }
 """
@@ -113,7 +113,7 @@ pub pure fn bad_dt(a Matrix[2, 3, Float32], b Matrix[3, 4, Float16]) Matrix[2, 4
 
     // 4. Negative 3: Default Float32 vs explicit Float16 mismatch (`Matrix[2, 3] @ Matrix[3, 4, DType = Float16]`) -> E0205
     let bad_def_dtype = hdr ++ """
-pub pure fn bad_def_dt(a Matrix[2, 3], b Matrix[3, 4, DType = Float16]) Matrix[2, 4] {
+pub pure fn bad_def_dt(a Matrix[2, 3], b Matrix[3, 4, DType = f16]) Matrix[2, 4] {
     a @ b
 }
 """
@@ -131,7 +131,7 @@ pub pure fn bad_out(a Matrix[2, 3], b Matrix[3, 4]) Matrix[2, 5] {
 
     // 6. Negative 5: Symbolic inner-dim mismatch (`Matrix[M, K] @ Matrix[P, N]`) -> E0205
     let bad_sym = hdr ++ """
-pub pure fn bad_sym[M Int, K Int, P Int, N Int](a Matrix[M, K], b Matrix[P, N]) Matrix[M, N] {
+pub pure fn bad_sym[M int, K int, P int, N int](a Matrix[M, K], b Matrix[P, N]) Matrix[M, N] {
     a @ b
 }
 """
@@ -148,7 +148,7 @@ pub pure fn bad_sq(a Square2, b Vec3) Square2 {
     testing.assert_true(!r6.ok && r6.has_code(DiagCode.E0205), "Square2 @ Vec3 MUST fail with E0205")
 
     // 8. Negative 7: Missing `MatMul` impl (`Int @ Int`) -> E0205
-    let bad_int = "pub pure fn bad_int(a Int, b Int) Int { a @ b }\n"
+    let bad_int = "pub pure fn bad_int(a int, b int) int { a @ b }\n"
     let r7 = PureVerifier.check_source(bad_int, false)
     testing.assert_true(!r7.ok && r7.has_code(DiagCode.E0205), "Int @ Int with no MatMul impl MUST fail with E0205")
 
@@ -158,7 +158,7 @@ pub trait MatMul[Rhs = Self] {
     type Output
     pure fn matmul(self, other Rhs) Self.Output
 }
-pub record BadM { pub v Int }
+pub record BadM { pub v int }
 impl MatMul for BadM {
     pub pure fn matmul(self, other BadM) Self.Output { self }
 }
@@ -170,9 +170,9 @@ impl MatMul for BadM {
     let d63_hdr = """
 @external_pkg
 pub record FiniteTensor {
-    rows Int
-    cols Int
-    data List[Float]
+    rows int
+    cols int
+    data List[float]
 }
 """
     let bad_forge = d63_hdr ++ """

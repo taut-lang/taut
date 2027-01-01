@@ -5,6 +5,7 @@
 .DS_Store
 .env
 .env.*
+.taut/
 .taut-cache/
 .tenon-cache/
 benchmarks/bin/
@@ -17,4 +18,5 @@ examples/showcase/web_openui_studio/openui.mjs
 **/__pycache__/
 /output/
 proofs/lean4/.lake/
+.taut_seal_build.json
 

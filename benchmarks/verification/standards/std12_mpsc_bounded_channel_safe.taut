@@ -18,12 +18,12 @@ pub enum ChanRej {
 
 // Capacity = 3; conservation invariant: sent_p0 + sent_p1 == buffered + received && 0 <= buffered <= 3
 pub record MpscState {
-    buffered Int
-    sent_p0 Int
-    sent_p1 Int
-    received Int
-    closed Bool
-    where 0 <= buffered && buffered <= 3
+    buffered int
+    sent_p0 int
+    sent_p1 int
+    received int
+    closed bool
+        where 0 <= buffered && buffered <= 3
         && 0 <= sent_p0 && sent_p0 <= 4
         && 0 <= sent_p1 && sent_p1 <= 4
         && 0 <= received && received <= 8
@@ -37,7 +37,7 @@ pub pure fn mpsc_evs(s MpscState) List[ChanEv] {
     [Prod0Send, Prod1Send, ConsRecv, Close]
 }
 
-pub pure fn inv_mpsc_conservation(s MpscState) Bool {
+pub pure fn inv_mpsc_conservation(s MpscState) bool {
     s.sent_p0 + s.sent_p1 == s.buffered + s.received
         && 0 <= s.buffered && s.buffered <= 3
 }
@@ -96,31 +96,31 @@ impl StateMachine for MpscState {
 }
 
 @linear pub record SendPermit {
-    slot Int
+    slot int
 }
 
 impl SendPermit {
-    pub pure fn reserve(slot Int) SendPermit
+    pub pure fn reserve(slot int) SendPermit
         ensures result.slot == slot
     {
         SendPermit { slot = slot }
     }
 
-    pub fn commit_send(self) Int
+    pub fn commit_send(self) int
         requires 0 <= self.slot && self.slot < 3
         ensures result == self.slot
     {
         self.slot
     }
 
-    pub fn cancel_send(self) Int
+    pub fn cancel_send(self) int
         ensures result == -1
     {
         -1
     }
 }
 
-pub fn reserve_and_deliver(slot Int, ok Bool) Int
+pub fn reserve_and_deliver(slot int, ok bool) int
     requires 0 <= slot && slot < 3
     ensures ok => result == slot
     ensures !ok => result == -1
@@ -133,7 +133,7 @@ pub fn reserve_and_deliver(slot Int, ok Bool) Int
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let s0 = init_mpsc()
     let s1 = match s0.step(Prod0Send) { Ok(v) => v, Err(_) => s0 }
     let s2 = match s1.step(Prod1Send) { Ok(v) => v, Err(_) => s1 }

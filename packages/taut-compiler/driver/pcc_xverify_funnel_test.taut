@@ -15,9 +15,9 @@ import std.text
 fn test_pcc_funnel_1_weak_vs_strong_sort_and_require_strong_specs() {
     let weak_sort = """
 pub record Arr2 {
-    pub a0     Int
-    pub a1     Int
-    pub length Int
+    pub a0     int
+    pub a1     int
+    pub length int
 }
 
 pub fn sort2_weak_no_perm(inout a Arr2)
@@ -51,9 +51,9 @@ pub fn sort2_weak_no_perm(inout a Arr2)
     // Strong sort (`sorted + len + sum conservation + exact permutation`) -> `Strong`!
     let strong_sort = """
 pub record Arr2 {
-    pub a0     Int
-    pub a1     Int
-    pub length Int
+    pub a0     int
+    pub a1     int
+    pub length int
 }
 
 pub fn sort2_strong_perm(inout a Arr2)
@@ -92,13 +92,13 @@ pub fn sort2_strong_perm(inout a Arr2)
 @test
 fn test_pcc_funnel_2_stage4_4component_cache_hit_invalidation_and_tamper() {
     let base_src = """
-pub pure fn sibling_untouched(z Int) Int
+pub pure fn sibling_untouched(z int) int
     ensures result == z + 10
 {
     z + 10
 }
 
-pub pure fn clamp_nonneg(x Int) Int
+pub pure fn clamp_nonneg(x int) int
     requires x >= -1000 && x <= 1000
     ensures result >= 0
     ensures x < 0 => result == 0
@@ -221,35 +221,35 @@ pub pure fn clamp_nonneg(x Int) Int
 fn test_pcc_funnel_3_live_before_vs_after_speedup_benchmark() {
     // Realistic multi-function file where target `clamp_range` has 10+ mutants plus 4 untouched siblings!
     let bench_src = """
-pub pure fn helper_sib1(a Int, b Int) Int
+pub pure fn helper_sib1(a int, b int) int
     requires a >= -1000 && a <= 1000 && b >= -1000 && b <= 1000
     ensures result >= a && result >= b
 {
     if a >= b { a } else { b }
 }
 
-pub pure fn helper_sib2(a Int, b Int) Int
+pub pure fn helper_sib2(a int, b int) int
     requires a >= -1000 && a <= 1000 && b >= -1000 && b <= 1000
     ensures result <= a && result <= b
 {
     if a <= b { a } else { b }
 }
 
-pub pure fn helper_sib3(x Int) Int
+pub pure fn helper_sib3(x int) int
     requires x >= -1000 && x <= 1000
     ensures result >= 0
 {
     if x < 0 { 0 - x } else { x }
 }
 
-pub pure fn helper_sib4(x Int) Int
+pub pure fn helper_sib4(x int) int
     requires x >= 0 && x <= 1000
     ensures result == x + x
 {
     x + x
 }
 
-pub pure fn clamp_range(x Int, lo Int, hi Int) Int
+pub pure fn clamp_range(x int, lo int, hi int) int
     requires lo <= hi && x >= -1000 && x <= 1000 && lo >= -1000 && hi <= 1000
     ensures result >= lo && result <= hi
     ensures x < lo => result == lo
@@ -275,16 +275,16 @@ pub pure fn clamp_range(x Int, lo Int, hi Int) Int
     }
     io.println(
         "BENCH_4STAGE_FUNNEL: fn=" ++ bench.fn_name
-        ++ " mutants=" ++ text.from_int(bench.total_mutants)
-        ++ " | BEFORE(unfiltered): " ++ text.from_int(bench.baseline_us) ++ "us (lean_calls="
-        ++ text.from_int(bench.baseline_lean_calls) ++ ")"
-        ++ " | AFTER(cold): " ++ text.from_int(bench.funnel_cold_us) ++ "us (lean_calls="
-        ++ text.from_int(bench.funnel_cold_lean_calls) ++ ", concrete_kills="
-        ++ text.from_int(bench.concrete_kills) ++ ", speedup="
-        ++ text.from_int(bench.cold_speedup_x10 / 10) ++ "." ++ text.from_int(bench.cold_speedup_x10 % 10) ++ "x)"
-        ++ " | AFTER(warm): " ++ text.from_int(bench.funnel_warm_us) ++ "us (lean_calls="
-        ++ text.from_int(bench.funnel_warm_lean_calls) ++ ", speedup="
-        ++ text.from_int(bench.warm_speedup_x10 / 10) ++ "." ++ text.from_int(bench.warm_speedup_x10 % 10) ++ "x)"
+            ++ " mutants=" ++ text.from_int(bench.total_mutants)
+            ++ " | BEFORE(unfiltered): " ++ text.from_int(bench.baseline_us) ++ "us (lean_calls="
+            ++ text.from_int(bench.baseline_lean_calls) ++ ")"
+            ++ " | AFTER(cold): " ++ text.from_int(bench.funnel_cold_us) ++ "us (lean_calls="
+            ++ text.from_int(bench.funnel_cold_lean_calls) ++ ", concrete_kills="
+            ++ text.from_int(bench.concrete_kills) ++ ", speedup="
+            ++ text.from_int(bench.cold_speedup_x10 / 10) ++ "." ++ text.from_int(bench.cold_speedup_x10 % 10) ++ "x)"
+            ++ " | AFTER(warm): " ++ text.from_int(bench.funnel_warm_us) ++ "us (lean_calls="
+            ++ text.from_int(bench.funnel_warm_lean_calls) ++ ", speedup="
+            ++ text.from_int(bench.warm_speedup_x10 / 10) ++ "." ++ text.from_int(bench.warm_speedup_x10 % 10) ++ "x)"
     )
     assert bench.total_mutants >= 6
     assert bench.baseline_lean_calls >= 6
@@ -308,15 +308,15 @@ pub pure fn clamp_range(x Int, lo Int, hi Int) Int
     }
     io.println(
         "BENCH_4STAGE_FUNNEL_MULTI: fns=5 mutants=" ++ text.from_int(mbench.total_mutants)
-        ++ " | BEFORE(unfiltered): " ++ text.from_int(mbench.baseline_us) ++ "us (lean_calls="
-        ++ text.from_int(mbench.baseline_lean_calls) ++ ")"
-        ++ " | AFTER(cold): " ++ text.from_int(mbench.funnel_cold_us) ++ "us (lean_calls="
-        ++ text.from_int(mbench.funnel_cold_lean_calls) ++ ", concrete_kills="
-        ++ text.from_int(mbench.concrete_kills) ++ ", speedup="
-        ++ text.from_int(mbench.cold_speedup_x10 / 10) ++ "." ++ text.from_int(mbench.cold_speedup_x10 % 10) ++ "x)"
-        ++ " | AFTER(warm): " ++ text.from_int(mbench.funnel_warm_us) ++ "us (lean_calls="
-        ++ text.from_int(mbench.funnel_warm_lean_calls) ++ ", speedup="
-        ++ text.from_int(mbench.warm_speedup_x10 / 10) ++ "." ++ text.from_int(mbench.warm_speedup_x10 % 10) ++ "x)"
+            ++ " | BEFORE(unfiltered): " ++ text.from_int(mbench.baseline_us) ++ "us (lean_calls="
+            ++ text.from_int(mbench.baseline_lean_calls) ++ ")"
+            ++ " | AFTER(cold): " ++ text.from_int(mbench.funnel_cold_us) ++ "us (lean_calls="
+            ++ text.from_int(mbench.funnel_cold_lean_calls) ++ ", concrete_kills="
+            ++ text.from_int(mbench.concrete_kills) ++ ", speedup="
+            ++ text.from_int(mbench.cold_speedup_x10 / 10) ++ "." ++ text.from_int(mbench.cold_speedup_x10 % 10) ++ "x)"
+            ++ " | AFTER(warm): " ++ text.from_int(mbench.funnel_warm_us) ++ "us (lean_calls="
+            ++ text.from_int(mbench.funnel_warm_lean_calls) ++ ", speedup="
+            ++ text.from_int(mbench.warm_speedup_x10 / 10) ++ "." ++ text.from_int(mbench.warm_speedup_x10 % 10) ++ "x)"
     )
     assert mbench.total_mutants >= 20
     assert mbench.baseline_lean_calls >= 20

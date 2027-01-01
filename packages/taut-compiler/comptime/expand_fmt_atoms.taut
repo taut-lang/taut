@@ -6,7 +6,7 @@ import std.text
 import taut_compiler.syntax
 
 impl ExpandFmt {
-    pure fn push_indent(b text.TextBuilder, level Int) {
+    pure fn push_indent(b text.TextBuilder, level int) {
         var i = 0
         while i < level {
             b.push("    ")
@@ -43,7 +43,7 @@ impl ExpandFmt {
         b.push_byte(b'"')
     }
 
-    pure fn push_doc(doc Text, b text.TextBuilder, indent Int) {
+    pure fn push_doc(doc Text, b text.TextBuilder, indent int) {
         if doc.is_empty() {
             return
         }
@@ -103,7 +103,7 @@ impl ExpandFmt {
         None
     }
 
-    pure fn fmt_attrs(arena syntax.AstArena, attrs List[syntax.AttrNode], b text.TextBuilder, indent Int, depth Int) {
+    pure fn fmt_attrs(arena syntax.AstArena, attrs List[syntax.AttrNode], b text.TextBuilder, indent int, depth int) {
         if depth > MAX_AST_DEPTH {
             return
         }
@@ -139,7 +139,7 @@ impl ExpandFmt {
         arena syntax.AstArena,
         ga syntax.GenericArgNode,
         b text.TextBuilder,
-        depth Int
+        depth int
     ) {
         match ga.label {
             Some(lbl) => {
@@ -174,7 +174,7 @@ impl ExpandFmt {
         gargs List[syntax.GenericArgNode],
         fallback_types List[syntax.TypeId],
         b text.TextBuilder,
-        depth Int
+        depth int
     ) {
         if len(gargs) > 0 {
             b.push("[")
@@ -197,7 +197,7 @@ impl ExpandFmt {
         }
     }
 
-    pure fn fmt_type(arena syntax.AstArena, tid syntax.TypeId, b text.TextBuilder, depth Int) {
+    pure fn fmt_type(arena syntax.AstArena, tid syntax.TypeId, b text.TextBuilder, depth int) {
         if !tid.is_some() || depth > MAX_AST_DEPTH {
             return
         }
@@ -277,7 +277,7 @@ impl ExpandFmt {
         }
     }
 
-    pure fn fmt_pat(arena syntax.AstArena, pid syntax.PatId, b text.TextBuilder, depth Int) {
+    pure fn fmt_pat(arena syntax.AstArena, pid syntax.PatId, b text.TextBuilder, depth int) {
         if !pid.is_some() || depth > MAX_AST_DEPTH {
             b.push("_")
             return

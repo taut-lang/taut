@@ -6,10 +6,10 @@ import std.ffi
 import std.text
 import std.verify
 
-pub const MIR_MAX_INT Int = 9223372036854775807
+pub const MIR_MAX_INT int = 9223372036854775807
 
 /// Checked saturating non-negative increment for loop counters under `--strict-overflow`.
-pub pure fn mir_inc(i Int) Int
+pub pure fn mir_inc(i int) int
     ensures result >= 0
     ensures (i >= 0 && i < MIR_MAX_INT) => result == i + 1
 {
@@ -24,7 +24,7 @@ pub pure fn mir_inc(i Int) Int
 
 /// Pinned kernel: intra-block SSA def-before-use ordering invariant (`0 <= def_pos < use_pos`).
 @verify.lean("proofs/lean4/MirMetatheory.lean#thm_ssa_def_before_use_sound")
-pub pure fn ssa_def_before_use(def_pos Int, use_pos Int) Bool
+pub pure fn ssa_def_before_use(def_pos int, use_pos int) bool
     ensures result == (def_pos >= 0 && def_pos < use_pos)
 {
     def_pos >= 0 && def_pos < use_pos
@@ -32,7 +32,7 @@ pub pure fn ssa_def_before_use(def_pos Int, use_pos Int) Bool
 
 /// Pinned kernel: CFG edge block-argument count must match target block-parameter arity.
 @verify.lean("proofs/lean4/MirMetatheory.lean#thm_ssa_block_param_arity_sound")
-pub pure fn ssa_block_param_arity_ok(arg_count Int, param_count Int) Bool
+pub pure fn ssa_block_param_arity_ok(arg_count int, param_count int) bool
     ensures result == (arg_count >= 0 && arg_count == param_count)
 {
     arg_count >= 0 && arg_count == param_count
@@ -40,7 +40,7 @@ pub pure fn ssa_block_param_arity_ok(arg_count Int, param_count Int) Bool
 
 /// Pinned kernel: CFG target block index must stay strictly within `[0, block_count)`.
 @verify.lean("proofs/lean4/MirMetatheory.lean#thm_ssa_target_valid_sound")
-pub pure fn ssa_target_valid(target_bb Int, block_count Int) Bool
+pub pure fn ssa_target_valid(target_bb int, block_count int) bool
     ensures result == (0 <= target_bb && target_bb < block_count)
 {
     0 <= target_bb && target_bb < block_count
@@ -48,7 +48,7 @@ pub pure fn ssa_target_valid(target_bb Int, block_count Int) Bool
 
 /// Pinned kernel (`D-54`): `@distinct` erasure preserves exact machine word width (0-byte overhead).
 @verify.lean("proofs/lean4/MirContainersMetatheory.lean#thm_distinct_zero_overhead_erasure")
-pub pure fn distinct_erase_word_size(base_words Int) Int
+pub pure fn distinct_erase_word_size(base_words int) int
     requires base_words >= 0
     ensures result == base_words && result >= 0
 {
@@ -57,7 +57,7 @@ pub pure fn distinct_erase_word_size(base_words Int) Int
 
 /// Pinned kernel (`D-64`): `@distinct` `T.try_from(v)` range check matches `where` lower/upper bounds.
 @verify.lean("proofs/lean4/MirContainersMetatheory.lean#thm_distinct_try_from_range_sound")
-pub pure fn distinct_range_valid(v Int, has_lo Bool, lo Int, has_hi Bool, hi Int) Bool
+pub pure fn distinct_range_valid(v int, has_lo bool, lo int, has_hi bool, hi int) bool
     ensures result == ((!has_lo || v >= lo) && (!has_hi || v <= hi))
 {
     (!has_lo || v >= lo) && (!has_hi || v <= hi)
@@ -65,7 +65,7 @@ pub pure fn distinct_range_valid(v Int, has_lo Bool, lo Int, has_hi Bool, hi Int
 
 /// Pinned kernel (`D-60`): `@ffi.repr` unit enum tag range soundness for `.tag()` / `from_tag()`.
 @verify.lean("proofs/lean4/MirContainersMetatheory.lean#thm_ffi_repr_tag_bounds_sound")
-pub pure fn ffi_repr_tag_roundtrip_ok(tag Int, min_tag Int, max_tag Int) Bool
+pub pure fn ffi_repr_tag_roundtrip_ok(tag int, min_tag int, max_tag int) bool
     ensures result == (min_tag <= tag && tag <= max_tag)
 {
     min_tag <= tag && tag <= max_tag
@@ -73,7 +73,7 @@ pub pure fn ffi_repr_tag_roundtrip_ok(tag Int, min_tag Int, max_tag Int) Bool
 
 /// Pinned kernel: `?` early-return sites compose additively onto shared `%__mir_ret_epilogue` exits.
 @verify.lean("proofs/lean4/MirContainersMetatheory.lean#thm_try_epilogue_shared_cost")
-pub pure fn try_epilogue_exits(try_sites Int, base_exits Int) Int
+pub pure fn try_epilogue_exits(try_sites int, base_exits int) int
     requires try_sites >= 0 && base_exits >= 0 && try_sites <= 100000 && base_exits <= 100000
     ensures result == base_exits + try_sites && result >= base_exits
 {
@@ -85,26 +85,26 @@ pub pure fn try_epilogue_exits(try_sites Int, base_exits Int) Int
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type MirFuncId = Int where self >= 0
+pub type MirFuncId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type MirBlockId = Int where self >= 0
+pub type MirBlockId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type MirValId = Int where self >= 0
+pub type MirValId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type MirLocalId = Int where self >= 0
+pub type MirLocalId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type KirValId = Int where self >= 0
+pub type KirValId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type KirBlockId = Int where self >= 0
+pub type KirBlockId = int where self >= 0
 
 impl MirValId {
     pub pure fn none() MirValId { MirValId.from(0) }
-    pub pure fn is_some(self) Bool { self.raw() >= 1 }
+    pub pure fn is_some(self) bool { self.raw() >= 1 }
 }
 
 impl MirBlockId { pub pure fn entry() MirBlockId { MirBlockId.from(0) } }
@@ -117,7 +117,7 @@ impl KirBlockId { pub pure fn entry() KirBlockId { KirBlockId.from(0) } }
 // @ffi.repr(UInt8) MIR Types, Opcodes & Terminators
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum MirTypeKind {
     MtUnit = 0
@@ -144,7 +144,7 @@ pub enum MirTypeKind {
 
 /// Centralized total integer-width and signedness classification on `MirTypeKind` (zero `_ =>`).
 impl MirTypeKind {
-    pub pure fn is_int(self) Bool {
+    pub pure fn is_int(self) bool {
         match self {
             MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16
                 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64 => true
@@ -154,7 +154,7 @@ impl MirTypeKind {
         }
     }
 
-    pure fn int_bits(self) Int
+    pure fn int_bits(self) int
         ensures result >= 0 && result <= 64
     {
         match self {
@@ -168,7 +168,7 @@ impl MirTypeKind {
         }
     }
 
-    pure fn is_signed_int(self) Bool {
+    pure fn is_signed_int(self) bool {
         match self {
             MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtInt16 | MirTypeKind.MtInt32 => true
             MirTypeKind.MtUInt8 | MirTypeKind.MtUInt16 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
@@ -178,7 +178,7 @@ impl MirTypeKind {
         }
     }
 
-    pure fn is_unsigned_int(self) Bool {
+    pure fn is_unsigned_int(self) bool {
         match self {
             MirTypeKind.MtUInt8 | MirTypeKind.MtUInt16 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64 => true
             MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUnit
@@ -188,7 +188,7 @@ impl MirTypeKind {
         }
     }
 
-    pub pure fn is_narrow_int(self) Bool {
+    pub pure fn is_narrow_int(self) bool {
         match self {
             MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16
                 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => true
@@ -199,7 +199,7 @@ impl MirTypeKind {
         }
     }
 
-    pub pure fn int_min_i64(self) Int
+    pub pure fn int_min_i64(self) int
         ensures result <= 0
     {
         match self {
@@ -214,7 +214,7 @@ impl MirTypeKind {
         }
     }
 
-    pub pure fn int_max_i64(self) Int
+    pub pure fn int_max_i64(self) int
         ensures result >= -1
     {
         match self {
@@ -234,7 +234,7 @@ impl MirTypeKind {
 }
 
 /// Explicit, non-droppable integer bit-width payload carried on every integer MIR op.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum MirIntWidth {
     WNone = 0
@@ -257,7 +257,7 @@ impl MirIntWidth {
         }
     }
 
-    pub pure fn bits(self) Int {
+    pub pure fn bits(self) int {
         match self {
             MirIntWidth.WNone => 0
             MirIntWidth.W8 => 8
@@ -279,7 +279,7 @@ impl MirIntWidth {
 }
 
 /// Explicit, non-droppable integer signedness payload carried on every integer MIR op.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum MirIntSign {
     SNone = 0
@@ -310,7 +310,7 @@ impl MirIntSign {
 }
 
 /// Explicit, non-droppable overflow mode carried on every integer arithmetic & cast MIR op.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum MirArithMode {
     AmNone = 0
@@ -331,7 +331,7 @@ impl MirArithMode {
         }
     }
 
-    pub pure fn is_proved(self) Bool {
+    pub pure fn is_proved(self) bool {
         match self {
             MirArithMode.AmProvedNsw | MirArithMode.AmProvedNuw => true
             MirArithMode.AmNone | MirArithMode.AmChecked | MirArithMode.AmWrapping => false
@@ -392,11 +392,11 @@ impl MirIntMeta {
         }
     }
 
-    pub pure fn is_present(self) Bool {
+    pub pure fn is_present(self) bool {
         self.width.tag() != MirIntWidth.WNone.tag() && self.sign.tag() != MirIntSign.SNone.tag()
     }
 
-    pub pure fn min_i64(self) Int
+    pub pure fn min_i64(self) int
         ensures result <= 0
     {
         match self.sign {
@@ -413,7 +413,7 @@ impl MirIntMeta {
         }
     }
 
-    pub pure fn max_i64(self) Int
+    pub pure fn max_i64(self) int
         ensures result >= -1
     {
         match self.sign {
@@ -448,7 +448,7 @@ impl MirIntMeta {
 }
 
 /// Truncates a 64-bit integer constant to exact `(bits, signed)` two's-complement value.
-pure fn mir_int_trunc_bits(v Int, bits Int, signed Bool) Int {
+pure fn mir_int_trunc_bits(v int, bits int, signed bool) int {
     if bits == 8 {
         let u = v & 255
         if signed && u >= 128 && u <= 255 { u - 256 } else { u }
@@ -463,7 +463,7 @@ pure fn mir_int_trunc_bits(v Int, bits Int, signed Bool) Int {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum MirOpKind {
     OpConstInt = 0
@@ -552,7 +552,7 @@ pub enum MirOpKind {
 }
 
 /// Explicit, non-droppable MVS Copy-on-Write write guard carried on every mutating MIR op.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum MirCowGuard {
     CgNone      = 0
@@ -575,7 +575,7 @@ impl MirCowGuard {
 /// Centralized total classification methods on `MirOpKind` (zero `_ =>` wildcards):
 /// adding any new MIR opcode forces classification once here instead of duplicating 60+ arms.
 impl MirOpKind {
-    pure fn uses_local_slot(self) Bool {
+    pure fn uses_local_slot(self) bool {
         match self {
             MirOpKind.OpLocalLoad | MirOpKind.OpLocalStore | MirOpKind.OpRcDropLocal | MirOpKind.OpLocalAddr => true
             MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
@@ -601,7 +601,7 @@ impl MirOpKind {
         }
     }
 
-    pure fn is_borrow_projection(self) Bool {
+    pure fn is_borrow_projection(self) bool {
         match self {
             MirOpKind.OpFieldGet | MirOpKind.OpEnumPayload | MirOpKind.OpCopy | MirOpKind.OpListGet
                 | MirOpKind.OpDynPack => true
@@ -628,7 +628,7 @@ impl MirOpKind {
         }
     }
 
-    pure fn is_owned_alloc(self, ty MirType) Bool {
+    pure fn is_owned_alloc(self, ty MirType) bool {
         match self {
             MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew | MirOpKind.OpListFilled
                 | MirOpKind.OpBytesNew | MirOpKind.OpTextConcat | MirOpKind.OpTextFromInt | MirOpKind.OpTextSlice
@@ -656,7 +656,7 @@ impl MirOpKind {
         }
     }
 
-    pure fn is_owned_rc_alloc(self, ty MirType) Bool {
+    pure fn is_owned_rc_alloc(self, ty MirType) bool {
         match self {
             MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew | MirOpKind.OpListFilled
                 | MirOpKind.OpBytesNew | MirOpKind.OpTextConcat | MirOpKind.OpTextFromInt | MirOpKind.OpTextSlice
@@ -682,7 +682,7 @@ impl MirOpKind {
         }
     }
 
-    pure fn is_cow_mutating(self) Bool {
+    pure fn is_cow_mutating(self) bool {
         match self {
             MirOpKind.OpFieldSet | MirOpKind.OpListSet | MirOpKind.OpListPush | MirOpKind.OpListPop
                 | MirOpKind.OpBytesPush | MirOpKind.OpBytesSet | MirOpKind.OpTbPushStr => true
@@ -709,7 +709,7 @@ impl MirOpKind {
         }
     }
 
-    pure fn is_const_imm(self) Bool {
+    pure fn is_const_imm(self) bool {
         match self {
             MirOpKind.OpConstInt | MirOpKind.OpConstBool => true
             MirOpKind.OpConstStr | MirOpKind.OpConstUnit | MirOpKind.OpParam | MirOpKind.OpBlockParam
@@ -737,7 +737,7 @@ impl MirOpKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum MirTermKind {
     TermUnset = 0
@@ -755,7 +755,7 @@ pub enum MirTermKind {
 pub record MirType {
     pub kind      MirTypeKind
     pub name      Text
-    pub word_len  Int
+    pub word_len  int
     pub elem_name Text
     pub err_name  Text
 }
@@ -797,7 +797,7 @@ impl MirType {
         MirType { kind = MirTypeKind.MtUInt64, name = "UInt64", word_len = 1, elem_name = "", err_name = "" }
     }
 
-    pub pure fn isize_ty(ptr_bits Int) MirType {
+    pub pure fn isize_ty(ptr_bits int) MirType {
         if ptr_bits == 32 {
             MirType { kind = MirTypeKind.MtInt32, name = "ISize", word_len = 1, elem_name = "", err_name = "" }
         } else {
@@ -805,7 +805,7 @@ impl MirType {
         }
     }
 
-    pub pure fn usize_ty(ptr_bits Int) MirType {
+    pub pure fn usize_ty(ptr_bits int) MirType {
         if ptr_bits == 32 {
             MirType { kind = MirTypeKind.MtUInt32, name = "USize", word_len = 1, elem_name = "", err_name = "" }
         } else {
@@ -813,7 +813,7 @@ impl MirType {
         }
     }
 
-    pub pure fn target_ptr_bits(target_triple Text) Int
+    pub pure fn target_ptr_bits(target_triple Text) int
         ensures result == 32 || result == 64
     {
         if target_triple.is_empty() {
@@ -842,11 +842,11 @@ impl MirType {
         MirType { kind = MirTypeKind.MtFloat, name = "Float32", word_len = 1, elem_name = "", err_name = "" }
     }
 
-    pub pure fn is_float(self) Bool {
+    pub pure fn is_float(self) bool {
         self.kind.tag() == MirTypeKind.MtFloat.tag()
     }
 
-    pub pure fn is_float32(self) Bool {
+    pub pure fn is_float32(self) bool {
         self.kind.tag() == MirTypeKind.MtFloat.tag() && self.name == "Float32"
     }
 
@@ -862,7 +862,7 @@ impl MirType {
         MirType { kind = MirTypeKind.MtBytes, name = "Bytes", word_len = 1, elem_name = "UInt8", err_name = "" }
     }
 
-    pub pure fn record_ty(name Text, words Int) MirType
+    pub pure fn record_ty(name Text, words int) MirType
         ensures result.word_len >= 1 && result.word_len >= words
     {
         if words < 1 {
@@ -871,7 +871,7 @@ impl MirType {
         MirType { kind = MirTypeKind.MtRecord, name = name, word_len = words, elem_name = "", err_name = "" }
     }
 
-    pure fn tuple_ty(words Int) MirType {
+    pure fn tuple_ty(words int) MirType {
         MirType {
             kind = MirTypeKind.MtTuple
             name = "Tuple"
@@ -881,7 +881,7 @@ impl MirType {
         }
     }
 
-    pub pure fn enum_ty(name Text, words Int) MirType
+    pub pure fn enum_ty(name Text, words int) MirType
         ensures result.word_len >= 2 && result.word_len >= words
     {
         if words < 2 {
@@ -926,7 +926,7 @@ impl MirType {
         }
     }
 
-    pure fn is_managed(self) Bool {
+    pure fn is_managed(self) bool {
         match self.kind {
             MirTypeKind.MtRecord | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtText | MirTypeKind.MtEnum
                 | MirTypeKind.MtTuple | MirTypeKind.MtDyn | MirTypeKind.MtClosure => true
@@ -937,7 +937,7 @@ impl MirType {
     }
 
     /// True for heap objects carrying Perceus RC headers (incl. negative-offset immortal/heap `MtText`).
-    pure fn is_rc_managed(self) Bool {
+    pure fn is_rc_managed(self) bool {
         match self.kind {
             MirTypeKind.MtRecord | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtEnum
                 | MirTypeKind.MtTuple | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtText => true
@@ -954,14 +954,14 @@ pub record MirInst {
     pub ty             MirType
     pub int_meta       MirIntMeta
     pub cow_guard      MirCowGuard
-    pub proved_safe    Bool
-    pub imm_int        Int
+    pub proved_safe    bool
+    pub imm_int        int
     pub imm_str        Text
     pub local_id       MirLocalId
     pub a0             MirValId
     pub a1             MirValId
     pub args           List[MirValId]
-    pub borrow_arg_idx Int
+    pub borrow_arg_idx int
 }
 
 impl MirInst {
@@ -1021,7 +1021,7 @@ impl MirInst {
 }
 
 pub record MirSwitchCase {
-    pub tag    Int
+    pub tag    int
     pub target MirBlockId
 }
 
@@ -1140,23 +1140,23 @@ impl MirBlock {
         MirBlock { id = id, label = label, params = [], insts = [], term = MirTerm.unset() }
     }
 
-    pure fn is_terminated(self) Bool { self.term.kind.tag() != MirTermKind.TermUnset.tag() }
+    pure fn is_terminated(self) bool { self.term.kind.tag() != MirTermKind.TermUnset.tag() }
 }
 
 pub record MirParam {
     pub name     Text
     pub ty       MirType
     pub val      MirValId
-    pub is_inout Bool
+    pub is_inout bool
 }
 
 pub record MirLocal {
     pub id       MirLocalId
     pub name     Text
     pub ty       MirType
-    pub is_mut   Bool
-    pub is_heap  Bool
-    pub is_inout Bool
+    pub is_mut   bool
+    pub is_heap  bool
+    pub is_inout bool
 }
 
 pub record MirRecordDef {
@@ -1168,25 +1168,25 @@ pub record MirRecordDef {
 pub record MirEnumDef {
     pub name          Text
     pub variant_names List[Text]
-    pub variant_tags  List[Int]
-    pub has_payload   List[Bool]
+    pub variant_tags  List[int]
+    pub has_payload   List[bool]
     pub payload_tys   List[MirType]
-    pub is_ffi_repr   Bool
+    pub is_ffi_repr   bool
 }
 
 pub record MirDistinctDef {
     pub name           Text
     pub base_ty        MirType
-    pub has_lo         Bool
-    pub lo             Int
-    pub has_hi         Bool
-    pub hi             Int
-    pub has_niche      Bool
-    pub niche_val      Int
-    pub where_expr_raw Int
+    pub has_lo         bool
+    pub lo             int
+    pub has_hi         bool
+    pub hi             int
+    pub has_niche      bool
+    pub niche_val      int
+    pub where_expr_raw int
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum MirDataKind {
     DkRodata = 0
@@ -1198,9 +1198,9 @@ pub enum MirDataKind {
 pub record MirDataBlob {
     pub name         Text
     pub kind         MirDataKind
-    pub align        Int
+    pub align        int
     pub bytes        Bytes
-    pub bss_size     Int
+    pub bss_size     int
     pub section_name Text
     pub relocs       List[MirDataReloc]
 }
@@ -1212,22 +1212,22 @@ pub record MirFunc {
     pub ret_ty            MirType
     pub locals            List[MirLocal]
     pub blocks            List[MirBlock]
-    pub next_val          Int
-    pub is_extern         Bool
-    pub is_readonly       Bool
-    pub is_readnone       Bool
-    pub is_nounwind       Bool
-    pub frame_digest      UInt64
+    pub next_val          int
+    pub is_extern         bool
+    pub is_readonly       bool
+    pub is_readnone       bool
+    pub is_nounwind       bool
+    pub frame_digest      u64
     pub prov              MirHighProvenance
-    pub borrows_param_idx Int
+    pub borrows_param_idx int
     pub section_name      Text
-    pub is_ffi_export       Bool
-    pub is_noinline         Bool
-    pub unique_inout_params List[Bool]
+    pub is_ffi_export       bool
+    pub is_noinline         bool
+    pub unique_inout_params List[bool]
 }
 
 impl MirFunc {
-    pub pure fn new(id MirFuncId, name Text, ret_ty MirType, is_extern Bool) MirFunc
+    pub pure fn new(id MirFuncId, name Text, ret_ty MirType, is_extern bool) MirFunc
         ensures result.next_val == 0 && (is_extern => result.blocks.len() == 0) && (!is_extern => result.blocks.len() == 1)
     {
         var f = MirFunc {
@@ -1258,10 +1258,10 @@ impl MirFunc {
 
     pure fn set_frame_meta(
         inout self,
-        mem_readonly Bool,
-        mem_readnone Bool,
-        is_nounwind Bool,
-        frame_digest UInt64
+        mem_readonly bool,
+        mem_readnone bool,
+        is_nounwind bool,
+        frame_digest u64
     ) {
         self.is_nounwind = is_nounwind
         self.is_readonly = mem_readonly && is_nounwind
@@ -1269,8 +1269,8 @@ impl MirFunc {
         self.frame_digest = frame_digest
     }
 
-    pub pure fn is_hoistable_readonly(self) Bool { self.is_readonly && self.is_nounwind }
-    pub pure fn is_hoistable_readnone(self) Bool { self.is_readnone && self.is_nounwind }
+    pub pure fn is_hoistable_readonly(self) bool { self.is_readonly && self.is_nounwind }
+    pub pure fn is_hoistable_readnone(self) bool { self.is_readnone && self.is_nounwind }
 
     pub pure fn alloc_val(inout self) MirValId
         ensures result.raw() >= 1 && self.next_val == result.raw()
@@ -1308,7 +1308,7 @@ impl MirFunc {
         v
     }
 
-    pub pure fn add_local(inout self, name Text, ty MirType, is_mut Bool) MirLocalId
+    pub pure fn add_local(inout self, name Text, ty MirType, is_mut bool) MirLocalId
         ensures self.locals.len() == old(self.locals.len()) + 1
         ensures result.raw() == old(self.locals.len())
     {
@@ -1324,7 +1324,7 @@ impl MirFunc {
         lid
     }
 
-    pure fn add_local_ext(inout self, name Text, ty MirType, is_mut Bool, is_inout Bool) MirLocalId {
+    pure fn add_local_ext(inout self, name Text, ty MirType, is_mut bool, is_inout bool) MirLocalId {
         let lid = MirLocalId.from(self.locals.len())
         self.locals.push(MirLocal {
                 id = lid
@@ -1351,12 +1351,12 @@ impl MirFunc {
 
 pub record MirExternalBorrow {
     pub fn_name   Text
-    pub param_idx Int
+    pub param_idx int
 }
 
 pub record MirModule {
     pub name             Text
-    pub ptr_bits         Int
+    pub ptr_bits         int
     pub records          List[MirRecordDef]
     pub enums            List[MirEnumDef]
     pub distincts        List[MirDistinctDef]

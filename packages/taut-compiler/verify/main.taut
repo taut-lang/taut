@@ -17,7 +17,7 @@ pub record PureVerifier {}
 impl PureVerifier {
     /// Runs the complete Pure-Taut resolve -> L0/kernel verify -> safety rules -> borrow-view pipeline
     /// on an already-parsed `syntax.ParseOutput` (avoiding re-parsing and preserving exact `ExprId`s for MIR!).
-    pub pure fn check_parsed(parsed syntax.ParseOutput, src Text, strict_overflow Bool) VerifyReport
+    pub pure fn check_parsed(parsed syntax.ParseOutput, src Text, strict_overflow bool) VerifyReport
         ensures !result.ok || result.diagnostics.len() == 0
     {
         PureVerifier.check_parsed_with_view_ifaces(parsed, src, strict_overflow, [])
@@ -28,7 +28,7 @@ impl PureVerifier {
     pub pure fn check_parsed_with_view_ifaces(
         parsed syntax.ParseOutput,
         src Text,
-        strict_overflow Bool,
+        strict_overflow bool,
         view_ifaces List[ViewInterfaceManifest]
     ) VerifyReport
         ensures !result.ok || result.diagnostics.len() == 0
@@ -51,7 +51,7 @@ impl PureVerifier {
     pure fn check_parsed_full(
         parsed syntax.ParseOutput,
         src Text,
-        strict_overflow Bool,
+        strict_overflow bool,
         view_ifaces List[ViewInterfaceManifest],
         sig_verified_impls List[SigImplWitnessKey]
     ) VerifyReport
@@ -82,7 +82,7 @@ impl PureVerifier {
         view_ifaces List[ViewInterfaceManifest],
         sig_verified_impls List[SigImplWitnessKey],
         sig_verified_fns List[Text],
-        enforce_sig_witness Bool
+        enforce_sig_witness bool
     ) VerifyReport
         ensures !result.ok || result.diagnostics.len() == 0
     {
@@ -238,7 +238,9 @@ impl PureVerifier {
         if reqs.len() == 0 { return LeanImportEnv.empty() }
         if !has_proof {
             var blocked = LeanImportEnv.empty()
-            blocked.active = true; blocked.ok = false; blocked.requests = reqs
+            blocked.active = true
+            blocked.ok = false
+            blocked.requests = reqs
             blocked.errors.push("`import lean.<Mod>` requires `import std.proof` (E0750)")
             return blocked
         }
@@ -284,11 +286,11 @@ impl PureVerifier {
     pure fn finalize_layer3_p1(
         parsed syntax.ParseOutput,
         src Text,
-        is_defining_std_proof_pkg Bool,
+        is_defining_std_proof_pkg bool,
         inout l0 L0Verifier,
         inout hir VerifiedHir,
         inout diags List[Diag]
-    ) (SorryTaintReport, DepElabReport, List[ProofStepCertRecord], Int, DepP3Report)
+    ) (SorryTaintReport, DepElabReport, List[ProofStepCertRecord], int, DepP3Report)
         ensures result.3 >= 0
     {
         let d85_verdicts = ProofStepGate.check_std_proof_gate_with_verdicts_in_pkg(
@@ -403,15 +405,19 @@ impl PureVerifier {
             var ic List[Text] = []
             var vi = 0
             while vi < ex.verified_items.len() {
-                ik.push(ex.verified_items[vi].kind); ifn.push(ex.verified_items[vi].fn_name); ic.push(ex.verified_items[vi].cert_name)
+                ik.push(ex.verified_items[vi].kind)
+                ifn.push(ex.verified_items[vi].fn_name)
+                ic.push(ex.verified_items[vi].cert_name)
                 vi = v_inc(vi)
             }
             var ec List[Text] = []
             var em List[Text] = []
-            var es List[Int] = []
+            var es List[int] = []
             var ei = 0
             while ei < ex.errors.len() {
-                ec.push(ex.errors[ei].code); em.push(ex.errors[ei].message); es.push(ex.errors[ei].span_start)
+                ec.push(ex.errors[ei].code)
+                em.push(ex.errors[ei].message)
+                es.push(ex.errors[ei].span_start)
                 ei = v_inc(ei)
             }
             let (pr, bump_cert) = p3_apply_exec_summary(
@@ -432,7 +438,7 @@ impl PureVerifier {
         sorry_taint SorryTaintReport,
         dep_rep DepElabReport,
         inout diags List[Diag]
-    ) (List[ProofStepCertRecord], Int)
+    ) (List[ProofStepCertRecord], int)
         ensures result.1 >= 0
     {
         let auditor = tk.ReceiptAuditor.new()
@@ -534,7 +540,7 @@ impl PureVerifier {
     }
 
     /// Replays a serialized `taut-kernel-proof-cert-v1` JSON proof-step bundle offline with ZERO Lean.
-    pub pure fn replay_proof_step_bundle_offline(bundle_json Text) Result[Int, Text]
+    pub pure fn replay_proof_step_bundle_offline(bundle_json Text) Result[int, Text]
         ensures match result { Ok(n) => n >= 0, Err(_) => true }
     {
         let aud = tk.ReceiptAuditor.new().audit_json_strict(bundle_json)
@@ -750,7 +756,7 @@ impl PureVerifier {
     /// Runs the complete Pure-Taut parse -> resolve -> verify pipeline with verified view interfaces.
     pub pure fn check_source_with_view_ifaces(
         src Text,
-        strict_overflow Bool,
+        strict_overflow bool,
         view_ifaces List[ViewInterfaceManifest]
     ) VerifyReport
         ensures !result.ok || result.diagnostics.len() == 0
@@ -764,7 +770,7 @@ impl PureVerifier {
     /// Runs verification with cryptographically verified `.taut.sig` trait-impl witnesses.
     pure fn check_source_with_sig_witnesses(
         src Text,
-        strict_overflow Bool,
+        strict_overflow bool,
         sig_verified_impls List[SigImplWitnessKey]
     ) VerifyReport
         ensures !result.ok || result.diagnostics.len() == 0
@@ -775,10 +781,10 @@ impl PureVerifier {
     /// Runs verification with cryptographically verified `.taut.sig` trait-impl & fn/borrow witnesses.
     pub pure fn check_source_with_sig_witnesses_and_fns(
         src Text,
-        strict_overflow Bool,
+        strict_overflow bool,
         sig_verified_impls List[SigImplWitnessKey],
         sig_verified_fns List[Text],
-        enforce_sig_witness Bool
+        enforce_sig_witness bool
     ) VerifyReport
         ensures !result.ok || result.diagnostics.len() == 0
     {
@@ -804,7 +810,7 @@ impl PureVerifier {
     }
 
     /// Runs the complete Pure-Taut parse -> resolve -> L0/kernel verify -> safety rules pipeline.
-    pub pure fn check_source(src Text, strict_overflow Bool) VerifyReport
+    pub pure fn check_source(src Text, strict_overflow bool) VerifyReport
         ensures !result.ok || result.diagnostics.len() == 0
     {
         match syntax.Parser.parse_source(src) {
@@ -824,32 +830,32 @@ impl PureVerifier {
     }
 }
 
-pure fn run_builtin_self_test() Int
+pure fn run_builtin_self_test() int
     ensures result >= 0 && result <= 4
 {
     // 1. Positive L0 + Farkas relational bounds + BV overflow + non-zero divisor test
-    let ok_src = "pub pure fn safe_op(xs List[Int], i Int, d Int) Int\n    requires i >= 0\n    requires i <= 10000\n    requires i < len(xs)\n    requires d >= 1\n    requires d <= 100\n{\n    let v = xs[i]\n    let q = i / d\n    q + 1\n}\n"
+    let ok_src = "pub pure fn safe_op(xs List[int], i int, d int) int\n    requires i >= 0\n    requires i <= 10000\n    requires i < len(xs)\n    requires d >= 1\n    requires d <= 100\n{\n    let v = xs[i]\n    let q = i / d\n    q + 1\n}\n"
     let r_ok = PureVerifier.check_source(ok_src, true)
     if !r_ok.ok || r_ok.farkas_certified < 1 || r_ok.bv_certified < 1 {
         return 0
     }
 
     // 2. Negative E0414 concrete counterexample probe
-    let bad_sub = "pub pure fn remaining(x Int) Int\n    requires x >= 0\n    requires x <= 110\n    ensures result >= 0\n{\n    100 - x\n}\n"
+    let bad_sub = "pub pure fn remaining(x int) int\n    requires x >= 0\n    requires x <= 110\n    ensures result >= 0\n{\n    100 - x\n}\n"
     let r_ce = PureVerifier.check_source(bad_sub, false)
     if r_ce.ok || !r_ce.has_code(DiagCode.E0414) {
         return 1
     }
 
     // 3. Negative E0763 gate dominance
-    let bad_gate = "@verify.gate\npub fn check_auth(u Int) Bool { u > 0 }\n@verify.requires_gate(check_auth)\npub fn run_admin(u Int) Int { u }\npub fn bad_entry(u Int) Int { run_admin(u) }\n"
+    let bad_gate = "@verify.gate\npub fn check_auth(u int) bool { u > 0 }\n@verify.requires_gate(check_auth)\npub fn run_admin(u int) int { u }\npub fn bad_entry(u int) int { run_admin(u) }\n"
     let r_gate = PureVerifier.check_source(bad_gate, false)
     if r_gate.ok || !r_gate.has_code(DiagCode.E0763) {
         return 2
     }
 
     // 4. Negative E0821 linear double-consume
-    let bad_lin = "@linear\npub record Tok { pub v Int }\n@mem.consume\npub fn consume(t Tok) Int { t.v }\npub fn dbl(t Tok) Int {\n    let a = consume(t)\n    let b = consume(t)\n    a + b\n}\n"
+    let bad_lin = "@linear\npub record Tok { pub v int }\n@mem.consume\npub fn consume(t Tok) int { t.v }\npub fn dbl(t Tok) int {\n    let a = consume(t)\n    let b = consume(t)\n    a + b\n}\n"
     let r_lin = PureVerifier.check_source(bad_lin, false)
     if r_lin.ok || !r_lin.has_code(DiagCode.E0821) {
         return 3
@@ -857,7 +863,7 @@ pure fn run_builtin_self_test() Int
     4
 }
 
-pub fn main() Int {
+pub fn main() int {
     let argv = args.raw_args()
     if argv.len() < 2 {
         io.println("usage: taut-verify-pure check <file.taut> [--strict-overflow] [--json] | --self-test | --help")
@@ -1076,12 +1082,12 @@ impl DepElabState {
         arm_glhs tk.TermId,
         arm_grhs tk.TermId,
         thm_name Text,
-        rec_idx Int,
+        rec_idx int,
         locals List[DepLocalBind],
         recs List[DepRecBind],
         inout used_deps List[Text],
-        fuel Int
-    ) Result[tk.TermId, (Int, Int, Int, Text)]
+        fuel int
+    ) Result[tk.TermId, (int, int, int, Text)]
         requires fuel >= 0
     {
         if calc_st.body.len() == 0 {
@@ -1141,7 +1147,7 @@ impl DepElabState {
                                 let tk_k = CheckedTacticKind.parse_name(cn)
                                 if tk_k.tag() == CheckedTacticKind.TacRfl.tag() {
                                 } else if (tk_k.tag() == CheckedTacticKind.TacRw.tag()
-                                    || tk_k.tag() == CheckedTacticKind.TacRwRev.tag()) && ca.len() == 1 {
+                                        || tk_k.tag() == CheckedTacticKind.TacRwRev.tag()) && ca.len() == 1 {
                                     is_rfl_only = false
                                     match self.collect_arm_evidence_calls(
                                         arena, ca[0], thm_name, rec_idx, locals, recs, edge_ev, used_deps
@@ -1251,7 +1257,7 @@ impl DepKernelElabReplayer {
 
     /// Replays a recorded `taut-dep-kernel-cert-v1` JSON certificate completely offline
     /// in a brand-new empty `taut-kernel` `DepKernel` (zero Lean binary, zero proof search).
-    pub pure fn replay_bundle_offline(bundle_json Text) Result[Int, Text]
+    pub pure fn replay_bundle_offline(bundle_json Text) Result[int, Text]
         ensures match result { Ok(n) => n >= 0, Err(_) => true }
     {
         let root = match json.JsonValue.parse(bundle_json) {
@@ -1268,7 +1274,7 @@ impl DepKernelElabReplayer {
 
     /// Negative Control B helper: removes `dep_name` from a recorded certificate, re-seals SHA-256,
     /// and attempts offline replay (MUST fail closed with `UnknownConst` if `dep_name` was used!).
-    pub pure fn remove_dep_and_replay(bundle_json Text, dep_name Text) Result[Int, Text]
+    pub pure fn remove_dep_and_replay(bundle_json Text, dep_name Text) Result[int, Text]
         ensures match result { Ok(n) => n >= 0, Err(_) => true }
     {
         let mutated = match tk.DepBundleCodec.remove_decl_and_reseal(bundle_json, dep_name) {
@@ -1286,7 +1292,7 @@ impl DepKernelElabReplayer {
 
 impl ProofStepGate {
     /// Parses and verifies `src` under strict `D-85` canonical call-syntax mode (`E0459` on legacy tactics).
-    pub pure fn check_source_d85_strict(src Text, strict_overflow Bool) VerifyReport
+    pub pure fn check_source_d85_strict(src Text, strict_overflow bool) VerifyReport
         ensures !result.ok || result.diagnostics.len() == 0
     {
         match syntax.Parser.parse_source_d85_strict(src) {

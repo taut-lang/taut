@@ -12,8 +12,8 @@ import std.verify
 import taut_compiler.loader
 import taut_compiler.syntax
 
-pub const MAX_LSP_INT Int = 9223372036854775807
-pub const MAX_FRAME_BYTES Int = 16777216
+pub const MAX_LSP_INT int = 9223372036854775807
+pub const MAX_FRAME_BYTES int = 16777216
 
 // ============================================================================
 // Pinned Formal Verification Kernels (LoaderLspMetatheory.lean, 0 sorry)
@@ -21,7 +21,7 @@ pub const MAX_FRAME_BYTES Int = 16777216
 
 /// Pinned kernel: Content-Length frame body size is non-negative and within max frame limit.
 @verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_frame_len_valid")
-pub pure fn frame_len_valid(body_len Int, max_frame Int) Bool
+pub pure fn frame_len_valid(body_len int, max_frame int) bool
     ensures result == (0 <= body_len && body_len <= max_frame)
 {
     0 <= body_len && body_len <= max_frame
@@ -30,7 +30,7 @@ pub pure fn frame_len_valid(body_len Int, max_frame Int) Bool
 /// Pinned kernel: Content-Length frame slice `[header_end, header_end + body_len]` lies
 /// strictly within `[0, total_len]` with zero integer overflow.
 @verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_frame_slice_in_bounds")
-pub pure fn frame_slice_in_bounds(header_end Int, body_len Int, total_len Int) Bool
+pub pure fn frame_slice_in_bounds(header_end int, body_len int, total_len int) bool
     requires 0 <= header_end && header_end <= MAX_LSP_INT && 0 <= total_len && total_len <= MAX_LSP_INT
     ensures result == (0 <= body_len && header_end <= total_len && body_len <= total_len - header_end)
 {
@@ -39,7 +39,7 @@ pub pure fn frame_slice_in_bounds(header_end Int, body_len Int, total_len Int) B
 
 /// Pinned kernel: RFC 3629 UTF-8 leading byte byte-width (`1..=4`, fail-closed fallback `1`).
 @verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_utf8_lead_byte_len")
-pub pure fn utf8_lead_byte_len(b Int) Int
+pub pure fn utf8_lead_byte_len(b int) int
     ensures result >= 1 && result <= 4
 {
     if b >= 0 && b < 128 {
@@ -58,7 +58,7 @@ pub pure fn utf8_lead_byte_len(b Int) Int
 /// Pinned kernel: UTF-16 code unit count for a UTF-8 codepoint of width `1..=4` bytes
 /// (BMP 1..3 bytes -> 1 unit; supplementary 4 bytes -> 2 UTF-16 surrogate units).
 @verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_utf8_codepoint_utf16_units")
-pub pure fn utf8_codepoint_utf16_units(byte_len Int) Int
+pub pure fn utf8_codepoint_utf16_units(byte_len int) int
     requires byte_len >= 1 && byte_len <= 4
     ensures result == 1 || result == 2
 {
@@ -71,7 +71,7 @@ pub pure fn utf8_codepoint_utf16_units(byte_len Int) Int
 
 /// Pinned kernel: advancing an LSP UTF-16 column by `units` (`1` or `2`) strictly increases column.
 @verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_utf16_pos_step_monotone")
-pub pure fn utf16_pos_step_monotone(cur_col Int, units Int) Int
+pub pure fn utf16_pos_step_monotone(cur_col int, units int) int
     requires cur_col >= 0 && units >= 1 && units <= 2 && cur_col <= MAX_LSP_INT - 2
     ensures result == cur_col + units && result > cur_col
 {
@@ -83,21 +83,21 @@ pub pure fn utf16_pos_step_monotone(cur_col Int, units Int) Int
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type FrameLen = Int where self >= 0
+pub type FrameLen = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type Utf8Off = Int where self >= 0
+pub type Utf8Off = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type Utf16Col = Int where self >= 0
+pub type Utf16Col = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type LineNum = Int where self >= 0
+pub type LineNum = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type DocVersion = Int where self >= 0
+pub type DocVersion = int where self >= 0
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum LspMethod {
     MInitialize = 0
@@ -150,7 +150,7 @@ impl LspMethod {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum SymbolKindTag {
     SkModule = 2
@@ -164,7 +164,7 @@ pub enum SymbolKindTag {
     SkTypeParam = 26
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum DiagSeverity {
     SevError = 1
@@ -183,7 +183,7 @@ pub record LspPos {
 }
 
 impl LspPos {
-    pub pure fn new(line Int, character Int) LspPos
+    pub pure fn new(line int, character int) LspPos
         ensures result.line.raw() == (if line < 0 { 0 } else { line })
         ensures result.character.raw() == (if character < 0 { 0 } else { character })
     {
@@ -218,14 +218,14 @@ impl LspRange {
 
 pub record PosMapper {
     pub source      Text
-    pub line_starts List[Int]
+    pub line_starts List[int]
 }
 
 impl PosMapper {
     pub pure fn new(source Text) PosMapper
         ensures result.line_starts.len() >= 1 && result.source == source
     {
-        var starts List[Int] = [0]
+        var starts List[int] = [0]
         let n = source.len()
         var i = 0
         while i < n
@@ -239,7 +239,7 @@ impl PosMapper {
         PosMapper { source = source, line_starts = starts }
     }
 
-    pub pure fn line_count(self) Int {
+    pub pure fn line_count(self) int {
         self.line_starts.len()
     }
 
@@ -359,16 +359,16 @@ impl PosMapper {
 
 pub record DecodedFrame {
     pub body     Text
-    pub next_pos Int
+    pub next_pos int
     pub byte_len FrameLen
 }
 
 pub record JsonRpcCodec {
-    pub max_frame Int
+    pub max_frame int
 }
 
 /// Case-insensitive zero-allocation match for `"content-length"`.
-pure fn is_content_length_key(k Text) Bool {
+pure fn is_content_length_key(k Text) bool {
     let target = "content-length"
     if k.len() != target.len() {
         return false
@@ -377,9 +377,9 @@ pure fn is_content_length_key(k Text) Bool {
     while i < k.len() && i < target.len()
         invariant i >= 0
     {
-        let b = k.byte_at(i).as(Int)
+        let b = k.byte_at(i).as(int)
         let lb = if b >= 65 && b <= 90 { b + 32 } else { b }
-        if lb != target.byte_at(i).as(Int) {
+        if lb != target.byte_at(i).as(int) {
             return false
         }
         i = loader.sat_inc(i)
@@ -407,7 +407,7 @@ impl JsonRpcCodec {
     }
 
     /// Parses the `Content-Length` integer from a header block (case-insensitive key match).
-    pure fn parse_content_length(headers Text) Result[Int, Text]
+    pure fn parse_content_length(headers Text) Result[int, Text]
         ensures match result {
         Ok(n) => n >= 0 && n <= MAX_FRAME_BYTES
         Err(_) => true
@@ -443,7 +443,7 @@ impl JsonRpcCodec {
     }
 
     /// Decodes the next framed message starting at byte offset `cursor` in `stream`.
-    pub pure fn decode_next_frame(stream Text, cursor Int) Result[DecodedFrame, Text]
+    pub pure fn decode_next_frame(stream Text, cursor int) Result[DecodedFrame, Text]
         ensures match result {
         Ok(_) => cursor >= 0 && cursor <= stream.len()
         Err(_) => true
@@ -573,7 +573,7 @@ impl JsonRpcCodec {
     }
 
     /// Writes a framed JSON-RPC message to stdout (`fd 1`).
-    pub fn write_stdio_frame(body Text) Bool
+    pub fn write_stdio_frame(body Text) bool
         ensures body.len() == 0 => !result
     {
         if body.len() == 0 || body.len() > MAX_FRAME_BYTES {
@@ -600,7 +600,7 @@ impl JsonRpcCodec {
     }
 
     /// Builds a JSON-RPC 2.0 error response object.
-    pure fn response_err(id_val json.JsonValue, code Int, message Text) Text {
+    pure fn response_err(id_val json.JsonValue, code int, message Text) Text {
         let err_obj = json.JsonValue.object()
         .set("code", json.JInt(code))
         .set("message", json.JStr(message))

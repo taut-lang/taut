@@ -1,11 +1,11 @@
-pub const UNIT_SCALE Int = 10
+pub const UNIT_SCALE int = 10
 
 pub record Vec2 {
-    pub x Int
-    pub y Int
+    pub x int
+    pub y int
 }
 
-pure fn internal_scale(v Int) Int {
+pure fn internal_scale(v int) int {
     v * UNIT_SCALE
 }
 
@@ -13,10 +13,10 @@ pub pure fn vec_add(a Vec2, b Vec2) Vec2 {
     Vec2 { x = a.x + b.x, y = a.y + b.y }
 }
 
-pub pure fn dot(a Vec2, b Vec2) Int {
+pub pure fn dot(a Vec2, b Vec2) int {
     a.x * b.x + a.y * b.y
 }
 
-pub pure fn scaled_dot(a Vec2, b Vec2) Int {
+pub pure fn scaled_dot(a Vec2, b Vec2) int {
     internal_scale(dot(a, b))
 }

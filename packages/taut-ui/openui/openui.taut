@@ -26,7 +26,7 @@ import taut_ui.vdom
 pub enum OpenUiExpr {
     OString(Text)
     ONumber(Text)
-    OBool(Bool)
+    OBool(bool)
     ORef(Text)              // Forward/backward identifier reference (e.g. `header`)
     OStateVar(Text)         // Reactive state reference `$active_users`
     OAction(Text)           // Event action handler `@refresh`
@@ -47,8 +47,8 @@ pub record OpenUiStatement {
 pub record OpenUiDoc {
     pub statements     List[OpenUiStatement]
     pub root_id        Text
-    pub is_complete    Bool
-    pub skipped_lines  types.NonNegative[Int]
+    pub is_complete    bool
+    pub skipped_lines  types.NonNegative[int]
 }
 
 pub record OpenUiComponentSchema {
@@ -61,23 +61,23 @@ pub record OpenUiComponentSchema {
 // 1. Streaming Line-Oriented OpenUI Lang Lexer & Recursive-Descent Parser
 // =========================================================================
 
-pure fn is_ws_byte(b Int) Bool {
+pure fn is_ws_byte(b int) bool {
     b == 32 || b == 9 || b == 13
 }
 
-pure fn is_ident_start(b Int) Bool {
+pure fn is_ident_start(b int) bool {
     (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
 }
 
-pure fn is_ident_cont(b Int) Bool {
+pure fn is_ident_cont(b int) bool {
     is_ident_start(b) || (b >= 48 && b <= 57) || b == 45
 }
 
-pure fn oui_is_digit(b Int) Bool {
+pure fn oui_is_digit(b int) bool {
     b >= 48 && b <= 57
 }
 
-pure fn skip_ws(s Text, pos Int, end Int) Int {
+pure fn skip_ws(s Text, pos int, end int) int {
     if pos < 0 || pos >= end || end > s.len() {
         return pos
     }
@@ -91,16 +91,16 @@ pure fn skip_ws(s Text, pos Int, end Int) Int {
 }
 
 record ParseExprRes {
-    ok   Bool
+    ok   bool
     expr OpenUiExpr
-    next Int
+    next int
 }
 
-pure fn parse_err_expr(pos Int) ParseExprRes {
+pure fn parse_err_expr(pos int) ParseExprRes {
     ParseExprRes { ok = false, expr = OString(""), next = pos }
 }
 
-pure fn parse_openui_string(s Text, pos Int, end Int) ParseExprRes {
+pure fn parse_openui_string(s Text, pos int, end int) ParseExprRes {
     if pos >= end || (s.byte_at(pos) & 255) != 34 {
         return parse_err_expr(pos)
     }
@@ -131,7 +131,7 @@ pure fn parse_openui_string(s Text, pos Int, end Int) ParseExprRes {
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_openui_bounded_depth_contract")
-pure fn parse_openui_expr(s Text, pos Int, end Int, depth Int) ParseExprRes {
+pure fn parse_openui_expr(s Text, pos int, end int, depth int) ParseExprRes {
     if depth <= 0 {
         return parse_err_expr(pos)
     }
@@ -281,12 +281,12 @@ pure fn parse_openui_expr(s Text, pos Int, end Int, depth Int) ParseExprRes {
 
 /// Parses an OpenUI Lang streaming buffer (`is_complete = false` while LLM is still streaming tokens).
 /// Automatically skips blank lines, `//` comments, markdown code fences, and trailing unfinished streaming lines.
-pub pure fn openui_parse_stream(src Text, is_complete Bool) OpenUiDoc
+pub pure fn openui_parse_stream(src Text, is_complete bool) OpenUiDoc
     ensures result.is_complete == is_complete && result.skipped_lines >= 0
 {
     var stmts List[OpenUiStatement] = []
     var root_id = ""
-    var skipped types.NonNegative[Int] = 0
+    var skipped types.NonNegative[int] = 0
     let n = src.len()
     var line_start = 0
 
@@ -399,7 +399,7 @@ pure fn doc_lookup(doc OpenUiDoc, id Text) Option[OpenUiExpr] {
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_openui_bounded_depth_contract")
-pure fn eval_to_text(doc OpenUiDoc, expr OpenUiExpr, store vdom.UiStore, depth Int) Text {
+pure fn eval_to_text(doc OpenUiDoc, expr OpenUiExpr, store vdom.UiStore, depth int) Text {
     if depth <= 0 {
         return ""
     }
@@ -430,7 +430,7 @@ pure fn eval_to_text(doc OpenUiDoc, expr OpenUiExpr, store vdom.UiStore, depth I
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_openui_bounded_depth_contract")
-pure fn eval_to_vnodes(doc OpenUiDoc, expr OpenUiExpr, store vdom.UiStore, depth Int) List[vdom.VNode] {
+pure fn eval_to_vnodes(doc OpenUiDoc, expr OpenUiExpr, store vdom.UiStore, depth int) List[vdom.VNode] {
     var out List[vdom.VNode] = []
     if depth <= 0 {
         return out
@@ -458,7 +458,7 @@ pure fn eval_to_vnodes(doc OpenUiDoc, expr OpenUiExpr, store vdom.UiStore, depth
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_openui_bounded_depth_contract")
-pure fn eval_expr_to_vnode(doc OpenUiDoc, expr OpenUiExpr, key Text, store vdom.UiStore, depth Int) vdom.VNode {
+pure fn eval_expr_to_vnode(doc OpenUiDoc, expr OpenUiExpr, key Text, store vdom.UiStore, depth int) vdom.VNode {
     if depth <= 0 {
         return vdom.vel_keyed("span", key, [vdom.vprop("data-cycle", "true")], [vdom.vtext("[cycle-guarded]")])
     }

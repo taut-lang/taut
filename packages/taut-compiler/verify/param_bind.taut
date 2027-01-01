@@ -17,12 +17,12 @@ pub record CallBindingEntry {
     pub expr_id            syntax.ExprId
     pub callee_name        Text
     pub owner_type         Text
-    pub has_self           Bool
-    pub eval_order         List[Int]
-    pub slot_map           List[Int]
-    pub default_eval_order List[Int]
-    pub pack_slot          Int
-    pub pack_indices       List[Int]
+    pub has_self           bool
+    pub eval_order         List[int]
+    pub slot_map           List[int]
+    pub default_eval_order List[int]
+    pub pack_slot          int
+    pub pack_indices       List[int]
     pub decl_id            syntax.DeclId
 }
 
@@ -31,12 +31,12 @@ impl CallBindingEntry {
         eid syntax.ExprId,
         callee_name Text,
         owner_type Text,
-        has_self Bool,
+        has_self bool,
         decl_id syntax.DeclId,
         plan syntax.BindingPlan
     ) CallBindingEntry {
         var pack_slot = -1
-        var pack_indices List[Int] = []
+        var pack_indices List[int] = []
         var i = 0
         while i < plan.slots.len() {
             let sl = plan.slots[i]
@@ -94,7 +94,7 @@ pure fn build_callee_param_specs(
     arena syntax.AstArena,
     decl_id syntax.DeclId,
     param_names List[Text],
-    param_offset Int
+    param_offset int
 ) List[syntax.ParamSpec] {
     match arena_get_decl(arena, decl_id) {
         Some(d) => {
@@ -128,8 +128,8 @@ pure fn bind_callee_call_args(
     arena syntax.AstArena,
     decl_id syntax.DeclId,
     param_names List[Text],
-    param_offset Int,
-    arg_count Int,
+    param_offset int,
+    arg_count int,
     arg_names List[Text]
 ) Result[syntax.BindingPlan, syntax.BindError] {
     let specs = build_callee_param_specs(arena, decl_id, param_names, param_offset)
@@ -190,8 +190,8 @@ impl Resolver {
                             self.add_diag(
                                 DiagCode.E0205,
                                 "default value for parameter `" ++ p.name ++ "` of `" ++ d.name
-                                ++ "` expects `" ++ self.types.get(pty).display_name()
-                                ++ "`, found `" ++ self.types.get(def_ty).display_name() ++ "`",
+                                    ++ "` expects `" ++ self.types.get(pty).display_name()
+                                    ++ "`, found `" ++ self.types.get(def_ty).display_name() ++ "`",
                                 "",
                                 p.span
                             )
@@ -222,7 +222,7 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         d syntax.DeclNode,
-        pi Int,
+        pi int,
         p syntax.ParamNode,
         env L0Env,
         types TypeTable
@@ -445,7 +445,7 @@ impl L0Verifier {
         callee_label Text,
         decl_id syntax.DeclId,
         param_names List[Text],
-        param_offset Int,
+        param_offset int,
         arg_exprs List[syntax.ExprId],
         arg_names List[Text],
         arg_ivs List[Interval],
@@ -455,7 +455,7 @@ impl L0Verifier {
         env L0Env,
         types TypeTable,
         sp syntax.Span
-    ) Bool {
+    ) bool {
         let specs = build_callee_param_specs(arena, decl_id, param_names, param_offset)
         var any_special = call_has_named_args(arg_names) || arg_exprs.len() != specs.len()
         var si = 0
@@ -507,7 +507,7 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         decl_id syntax.DeclId,
-        param_offset Int,
+        param_offset int,
         plan syntax.BindingPlan,
         arg_exprs List[syntax.ExprId],
         arg_ivs List[Interval],
@@ -576,7 +576,7 @@ impl L0Verifier {
         val_iv Interval,
         env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if env.is_unreachable() || val_iv.empty {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
@@ -695,7 +695,7 @@ impl L0Verifier {
 pub record RemFact {
     pub var_name Text
     pub base_lin LinExpr
-    pub modulus  Int
+    pub modulus  int
 }
 
 pub record RemFactState {
@@ -707,11 +707,11 @@ impl RemFactState {
         RemFactState { facts = [] }
     }
 
-    pub pure fn has_any(self) Bool {
+    pub pure fn has_any(self) bool {
         self.facts.len() > 0
     }
 
-    pure fn set_fact(inout self, var_name Text, base_lin LinExpr, modulus Int) {
+    pure fn set_fact(inout self, var_name Text, base_lin LinExpr, modulus int) {
         if var_name.is_empty() || modulus <= 0 {
             return
         }
@@ -728,7 +728,7 @@ impl RemFactState {
         }
     }
 
-    pure fn clear_for_key(inout self, target Text, reset_own Bool, reset_nested Bool) {
+    pure fn clear_for_key(inout self, target Text, reset_own bool, reset_nested bool) {
         if self.facts.len() == 0 {
             return
         }
@@ -800,11 +800,11 @@ pure fn seed_rem_binding(arena syntax.AstArena, name Text, in_e syntax.ExprNode,
 pure fn verify_rem_divisible_expr(
     arena syntax.AstArena,
     target_eid syntax.ExprId,
-    mod_d Int,
+    mod_d int,
     env L0Env,
     ret_eid syntax.ExprId,
-    allow_result Bool
-) Bool {
+    allow_result bool
+) bool {
     if mod_d <= 0 || !target_eid.is_some() {
         return false
     }
@@ -925,7 +925,7 @@ pure fn seed_self_where_into_env(
     pred_eid syntax.ExprId,
     target_var Text,
     inout env L0Env,
-    depth Int
+    depth int
 ) {
     if depth > 12 || !pred_eid.is_some() || target_var.is_empty() || env.is_unreachable() {
         return
@@ -1041,7 +1041,7 @@ pure fn check_param_wheres_conc(
     arena syntax.AstArena,
     param_wheres List[(Text, syntax.ExprId)],
     vals List[ConcBinding]
-) Bool {
+) bool {
     var i = 0
     while i < param_wheres.len() {
         let (pname, weid) = param_wheres[i]
@@ -1072,8 +1072,8 @@ pure fn match_struct_eq_pure(
     a syntax.ExprNode,
     b syntax.ExprNode,
     env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 16 || a.arms.len() != b.arms.len() || a.arms.len() == 0 {
         return false
     }
@@ -1098,7 +1098,7 @@ pure fn match_struct_eq_pure(
     true
 }
 
-pure fn pat_struct_eq_pure(arena syntax.AstArena, pa syntax.PatId, pb syntax.PatId, depth Int) Bool {
+pure fn pat_struct_eq_pure(arena syntax.AstArena, pa syntax.PatId, pb syntax.PatId, depth int) bool {
     if depth > 16 || !pa.is_some() || !pb.is_some() {
         return false
     }
@@ -1126,7 +1126,7 @@ pure fn pat_struct_eq_pure(arena syntax.AstArena, pa syntax.PatId, pb syntax.Pat
 }
 
 /// Checks if two AST type nodes name the same simple scalar/named type (for `ExCast` structural equality).
-pure fn ast_cast_type_eq(arena syntax.AstArena, ta syntax.TypeId, tb syntax.TypeId) Bool {
+pure fn ast_cast_type_eq(arena syntax.AstArena, ta syntax.TypeId, tb syntax.TypeId) bool {
     if !ta.is_some() || !tb.is_some() {
         return false
     }
@@ -1154,7 +1154,7 @@ impl LinExpr {
     }
 
     /// Proves scaled 2-term `rel_le`: `c * x - c * y + k <= 0` (`c > 0`) from `x - y <= d` when `c * d + k <= 0`.
-    pure fn proves_scaled_rel_le_in_env(self, env L0Env) Bool {
+    pure fn proves_scaled_rel_le_in_env(self, env L0Env) bool {
         if self.terms.len() == 2 && self.terms[0].coeff + self.terms[1].coeff == 0 && self.terms[0].coeff != 0 {
             let t0 = self.terms[0]
             let t1 = self.terms[1]
@@ -1179,7 +1179,7 @@ impl LinExpr {
 
     /// Records a general multi-term or scaled affine comparison into `env.ext.lin_le_facts`
     /// and detects `BinNe` contradictions against known linear equalities.
-    pure fn refine_general_cmp(self, op_tag UInt8, inout env L0Env) {
+    pure fn refine_general_cmp(self, op_tag u8, inout env L0Env) {
         if op_tag == syntax.BinOpKind.BinLe.tag() {
             env.add_lin_le_fact(self)
         } else if op_tag == syntax.BinOpKind.BinLt.tag() {
@@ -1206,8 +1206,8 @@ pure fn call_struct_eq_pure(
     a syntax.ExprNode,
     b syntax.ExprNode,
     env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 16 || a.args.len() != b.args.len() || call_has_named_args(a.arg_names)
         || call_has_named_args(b.arg_names) {
         return false
@@ -1241,7 +1241,7 @@ pure fn call_struct_eq_pure(
     true
 }
 
-pure fn arena_fn_is_pure_no_inout(arena syntax.AstArena, cname Text) Bool {
+pure fn arena_fn_is_pure_no_inout(arena syntax.AstArena, cname Text) bool {
     var i = 0
     while i < arena.decls.len() {
         let d = arena.decls[i]
@@ -1265,7 +1265,7 @@ pure fn sub_is_same_var_pos_rem(
     lhs_eid syntax.ExprId,
     rhs_eid syntax.ExprId,
     env L0Env
-) Bool {
+) bool {
     match arena_get_expr(arena, rhs_eid) {
         Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExBinary.tag()
             && rn.bin_op.tag() == syntax.BinOpKind.BinRem.tag() {
@@ -1307,7 +1307,7 @@ pure fn extract_sub_rem_bounds(
 pure fn extract_scaled_div_mul_bounds(
     arena syntax.AstArena,
     q_eid syntax.ExprId,
-    mul_c Int,
+    mul_c int,
     env L0Env
 ) Option[(LinExpr, LinExpr)] {
     let qn = match arena_get_expr(arena, q_eid) { Some(n) => n, None => { return None } }

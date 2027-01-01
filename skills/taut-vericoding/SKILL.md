@@ -45,7 +45,7 @@ tautc check --slow-fn-ms 1000 --verify-timeout 30000 --z3-rlimit 500000 --max-z3
 ### 1. Non-Vacuous Contract + Loop `invariant` + `decreases`
 ```taut
 @verify.checkfree
-pub pure fn clamp_range(x Int, lo Int, hi Int) Int
+pub pure fn clamp_range(x int, lo int, hi int) int
     requires lo <= hi
     ensures result >= lo && result <= hi
     ensures (x < lo ==> result == lo) && (x > hi ==> result == hi)
@@ -60,7 +60,7 @@ pub pure fn clamp_range(x Int, lo Int, hi Int) Int
 }
 
 @verify.checkfree
-pub pure fn count_positive_capped(xs List[Int]) Int
+pub pure fn count_positive_capped(xs List[int]) int
     ensures result >= 0 && result <= 64
 {
     var i = 0
@@ -81,20 +81,20 @@ pub pure fn count_positive_capped(xs List[Int]) Int
 ### 2. Record Conservation Law (`where` + `old(...)` + Auto Restoration `D-65`)
 ```taut
 pub record Ledger {
-    acct  Int
-    avail NonNegative[Int]
-    held  NonNegative[Int]
+    acct  int
+    avail NonNegative[int]
+    held  NonNegative[int]
 }
 
 impl Ledger {
-    pub pure fn new(acct Int, avail Int) Ledger
+    pub pure fn new(acct int, avail int) Ledger
         requires avail >= 0 && avail <= 1000000
         ensures result.avail == avail && result.held == 0 && result.acct == acct
     {
         Ledger { acct = acct, avail = avail, held = 0 }
     }
 
-    pub fn reserve(inout self, qty Positive[Int])
+    pub fn reserve(inout self, qty Positive[int])
         requires qty <= self.avail && self.held <= 1000000 && qty <= 1000000
         ensures self.avail == old(self.avail) - qty
         ensures self.held == old(self.held) + qty
@@ -109,19 +109,19 @@ impl Ledger {
 ### 3. Law-Carrying Traits (`@verify.law`, `D-82` Slice 1)
 ```taut
 pub trait KeyEq {
-    pure fn keq(self, other Self) Bool
+    pure fn keq(self, other Self) bool
 
     @verify.law
-    pure fn law_refl(a Self) Bool
+    pure fn law_refl(a Self) bool
         ensures a.keq(a) == true
 }
 
 pub record Tag {
-    pub id Int
+    pub id int
 }
 
 impl KeyEq for Tag {
-    pub pure fn keq(self, other Tag) Bool {
+    pub pure fn keq(self, other Tag) bool {
         self.id == other.id
     }
 }
@@ -129,7 +129,7 @@ impl KeyEq for Tag {
 
 ### 4. Canonical D-85 `assert P by { ... }` & `==>`
 ```taut
-pub pure fn bounded_margin(cap Int, used Int) Int
+pub pure fn bounded_margin(cap int, used int) int
     requires cap >= 0 && cap <= 10000 && used >= 0 && used <= cap
     ensures result >= 0 && result <= cap
     ensures used == cap ==> result == 0

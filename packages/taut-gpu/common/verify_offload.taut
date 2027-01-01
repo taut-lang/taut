@@ -16,15 +16,15 @@ import std.text
 
 /// Result of a GPU-offloaded or CPU-fallback batch formal verification pass.
 pub record GpuVerifyOutcome {
-    pub all_ok         Bool
-    pub checked_count  Int
-    pub fail_count     Int
-    pub first_fail_idx Option[Int]
-    pub used_gpu       Bool
+    pub all_ok         bool
+    pub checked_count  int
+    pub fail_count     int
+    pub first_fail_idx Option[int]
+    pub used_gpu       bool
 }
 
 impl GpuVerifyOutcome {
-    pub pure fn from_counts(n Int, fail_count Int, raw_first Int, used_gpu Bool) GpuVerifyOutcome
+    pub pure fn from_counts(n int, fail_count int, raw_first int, used_gpu bool) GpuVerifyOutcome
         ensures result.checked_count >= 0 && result.fail_count >= 0
     {
         let checked = if n < 0 { 0 } else { n }
@@ -51,8 +51,8 @@ impl GpuVerifyOutcome {
 
 /// Hardware GPU batch formal verification engine with precompiled compute pipelines & CPU fallback.
 pub record GpuVerifyEngine {
-    pub gpu_ready     Bool
-    pub gpu_threshold Int
+    pub gpu_ready     bool
+    pub gpu_threshold int
     pub device_name   Text
     pub lib_h         GpuLibHandle
     pub pipe_linear   GpuKernelHandle
@@ -148,7 +148,7 @@ impl GpuVerifyEngine {
 
     /// Initializes GPU compute pipelines if Apple Metal is available; falls back cleanly to CPU otherwise.
     @lean_model("proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_gpu_offload_dispatch_contract")
-    pub fn init(gpu_threshold Int) GpuVerifyEngine {
+    pub fn init(gpu_threshold int) GpuVerifyEngine {
         let thr = if gpu_threshold > 0 { gpu_threshold } else { 2048 }
         if gpu_backend_kind() != 1 || !gpu_init() {
             return GpuVerifyEngine {
@@ -195,12 +195,12 @@ impl GpuVerifyEngine {
 
     /// Exact CPU reference for `c0 * x + c1 * y + c2 <= bound` on `Int32` candidate vectors.
     pub pure fn eval_linear_i32_cpu(
-        xs List[Int32],
-        ys List[Int32],
-        c0 Int,
-        c1 Int,
-        c2 Int,
-        bound Int
+        xs List[i32],
+        ys List[i32],
+        c0 int,
+        c1 int,
+        c2 int,
+        bound int
     ) GpuVerifyOutcome
         ensures result.checked_count >= 0 && result.fail_count >= 0
     {
@@ -213,8 +213,8 @@ impl GpuVerifyEngine {
         while i < n
             invariant 0 <= i && i <= n && fail_count >= 0
         {
-            let x = xs[i].as(Int)
-            let y = ys[i].as(Int)
+            let x = xs[i].as(int)
+            let y = ys[i].as(int)
             let lhs = x.wrapping_mul(c0).wrapping_add(y.wrapping_mul(c1)).wrapping_add(c2)
             if !(lhs <= bound) {
                 if first_idx == n {
@@ -230,7 +230,7 @@ impl GpuVerifyEngine {
     }
 
     /// Packs `n` elements of `List[Int32]` into exact 4-byte little-endian `Bytes` for C/Metal/CUDA ABI.
-    pub pure fn pack_i32_bytes(xs List[Int32], n Int) Bytes
+    pub pure fn pack_i32_bytes(xs List[i32], n int) Bytes
         ensures result.len() >= 0
     {
         let lim = if n < 0 { 0 } else if n > xs.len() { xs.len() } else { n }
@@ -243,7 +243,7 @@ impl GpuVerifyEngine {
             if i <= 268435455 && i < xs.len() {
                 let off = i * 4
                 if off >= 0 && off + 4 <= out.len() {
-                    out.write_u32_le(off, xs[i].wrapping_as(UInt32))
+                    out.write_u32_le(off, xs[i].wrapping_as(u32))
                 }
             }
             i = i + 1
@@ -252,19 +252,19 @@ impl GpuVerifyEngine {
     }
 
     /// Unpacks `n` 4-byte little-endian `int32_t` values from `Bytes` back into `List[Int32]`.
-    pub pure fn unpack_i32_bytes(buf Bytes, n Int) List[Int32]
+    pub pure fn unpack_i32_bytes(buf Bytes, n int) List[i32]
         ensures result.len() >= 0
     {
         let lim = if n < 0 { 0 } else { n }
         let blen = buf.len()
-        var out List[Int32] = []
+        var out List[i32] = []
         var i = 0
         while i < lim
             invariant 0 <= i && i <= lim && out.len() == i
         {
             let off = if i <= 268435455 { i * 4 } else { blen }
             let v = if blen >= 4 && off <= blen - 4 {
-                buf.read_u32_le(off).wrapping_as(Int32)
+                buf.read_u32_le(off).wrapping_as(i32)
             } else {
                 0i32
             }
@@ -275,7 +275,7 @@ impl GpuVerifyEngine {
     }
 
     /// Packs `n` elements of `List[Float32]` into exact IEEE-754 4-byte little-endian `Bytes`.
-    pub pure fn pack_f32_bytes(xs List[Float32], n Int) Bytes
+    pub pure fn pack_f32_bytes(xs List[f32], n int) Bytes
         ensures result.len() >= 0
     {
         let lim = if n < 0 { 0 } else if n > xs.len() { xs.len() } else { n }
@@ -288,7 +288,7 @@ impl GpuVerifyEngine {
             if i <= 268435455 && i < xs.len() {
                 let off = i * 4
                 if off >= 0 && off + 4 <= out.len() {
-                    out.write_u32_le(off, xs[i].to_bits().wrapping_as(UInt32))
+                    out.write_u32_le(off, xs[i].to_bits().wrapping_as(u32))
                 }
             }
             i = i + 1
@@ -297,13 +297,13 @@ impl GpuVerifyEngine {
     }
 
     /// Initializes the 16-byte GPU atomic stats buffer `[fail_count=0, first_fail=n, 0, 0]`.
-    pure fn make_stats_bytes(n Int) Bytes
+    pure fn make_stats_bytes(n int) Bytes
         ensures result.len() >= 0
     {
         var out = Bytes.zeroed(16)
         if out.len() >= 8 {
             out.write_u32_le(0, 0u32)
-            out.write_u32_le(4, n.wrapping_as(UInt32))
+            out.write_u32_le(4, n.wrapping_as(u32))
         }
         out
     }
@@ -315,11 +315,11 @@ impl GpuVerifyEngine {
         bx GpuBufHandle,
         by GpuBufHandle,
         bstats GpuBufHandle,
-        n Int,
-        c0 Int,
-        c1 Int,
-        c2 Int,
-        bound Int
+        n int,
+        c0 int,
+        c1 int,
+        c2 int,
+        bound int
     ) GpuVerifyOutcome {
         if !self.gpu_ready || !bx.is_valid() || !by.is_valid() || !bstats.is_valid() || n <= 0 {
             return GpuVerifyOutcome.from_counts(0, 0, 0, false)
@@ -349,8 +349,8 @@ impl GpuVerifyEngine {
         if !ok_run || out_b.len() < 8 {
             return GpuVerifyOutcome.from_counts(0, 0, 0, false)
         }
-        let fc = out_b.read_u32_le(0).as(Int)
-        let first = out_b.read_u32_le(4).as(Int)
+        let fc = out_b.read_u32_le(0).as(int)
+        let first = out_b.read_u32_le(4).as(int)
         GpuVerifyOutcome.from_counts(n, fc, first, true)
     }
 
@@ -360,11 +360,11 @@ impl GpuVerifyEngine {
         self,
         xs_bytes Bytes,
         ys_bytes Bytes,
-        n Int,
-        c0 Int,
-        c1 Int,
-        c2 Int,
-        bound Int
+        n int,
+        c0 int,
+        c1 int,
+        c2 int,
+        bound int
     ) GpuVerifyOutcome {
         if !self.gpu_ready || n <= 0 || xs_bytes.len() < n * 4 || ys_bytes.len() < n * 4 {
             return GpuVerifyOutcome.from_counts(0, 0, 0, false)
@@ -392,12 +392,12 @@ impl GpuVerifyEngine {
     @lean_model("proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_gpu_offload_dispatch_contract")
     pub fn eval_linear_i32(
         self,
-        xs List[Int32],
-        ys List[Int32],
-        c0 Int,
-        c1 Int,
-        c2 Int,
-        bound Int
+        xs List[i32],
+        ys List[i32],
+        c0 int,
+        c1 int,
+        c2 int,
+        bound int
     ) GpuVerifyOutcome {
         let nx = xs.len()
         let ny = ys.len()
@@ -416,16 +416,16 @@ impl GpuVerifyEngine {
 
     /// Exact CPU reference for `(x & y) == 0 && (x | y) <= bound` on `Int32` candidate vectors.
     pub pure fn eval_bitwise_disjoint_i32_cpu(
-        xs List[Int32],
-        ys List[Int32],
-        bound Int
+        xs List[i32],
+        ys List[i32],
+        bound int
     ) GpuVerifyOutcome
         ensures result.checked_count >= 0 && result.fail_count >= 0
     {
         let nx = xs.len()
         let ny = ys.len()
         let n = if nx < ny { nx } else { ny }
-        let b32 = bound.wrapping_as(Int32)
+        let b32 = bound.wrapping_as(i32)
         var fail_count = 0
         var first_idx = n
         var i = 0
@@ -451,9 +451,9 @@ impl GpuVerifyEngine {
     @lean_model("proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_gpu_offload_dispatch_contract")
     pub fn eval_bitwise_disjoint_i32(
         self,
-        xs List[Int32],
-        ys List[Int32],
-        bound Int
+        xs List[i32],
+        ys List[i32],
+        bound int
     ) GpuVerifyOutcome {
         let nx = xs.len()
         let ny = ys.len()
@@ -500,15 +500,15 @@ impl GpuVerifyEngine {
         if !ok_run || out_b.len() < 8 {
             return GpuVerifyEngine.eval_bitwise_disjoint_i32_cpu(xs, ys, bound)
         }
-        GpuVerifyOutcome.from_counts(n, out_b.read_u32_le(0).as(Int), out_b.read_u32_le(4).as(Int), true)
+        GpuVerifyOutcome.from_counts(n, out_b.read_u32_le(0).as(int), out_b.read_u32_le(4).as(int), true)
     }
 
     /// Exact CPU reference for IEEE-754 finite float32 range check (fail-closed on NaN/Inf).
     pub pure fn eval_float_finite_range_f32_cpu(
-        xs List[Float32],
-        ys List[Float32],
-        lo Float32,
-        hi Float32
+        xs List[f32],
+        ys List[f32],
+        lo f32,
+        hi f32
     ) GpuVerifyOutcome
         ensures result.checked_count >= 0 && result.fail_count >= 0
     {
@@ -541,10 +541,10 @@ impl GpuVerifyEngine {
     @lean_model("proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_gpu_offload_dispatch_contract")
     pub fn eval_float_finite_range_f32(
         self,
-        xs List[Float32],
-        ys List[Float32],
-        lo Float32,
-        hi Float32
+        xs List[f32],
+        ys List[f32],
+        lo f32,
+        hi f32
     ) GpuVerifyOutcome {
         let nx = xs.len()
         let ny = ys.len()
@@ -577,8 +577,8 @@ impl GpuVerifyEngine {
                 b2 = bstats.raw(),
                 n_bufs = 3,
                 p0 = n,
-                f0 = lo.as(Float),
-                f1 = hi.as(Float),
+                f0 = lo.as(float),
+                f1 = hi.as(float),
                 gx = gx,
                 tx = 256
             )
@@ -592,26 +592,26 @@ impl GpuVerifyEngine {
         if !ok_run || out_b.len() < 8 {
             return GpuVerifyEngine.eval_float_finite_range_f32_cpu(xs, ys, lo, hi)
         }
-        GpuVerifyOutcome.from_counts(n, out_b.read_u32_le(0).as(Int), out_b.read_u32_le(4).as(Int), true)
+        GpuVerifyOutcome.from_counts(n, out_b.read_u32_le(0).as(int), out_b.read_u32_le(4).as(int), true)
     }
 
     /// Exact CPU 32-bit unsigned mix matching `mc_hash_frontier_u32_batch` Metal kernel bit-for-bit.
-    pure fn hash_pair_u32_cpu(a Int32, b Int32) Int32 {
-        let au = a.as(Int) & 4294967295
-        let bu = b.as(Int) & 4294967295
+    pure fn hash_pair_u32_cpu(a i32, b i32) i32 {
+        let au = a.as(int) & 4294967295
+        let bu = b.as(int) & 4294967295
         var h = (au ^ 2654435769) & 4294967295
         h = ((h ^ (h >> 16)).wrapping_mul(2246822507)) & 4294967295
         h = ((h ^ bu).wrapping_mul(3266489909)) & 4294967295
         h = (h ^ (h >> 16)) & 4294967295
-        h.wrapping_as(Int32)
+        h.wrapping_as(i32)
     }
 
     /// Exact CPU reference frontier pair hashing (bit-exact with Metal `mc_hash_frontier_u32_batch`).
-    pub pure fn hash_frontier_pairs_cpu(pairs List[Int32]) List[Int32]
+    pub pure fn hash_frontier_pairs_cpu(pairs List[i32]) List[i32]
         ensures result.len() >= 0
     {
         let n = pairs.len() / 2
-        var out List[Int32] = []
+        var out List[i32] = []
         var i = 0
         while i < n
             invariant 0 <= i && i <= n && out.len() == i
@@ -627,7 +627,7 @@ impl GpuVerifyEngine {
 
     /// GPU-accelerated parallel frontier state-pair hashing (bit-exact with CPU reference).
     @lean_model("proofs/lean4/ExtremeVelocitySimdGpuSoundness.lean#thm_gpu_offload_dispatch_contract")
-    pub fn hash_frontier_pairs(self, pairs List[Int32]) (List[Int32], Bool) {
+    pub fn hash_frontier_pairs(self, pairs List[i32]) (List[i32], bool) {
         let n = pairs.len() / 2
         if !self.gpu_ready || n < self.gpu_threshold || n <= 0 {
             return (GpuVerifyEngine.hash_frontier_pairs_cpu(pairs), false)

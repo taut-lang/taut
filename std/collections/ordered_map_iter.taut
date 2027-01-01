@@ -7,7 +7,7 @@ import std.core as ops
 /// Lazy O(log_32 n)-space in-order iterator over `OrderedMap[K, V]`.
 pub record OrderedMapIter[K ops.Ord, V] {
     map   OrderedMap[K, V]
-    stack List[Int]
+    stack List[int]
 }
 
 impl[K ops.Ord, V] ops.Iterator for OrderedMapIter[K, V] {
@@ -29,7 +29,7 @@ impl[K ops.Ord, V] ops.Iterator for OrderedMapIter[K, V] {
         if u < 0 || u >= nmeta {
             return None
         }
-        let m = self.map.meta[u].as(Int)
+        let m = self.map.meta[u].as(int)
         let nkeys = m & 31
         let base = u * 32
         let slot = base + idx
@@ -44,11 +44,11 @@ impl[K ops.Ord, V] ops.Iterator for OrderedMapIter[K, V] {
         }
         let cslot = slot + 1
         if m < 32 && cslot >= 0 && cslot < self.map.children.len() {
-            var c = self.map.children[cslot].as(Int)
+            var c = self.map.children[cslot].as(int)
             while c >= 0 && c < nmeta
                 invariant nmeta <= self.map.meta.len()
             {
-                let cm = self.map.meta[c].as(Int)
+                let cm = self.map.meta[c].as(int)
                 if (cm & 31) > 0 {
                     self.stack.push(c << 5)
                 }
@@ -56,7 +56,7 @@ impl[K ops.Ord, V] ops.Iterator for OrderedMapIter[K, V] {
                 if cm >= 32 || cc0 < 0 || cc0 >= self.map.children.len() {
                     break
                 }
-                c = self.map.children[cc0].as(Int)
+                c = self.map.children[cc0].as(int)
             }
         }
         Some((k, v))

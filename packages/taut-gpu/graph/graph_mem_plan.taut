@@ -9,25 +9,25 @@ import taut_gpu.tile
 
 pub record BufferLifetime {
     pub name           Text
-    pub birth_stage    Int
-    pub last_use_stage Int
-    pub raw_bytes      Int
-    pub aligned_bytes  Int
+    pub birth_stage    int
+    pub last_use_stage int
+    pub raw_bytes      int
+    pub aligned_bytes  int
 }
 
 pub record BufferPoolSlot {
     pub slot_id        ArenaSlotId
-    pub arena_offset   Int
-    pub capacity_bytes Int
+    pub arena_offset   int
+    pub capacity_bytes int
     pub buffers        List[Text]
 }
 
 pub record GraphMemoryPlan {
     pub lifetimes           List[BufferLifetime]
     pub slots               List[BufferPoolSlot]
-    pub naive_bytes         Int
-    pub pooled_arena_bytes  Int
-    pub reused_buffer_count Int
+    pub naive_bytes         int
+    pub pooled_arena_bytes  int
+    pub reused_buffer_count int
 }
 
 pure fn gp_find_lifetime(lts List[BufferLifetime], name Text) Option[BufferLifetime] {
@@ -42,7 +42,7 @@ pure fn gp_find_lifetime(lts List[BufferLifetime], name Text) Option[BufferLifet
 impl GraphMemoryPlan {
     /// Formally verifies zero overlapping `[birth_stage, last_use_stage]` conflicts and 256B alignment.
     @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_graph_fusion_contract")
-    pub pure fn verify_no_conflicts(self) Result[Bool, Text] {
+    pub pure fn verify_no_conflicts(self) Result[bool, Text] {
         var expected_off = 0
         for sl in self.slots {
             if sl.arena_offset != expected_off {

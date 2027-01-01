@@ -96,14 +96,14 @@ impl EcosystemPackage {
         b.push_line("")
         b.push_line(
             "[![Taut Package CI](https://github.com/" ++ org ++ "/" ++ self.repo_name
-            ++ "/actions/workflows/ci.yml/badge.svg)](https://github.com/" ++ org ++ "/"
-            ++ self.repo_name ++ "/actions/workflows/ci.yml)"
+                ++ "/actions/workflows/ci.yml/badge.svg)](https://github.com/" ++ org ++ "/"
+                ++ self.repo_name ++ "/actions/workflows/ci.yml)"
         )
         b.push_line("")
         b.push_line(
             "> **Source of truth**: Exported and SHA-256 lockfile-verified from [`" ++ org
-            ++ "/taut`](https://github.com/" ++ org ++ "/taut) (`packages/" ++ self.repo_name
-            ++ "/`) via `taut pkg export-repo`."
+                ++ "/taut`](https://github.com/" ++ org ++ "/taut) (`packages/" ++ self.repo_name
+                ++ "/`) via `taut pkg export-repo`."
         )
         b.push_line("")
         b.push_line("## Highlights")

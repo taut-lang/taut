@@ -7,12 +7,12 @@ import taut_gpu.tensor
 
 @test
 fn test_ftdd_graph_transport_and_add_relu_helpers() {
-    let xs List[Float32] = [-2.5f32, 0.0f32, 3.25f32, 16.0f32]
+    let xs List[f32] = [-2.5f32, 0.0f32, 3.25f32, 16.0f32]
     let ys = graph_transport(xs)
     assert ys.len() == 4
     assert ys[0] == -2.5 && ys[1] == 0.0 && ys[2] == 3.25 && ys[3] == 16.0
 
-    let empty List[Float32] = []
+    let empty List[f32] = []
     assert graph_transport(empty).len() == 0
 
     let a = tensor.tensor2d_from_data(2, 2, [-2.0f32, 3.0f32, 1.0f32, -5.0f32])
@@ -67,7 +67,7 @@ fn test_ftdd_gpu_linear_relu_and_mlp_non_square_width_parity() {
     }
 
     // 2. Two-layer non-square MLP (`[2, 3] @ [3, 2] @ [2, 3] -> [2, 3]`)
-    let expected List[Float32] = [4.0f32, 0.0f32, 3.0f32, 9.0f32, 2.0f32, 0.0f32]
+    let expected List[f32] = [4.0f32, 0.0f32, 3.0f32, 9.0f32, 2.0f32, 0.0f32]
     let mlp_cpu = match gpu_run_mlp(a, w, bias_row, w2, bias2_row, CpuOnly) {
         Ok(run) => {
             assert run.trace.fused_passes == 0

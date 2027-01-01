@@ -55,7 +55,7 @@ pub record ComptimeContext {
     pub active_imports    List[ImportBinding]
     pub active_attr_scope List[AttrScopeEntry]
     pub target            ComptimeTarget
-    pub hygiene_counter   Int
+    pub hygiene_counter   int
 }
 
 impl ComptimeContext {
@@ -192,7 +192,7 @@ impl ComptimeContext {
     }
 
     /// Package-scoped check: is `name` declared as a `comptime record` inside `pkg_name`?
-    pure fn is_comptime_record_exact(self, pkg_name Text, name Text) Bool {
+    pure fn is_comptime_record_exact(self, pkg_name Text, name Text) bool {
         var i = 0
         while i < self.comptime_records.len() {
             if self.comptime_records[i].pkg_name == pkg_name && self.comptime_records[i].name == name {
@@ -211,7 +211,7 @@ impl ComptimeContext {
         caller_pkg Text,
         imports List[ImportBinding],
         name Text
-    ) Bool {
+    ) bool {
         match name.rfind(".") {
             Some(dot) => {
                 let qpkg = name[0..dot]
@@ -268,15 +268,15 @@ impl ComptimeContext {
 
     /// Returns true strictly if `name` is a known built-in primitive or declared record/enum/alias
     /// (excludes package/module aliases so `missing.type.size` and `x.as?(NotAType)` fail closed!).
-    pure fn is_known_type_strict(self, name Text) Bool {
+    pure fn is_known_type_strict(self, name Text) bool {
         let (head, _) = split_generic_type_parts(name)
         if ct_canonical_prim_name(head).match(
             "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
-            | "USize" | "Byte" | "CInt" | "CUInt" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
-            | "Bool" | "Char" | "Text" | "Bytes" | "Unit" | "Ptr" | "MutPtr" | "CStr" | "CVoid" | "List"
-            | "Option" | "Result" | "TextBuilder" | "Float32x4" | "Float32x8" | "Float64x4" | "Int32x4" | "Int64x4"
-            | "UInt8x16" | "TypeInfo" | "FnInfo" | "FieldInfo" | "ParamInfo" | "VariantInfo" | "AttrInfo"
-            | "TargetProfile"
+                | "USize" | "Byte" | "CInt" | "CUInt" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
+                | "Bool" | "Char" | "Text" | "Bytes" | "Unit" | "Ptr" | "MutPtr" | "CStr" | "CVoid" | "List"
+                | "Option" | "Result" | "TextBuilder" | "Float32x4" | "Float32x8" | "Float64x4" | "Int32x4" | "Int64x4"
+                | "UInt8x16" | "TypeInfo" | "FnInfo" | "FieldInfo" | "ParamInfo" | "VariantInfo" | "AttrInfo"
+                | "TargetProfile"
         ) {
             return true
         }
@@ -400,7 +400,7 @@ impl ComptimeContext {
 
     /// Returns true if `name` is a known built-in type, declared type, or imported package/alias.
     /// Used by `ComptimeEvaluator` to reject unbound/runtime identifiers fail-closed (P0-3)!
-    pure fn is_known_type_or_pkg(self, name Text) Bool {
+    pure fn is_known_type_or_pkg(self, name Text) bool {
         if self.is_known_type_strict(name) {
             return true
         }
@@ -520,7 +520,7 @@ impl ComptimeContext {
         raw_path
     }
 
-    pub pure fn index_decl(inout self, pkg_name Text, file_path Text, did syntax.DeclId, is_stage2 Bool)
+    pub pure fn index_decl(inout self, pkg_name Text, file_path Text, did syntax.DeclId, is_stage2 bool)
         ensures self.fn_decls.len() >= old(self.fn_decls.len())
     {
         let d = match self.get_decl(did) {
@@ -873,7 +873,7 @@ impl ComptimeContext {
         sym_name Text,
         did syntax.DeclId,
         sp syntax.Span
-    ) Result[Bool, ComptimeError] {
+    ) Result[bool, ComptimeError] {
         if decl_pkg == self.active_pkg {
             return Ok(true)
         }
@@ -985,7 +985,7 @@ impl ComptimeContext {
         owner_pkg Text,
         type_name Text,
         method_name Text,
-        expects_self Bool,
+        expects_self bool,
         sp syntax.Span
     ) Result[Option[IndexedDecl], ComptimeError]
         ensures match result { Ok(_) => true, Err(_) => self.method_decls.len() > 0 }

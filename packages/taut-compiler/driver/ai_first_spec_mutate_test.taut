@@ -37,9 +37,9 @@ fn test_ai_first_1_sorting_weak_spec_3cases_and_list_operators() {
     // `cond_negate` AND `stmt_delete` MUST survive & be flagged `WEAK SPEC` with concrete witness!
     let sort_case1 = """
 pub record Arr2 {
-    pub a0     Int
-    pub a1     Int
-    pub length Int
+    pub a0     int
+    pub a1     int
+    pub length int
 }
 
 pub fn sort2_len_only(inout a Arr2)
@@ -86,9 +86,9 @@ pub fn sort2_len_only(inout a Arr2)
     // `elem_overwrite` (`a.a0 = 0`) MUST survive & be flagged `WEAK SPEC` with concrete witness!
     let sort_case2 = """
 pub record Arr2 {
-    pub a0     Int
-    pub a1     Int
-    pub length Int
+    pub a0     int
+    pub a1     int
+    pub length int
 }
 
 pub fn sort2_sorted_no_perm(inout a Arr2)
@@ -134,9 +134,9 @@ pub fn sort2_sorted_no_perm(inout a Arr2)
     // ALL non-equivalent mutants KILLED, `cmp_gt_to_ge` proved `MutEquivalent` -> `STRONG` (100%)!
     let sort_case3 = """
 pub record Arr2 {
-    pub a0     Int
-    pub a1     Int
-    pub length Int
+    pub a0     int
+    pub a1     int
+    pub length int
 }
 
 pub fn sort2_strong(inout a Arr2)
@@ -176,7 +176,7 @@ pub fn sort2_strong(inout a Arr2)
 
     // --- Verify `a[j] = expr` and `a.set(j, expr)` container operator generation + spec protection ---
     let list_sort_src = """
-pub fn sort_list_demo(inout a List[Int])
+pub fn sort_list_demo(inout a List[int])
     requires len(a) >= 2
     ensures len(a) == old(len(a))
 {
@@ -212,7 +212,7 @@ pub fn sort_list_demo(inout a List[Int])
 
     // Live L0 container audit on `List[Int]` array sort (`a[0] = a[1]; a[1] = tmp`) with concrete `[2, 1]` witness!
     let list_weak_src = """
-pub fn sort_list_weak(inout a List[Int])
+pub fn sort_list_weak(inout a List[int])
     requires len(a) >= 2
     ensures len(a) == old(len(a))
 {
@@ -237,17 +237,17 @@ pub fn sort_list_weak(inout a List[Int])
 
     io.println(
         "BENCH_SORTING: case1=" ++ r1.strength().label() ++ "(weak=" ++ text.from_int(r1.survived_weak_spec)
-        ++ ",ms=" ++ text.from_int(r1.elapsed_ms) ++ ") | case2=" ++ r2.strength().label()
-        ++ "(weak=" ++ text.from_int(r2.survived_weak_spec) ++ ",ms=" ++ text.from_int(r2.elapsed_ms)
-        ++ ") | case3=" ++ r3.strength().label() ++ "(kill=" ++ text.from_int(r3.effective_kill_pct)
-        ++ "%,equiv=" ++ text.from_int(r3.equivalent) ++ ",ms=" ++ text.from_int(r3.elapsed_ms) ++ ")"
+            ++ ",ms=" ++ text.from_int(r1.elapsed_ms) ++ ") | case2=" ++ r2.strength().label()
+            ++ "(weak=" ++ text.from_int(r2.survived_weak_spec) ++ ",ms=" ++ text.from_int(r2.elapsed_ms)
+            ++ ") | case3=" ++ r3.strength().label() ++ "(kill=" ++ text.from_int(r3.effective_kill_pct)
+            ++ "%,equiv=" ++ text.from_int(r3.equivalent) ++ ",ms=" ++ text.from_int(r3.elapsed_ms) ++ ")"
     )
 }
 
 @test
 fn test_ai_first_2_fast_4stage_batch_speed_and_cache() {
     let multi_src = """
-pub pure fn clamp(x Int, lo Int, hi Int) Int
+pub pure fn clamp(x int, lo int, hi int) int
     requires lo <= hi
     ensures result >= lo && result <= hi
     ensures x < lo => result == lo
@@ -257,7 +257,7 @@ pub pure fn clamp(x Int, lo Int, hi Int) Int
     if x < lo { lo } else if x > hi { hi } else { x }
 }
 
-pub pure fn abs_i64(x Int) Int
+pub pure fn abs_i64(x int) int
     requires x >= -1000000 && x <= 1000000
     ensures result >= 0
     ensures x < 0 => result == -x
@@ -266,14 +266,14 @@ pub pure fn abs_i64(x Int) Int
     if x < 0 { -x } else { x }
 }
 
-pub pure fn safe_div(a Int, b Int) Int
+pub pure fn safe_div(a int, b int) int
     requires a >= -1000000 && a <= 1000000 && b != 0
     ensures result == a / b
 {
     a / b
 }
 
-pub pure fn max_u8(a UInt8, b UInt8) UInt8
+pub pure fn max_u8(a u8, b u8) u8
     ensures result >= a && result >= b && (result == a || result == b)
 {
     if a >= b { a } else { b }
@@ -364,9 +364,9 @@ pub pure fn max_u8(a UInt8, b UInt8) UInt8
 
     io.println(
         "BENCH_FAST_MUTATE_4FN: mutants=" ++ text.from_int(cold_muts)
-        ++ " concrete_kills=" ++ text.from_int(cold_ckills)
-        ++ " lean_batch_calls=" ++ text.from_int(cold_lean)
-        ++ " cold_ms=" ++ text.from_int(cold_ms) ++ " warm_ms=0"
+            ++ " concrete_kills=" ++ text.from_int(cold_ckills)
+            ++ " lean_batch_calls=" ++ text.from_int(cold_lean)
+            ++ " cold_ms=" ++ text.from_int(cold_ms) ++ " warm_ms=0"
     )
     remove_temp_dir_best_effort(tmp_dir)
 }
@@ -383,9 +383,9 @@ fn test_ai_first_3_spec_lock_anti_reward_hacking_pos_and_neg() {
     let src_path = loader.PathUtil.join(tmp_dir, "locked_mod.taut")
     let lock_path = loader.PathUtil.join(tmp_dir, "spec.lock.json")
     let orig_src = """
-pub type PosInt = Int where self >= 0
+pub type PosInt = int where self >= 0
 
-pub pure fn clamp(x Int, lo Int, hi Int) Int
+pub pure fn clamp(x int, lo int, hi int) int
     requires lo <= hi
     ensures result >= lo && result <= hi
 {
@@ -398,7 +398,7 @@ pub pure fn clamp(x Int, lo Int, hi Int) Int
     }
 }
 
-pub pure fn double_nonneg(x Int) Int
+pub pure fn double_nonneg(x int) int
     requires x >= 0 && x <= 1000
     ensures result == x + x && result >= 0
 {
@@ -414,10 +414,10 @@ pub pure fn double_nonneg(x Int) Int
 
     // Positive 2: arbitrary function BODY refactor + local `assert` waypoint + comments/whitespace PASSES!
     let refactored_body = """
-pub type PosInt = Int where self >= 0
+pub type PosInt = int where self >= 0
 
 // refactored body with local assert waypoint & formatting changes
-pub pure fn clamp(x Int, lo Int, hi Int) Int
+pub pure fn clamp(x int, lo int, hi int) int
     requires   lo <= hi
     ensures  result >= lo && result <= hi
 {
@@ -429,7 +429,7 @@ pub pure fn clamp(x Int, lo Int, hi Int) Int
     }
 }
 
-pub pure fn double_nonneg(x Int) Int
+pub pure fn double_nonneg(x int) int
     requires x >= 0 && x <= 1000
     ensures result == x + x && result >= 0
 {
@@ -461,7 +461,7 @@ pub pure fn double_nonneg(x Int) Int
     assert !r_n3.ok && r_n3.stderr.contains("E0795") && r_n3.stderr.contains("refinement_changed")
 
     // Negative 4: deleting a locked function MUST FAIL CLOSED with `E0795`!
-    let del_fn = "pub type PosInt = Int where self >= 0\n\npub pure fn clamp(x Int, lo Int, hi Int) Int\n    requires lo <= hi\n    ensures result >= lo && result <= hi\n{\n    if x < lo { lo } else if x > hi { hi } else { x }\n}\n"
+    let del_fn = "pub type PosInt = int where self >= 0\n\npub pure fn clamp(x int, lo int, hi int) int\n    requires lo <= hi\n    ensures result >= lo && result <= hi\n{\n    if x < lo { lo } else if x > hi { hi } else { x }\n}\n"
     assert fs.write(src_path, del_fn).is_ok()
     let r_n4 = SpecLockEngine.verify_lock(src_path, lock_path, CompileOptions.default())
     assert !r_n4.ok && r_n4.stderr.contains("E0795") && r_n4.stderr.contains("fn_deleted")
@@ -479,7 +479,12 @@ pub pure fn double_nonneg(x Int) Int
 
     // Negative 6: tampered lockfile JSON MUST FAIL CLOSED with `E0795`!
     assert fs.write(src_path, orig_src).is_ok()
-    let raw_lock = match fs.read(lock_path) { Ok(s) => s, Err(_) => { assert false; "" } }
+    let raw_lock = match fs.read(lock_path) {
+        Ok(s) => s, Err(_) => {
+            assert false
+            ""
+        }
+    }
     let bad_lock = loader.PathUtil.join(tmp_dir, "tampered.lock.json")
     assert fs.write(bad_lock, raw_lock.replace_all("\"clamp\"", "\"clamped\"")).is_ok()
     let r_n6 = SpecLockEngine.verify_lock(src_path, bad_lock, CompileOptions.default())
@@ -496,13 +501,13 @@ fn test_ai_first_4_emit_sig_interface_and_real_repo_compression() {
 import std.ffi
 import std.text
 
-pub const MAX_SLOTS Int = 64
-const SECRET_INTERNAL Int = 999
+pub const MAX_SLOTS int = 64
+const SECRET_INTERNAL int = 999
 
 @derive(Eq, Ord)
-pub type SlotId = Int where self >= 0 && self < 64
+pub type SlotId = int where self >= 0 && self < 64
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum OpMode {
     Fast = 0
@@ -511,29 +516,29 @@ pub enum OpMode {
 
 @linear
 pub record Vault {
-    pub balance Int
-    secret_key  Int
+    pub balance int
+    secret_key  int
     where balance >= 0
 }
 
 record PrivateHelper {
-    x Int
+    x int
 }
 
-fn private_math(a Int) Int {
+fn private_math(a int) int {
     let tmp = a * 7 + 13
     tmp - 1
 }
 
 impl Vault {
-    pub pure fn new(init Int) Vault
+    pub pure fn new(init int) Vault
         requires init >= 0
         ensures result.balance == init
     {
         Vault { balance = init, secret_key = 42 }
     }
 
-    pub fn deposit(inout self, amt Int)
+    pub fn deposit(inout self, amt int)
         requires amt >= 0 && self.balance + amt <= 1000000
         ensures self.balance == old(self.balance) + amt
     {
@@ -542,7 +547,7 @@ impl Vault {
         self.balance = self.balance + amt
     }
 
-    pure fn internal_secret(self) Int {
+    pure fn internal_secret(self) int {
         self.secret_key
     }
 }
@@ -557,11 +562,11 @@ impl Vault {
     }
     let sig = srep.sig_text
     assert sig.contains("import std.ffi")
-    assert sig.contains("pub const MAX_SLOTS Int = 64")
+    assert sig.contains("pub const MAX_SLOTS int = 64")
     assert !sig.contains("SECRET_INTERNAL")
-    assert sig.contains("pub type SlotId = Int where ")
-    assert sig.contains("@ffi.repr(UInt8)") && sig.contains("pub enum OpMode")
-    assert sig.contains("@linear") && sig.contains("pub record Vault") && sig.contains("pub balance Int")
+    assert sig.contains("pub type SlotId = int where ")
+    assert sig.contains("@ffi.repr(u8)") && sig.contains("pub enum OpMode")
+    assert sig.contains("@linear") && sig.contains("pub record Vault") && sig.contains("pub balance int")
     assert !sig.contains("secret_key")
     assert !sig.contains("PrivateHelper")
     assert !sig.contains("private_math")
@@ -604,10 +609,10 @@ impl Vault {
         tot_sig_t = d_add(tot_sig_t, r.approx_sig_tokens)
         io.println(
             "BENCH_EMIT_SIG: " ++ bench_files[bi]
-            ++ " bytes=" ++ text.from_int(r.source_bytes) ++ "->" ++ text.from_int(r.sig_bytes)
-            ++ " (" ++ text.from_int(r.byte_ratio_x100 / 100) ++ "." ++ text.from_int(r.byte_ratio_x100 % 100) ++ "x)"
-            ++ " tokens=" ++ text.from_int(r.approx_src_tokens) ++ "->" ++ text.from_int(r.approx_sig_tokens)
-            ++ " (" ++ text.from_int(r.token_ratio_x100 / 100) ++ "." ++ text.from_int(r.token_ratio_x100 % 100) ++ "x)"
+                ++ " bytes=" ++ text.from_int(r.source_bytes) ++ "->" ++ text.from_int(r.sig_bytes)
+                ++ " (" ++ text.from_int(r.byte_ratio_x100 / 100) ++ "." ++ text.from_int(r.byte_ratio_x100 % 100) ++ "x)"
+                ++ " tokens=" ++ text.from_int(r.approx_src_tokens) ++ "->" ++ text.from_int(r.approx_sig_tokens)
+                ++ " (" ++ text.from_int(r.token_ratio_x100 / 100) ++ "." ++ text.from_int(r.token_ratio_x100 % 100) ++ "x)"
         )
         bi = d_inc(bi)
     }
@@ -615,9 +620,9 @@ impl Vault {
     let agg_t_x100 = if tot_sig_t > 0 { (tot_src_t * 100) / tot_sig_t } else { 0 }
     io.println(
         "BENCH_EMIT_SIG_TOTAL: bytes=" ++ text.from_int(tot_src_b) ++ "->" ++ text.from_int(tot_sig_b)
-        ++ " (" ++ text.from_int(agg_b_x100 / 100) ++ "." ++ text.from_int(agg_b_x100 % 100) ++ "x)"
-        ++ " tokens=" ++ text.from_int(tot_src_t) ++ "->" ++ text.from_int(tot_sig_t)
-        ++ " (" ++ text.from_int(agg_t_x100 / 100) ++ "." ++ text.from_int(agg_t_x100 % 100) ++ "x)"
+            ++ " (" ++ text.from_int(agg_b_x100 / 100) ++ "." ++ text.from_int(agg_b_x100 % 100) ++ "x)"
+            ++ " tokens=" ++ text.from_int(tot_src_t) ++ "->" ++ text.from_int(tot_sig_t)
+            ++ " (" ++ text.from_int(agg_t_x100 / 100) ++ "." ++ text.from_int(agg_t_x100 % 100) ++ "x)"
     )
     // Target: >= 5x compression across real compiler & kernel modules!
     assert agg_b_x100 >= 500
@@ -651,7 +656,7 @@ fn test_ai_first_5_ai_json_token_minimal_diagnostics_and_benchmark() {
     // 1. Failing PCC verification -> `--ai-json` vs human verbose diagnostic
     let bug_path = loader.PathUtil.join(tmp_dir, "bug_div.taut")
     let bug_src = """
-pub pure fn split_ratio(amount Int, denom Int) Int
+pub pure fn split_ratio(amount int, denom int) int
     ensures result >= -1000000
 {
     if amount > 0 {
@@ -693,7 +698,7 @@ pub pure fn split_ratio(amount Int, denom Int) Int
 
     // 2. Failing `--spec-mutate --ai-json` on weak spec -> carries witness + repair hint
     let weak_path = loader.PathUtil.join(tmp_dir, "weak_clamp.taut")
-    assert fs.write(weak_path, "pub pure fn clamp_weak(x Int) Int\n    ensures result >= 0\n{\n    if x < 0 { 0 } else { x }\n}\n").is_ok()
+    assert fs.write(weak_path, "pub pure fn clamp_weak(x int) int\n    ensures result >= 0\n{\n    if x < 0 { 0 } else { x }\n}\n").is_ok()
     var m_h_opts = CompileOptions.default()
     m_h_opts.spec_mutate = true
     let mr_h = PccCliRunner.run_spec_mutate(weak_path, m_h_opts)
@@ -711,7 +716,7 @@ pub pure fn split_ratio(amount Int, denom Int) Int
 
     // 3. Passing `--ai-json`
     let ok_path = loader.PathUtil.join(tmp_dir, "ok_fn.taut")
-    assert fs.write(ok_path, "pub pure fn id_safe(x Int) Int\n    ensures result == x\n{\n    x\n}\n").is_ok()
+    assert fs.write(ok_path, "pub pure fn id_safe(x int) int\n    ensures result == x\n{\n    x\n}\n").is_ok()
     assert TautcDriver.run_argv(["check", "--ai-json", ok_path]) == 0
 
     // Measure token & byte savings (`--ai-json` vs full human/standard JSON output)
@@ -723,15 +728,15 @@ pub pure fn split_ratio(amount Int, denom Int) Int
     let ai_mut_toks = SigEmitter.approx_tokens(mr_ai.json_body)
     io.println(
         "BENCH_AI_JSON_PCC: human_bytes=" ++ text.from_int(vr_h.stderr.len())
-        ++ "(toks=" ++ text.from_int(h_pcc_toks) ++ ") full_json_bytes=" ++ text.from_int(vr_h.json_body.len())
-        ++ "(toks=" ++ text.from_int(j_pcc_toks) ++ ") ai_json_bytes=" ++ text.from_int(vr_ai.json_body.len())
-        ++ "(toks=" ++ text.from_int(ai_pcc_toks) ++ ")"
+            ++ "(toks=" ++ text.from_int(h_pcc_toks) ++ ") full_json_bytes=" ++ text.from_int(vr_h.json_body.len())
+            ++ "(toks=" ++ text.from_int(j_pcc_toks) ++ ") ai_json_bytes=" ++ text.from_int(vr_ai.json_body.len())
+            ++ "(toks=" ++ text.from_int(ai_pcc_toks) ++ ")"
     )
     io.println(
         "BENCH_AI_JSON_MUT: human_bytes=" ++ text.from_int(mr_h.stderr.len())
-        ++ "(toks=" ++ text.from_int(h_mut_toks) ++ ") full_json_bytes=" ++ text.from_int(mr_h.json_body.len())
-        ++ "(toks=" ++ text.from_int(j_mut_toks) ++ ") ai_json_bytes=" ++ text.from_int(mr_ai.json_body.len())
-        ++ "(toks=" ++ text.from_int(ai_mut_toks) ++ ")"
+            ++ "(toks=" ++ text.from_int(h_mut_toks) ++ ") full_json_bytes=" ++ text.from_int(mr_h.json_body.len())
+            ++ "(toks=" ++ text.from_int(j_mut_toks) ++ ") ai_json_bytes=" ++ text.from_int(mr_ai.json_body.len())
+            ++ "(toks=" ++ text.from_int(ai_mut_toks) ++ ")"
     )
     assert vr_ai.json_body.len() < vr_h.json_body.len()
     assert mr_ai.json_body.len() < mr_h.json_body.len()
@@ -743,7 +748,7 @@ fn test_pcc_split_fn_body_handles_braces_in_strings_and_comments() {
     // Regression test: naive `{`/`}` byte counting broke when a function body contained
     // unbalanced braces inside string literals (`"{"`, `"}"`), byte chars (`b'{'`), or comments (`// }`).
     let src = "// comment mentioning fn brace_safe(x Int) {\n"
-        ++ "pub pure fn brace_safe(x Int) Int\n"
+        ++ "pub pure fn brace_safe(x int) int\n"
         ++ "    requires x >= 0\n"
         ++ "    ensures result >= 0\n"
         ++ "{\n"
@@ -755,7 +760,7 @@ fn test_pcc_split_fn_body_handles_braces_in_strings_and_comments() {
         ++ "    let bonus = if x < 10 { 1 } else { 2 }\n"
         ++ "    x + bonus\n"
         ++ "}\n"
-        ++ "pub pure fn tail_sentinel() Int { 42 }\n"
+        ++ "pub pure fn tail_sentinel() int { 42 }\n"
     let muts = PccMutationAuditor.generate_mutants(src, "brace_safe")
     assert len(muts) >= 4
     var found_arith = false
@@ -763,7 +768,7 @@ fn test_pcc_split_fn_body_handles_braces_in_strings_and_comments() {
     while i < len(muts) {
         let (mid, _, msrc) = muts[i]
         // Every mutant must preserve the trailing function intact and parse cleanly!
-        assert msrc.contains("fn tail_sentinel() Int { 42 }")
+        assert msrc.contains("fn tail_sentinel() int { 42 }")
         assert syntax.Parser.parse_source(msrc).is_ok()
         if mid == "arith_add_to_sub" {
             found_arith = true

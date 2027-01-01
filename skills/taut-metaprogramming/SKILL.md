@@ -20,14 +20,14 @@ Authoring hygienic macros, `comptime` codegen, `pack_bits` codecs, `@derive_impl
 
 ### 1. Declarative `pack_bits[UInt32]` with L0Fast Mutual-Inverse Proof (`D-27`)
 ```taut
-pub alias Reg5 = Int where 0 <= self && self <= 31
+pub alias Reg5 = int where 0 <= self && self <= 31
 
-pub pure fn encode_inst(op Int, rd Reg5) UInt32
+pub pure fn encode_inst(op int, rd Reg5) u32
     requires op >= 0 && op < 64
-    ensures ((result.as(Int) >> 5) & 63) == op
-    ensures (result.as(Int) & 31) == rd
+    ensures ((result.as(int) >> 5) & 63) == op
+    ensures (result.as(int) & 31) == rd
 {
-    pack_bits[UInt32](10..5: op, 4..0: rd)
+    pack_bits[u32](10..5: op, 4..0: rd)
 }
 ```
 
@@ -35,7 +35,7 @@ pub pure fn encode_inst(op Int, rd Reg5) UInt32
 ```taut
 import std.ffi
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum FrameOp {
     Nop  = 0
@@ -45,18 +45,18 @@ pub enum FrameOp {
 
 @ffi.repr(C)
 pub record FrameHdr {
-    pub op    UInt8
-    pub pad0  UInt8
-    pub pad1  UInt8
-    pub pad2  UInt8
-    pub bytes UInt32
+    pub op    u8
+    pub pad0  u8
+    pub pad1  u8
+    pub pad2  u8
+    pub bytes u32
 }
 
-pub const FRAME_HDR_SIZE Int = FrameHdr.type.size
-pub const FRAME_BYTES_OFF Int = FrameHdr.type.offset_of(bytes)
+pub const FRAME_HDR_SIZE int = FrameHdr.type.size
+pub const FRAME_BYTES_OFF int = FrameHdr.type.offset_of(bytes)
 
 @deny(wildcard_match)
-pub pure fn op_code(op FrameOp) Int
+pub pure fn op_code(op FrameOp) int
     ensures result >= 0 && result <= 2
 {
     match op {

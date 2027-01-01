@@ -1,8 +1,8 @@
 import taut_nn.gpu
 
 @gpu.kernel
-pub fn widen(input List[BFloat16], inout output List[Float32]) {
+pub fn widen(input List[bf16], inout output List[f32]) {
     let i = gpu_global_id_x()
-    if i < 4 { output[i] = input[i].as(Float32) }
+    if i < 4 { output[i] = input[i].as(f32) }
 }
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

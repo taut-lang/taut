@@ -21,58 +21,58 @@ import formats as pure_gguf
 import std.os.env
 
 pub record LlamaLayerOffs {
-    attn_norm Int
-    wq        Int
-    wq_ty     Int
-    wk        Int
-    wk_ty     Int
-    wv        Int
-    wv_ty     Int
-    wo        Int
-    wo_ty     Int
-    ffn_norm  Int
-    wgate     Int
-    wgate_ty  Int
-    wup       Int
-    wup_ty    Int
-    wdown     Int
-    wdown_ty  Int
+    attn_norm int
+    wq        int
+    wq_ty     int
+    wk        int
+    wk_ty     int
+    wv        int
+    wv_ty     int
+    wo        int
+    wo_ty     int
+    ffn_norm  int
+    wgate     int
+    wgate_ty  int
+    wup       int
+    wup_ty    int
+    wdown     int
+    wdown_ty  int
 }
 
 pub record PureLlamaModel {
-    mmap_buf    Int
+    mmap_buf    int
     pipes       AiPipelines
     meta        pure_gguf.GgufModelMeta
-    embd_off    Int
-    embd_ty     Int
-    lm_off      Int
-    lm_ty       Int
-    all_q8_0    Bool
-    out_norm    Int
-    rope_freqs  Int
+    embd_off    int
+    embd_ty     int
+    lm_off      int
+    lm_ty       int
+    all_q8_0    bool
+    out_norm    int
+    rope_freqs  int
     layers      List[LlamaLayerOffs]
     // Reusable GPU scratch & KV-cache buffers
-    b_x         Int
-    b_xn        Int
-    b_q         Int
-    b_k         Int
-    b_v         Int
-    b_attn      Int
-    b_gate      Int
-    b_up        Int
-    b_logits    Int
-    b_pv        Int
-    b_pi        Int
-    b_tok       Int
-    b_kcache    Int
-    b_vcache    Int
-    b_pids      Int
-    b_split     Int
-    b_act_f16   Int
-    max_ctx     Int
+    b_x         int
+    b_xn        int
+    b_q         int
+    b_k         int
+    b_v         int
+    b_attn      int
+    b_gate      int
+    b_up        int
+    b_logits    int
+    b_pv        int
+    b_pi        int
+    b_tok       int
+    b_kcache    int
+    b_vcache    int
+    b_pids      int
+    b_split     int
+    b_act_f16   int
+    max_ctx     int
 }
 
-pub fn pure_llama_load(model_path Text, max_ctx Int) Result[PureLlamaModel, Text] {
+pub fn pure_llama_load(model_path Text, max_ctx int) Result[PureLlamaModel, Text] {
     let pipes = ai_compile_pipelines()?
     let mmap_buf = gpu_mmap_file(model_path)
     if mmap_buf == 0 {
@@ -151,35 +151,35 @@ pub fn pure_llama_load(model_path Text, max_ctx Int) Result[PureLlamaModel, Text
     let sk_elems = if sk_e1 > sk_e2 { sk_e1 } else { sk_e2 }
 
     Ok(PureLlamaModel {
-        mmap_buf,
-        pipes,
-        meta,
-        embd_off,
-        embd_ty,
-        lm_off,
-        lm_ty,
-        all_q8_0 = all_q8,
-        out_norm,
-        rope_freqs,
-        layers,
-        b_x       = gpu_buf_alloc(max_ctx * d * 4),
-        b_xn      = gpu_buf_alloc(max_ctx * d * 4),
-        b_q       = gpu_buf_alloc(max_ctx * d * 4),
-        b_k       = gpu_buf_alloc(max_ctx * kv_dim * 4),
-        b_v       = gpu_buf_alloc(max_ctx * kv_dim * 4),
-        b_attn    = gpu_buf_alloc(max_ctx * d * 4),
-        b_gate    = gpu_buf_alloc(max_ctx * meta.d_ff * 4),
-        b_up      = gpu_buf_alloc(max_ctx * meta.d_ff * 4),
-        b_logits  = gpu_buf_alloc(meta.vocab_size * 4),
-        b_pv      = gpu_buf_alloc(256 * 4),
-        b_pi      = gpu_buf_alloc(256 * 4),
-        b_tok     = gpu_buf_alloc(16),
-        b_kcache  = gpu_buf_alloc(kv_bytes),
-        b_vcache  = gpu_buf_alloc(kv_bytes),
-        b_pids    = gpu_buf_alloc(max_ctx * 4),
-        b_split   = gpu_buf_alloc(sk_elems * 4),
-        b_act_f16 = gpu_buf_alloc(max_ctx * meta.d_ff * 2),
-        max_ctx,
+            mmap_buf,
+            pipes,
+            meta,
+            embd_off,
+            embd_ty,
+            lm_off,
+            lm_ty,
+            all_q8_0 = all_q8,
+            out_norm,
+            rope_freqs,
+            layers,
+            b_x       = gpu_buf_alloc(max_ctx * d * 4),
+            b_xn      = gpu_buf_alloc(max_ctx * d * 4),
+            b_q       = gpu_buf_alloc(max_ctx * d * 4),
+            b_k       = gpu_buf_alloc(max_ctx * kv_dim * 4),
+            b_v       = gpu_buf_alloc(max_ctx * kv_dim * 4),
+            b_attn    = gpu_buf_alloc(max_ctx * d * 4),
+            b_gate    = gpu_buf_alloc(max_ctx * meta.d_ff * 4),
+            b_up      = gpu_buf_alloc(max_ctx * meta.d_ff * 4),
+            b_logits  = gpu_buf_alloc(meta.vocab_size * 4),
+            b_pv      = gpu_buf_alloc(256 * 4),
+            b_pi      = gpu_buf_alloc(256 * 4),
+            b_tok     = gpu_buf_alloc(16),
+            b_kcache  = gpu_buf_alloc(kv_bytes),
+            b_vcache  = gpu_buf_alloc(kv_bytes),
+            b_pids    = gpu_buf_alloc(max_ctx * 4),
+            b_split   = gpu_buf_alloc(sk_elems * 4),
+            b_act_f16 = gpu_buf_alloc(max_ctx * meta.d_ff * 2),
+            max_ctx,
     })
 }
 
@@ -204,21 +204,21 @@ pub fn pure_llama_free(m PureLlamaModel) {
     gpu_buf_free(m.mmap_buf)
 }
 
-pub fn encode_quant_embed(p AiPipelines, wbuf Int, w_off Int, w_ty Int, tok_id Int, d Int, outbuf Int) {
+pub fn encode_quant_embed(p AiPipelines, wbuf int, w_off int, w_ty int, tok_id int, d int, outbuf int) {
     let pipe = if w_ty == 2 { p.embed_q4_0 } else if w_ty == 14 { p.embed_q6_k } else { p.embed_q8_0 }
     gpu_dispatch(pipe, b0=wbuf, o0=w_off, b1=outbuf, p0=tok_id, p1=d, gx=ceil_div(d, 256), tx=256)
 }
 
 pub fn encode_quant_gemv(
     p AiPipelines,
-    wbuf Int,
-    w_off Int,
-    w_ty Int,
-    xbuf Int,
-    outbuf Int,
-    n_rows Int,
-    k_dim Int,
-    add_out Int,
+    wbuf int,
+    w_off int,
+    w_ty int,
+    xbuf int,
+    outbuf int,
+    n_rows int,
+    k_dim int,
+    add_out int,
 ) {
     if w_ty == 2 {
         gpu_dispatch(p.q4_0_gemv,
@@ -248,7 +248,7 @@ pub fn encode_quant_gemv(
 }
 
 /// Encodes one full Transformer forward step (Q8_0 / Q4_0 / Q4_1 / Q6_K) into the active Metal CommandBuffer!
-fn encode_llama_step(m PureLlamaModel, tok_id Int, pos Int, compute_logits Bool) {
+fn encode_llama_step(m PureLlamaModel, tok_id int, pos int, compute_logits bool) {
     let p = m.pipes
     let d = m.meta.d_model
     let dff = m.meta.d_ff
@@ -321,16 +321,16 @@ fn encode_llama_step(m PureLlamaModel, tok_id Int, pos Int, compute_logits Bool)
 
 fn encode_q8_mma_sk(
     p AiPipelines,
-    wbuf Int,
-    w_off Int,
-    x_f16 Int,
-    out_f32 Int,
-    split_buf Int,
-    m_dim Int,
-    n_dim Int,
-    k_dim Int,
-    add_out Int,
-    k_splits Int,
+    wbuf int,
+    w_off int,
+    x_f16 int,
+    out_f32 int,
+    split_buf int,
+    m_dim int,
+    n_dim int,
+    k_dim int,
+    add_out int,
+    k_splits int,
 ) {
     let gm = ceil_div(m_dim, 64)
     let gn = ceil_div(n_dim, 16)
@@ -357,7 +357,7 @@ fn encode_q8_mma_sk(
 
 /// Batched Split-K Hardware Tensor-Core (`simdgroup_half8x8`) Prompt Prefill in ONE single Metal CommandBuffer!
 /// Reads 100% aligned `UInt16` Q8_0 weights ONCE across all `n_prompt` tokens (~15ms TTFT)!
-fn encode_llama_prefill(m PureLlamaModel, n_prompt Int) {
+fn encode_llama_prefill(m PureLlamaModel, n_prompt int) {
     let p = m.pipes
     let d = m.meta.d_model
     let dff = m.meta.d_ff
@@ -449,16 +449,16 @@ pub fn pure_llama_generate(
     m PureLlamaModel,
     sys_msg Text,
     user_msg Text,
-    max_tokens Int,
-) (Text, Int, Int, Float, Float) {
+    max_tokens int,
+) (Text, int, int, float, float) {
     let ptoks = pure_gguf.gguf_encode_llama3_chat(m.meta, sys_msg, user_msg)
     let n_prompt = len(ptoks)
 
     // Batched Hardware-MMA Prompt Prefill in ONE single Metal CommandBuffer!
-    var pids_i32 List[Int32] = List.filled(n_prompt, 0.as(Int32))
+    var pids_i32 List[i32] = List.filled(n_prompt, 0.as(i32))
     var pi = 0
     while pi < n_prompt {
-        pids_i32[pi] = ptoks[pi].as!(Int32)
+        pids_i32[pi] = ptoks[pi].as!(i32)
         pi += 1
     }
     let t0 = gpu_now_ms()
@@ -478,7 +478,7 @@ pub fn pure_llama_generate(
         gpu_cmd_commit_wait()
     }
     let first_vec = gpu_buf_read_i32(m.b_tok, 0, 1)
-    var next_tok = first_vec[0].as(Int)
+    var next_tok = first_vec[0].as(int)
     let t1 = gpu_now_ms()
     let ttft_ms = t1 - t0
 
@@ -497,20 +497,20 @@ pub fn pure_llama_generate(
         encode_llama_step(m, next_tok, pos, true)
         gpu_cmd_commit_wait()
         let tv = gpu_buf_read_i32(m.b_tok, 0, 1)
-        next_tok = tv[0].as(Int)
+        next_tok = tv[0].as(int)
         pos += 1
     }
     let t2 = gpu_now_ms()
     let dec_ms = t2 - t1
     let dec_tps = if dec_ms > 0.1 && gen > 1 {
-        (((gen - 1).as(Float)) * 1000.0) / dec_ms
+        (((gen - 1).as(float)) * 1000.0) / dec_ms
     } else {
         0.0
     }
     (tb.finish(), n_prompt, gen, ttft_ms, dec_tps)
 }
 
-pub fn run_pure_llama_bench() Int {
+pub fn run_pure_llama_bench() int {
     let model_env = env.Env.get("PURE_LLAMA_MODEL").unwrap_or("")
     let model_path = if len(model_env) > 0 { model_env } else { "/tmp/models/v14/Llama-3.2-1B-Instruct-Q8_0.gguf" }
     let prompt_env = env.Env.get("PURE_LLAMA_PROMPT").unwrap_or("")

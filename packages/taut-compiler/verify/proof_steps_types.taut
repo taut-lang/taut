@@ -12,7 +12,7 @@ import taut_compiler.syntax
 //    ONLY exposes tactics that produce replayable kernel evidence & goal view!
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum CheckedTacticKind {
     TacRfl     = 0
@@ -87,7 +87,7 @@ impl CheckedTacticKind {
 // 2. Pure Replayable Kernel Certificate Step Specs (Bridged to `taut-kernel`)
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum KernelStepSpecKind {
     SpecFarkas     = 0
@@ -98,18 +98,18 @@ pub enum KernelStepSpecKind {
 
 pub record KernelFarkasTermSpec {
     pub var_name Text
-    pub coeff    Int
+    pub coeff    int
 }
 
 pub record KernelFarkasRowSpec {
     pub terms List[KernelFarkasTermSpec]
-    pub rhs   Int
+    pub rhs   int
 }
 
 pub record KernelStepSpec {
     pub kind             KernelStepSpecKind
     pub farkas_rows      List[KernelFarkasRowSpec]
-    pub farkas_weights   List[Int]
+    pub farkas_weights   List[int]
     pub euf_eqs          List[(Text, Text)]
     pub euf_diseq_lhs    Text
     pub euf_diseq_rhs    Text
@@ -117,29 +117,29 @@ pub record KernelStepSpec {
     pub subst_rhs        Text
     pub subst_tmpl       Text
     pub subst_out        Text
-    pub bv_bits          Int
-    pub bv_signed        Bool
+    pub bv_bits          int
+    pub bv_signed        bool
     pub bv_op            Text
-    pub bv_a_lo          Int
-    pub bv_a_hi          Int
-    pub bv_b_lo          Int
-    pub bv_b_hi          Int
-    pub bv_has_out_lo    Bool
-    pub bv_out_lo        Int
-    pub bv_has_out_hi    Bool
-    pub bv_out_hi        Int
-    pub bv_has_a_mask    Bool
-    pub bv_a_mask        Int
-    pub bv_has_b_mask    Bool
-    pub bv_b_mask        Int
-    pub bv_require_nowrap Bool
-    pub bv_has_forbid    Bool
-    pub bv_forbid_lo     Int
-    pub bv_forbid_hi     Int
+    pub bv_a_lo          int
+    pub bv_a_hi          int
+    pub bv_b_lo          int
+    pub bv_b_hi          int
+    pub bv_has_out_lo    bool
+    pub bv_out_lo        int
+    pub bv_has_out_hi    bool
+    pub bv_out_hi        int
+    pub bv_has_a_mask    bool
+    pub bv_a_mask        int
+    pub bv_has_b_mask    bool
+    pub bv_b_mask        int
+    pub bv_require_nowrap bool
+    pub bv_has_forbid    bool
+    pub bv_forbid_lo     int
+    pub bv_forbid_hi     int
 }
 
 impl KernelStepSpec {
-    pub pure fn farkas(rows List[KernelFarkasRowSpec], weights List[Int]) KernelStepSpec {
+    pub pure fn farkas(rows List[KernelFarkasRowSpec], weights List[int]) KernelStepSpec {
         KernelStepSpec {
             kind = KernelStepSpecKind.SpecFarkas
             farkas_rows = rows
@@ -242,22 +242,22 @@ impl KernelStepSpec {
     }
 
     pub pure fn bv(
-        bits Int,
-        signed Bool,
+        bits int,
+        signed bool,
         op Text,
-        a_lo Int,
-        a_hi Int,
-        b_lo Int,
-        b_hi Int,
-        has_out_lo Bool,
-        out_lo Int,
-        has_out_hi Bool,
-        out_hi Int,
-        has_a_mask Bool,
-        a_mask Int,
-        has_b_mask Bool,
-        b_mask Int,
-        require_nowrap Bool
+        a_lo int,
+        a_hi int,
+        b_lo int,
+        b_hi int,
+        has_out_lo bool,
+        out_lo int,
+        has_out_hi bool,
+        out_hi int,
+        has_a_mask bool,
+        a_mask int,
+        has_b_mask bool,
+        b_mask int,
+        require_nowrap bool
     ) KernelStepSpec {
         KernelStepSpec {
             kind = KernelStepSpecKind.SpecBv
@@ -307,9 +307,9 @@ impl KernelStepSpec {
 // ============================================================================
 
 pub record ProofGoalStepSnapshot {
-    pub step_index  Int
-    pub line        Int
-    pub col         Int
+    pub step_index  int
+    pub line        int
+    pub col         int
     pub tactic      Text
     pub assumptions List[Text]
     pub goal_before Text
@@ -320,9 +320,9 @@ pub record ProofGoalStepSnapshot {
 }
 
 pub record CalcEdgeOutcome {
-    pub edge_index    Int
-    pub line          Int
-    pub col           Int
+    pub edge_index    int
+    pub line          int
+    pub col           int
     pub op            Text
     pub lhs_text      Text
     pub rhs_text      Text
@@ -336,15 +336,15 @@ pub record ProofStepCertRecord {
     pub fn_name        Text
     pub kind           Text
     pub goal_text      Text
-    pub line           Int
-    pub col            Int
+    pub line           int
+    pub col            int
     pub used_deps      List[Text]
     pub kernel_rules   List[Text]
     pub spec_steps     List[KernelStepSpec]
     pub bundle_json    Text
     pub bundle_sha256  Text
-    pub replayed_ok    Bool
-    pub deferred_dep   Bool
+    pub replayed_ok    bool
+    pub deferred_dep   bool
     pub error_detail   Text
     pub step_snapshots List[ProofGoalStepSnapshot]
     pub calc_edges     List[CalcEdgeOutcome]
@@ -366,7 +366,7 @@ pub record ProofEqFact {
 }
 
 pub record ProofStepState {
-    pub has_std_proof  Bool
+    pub has_std_proof  bool
     pub active_eqs     List[ProofEqFact]
     pub named_premises List[(Text, Text)]
     pub certs          List[ProofStepCertRecord]
@@ -426,7 +426,7 @@ impl ProofStepState {
         eid syntax.ExprId,
         hname Text,
         dep_name Text,
-        depth Int
+        depth int
     )
         ensures depth > 12 => self.active_eqs.len() == old(self.active_eqs.len())
     {
@@ -481,7 +481,7 @@ impl ProofStepState {
         })
     }
 
-    pub pure fn has_proved_eq_euf(self, lhs_euf Text, rhs_euf Text) Bool {
+    pub pure fn has_proved_eq_euf(self, lhs_euf Text, rhs_euf Text) bool {
         if lhs_euf.is_empty() || rhs_euf.is_empty() {
             return false
         }
@@ -559,7 +559,7 @@ pure fn p2_unop_euf_sym(op syntax.UnOpKind) Text {
 }
 
 /// Encodes any AST expression into a canonical ground term accepted by `taut-kernel.EufChecker`.
-pure fn p2_expr_to_euf(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+pure fn p2_expr_to_euf(arena syntax.AstArena, eid syntax.ExprId, depth int) Text {
     p2_expr_to_euf_with_subst(arena, eid, [], [], depth)
 }
 
@@ -570,7 +570,7 @@ pure fn p2_expr_to_euf_with_subst(
     eid syntax.ExprId,
     sub_names List[Text],
     sub_eufs List[Text],
-    depth Int
+    depth int
 ) Text {
     if !eid.is_some() || depth > 40 {
         return "v_err"
@@ -753,7 +753,7 @@ pure fn p2_expr_to_text_with_subst(
     eid syntax.ExprId,
     sub_names List[Text],
     sub_texts List[Text],
-    depth Int
+    depth int
 ) Text {
     if !eid.is_some() || depth > 32 {
         return ""
@@ -929,7 +929,7 @@ pub pure fn p2_collect_rules(steps List[KernelStepSpec]) List[Text] {
     out
 }
 
-pure fn p2_expr_uses_adt_enum(arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) Bool {
+pure fn p2_expr_uses_adt_enum(arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth int) bool {
     if !eid.is_some() || depth > 24 {
         return false
     }
@@ -1003,7 +1003,7 @@ pure fn p2_expr_uses_adt_enum(arena syntax.AstArena, eid syntax.ExprId, types Ty
 // 6. Canonical `D-85` Tactic IR, Goal Stack DTOs & Dual-Syntax Normalizer
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum D85TacticOp {
     D85Intro         = 0
@@ -1073,7 +1073,7 @@ impl D85TacticOp {
         }
     }
 
-    pub pure fn arity_ok(self, argc Int) Bool
+    pub pure fn arity_ok(self, argc int) bool
         ensures result => argc >= 0
     {
         match self {
@@ -1097,7 +1097,7 @@ pub record D85TacticStep {
     pub raw_name  Text
     pub args      List[Text]
     pub arg_eids  List[syntax.ExprId]
-    pub is_legacy Bool
+    pub is_legacy bool
     pub span      syntax.Span
 }
 
@@ -1114,22 +1114,22 @@ pub record D85Subgoal {
 pub record D85LemmaSpec { pub name Text, pub params List[Text], pub lhs Text, pub rhs Text }
 
 pub record D85ScriptOutcome {
-    pub ok              Bool
-    pub steps_executed  Int
-    pub remaining_goals Int
+    pub ok              bool
+    pub steps_executed  int
+    pub remaining_goals int
     pub error_msg       Text
-    pub used_legacy     Bool
-    pub has_sorry       Bool
+    pub used_legacy     bool
+    pub has_sorry       bool
 }
 
 impl D85ScriptOutcome {
-    pub pure fn pass(steps Int, leg Bool) D85ScriptOutcome
+    pub pure fn pass(steps int, leg bool) D85ScriptOutcome
         ensures result.ok && result.remaining_goals == 0
     {
         D85ScriptOutcome { ok = true, steps_executed = steps, remaining_goals = 0, error_msg = "", used_legacy = leg, has_sorry = false }
     }
 
-    pub pure fn fail(steps Int, rem Int, msg Text, leg Bool, sry Bool) D85ScriptOutcome
+    pub pure fn fail(steps int, rem int, msg Text, leg bool, sry bool) D85ScriptOutcome
         ensures !result.ok
     {
         D85ScriptOutcome { ok = false, steps_executed = steps, remaining_goals = rem, error_msg = msg, used_legacy = leg, has_sorry = sry }
@@ -1173,7 +1173,7 @@ impl D85TacticStep {
         raw Text,
         args List[Text],
         eids List[syntax.ExprId],
-        leg Bool,
+        leg bool,
         sp syntax.Span
     ) D85TacticStep {
         D85TacticStep { op = op, raw_name = raw, args = args, arg_eids = eids, is_legacy = leg, span = sp }

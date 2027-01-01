@@ -3,7 +3,7 @@
 import std.mem
 
 @mem.no_heap
-pub pure fn sqrt_nonnegative_float(x Float) Float
+pub pure fn sqrt_nonnegative_float(x float) float
     ensures !(x >= 0.0 && x <= 0.0) || is_finite(result)
     ensures !(x >= 0.0 && x <= 0.0) || result >= 0.0
     ensures !(x >= 0.0 && x <= 0.0) || result <= 0.0

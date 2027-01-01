@@ -3,7 +3,7 @@
 // bug fixes (`tg_scale`, `tg_rmsnorm`, `_tg_gqa_attention_impl`, `tg_adamw_step`, `tg_cross_entropy`)
 // plus core dense/broadcast/conv/scan/transpose/QKV contracts (`live=0`).
 
-pure fn near_f64(got Float, want Float, tol Float) Bool {
+pure fn near_f64(got float, want float, tol float) bool {
     let d = got - want
     d >= -tol && d <= tol
 }
@@ -15,19 +15,19 @@ fn test_ftdd_tg_scale_extreme_and_nonfinite_factors() {
     let x = tensor2d_from_data(1, 3, [2.0f32, -4.0f32, 0.0f32])
     let normal = tg_scale(x, 0.5)
     assert normal.rows == 1 && normal.cols == 3 && normal.data.len() == 3
-    assert near_f64(normal.data[0].as(Float), 1.0, 0.0001)
-    assert near_f64(normal.data[1].as(Float), -2.0, 0.0001)
+    assert near_f64(normal.data[0].as(float), 1.0, 0.0001)
+    assert near_f64(normal.data[1].as(float), -2.0, 0.0001)
     assert normal.data[2] == 0.0f32
 
     let huge = tg_scale(x, 1.0e300)
     assert huge.rows == 1 && huge.cols == 3 && huge.data.len() == 3
-    assert !is_finite(huge.data[0].as(Float))
-    assert !is_finite(huge.data[1].as(Float))
+    assert !is_finite(huge.data[0].as(float))
+    assert !is_finite(huge.data[1].as(float))
 
     let nan_val = 0.0 / 0.0
     let nan_scaled = tg_scale(x, nan_val)
-    assert nan_scaled.data[0].as(Float).is_nan()
-    assert nan_scaled.data[1].as(Float).is_nan()
+    assert nan_scaled.data[0].as(float).is_nan()
+    assert nan_scaled.data[1].as(float).is_nan()
 
     // Float64 keeps full precision without Float32 narrowing.
     let wide = tensor2d_of(1, 1, [3.0])
@@ -45,14 +45,14 @@ fn test_ftdd_tg_rmsnorm_narrow_overflow_and_nan_no_trap() {
     assert out_huge.rows == 1 && out_huge.cols == 2 && out_huge.data.len() == 2
     assert out_huge.data[0] == 0.0f32 && out_huge.data[1] == 0.0f32
 
-    let nan_f32 = (0.0 / 0.0).as!(Float32)
-    let inf_f32 = (1.0 / 0.0).as!(Float32)
+    let nan_f32 = (0.0 / 0.0).as!(f32)
+    let inf_f32 = (1.0 / 0.0).as!(f32)
     let mixed = tensor2d_from_data(2, 2, [nan_f32, 1.0f32, inf_f32, 2.0f32])
     let out_mixed = tg_rmsnorm(mixed, w)
     assert out_mixed.rows == 2 && out_mixed.cols == 2 && out_mixed.data.len() == 4
-    assert out_mixed.data[0].as(Float).is_nan()
-    assert out_mixed.data[1].as(Float).is_nan()
-    assert out_mixed.data[2].as(Float).is_nan()
+    assert out_mixed.data[0].as(float).is_nan()
+    assert out_mixed.data[1].as(float).is_nan()
+    assert out_mixed.data[2].as(float).is_nan()
     assert out_mixed.data[3] == 0.0f32
 }
 
@@ -83,18 +83,18 @@ fn test_ftdd_tg_gqa_and_paged_attention_strict_causality() {
     // Strict causal non-leakage on rows 0 and 1 (indices 0..8)
     var i = 0
     while i < 8 {
-        assert near_f64(out1.data[i].as(Float), out2.data[i].as(Float), 0.00001)
+        assert near_f64(out1.data[i].as(float), out2.data[i].as(float), 0.00001)
         i += 1
     }
     // Row 0 sees only token 0 -> exact copy of v[0] across both query head groups
-    assert near_f64(out1.data[0].as(Float), 10.0, 0.0001)
-    assert near_f64(out1.data[1].as(Float), 20.0, 0.0001)
-    assert near_f64(out1.data[2].as(Float), 10.0, 0.0001)
-    assert near_f64(out1.data[3].as(Float), 20.0, 0.0001)
+    assert near_f64(out1.data[0].as(float), 10.0, 0.0001)
+    assert near_f64(out1.data[1].as(float), 20.0, 0.0001)
+    assert near_f64(out1.data[2].as(float), 10.0, 0.0001)
+    assert near_f64(out1.data[3].as(float), 20.0, 0.0001)
     // Exact equivalence between `tg_paged_attention` and `tg_gqa_attention`
     var j = 0
     while j < 12 {
-        assert near_f64(out1.data[j].as(Float), paged.data[j].as(Float), 0.000001)
+        assert near_f64(out1.data[j].as(float), paged.data[j].as(float), 0.000001)
         j += 1
     }
 }
@@ -112,11 +112,11 @@ fn test_ftdd_tg_adamw_step_clamps_negative_second_moment() {
     assert upd.rows == 1 && upd.cols == 4 && upd.data.len() == 4
     var i = 0
     while i < 4 {
-        assert is_finite(upd.data[i].as(Float))
+        assert is_finite(upd.data[i].as(float))
         i += 1
     }
     // Index 0: grad=0, m=0 -> pure decoupled weight decay `1.0 * 0.99999`
-    assert near_f64(upd.data[0].as(Float), 0.99999, 0.0001)
+    assert near_f64(upd.data[0].as(float), 0.99999, 0.0001)
 }
 
 @test
@@ -135,25 +135,25 @@ fn test_ftdd_tg_cross_entropy_nonfinite_and_oob_target_guard() {
             2.0f32, 2.0f32, 2.0f32,
         ],
     )
-    let nan_f32 = (0.0 / 0.0).as!(Float32)
-    let inf_f32 = (1.0 / 0.0).as!(Float32)
+    let nan_f32 = (0.0 / 0.0).as!(f32)
+    let inf_f32 = (1.0 / 0.0).as!(f32)
     let targets = tensor2d_from_data(5, 1, [1.0f32, nan_f32, inf_f32, -5.0f32, 99.0f32])
 
     let grad = tg_cross_entropy(logits, targets)
     assert grad.rows == 5 && grad.cols == 3 && grad.data.len() == 15
 
     // Row 0 (valid target = 1): softmax=[1/3, 1/3, 1/3], grad=[1/3, -2/3, 1/3], sum = 0.0
-    let s0 = grad.data[0].as(Float) + grad.data[1].as(Float) + grad.data[2].as(Float)
+    let s0 = grad.data[0].as(float) + grad.data[1].as(float) + grad.data[2].as(float)
     assert near_f64(s0, 0.0, 0.0001)
-    assert grad.data[1].as(Float) < -0.6
+    assert grad.data[1].as(float) < -0.6
 
     // Rows 1..4 (NaN, +Inf, -5, 99): all finite, ignored target (-1), row sums == 1.0
     var r = 1
     while r < 5 {
         let base = r * 3
-        let g0 = grad.data[base].as(Float)
-        let g1 = grad.data[base + 1].as(Float)
-        let g2 = grad.data[base + 2].as(Float)
+        let g0 = grad.data[base].as(float)
+        let g1 = grad.data[base + 1].as(float)
+        let g2 = grad.data[base + 2].as(float)
         assert is_finite(g0) && is_finite(g1) && is_finite(g2)
         assert near_f64(g0 + g1 + g2, 1.0, 0.0001)
         r += 1

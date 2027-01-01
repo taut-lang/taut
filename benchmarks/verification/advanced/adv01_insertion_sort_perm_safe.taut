@@ -2,11 +2,11 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis / Knuth insertion sort shift & conservation.
 // License: MIT
 
-pub alias SortElem = Int where -100000 <= self && self <= 100000
+pub alias SortElem = int where -100000 <= self && self <= 100000
 
 pub record SwappedPair {
-    first Int
-    second Int
+    first int
+    second int
 }
 
 pub pure fn swap_conserves_sum(a SortElem, b SortElem) SwappedPair
@@ -16,7 +16,7 @@ pub pure fn swap_conserves_sum(a SortElem, b SortElem) SwappedPair
     SwappedPair { first = b, second = a }
 }
 
-pub pure fn insertion_sort_verified(inout xs List[SortElem]) Int
+pub pure fn insertion_sort_verified(inout xs List[SortElem]) int
     requires len(xs) <= 1000
     ensures result == len(xs)
 {
@@ -49,7 +49,7 @@ pub pure fn insertion_sort_verified(inout xs List[SortElem]) Int
     n
 }
 
-pub fn main() Int {
+pub fn main() int {
     var xs List[SortElem] = [5, -2, 9, 1, 5, 0, -7, 3]
     let sum_before = 5 + (-2) + 9 + 1 + 5 + 0 + (-7) + 3
     let n = insertion_sort_verified(xs)

@@ -93,7 +93,7 @@ impl L0Verifier {
         // tracks `inout` `MutSpan` arguments whose `.len` field is structurally preserved across calls.
         var arg_keys List[Text] = []
         var span_arg_keys List[Text] = []
-        var arg_inouts List[Bool] = []
+        var arg_inouts List[bool] = []
         var aki = 0
         while aki < len(ord_args) {
             let pidx = wrapping { off + aki }
@@ -346,12 +346,12 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         env L0Env,
         ret_eid syntax.ExprId,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) Option[AtomicCheckRes] {
         if !allow_result || !ret_eid.is_some() || self.active_ret_ty_name != "Bool" {
             return None
@@ -402,8 +402,8 @@ impl L0Verifier {
         arena syntax.AstArena,
         eid syntax.ExprId,
         env L0Env,
-        depth Int
-    ) Bool {
+        depth int
+    ) bool {
         if depth > 8 || !eid.is_some() {
             return false
         }
@@ -419,7 +419,7 @@ impl L0Verifier {
                     if en.text == "result" {
                         return self.active_ret_ty_name.match("Float" | "Float32" | "Float64")
                             || (list_has_text(self.active_tparam_names, self.active_ret_ty_name)
-                            && !self.trait_state.registry.bounds_have_law_kind(
+                                && !self.trait_state.registry.bounds_have_law_kind(
                                 self.lookup_active_tparam_bounds(self.active_ret_ty_name),
                                 TraitLawKind.TlEqRefl
                         ))
@@ -445,7 +445,7 @@ impl L0Verifier {
                             let el = canonical_prim_type_name(self.lookup_active_var_elem(anm))
                             if el.match("Float" | "Float32" | "Float64")
                                 || (list_has_text(self.active_tparam_names, el)
-                                && !self.trait_state.registry.bounds_have_law_kind(
+                                    && !self.trait_state.registry.bounds_have_law_kind(
                                     self.lookup_active_tparam_bounds(el),
                                     TraitLawKind.TlEqRefl
                             )) {
@@ -489,7 +489,7 @@ impl L0Verifier {
                 if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
                     if en.bin_op.match(
                         syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
-                        | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                            | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
                     ) {
                         let any_flt = self.expr_is_float_domain_in_env(arena, en.lhs, env, 0)
                             || self.expr_is_float_domain_in_env(arena, en.rhs, env, 0)
@@ -526,8 +526,8 @@ impl L0Verifier {
         arena syntax.AstArena,
         eid syntax.ExprId,
         env L0Env,
-        depth Int
-    ) Bool {
+        depth int
+    ) bool {
         if depth > 6 || !eid.is_some() { return false }
         match arena_get_expr(arena, eid) {
             Some(en) => {
@@ -538,7 +538,7 @@ impl L0Verifier {
                     let vty = canonical_prim_type_name(self.lookup_active_var_ty(en.text))
                     return vty.match(
                         "Float" | "Float32" | "Float64" | "Finite" | "UnitInterval"
-                        | "FiniteFloat" | "UnitFloat" | "NonNegFloat" | "PositiveFloat"
+                            | "FiniteFloat" | "UnitFloat" | "NonNegFloat" | "PositiveFloat"
                     )
                 }
                 if en.kind.tag() == syntax.ExprKind.ExField.tag() {
@@ -582,7 +582,7 @@ impl L0Verifier {
         fs FnSigInfo,
         ord_args List[syntax.ExprId],
         env L0Env
-    ) Bool {
+    ) bool {
         if len(fs.clauses) == 0
             || !self.has_verified_ensures(callee_name)
             || self.has_failed_ensures(callee_name) {
@@ -646,7 +646,7 @@ impl L0Verifier {
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         env L0Env
     ) Option[AtomicCheckRes] {
         let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return None } }
@@ -707,7 +707,7 @@ pure fn map_trait_ensures_key(
     k Text,
     recv_key Text,
     pnames List[Text],
-    off Int,
+    off int,
     arg_keys List[Text]
 ) Text {
     if k == "result" {
@@ -741,7 +741,7 @@ pure fn map_trait_ensures_key(
 }
 
 /// Checks if `cid` is `(result == 0) == (len(p0) == len(p1) && forall k in 0..len(p0) { p0[k] == p1[k] })`.
-pure fn expr_is_zero_iff_seq_eq(arena syntax.AstArena, cid syntax.ExprId, p0 Text, p1 Text) Bool {
+pure fn expr_is_zero_iff_seq_eq(arena syntax.AstArena, cid syntax.ExprId, p0 Text, p1 Text) bool {
     let en = match arena_get_expr(arena, cid) { Some(n) => n, None => { return false } }
     if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinEq.tag() {
         return false
@@ -834,7 +834,7 @@ pure fn expr_is_zero_iff_seq_eq(arena syntax.AstArena, cid syntax.ExprId, p0 Tex
 }
 
 /// Checks if `cid` is `(result == 0) == (p0 == p1)`.
-pure fn expr_is_zero_iff_direct_eq(arena syntax.AstArena, cid syntax.ExprId, p0 Text, p1 Text) Bool {
+pure fn expr_is_zero_iff_direct_eq(arena syntax.AstArena, cid syntax.ExprId, p0 Text, p1 Text) bool {
     let en = match arena_get_expr(arena, cid) { Some(n) => n, None => { return false } }
     if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinEq.tag() {
         return false
@@ -850,7 +850,7 @@ pure fn expr_is_zero_iff_direct_eq(arena syntax.AstArena, cid syntax.ExprId, p0 
 }
 
 /// Returns `true` iff `md` is a thin trait-to-inherent forwarder (`fn m(self, other) { self.m(other) }`).
-pure fn is_self_forwarding_method(arena syntax.AstArena, md syntax.DeclNode) Bool {
+pure fn is_self_forwarding_method(arena syntax.AstArena, md syntax.DeclNode) bool {
     let be = trait_law_body_expr(arena, md.body)
     if !be.is_some() || len(md.params) < 1 || md.params[0].name != "self" {
         return false
@@ -878,7 +878,7 @@ pure fn is_self_forwarding_method(arena syntax.AstArena, md syntax.DeclNode) Boo
 }
 
 /// Returns `true` iff `md` body is `self.cmp(other) == 0`.
-pure fn eq_method_delegates_to_cmp_zero(arena syntax.AstArena, md syntax.DeclNode) Bool {
+pure fn eq_method_delegates_to_cmp_zero(arena syntax.AstArena, md syntax.DeclNode) bool {
     if len(md.params) != 2 { return false }
     let be = trait_law_body_expr(arena, md.body)
     if !be.is_some() { return false }
@@ -886,7 +886,7 @@ pure fn eq_method_delegates_to_cmp_zero(arena syntax.AstArena, md syntax.DeclNod
 }
 
 /// Returns `true` iff `e` evaluates exclusively to non-zero integer literals (e.g. `-1`, `1`, `if c { -1 } else { 1 }`).
-pure fn expr_is_nonzero_int_lit_branch(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn expr_is_nonzero_int_lit_branch(arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
     if depth > 8 || !eid.is_some() { return false }
     match eval_const_int_expr(arena, eid, 0) {
         Some(c) => { return c != 0 }
@@ -919,7 +919,7 @@ pure fn cmp_zero_is_symmetric(
     types TypeTable,
     verified_ensures List[Text],
     failed_ensures List[Text]
-) Bool {
+) bool {
     if len(cmp_md.params) != 2 || len(cmp_md.body) == 0 {
         return false
     }
@@ -1173,7 +1173,7 @@ impl L0Verifier {
         start_method Text,
         target_owner Text,
         target_method Text
-    ) Bool {
+    ) bool {
         if start_method.is_empty() || target_method.is_empty() { return false }
         if start_owner == target_owner && start_method == target_method { return true }
         var frontier List[Text] = [start_method]
@@ -1198,7 +1198,7 @@ impl L0Verifier {
         false
     }
 
-    pure fn is_std_import_alias(arena syntax.AstArena, alias_name Text) Bool {
+    pure fn is_std_import_alias(arena syntax.AstArena, alias_name Text) bool {
         if alias_name.is_empty() { return false }
         var i = 0
         while i < len(arena.decls) {
@@ -1266,7 +1266,7 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         stmts List[syntax.StmtId],
-        prefix_len Int,
+        prefix_len int,
         inout env L0Env,
         types TypeTable
     ) {

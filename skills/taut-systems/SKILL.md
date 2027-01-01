@@ -22,16 +22,16 @@ Zero-cost systems programming, safe C-ABI FFI, nominal domain types, `@linear` t
 ### 1. Nominal `type` + `try_from` & Typed C-ABI FFI (`Ptr`/`MutPtr`/`CStr`/`CVoid`/`USize`)
 ```taut
 @derive(Eq, Ord, Hash)
-pub type TcpPort = Int where self >= 1 && self <= 65535
+pub type TcpPort = int where self >= 1 && self <= 65535
 
 @derive(Eq)
 pub type FileStream = MutPtr[CVoid]
 
 extern "C" fn fopen(path CStr, mode CStr) FileStream
-extern "C" fn fread(dst MutPtr[CVoid], size USize, nmemb USize, stream FileStream) USize
+extern "C" fn fread(dst MutPtr[CVoid], size usize, nmemb usize, stream FileStream) usize
 extern "C" fn fclose(stream FileStream) CInt
 
-pub pure fn parse_tcp_port(raw Int) Result[TcpPort, Text] {
+pub pure fn parse_tcp_port(raw int) Result[TcpPort, Text] {
     match TcpPort.try_from(raw) {
         Some(p) => Ok(p)
         None => Err("port out of range 1..65535")
@@ -47,7 +47,7 @@ pub fn open_readonly_probe() FileStream {
 ```taut
 import std.ffi
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum IoStatus {
     Ready  = 0
@@ -57,7 +57,7 @@ pub enum IoStatus {
 
 impl IoStatus {
     @deny(wildcard_match)
-    pub pure fn is_active(self) Bool {
+    pub pure fn is_active(self) bool {
         match self {
             IoStatus.Ready | IoStatus.Parked => true
             IoStatus.Closed => false
@@ -71,13 +71,13 @@ impl IoStatus {
 @linear
 pub record WritableBuf {
     addr MutPtr[CVoid]
-    size USize
+    size usize
 }
 
 @linear
 pub record SealedBuf {
     addr Ptr[CVoid]
-    size USize
+    size usize
 }
 
 impl WritableBuf {
@@ -93,7 +93,7 @@ impl WritableBuf {
 }
 
 impl SealedBuf {
-    pub fn release(self) USize {
+    pub fn release(self) usize {
         self.size
     }
 }
@@ -105,15 +105,15 @@ import std.mem
 
 @mem.no_heap
 @verify.checkfree
-pub pure fn magic_byte_at(idx Int) UInt8
+pub pure fn magic_byte_at(idx int) u8
     requires idx >= 0 && idx < 4
 {
-    let hdr mem.Span[UInt8] = b"PING"
+    let hdr mem.Span[u8] = b"PING"
     hdr[idx]
 }
 
 pub record HandleGuard {
-    open Bool
+    open bool
 }
 
 impl HandleGuard {
@@ -121,7 +121,7 @@ impl HandleGuard {
         HandleGuard { open = true }
     }
 
-    pub pure fn is_open(self) Bool {
+    pub pure fn is_open(self) bool {
         self.open
     }
 

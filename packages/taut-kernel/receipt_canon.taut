@@ -12,7 +12,7 @@ import std.text
 // 1. `serde_json`-Exact String & Primitive Emitters
 // =========================================================================
 
-pure fn serde_hex_nibble(n Int) Int
+pure fn serde_hex_nibble(n int) int
     requires n >= 0 && n <= 15
     ensures result >= 0 && result <= 255
 {
@@ -55,7 +55,7 @@ pure fn serde_push_str(b text.TextBuilder, s Text) {
     b.push_byte(34)
 }
 
-pure fn serde_push_key(b text.TextBuilder, key Text, first Bool) {
+pure fn serde_push_key(b text.TextBuilder, key Text, first bool) {
     if !first {
         b.push_byte(44)
     }
@@ -63,7 +63,7 @@ pure fn serde_push_key(b text.TextBuilder, key Text, first Bool) {
     b.push_byte(58)
 }
 
-pure fn serde_push_bool(b text.TextBuilder, v Bool) {
+pure fn serde_push_bool(b text.TextBuilder, v bool) {
     if v {
         b.push("true")
     } else {
@@ -89,7 +89,7 @@ pure fn serde_rewrite_fallback_str(raw Text) Text {
 }
 
 @deny(wildcard_match)
-pure fn serde_push_json_val_depth(b text.TextBuilder, v json.JsonValue, depth Int) {
+pure fn serde_push_json_val_depth(b text.TextBuilder, v json.JsonValue, depth int) {
     if depth > 64 {
         b.push("null")
         return
@@ -148,7 +148,7 @@ pure fn canon_opt_str(obj json.JsonValue, key Text) Result[Option[Text], KernelE
     }
 }
 
-pure fn canon_req_bool(obj json.JsonValue, key Text) Result[Bool, KernelErr] {
+pure fn canon_req_bool(obj json.JsonValue, key Text) Result[bool, KernelErr] {
     let v = obj.get(key) ?? return Err(KernelErr.new(InvalidFormat, "missing required bool field `" ++ key ++ "`"))
     let flag = v.as_bool() ?? return Err(KernelErr.new(InvalidFormat, "expected bool field `" ++ key ++ "`"))
     Ok(flag)
@@ -179,13 +179,13 @@ pure fn canon_opt_str_list(obj json.JsonValue, key Text) Result[List[Text], Kern
 // =========================================================================
 
 pub record ReceiptCanonicalizer {
-    pub strict Bool
+    pub strict bool
 }
 
 impl ReceiptCanonicalizer {
     /// True when the receipt carries full compiler-emitted `VerificationReceipt` sections.
     @deny(wildcard_match)
-    pure fn is_full_compiler_receipt(root json.JsonValue) Bool {
+    pure fn is_full_compiler_receipt(root json.JsonValue) bool {
         match root {
             json.JObj(_) => {
                 root.get("compiler_version").is_some()
@@ -277,7 +277,7 @@ impl ReceiptCanonicalizer {
         Ok(b.finish())
     }
 
-    pure fn push_skipped_list(b text.TextBuilder, arr List[json.JsonValue]) Result[Bool, KernelErr] {
+    pure fn push_skipped_list(b text.TextBuilder, arr List[json.JsonValue]) Result[bool, KernelErr] {
         b.push_byte(91)
         var i = 0
         while i < arr.len() {
@@ -303,7 +303,7 @@ impl ReceiptCanonicalizer {
         Ok(true)
     }
 
-    pure fn push_lean_metrics(b text.TextBuilder, lm json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_lean_metrics(b text.TextBuilder, lm json.JsonValue) Result[bool, KernelErr] {
         let auto_p = get_req_obligation_count(lm, "source_tactic_auto_proved")?
         let open_g = get_req_obligation_count(lm, "source_tactic_open_goals")?
         let rep = get_req_obligation_count(lm, "proof_term_replayed_roots")?
@@ -454,7 +454,7 @@ impl ReceiptCanonicalizer {
         Ok(b.finish())
     }
 
-    pure fn push_proof_summary(b text.TextBuilder, ps json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_proof_summary(b text.TextBuilder, ps json.JsonValue) Result[bool, KernelErr] {
         if !json_is_object(ps) {
             return Err(KernelErr.new(InvalidFormat, "`proof_summary` must be an object"))
         }
@@ -490,7 +490,7 @@ impl ReceiptCanonicalizer {
         Ok(true)
     }
 
-    pure fn push_paranoid_audit(b text.TextBuilder, pa json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_paranoid_audit(b text.TextBuilder, pa json.JsonValue) Result[bool, KernelErr] {
         if !json_is_object(pa) {
             return Err(KernelErr.new(InvalidFormat, "`paranoid_audit` must be an object"))
         }
@@ -522,7 +522,7 @@ impl ReceiptCanonicalizer {
         opt_obj Option[json.JsonValue],
         keys List[Text],
         ctx Text
-    ) Result[Bool, KernelErr] {
+    ) Result[bool, KernelErr] {
         b.push_byte(123)
         match opt_obj {
             None => {
@@ -550,7 +550,7 @@ impl ReceiptCanonicalizer {
         Ok(true)
     }
 
-    pure fn push_lean4_functions(b text.TextBuilder, arr List[json.JsonValue]) Result[Bool, KernelErr] {
+    pure fn push_lean4_functions(b text.TextBuilder, arr List[json.JsonValue]) Result[bool, KernelErr] {
         b.push_byte(91)
         var i = 0
         while i < arr.len() {
@@ -589,7 +589,7 @@ impl ReceiptCanonicalizer {
         Ok(true)
     }
 
-    pure fn push_module_breakdown(b text.TextBuilder, opt_val Option[json.JsonValue]) Result[Bool, KernelErr] {
+    pure fn push_module_breakdown(b text.TextBuilder, opt_val Option[json.JsonValue]) Result[bool, KernelErr] {
         let arr = match opt_val {
             None => []
             Some(v) => json_as_array_strict(v) ?? return Err(KernelErr.new(InvalidFormat, "`module_breakdown` must be an array"))
@@ -634,7 +634,7 @@ impl ReceiptCanonicalizer {
         Ok(true)
     }
 
-    pure fn push_function_breakdown(b text.TextBuilder, opt_val Option[json.JsonValue]) Result[Bool, KernelErr] {
+    pure fn push_function_breakdown(b text.TextBuilder, opt_val Option[json.JsonValue]) Result[bool, KernelErr] {
         let arr = match opt_val {
             None => []
             Some(v) => json_as_array_strict(v) ?? return Err(KernelErr.new(InvalidFormat, "`function_breakdown` must be an array"))
@@ -686,7 +686,7 @@ impl ReceiptCanonicalizer {
     }
 
     @deny(wildcard_match)
-    pure fn opt_opt_u64(obj json.JsonValue, key Text) Result[Option[Int], KernelErr] {
+    pure fn opt_opt_u64(obj json.JsonValue, key Text) Result[Option[int], KernelErr] {
         match obj.get(key) {
             None => Ok(None)
             Some(v) => {
@@ -710,9 +710,9 @@ impl ReceiptCanonicalizer {
         b text.TextBuilder,
         cv json.JsonValue,
         primary_metric Text,
-        expected_val Int,
+        expected_val int,
         ctx Text
-    ) Result[Bool, KernelErr] {
+    ) Result[bool, KernelErr] {
         if !json_is_object(cv) {
             return Err(KernelErr.new(InvalidFormat, "`" ++ ctx ++ "` must be an object"))
         }
@@ -758,7 +758,7 @@ impl ReceiptCanonicalizer {
     /// Canonicalizes and validates `OptimalityAuditSection` in exact Rust field order,
     /// enforcing D0 two-sided clamping (`L <= U <= C0`), closed enums, and exact `state_counts`.
     @deny(wildcard_match)
-    pure fn push_optimality_section(b text.TextBuilder, opt json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_optimality_section(b text.TextBuilder, opt json.JsonValue) Result[bool, KernelErr] {
         if !json_is_object(opt) {
             return Err(KernelErr.new(InvalidFormat, "`optimality` must be an object"))
         }
@@ -835,7 +835,7 @@ impl ReceiptCanonicalizer {
             let c0 = get_req_obligation_count(o, "baseline_c0")?
             let u = get_req_obligation_count(o, "candidate_u")?
             let lb_val = o.get("lower_bound_l") ?? return Err(KernelErr.new(InvalidFormat, "optimality obligation missing `lower_bound_l`"))
-            let lb_opt Option[Int] = match lb_val {
+            let lb_opt Option[int] = match lb_val {
                 json.JNull => None
                 json.JInt(n) => {
                     let lb_c = ObligationCount.try_from(n) ?? return Err(KernelErr.new(InvalidFormat, "negative `lower_bound_l`"))
@@ -1050,23 +1050,32 @@ impl ReceiptCanonicalizer {
     }
 
     pure fn canon_property_endpoints(val json.JsonValue) Result[Text, KernelErr] {
-        let eps = PropertyEndpoint.parse_list(val)?; var b = text.TextBuilder.new(); b.push_byte(91); var i = 0
+        let eps = PropertyEndpoint.parse_list(val)?
+        var b = text.TextBuilder.new()
+        b.push_byte(91)
+        var i = 0
         while i < eps.len() {
             if i > 0 { b.push_byte(44) }
-            let e = eps[i]; b.push_byte(123)
-            serde_push_key(b, "root_id", true); serde_push_str(b, e.root_id)
-            serde_push_key(b, "fn_name", false); serde_push_str(b, e.fn_name)
-            serde_push_key(b, "kind", false); serde_push_str(b, e.kind.label())
+            let e = eps[i]
+            b.push_byte(123)
+            serde_push_key(b, "root_id", true)
+            serde_push_str(b, e.root_id)
+            serde_push_key(b, "fn_name", false)
+            serde_push_str(b, e.fn_name)
+            serde_push_key(b, "kind", false)
+            serde_push_str(b, e.kind.label())
             serde_push_key(b, "proved_endpoint", false)
             match e.endpoint_option() { Some(ep) => serde_push_str(b, ep.label()), None => { b.push("null") } }
-            serde_push_key(b, "solver_kind", false); serde_push_str(b, e.solver_kind.label())
-            b.push_byte(125); i = step_inc(i)
+            serde_push_key(b, "solver_kind", false)
+            serde_push_str(b, e.solver_kind.label())
+            b.push_byte(125)
+            i = step_inc(i)
         }
         b.push_byte(93)
         Ok(b.finish())
     }
 
-    pure fn push_property_endpoint_fields(b text.TextBuilder, root json.JsonValue) Result[Bool, KernelErr] {
+    pure fn push_property_endpoint_fields(b text.TextBuilder, root json.JsonValue) Result[bool, KernelErr] {
         ReceiptDepBindAuditor.push_outer_binding_fields(b, root)
     }
 

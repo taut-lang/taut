@@ -21,4 +21,4 @@ pub fn broken_transformer_head(seq nn.Tensor[3, 4]) nn.Tensor[3, 2] {
     head(blk(seq))
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

@@ -22,7 +22,7 @@ impl[T] Volatile[T] {
     /// Wraps a non-zero physical/virtual MMIO address as a `Volatile[T]` register handle.
     @inline
     @no_cow
-    pub unsafe fn at(addr Int) Volatile[T]
+    pub unsafe fn at(addr int) Volatile[T]
         requires addr != 0
     {
         Volatile { ptr = addr.as(MutPtr[T]) }
@@ -56,8 +56,8 @@ impl[T] Volatile[T] {
     @inline
     @no_heap
     @no_cow
-    pub pure fn addr(self) Int {
-        self.ptr.as(Int)
+    pub pure fn addr(self) int {
+        self.ptr.as(int)
     }
 
     /// Returns the underlying raw mutable pointer.
@@ -72,7 +72,7 @@ impl[T] Volatile[T] {
     @inline
     @no_heap
     @no_cow
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.ptr.is_null()
     }
 }

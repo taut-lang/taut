@@ -11,8 +11,8 @@ pure fn expr_mentions_any_ident(
     arena syntax.AstArena,
     eid syntax.ExprId,
     names List[Text],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 12 || !eid.is_some() || names.len() == 0 {
         return depth > 12
     }
@@ -65,12 +65,12 @@ pure fn expr_mentions_any_ident(
 /// Hoisted relational bound `idx_name - target_key <= max_diff` extracted from a `for` loop upper bound.
 pub record ForHoistedRelBound {
     pub target_key Text
-    pub max_diff   Int
+    pub max_diff   int
 }
 
 /// Complete range-bound hoisting summary computed once before entering a `for i in lo..hi` loop.
 pub record ForRangeHoistPlan {
-    pub has_tight_hi Bool
+    pub has_tight_hi bool
     pub tight_hi     Interval
     pub lt_arr       Text
     pub rel_bounds   List[ForHoistedRelBound]
@@ -91,7 +91,7 @@ impl ForRangeHoistPlan {
 
 /// Fail-closed write-set conflict predicate: returns `true` iff any path in `writes`
 /// aliases, equals, or contains/is-contained-in `key` (preventing unsound bound hoisting on mutated targets).
-pub pure fn for_write_paths_conflict_key(writes List[Text], key Text) Bool
+pub pure fn for_write_paths_conflict_key(writes List[Text], key Text) bool
     ensures writes.len() == 0 => !result
 {
     if writes.len() == 0 {
@@ -124,7 +124,7 @@ pub pure fn for_write_paths_conflict_key(writes List[Text], key Text) Bool
 /// Computes the sound shifted relational upper bound `idx - target <= shifted`:
 /// exclusive `for i in lo..hi` shifts `d` to `d - 1` (`for_exclusive_hoist_rel_le_sound`);
 /// inclusive `for i in lo..=hi` preserves `d` (`for_inclusive_hoist_rel_le_sound`).
-pub pure fn for_hoist_shift_diff(max_diff Int, inclusive Bool) Option[Int]
+pub pure fn for_hoist_shift_diff(max_diff int, inclusive bool) Option[int]
     ensures inclusive => match result { Some(v) => v == max_diff, None => false }
 {
     if inclusive {
@@ -139,7 +139,7 @@ pub pure fn for_hoist_shift_diff(max_diff Int, inclusive Bool) Option[Int]
 pure fn for_hoist_push_rel_uniq(
     inout out List[ForHoistedRelBound],
     target Text,
-    max_diff Int
+    max_diff int
 ) {
     if target.is_empty() || target.starts_with("__for_hi$") || target.starts_with("#") {
         return
@@ -294,7 +294,7 @@ impl L0Verifier {
         pre_env L0Env,
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) {
         if depth > 4 || var_name.is_empty() || !rhs_eid.is_some() {
             return
@@ -348,7 +348,7 @@ impl L0Verifier {
         }
     }
 
-    pure fn is_float_expr(self, arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth Int) Bool {
+    pure fn is_float_expr(self, arena syntax.AstArena, eid syntax.ExprId, types TypeTable, depth int) bool {
         if depth > 8 || !eid.is_some() {
             return false
         }
@@ -384,10 +384,10 @@ impl L0Verifier {
         if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
             && en.bin_op.match(
             syntax.BinOpKind.BinAdd
-            | syntax.BinOpKind.BinSub
-            | syntax.BinOpKind.BinMul
-            | syntax.BinOpKind.BinDiv
-            | syntax.BinOpKind.BinRem
+                | syntax.BinOpKind.BinSub
+                | syntax.BinOpKind.BinMul
+                | syntax.BinOpKind.BinDiv
+                | syntax.BinOpKind.BinRem
         ) {
             return self.is_float_expr(arena, en.lhs, types, v_inc(depth))
                 || self.is_float_expr(arena, en.rhs, types, v_inc(depth))

@@ -2,7 +2,7 @@
 // Custom-comparator Pattern-Defeating BlockQuicksort (`sort_by[T]`) & helpers
 // (split from `algo.taut` in package `std.collections` to stay well under the 1,450-LOC limit).
 
-pure fn insertion_sort_by_range[T](inout xs List[T], lo Int, hi Int, cmp fn(T, T) Int)
+pure fn insertion_sort_by_range[T](inout xs List[T], lo int, hi int, cmp fn(T, T) int)
     ensures xs.len() == old(xs.len())
 {
     let n = xs.len()
@@ -37,7 +37,7 @@ pure fn insertion_sort_by_range[T](inout xs List[T], lo Int, hi Int, cmp fn(T, T
     }
 }
 
-pure fn partial_insertion_sort_by_range[T](inout xs List[T], lo Int, hi Int, cmp fn(T, T) Int) Bool
+pure fn partial_insertion_sort_by_range[T](inout xs List[T], lo int, hi int, cmp fn(T, T) int) bool
     ensures xs.len() == old(xs.len())
 {
     let n = xs.len()
@@ -86,7 +86,7 @@ pure fn partial_insertion_sort_by_range[T](inout xs List[T], lo Int, hi Int, cmp
     !aborted
 }
 
-pure fn heapsort_by_sift_down[T](inout xs List[T], base Int, start Int, count Int, cmp fn(T, T) Int)
+pure fn heapsort_by_sift_down[T](inout xs List[T], base int, start int, count int, cmp fn(T, T) int)
     ensures xs.len() == old(xs.len())
 {
     let n = xs.len()
@@ -130,7 +130,7 @@ pure fn heapsort_by_sift_down[T](inout xs List[T], base Int, start Int, count In
     }
 }
 
-pure fn heapsort_by_range[T](inout xs List[T], lo Int, hi Int, cmp fn(T, T) Int)
+pure fn heapsort_by_range[T](inout xs List[T], lo int, hi int, cmp fn(T, T) int)
     ensures xs.len() == old(xs.len())
 {
     let n = xs.len()
@@ -163,7 +163,7 @@ pure fn heapsort_by_range[T](inout xs List[T], lo Int, hi Int, cmp fn(T, T) Int)
     }
 }
 
-pure fn pdq_partition_by_left[T](inout xs List[T], lo Int, hi Int, cmp fn(T, T) Int) Int
+pure fn pdq_partition_by_left[T](inout xs List[T], lo int, hi int, cmp fn(T, T) int) int
     ensures xs.len() == old(xs.len())
 {
     let n = xs.len()
@@ -205,12 +205,12 @@ pure fn pdq_partition_by_left[T](inout xs List[T], lo Int, hi Int, cmp fn(T, T) 
 
 pure fn pdq_partition_by_block[T](
     inout xs List[T],
-    lo Int,
-    hi Int,
-    cmp fn(T, T) Int,
-    inout off_l List[Int32],
-    inout off_r List[Int32]
-) Int
+    lo int,
+    hi int,
+    cmp fn(T, T) int,
+    inout off_l List[i32],
+    inout off_r List[i32]
+) int
     ensures xs.len() == old(xs.len())
 {
     let n_xs = xs.len()
@@ -269,7 +269,7 @@ pure fn pdq_partition_by_block[T](
                 invariant 0 <= k && k <= 64 && 0 <= num_l && num_l <= k && xs.len() == n_xs
             {
                 if num_l >= 0 && num_l < off_l.len() {
-                    off_l[num_l] = k.as(Int32)
+                    off_l[num_l] = k.as(i32)
                 }
                 let idx_lk = l + k
                 let add_l = if idx_lk >= 0 && idx_lk < xs.len() && cmp(xs[idx_lk], pivot) >= 0 { 1 } else { 0 }
@@ -284,7 +284,7 @@ pure fn pdq_partition_by_block[T](
                 invariant 0 <= k && k <= 64 && 0 <= num_r && num_r <= k && xs.len() == n_xs
             {
                 if num_r >= 0 && num_r < off_r.len() {
-                    off_r[num_r] = k.as(Int32)
+                    off_r[num_r] = k.as(i32)
                 }
                 let idx_rk = r - k
                 let add_r = if idx_rk >= 0 && idx_rk < xs.len() && cmp(xs[idx_rk], pivot) < 0 { 1 } else { 0 }
@@ -296,8 +296,8 @@ pure fn pdq_partition_by_block[T](
         if m > 0 && m <= 64 && start_l >= 0 && start_r >= 0 && start_l <= 64 - m && start_r <= 64 - m
             && start_l < off_l.len() && start_r < off_r.len()
             && start_l + m <= off_l.len() && start_r + m <= off_r.len() {
-            let ol0 = (off_l[start_l].as(Int)) & 63
-            let or0 = (off_r[start_r].as(Int)) & 63
+            let ol0 = (off_l[start_l].as(int)) & 63
+            let or0 = (off_r[start_r].as(int)) & 63
             let fl = l + ol0
             let fr0 = r - or0
             if fl >= 0 && fl < xs.len() && fr0 >= 0 && fr0 < xs.len() {
@@ -311,9 +311,9 @@ pure fn pdq_partition_by_block[T](
                     let slc = start_l + s
                     let src = start_r + s
                     if srp >= 0 && srp < off_r.len() && slc >= 0 && slc < off_l.len() && src >= 0 && src < off_r.len() {
-                        let or_prev = (off_r[srp].as(Int)) & 63
-                        let ol_cur = (off_l[slc].as(Int)) & 63
-                        let or_cur = (off_r[src].as(Int)) & 63
+                        let or_prev = (off_r[srp].as(int)) & 63
+                        let ol_cur = (off_l[slc].as(int)) & 63
+                        let or_cur = (off_r[src].as(int)) & 63
                         let prev_r = r - or_prev
                         let cur_l = l + ol_cur
                         let cur_r = r - or_cur
@@ -327,7 +327,7 @@ pure fn pdq_partition_by_block[T](
                 }
                 let srl = start_r + m - 1
                 if srl >= 0 && srl < off_r.len() {
-                    let or_last = (off_r[srl].as(Int)) & 63
+                    let or_last = (off_r[srl].as(int)) & 63
                     let rl = r - or_last
                     if rl >= 0 && rl < xs.len() {
                         xs[rl] = tmp
@@ -381,7 +381,7 @@ pure fn pdq_partition_by_block[T](
 }
 
 @inline
-pure fn algo_sort3_by[T](inout xs List[T], a Int, b Int, c Int, cmp fn(T, T) Int)
+pure fn algo_sort3_by[T](inout xs List[T], a int, b int, c int, cmp fn(T, T) int)
     ensures xs.len() == old(xs.len())
 {
     let n = xs.len()
@@ -406,7 +406,7 @@ pure fn algo_sort3_by[T](inout xs List[T], a Int, b Int, c Int, cmp fn(T, T) Int
 }
 
 @inline
-pure fn algo_select_pivot_by[T](inout xs List[T], lo Int, hi Int, cmp fn(T, T) Int)
+pure fn algo_select_pivot_by[T](inout xs List[T], lo int, hi int, cmp fn(T, T) int)
     ensures xs.len() == old(xs.len())
 {
     let n = xs.len()
@@ -432,7 +432,7 @@ pure fn algo_select_pivot_by[T](inout xs List[T], lo Int, hi Int, cmp fn(T, T) I
 }
 
 @inline
-pure fn algo_elem_eq_by[T](xs List[T], i Int, j Int, cmp fn(T, T) Int) Bool
+pure fn algo_elem_eq_by[T](xs List[T], i int, j int, cmp fn(T, T) int) bool
     ensures !result || (0 <= i && i < xs.len() && 0 <= j && j < xs.len())
 {
     if i < 0 || i >= xs.len() || j < 0 || j >= xs.len() {
@@ -442,7 +442,7 @@ pure fn algo_elem_eq_by[T](xs List[T], i Int, j Int, cmp fn(T, T) Int) Bool
 }
 
 /// In-place Pattern-Defeating BlockQuicksort using a custom comparator `cmp(a, b) -> <0 | 0 | >0`.
-pub pure fn sort_by[T](inout xs List[T], cmp fn(T, T) Int)
+pub pure fn sort_by[T](inout xs List[T], cmp fn(T, T) int)
     ensures xs.len() == old(xs.len())
 {
     let n = xs.len()

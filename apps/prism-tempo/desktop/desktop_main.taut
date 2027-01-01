@@ -23,46 +23,46 @@ import std.os.env
 @ffi.link(framework = "CoreText")
 @ffi.link(framework = "ImageIO")
 extern "C" {
-    fn p3d_open(title_cstr Ptr[UInt8], width Int, height Int, headless Int) Int
-    fn p3d_gpu_name() Ptr[UInt8]
-    fn p3d_should_close() Int
-    fn p3d_sleep_ms(ms Int) Int
-    fn p3d_poll_events() Int
-    fn p3d_input_move_x_pct() Int
-    fn p3d_input_move_z_pct() Int
-    fn p3d_consume_dyaw_mrad() Int
-    fn p3d_consume_dpitch_mrad() Int
-    fn p3d_consume_buttons() Int
-    fn p3d_consume_toggle_bot() Int
-    fn p3d_consume_restart() Int
-    fn p3d_consume_relic() Int
-    fn p3d_hud_begin() Int
-    fn p3d_hud_rect(x Int, y Int, w Int, h Int, r Int, g Int, b Int, a Int, rad Int, bw Int) Int
-    fn p3d_hud_text(cstr Ptr[UInt8], x Int, y Int, px Int, bold Int, r Int, g Int, b Int) Int
+    fn p3d_open(title_cstr Ptr[u8], width int, height int, headless int) int
+    fn p3d_gpu_name() Ptr[u8]
+    fn p3d_should_close() int
+    fn p3d_sleep_ms(ms int) int
+    fn p3d_poll_events() int
+    fn p3d_input_move_x_pct() int
+    fn p3d_input_move_z_pct() int
+    fn p3d_consume_dyaw_mrad() int
+    fn p3d_consume_dpitch_mrad() int
+    fn p3d_consume_buttons() int
+    fn p3d_consume_toggle_bot() int
+    fn p3d_consume_restart() int
+    fn p3d_consume_relic() int
+    fn p3d_hud_begin() int
+    fn p3d_hud_rect(x int, y int, w int, h int, r int, g int, b int, a int, rad int, bw int) int
+    fn p3d_hud_text(cstr Ptr[u8], x int, y int, px int, bold int, r int, g int, b int) int
     fn p3d_present(
-        boxes_ptr Ptr[UInt8], box_count Int,
-        cam_x Float, cam_y Float, cam_z Float,
-        yaw Float, pitch Float,
-        time_scale Float, flash Float, recoil Float,
-        weapon_id Int,
-    ) Int
+        boxes_ptr Ptr[u8], box_count int,
+        cam_x float, cam_y float, cam_z float,
+        yaw float, pitch float,
+        time_scale float, flash float, recoil float,
+        weapon_id int,
+    ) int
     fn p3d_save_png(
-        boxes_ptr Ptr[UInt8], box_count Int,
-        cam_x Float, cam_y Float, cam_z Float,
-        yaw Float, pitch Float,
-        time_scale Float, flash Float, recoil Float,
-        weapon_id Int,
-        path_cstr Ptr[UInt8],
-    ) Int
+        boxes_ptr Ptr[u8], box_count int,
+        cam_x float, cam_y float, cam_z float,
+        yaw float, pitch float,
+        time_scale float, flash float, recoil float,
+        weapon_id int,
+        path_cstr Ptr[u8],
+    ) int
 }
 
-fn draw_hud(w core.PrismWorld, bot_on Bool, gpu_name Text) {
+fn draw_hud(w core.PrismWorld, bot_on bool, gpu_name Text) {
     // Top-left Glassmorphism Telemetry Panel
     let title = "PRISM TEMPO · 棱镜节拍   [" ++ core.arena_title(w.arena) ++ "]"
-    let ts_pct = ((w.time_scale * 100.0 + 0.5).as!(Int))
+    let ts_pct = ((w.time_scale * 100.0 + 0.5).as!(int))
     let stats = "SCORE " ++ text.from_int(w.player.score) ++ "   COMBO x" ++ text.from_int(w.player.combo) ++
-        "   HOSTILES " ++ text.from_int(core.prism_alive_enemies(w.enemies)) ++
-        "   TIME " ++ text.from_int(ts_pct) ++ "%"
+    "   HOSTILES " ++ text.from_int(core.prism_alive_enemies(w.enemies)) ++
+    "   TIME " ++ text.from_int(ts_pct) ++ "%"
     let mode_lbl = if bot_on { "AUTO-DEMO [TAB]" } else { "MANUAL FPS [WASD+MOUSE]" }
     let sub = gpu_name ++ "  |  " ++ mode_lbl
     unsafe {
@@ -74,7 +74,7 @@ fn draw_hud(w core.PrismWorld, bot_on Bool, gpu_name Text) {
     }
 
     // Time-Scale Live Gauge Bar (top-center)
-    let bar_w = ((w.time_scale * 228.0).as!(Int))
+    let bar_w = ((w.time_scale * 228.0).as!(int))
     let fill_w = if bar_w < 8 { 8 } else if bar_w > 228 { 228 } else { bar_w }
     let tr = if w.time_scale < 0.25 { 56 } else { 244 }
     let tg = if w.time_scale < 0.25 { 212 } else { 72 }
@@ -85,7 +85,7 @@ fn draw_hud(w core.PrismWorld, bot_on Bool, gpu_name Text) {
     }
 
     // Dynamic Center Crosshair
-    let gap = 6 + ((w.player.recoil * 16.0).as!(Int))
+    let gap = 6 + ((w.player.recoil * 16.0).as!(int))
     unsafe {
         p3d_hud_rect(640 - gap - 10, 359, 10, 2, 248, 42, 66, 235, 1, 0)
         p3d_hud_rect(640 + gap, 359, 10, 2, 248, 42, 66, 235, 1, 0)
@@ -96,7 +96,7 @@ fn draw_hud(w core.PrismWorld, bot_on Bool, gpu_name Text) {
 
     // Bottom-left Health & Shield Panel
     let hp_txt = "VITALS  HP " ++ text.from_int(w.player.hp) ++ "/" ++ text.from_int(w.player.max_hp) ++
-        "   SHIELD " ++ text.from_int(w.player.shield)
+    "   SHIELD " ++ text.from_int(w.player.shield)
     unsafe {
         p3d_hud_rect(22, 636, 270, 62, 12, 18, 30, 195, 12, 1)
         p3d_hud_text(hp_txt.as_cstr_ptr(), 36, 646, 13, 1, 244, 248, 255)
@@ -136,7 +136,7 @@ fn draw_hud(w core.PrismWorld, bot_on Bool, gpu_name Text) {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let smoke_png = env.Env.get("PRISM_SMOKE_PNG").unwrap_or("")
     let headless = len(smoke_png) > 0
     let ok = unsafe { p3d_open("Prism Tempo · 棱镜节拍 (Taut Metal 3D)".as_cstr_ptr(), 1280, 720, if headless { 1 } else { 0 }) }
@@ -202,10 +202,10 @@ pub fn main() Int {
             } else {
                 core.FrameInput {
                     dt = 0.016,
-                    move_x = ((unsafe { p3d_input_move_x_pct() }).as(Float)) / 100.0,
-                    move_z = ((unsafe { p3d_input_move_z_pct() }).as(Float)) / 100.0,
-                    dyaw = ((unsafe { p3d_consume_dyaw_mrad() }).as(Float)) / 1000.0,
-                    dpitch = ((unsafe { p3d_consume_dpitch_mrad() }).as(Float)) / 1000.0,
+                    move_x = ((unsafe { p3d_input_move_x_pct() }).as(float)) / 100.0,
+                    move_z = ((unsafe { p3d_input_move_z_pct() }).as(float)) / 100.0,
+                    dyaw = ((unsafe { p3d_consume_dyaw_mrad() }).as(float)) / 1000.0,
+                    dpitch = ((unsafe { p3d_consume_dpitch_mrad() }).as(float)) / 1000.0,
                     buttons = unsafe { p3d_consume_buttons() },
                 }
             }

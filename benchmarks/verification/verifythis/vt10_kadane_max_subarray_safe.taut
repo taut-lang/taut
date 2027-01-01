@@ -2,9 +2,9 @@
 // Provenance: Clean-room Taut port of VerifyThis / Kadane max-subarray specification.
 // License: MIT
 
-pub alias BoundedVal = Int where -10000 <= self && self <= 10000
+pub alias BoundedVal = int where -10000 <= self && self <= 10000
 
-pub pure fn kadane_max_subarray(xs List[BoundedVal]) Int
+pub pure fn kadane_max_subarray(xs List[BoundedVal]) int
     requires len(xs) <= 10000
     ensures result >= 0
 {
@@ -32,7 +32,7 @@ pub pure fn kadane_max_subarray(xs List[BoundedVal]) Int
     best
 }
 
-pub fn main() Int {
+pub fn main() int {
     let xs List[BoundedVal] = [-2, 1, -3, 4, -1, 2, 1, -5, 4]
     assert kadane_max_subarray(xs) == 6
     0

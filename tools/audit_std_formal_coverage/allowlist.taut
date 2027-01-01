@@ -4,12 +4,12 @@ import std.text
 
 pub record PkgAllowPolicy {
     pub pkg        Text
-    pub locked_100 Bool
-    pub ffi_max    Int
+    pub locked_100 bool
+    pub ffi_max    int
 }
 
 impl PkgAllowPolicy {
-    pub pure fn new(pkg Text, locked_100 Bool, ffi_max Int) PkgAllowPolicy {
+    pub pure fn new(pkg Text, locked_100 bool, ffi_max int) PkgAllowPolicy {
         PkgAllowPolicy { pkg, locked_100, ffi_max }
     }
 }
@@ -30,7 +30,7 @@ pub record StdAllowlistPolicy {
     pub allowlist List[AllowlistItem]
 }
 
-pure fn parse_ffi_max_paren(tok Text) Result[Int, Text] {
+pure fn parse_ffi_max_paren(tok Text) Result[int, Text] {
     if !tok.starts_with("(ffi_max=") || !tok.ends_with(")") {
         return Err("expected `(ffi_max=<N>)`, got `" ++ tok ++ "`")
     }
@@ -82,7 +82,7 @@ impl StdAllowlistPolicy {
         None
     }
 
-    pub pure fn locked_count(self) Int
+    pub pure fn locked_count(self) int
         ensures result >= 0
     {
         var cnt = 0
@@ -100,13 +100,13 @@ impl StdAllowlistPolicy {
         cnt
     }
 
-    pub pure fn allowlist_count(self) Int
+    pub pure fn allowlist_count(self) int
         ensures result == self.allowlist.len()
     {
         self.allowlist.len()
     }
 
-    pub pure fn ffi_cap_total(self) Int
+    pub pure fn ffi_cap_total(self) int
         ensures result >= 0
     {
         var total = 0
@@ -147,7 +147,7 @@ impl StdAllowlistPolicy {
                 if toks.len() != 3 {
                     return Err(
                         "allowlist line " ++ ln_no.to_text() ++ ": expected `" ++ kind
-                        ++ " <pkg> (ffi_max=<N>)`"
+                            ++ " <pkg> (ffi_max=<N>)`"
                     )
                 }
                 let pkg = toks[1]
@@ -187,13 +187,13 @@ impl StdAllowlistPolicy {
                 None => {
                     return Err(
                         "allowlist entry `" ++ item.pkg ++ " " ++ item.fn_name
-                        ++ "` references undeclared package"
+                            ++ "` references undeclared package"
                     )
                 }
                 Some(p) => if p.locked_100 {
                     return Err(
                         "allowlist entry `" ++ item.pkg ++ " " ++ item.fn_name
-                        ++ "` is forbidden on LOCKED_100 package `" ++ item.pkg ++ "`"
+                            ++ "` is forbidden on LOCKED_100 package `" ++ item.pkg ++ "`"
                     )
                 }
             }
@@ -261,7 +261,7 @@ impl StdAllowlistPolicy {
             }
             ai += 1
         }
-        var used List[Bool] = []
+        var used List[bool] = []
         var z = 0
         while z < pkg_allow.len()
             invariant 0 <= z && z <= pkg_allow.len() && used.len() == z
@@ -283,12 +283,12 @@ impl StdAllowlistPolicy {
             } else if pol.locked_100 {
                 errs.push(
                     "LOCKED_100 violation in `" ++ m.target ++ "`: safe gap `" ++ gap.fn_name
-                    ++ "` (" ++ gap.gap_reason ++ ")"
+                        ++ "` (" ++ gap.gap_reason ++ ")"
                 )
             } else if gap.gap_reason != "missing_ensures" {
                 errs.push(
                     "forbidden non-allowlistable gap in `" ++ m.target ++ "`: `" ++ gap.fn_name
-                    ++ "` (" ++ gap.gap_reason ++ ")"
+                        ++ "` (" ++ gap.gap_reason ++ ")"
                 )
             } else {
                 var matched = false
@@ -306,7 +306,7 @@ impl StdAllowlistPolicy {
                 if !matched {
                     errs.push(
                         "unlisted safe gap in `" ++ m.target ++ "`: `" ++ gap.fn_name
-                        ++ "` (" ++ gap.gap_reason ++ ") rejected by shrink-only allowlist"
+                            ++ "` (" ++ gap.gap_reason ++ ") rejected by shrink-only allowlist"
                     )
                 }
             }
@@ -315,7 +315,7 @@ impl StdAllowlistPolicy {
         if ffi_actual > pol.ffi_max {
             errs.push(
                 "FFI cap violation in `" ++ m.target ++ "`: unsafe_or_extern="
-                ++ ffi_actual.to_text() ++ " > ffi_max=" ++ pol.ffi_max.to_text()
+                    ++ ffi_actual.to_text() ++ " > ffi_max=" ++ pol.ffi_max.to_text()
             )
         }
         var si = 0
@@ -325,7 +325,7 @@ impl StdAllowlistPolicy {
             if !used[si] {
                 errs.push(
                     "stale ALLOWLIST entry in `" ++ m.target ++ "`: `" ++ pkg_allow[si]
-                    ++ "` is now proved (remove from verify/std_proof_coverage_allowlist.txt)"
+                        ++ "` is now proved (remove from verify/std_proof_coverage_allowlist.txt)"
                 )
             }
             si += 1

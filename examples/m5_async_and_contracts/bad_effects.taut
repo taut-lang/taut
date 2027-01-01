@@ -5,19 +5,19 @@
 import std.mem
 
 pub record Point {
-    x Int
-    y Int
+    x int
+    y int
 }
 
-pub async fn step_async(v Int) Int {
+pub async fn step_async(v int) int {
     yield_val(v + 1).await
 }
 
-pub fn illegal_sync_await(v Int) Int {
+pub fn illegal_sync_await(v int) int {
     step_async(v).await
 }
 
 @mem.no_heap
-pub fn illegal_alloc_hotpath(v Int) Point {
+pub fn illegal_alloc_hotpath(v int) Point {
     Point { x = v, y = v }
 }

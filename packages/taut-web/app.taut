@@ -45,7 +45,7 @@ pub pure fn infer_mime_type(path Text) Text {
 }
 
 /// Validates that a relative static asset path cannot escape its root directory (blocks `..` & leading `/`).
-pub pure fn static_path_is_safe(rel_path Text) Bool
+pub pure fn static_path_is_safe(rel_path Text) bool
     ensures rel_path.len() == 0 => !result
 {
     if rel_path.len() == 0 {
@@ -165,7 +165,7 @@ impl WebApp {
     }
 
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_web_serve_contract")
-    pub fn serve(self, addr Text, workers Int, port_out AtomicInt, stop AtomicInt) Int {
+    pub fn serve(self, addr Text, workers int, port_out AtomicInt, stop AtomicInt) int {
         let h = self.into_handler()
         http.http_serve_reactor(addr, workers, port_out, stop, h)
     }
@@ -176,7 +176,7 @@ impl WebApp {
     pub fn serve_graceful(
         self,
         addr Text,
-        workers Int,
+        workers int,
         port_out AtomicInt,
         stop AtomicInt,
         cfg http.GracefulShutdownConfig

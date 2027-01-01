@@ -26,22 +26,22 @@ fn cov_test_repo_root() Text {
 fn test_prb_1_full_coverage_positive_and_transparent_pure_private_core() {
     let root = cov_test_repo_root()
     let ok_src = """
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum Color { Red = 0, Green = 1 }
 impl Color {
-    pub pure fn is_red(self) Bool { self.tag() == Color.Red.tag() }
+    pub pure fn is_red(self) bool { self.tag() == Color.Red.tag() }
     pub pure fn name(self) Text { match self { Color.Red => "red", Color.Green => "green" } }
 }
-pub record Point { pub x Int, pub y Int }
+pub record Point { pub x int, pub y int }
 impl Point {
-    pub pure fn new(x Int, y Int) Point { Point { x, y } }
-    pub pure fn get_x(self) Int { self.x }
+    pub pure fn new(x int, y int) Point { Point { x, y } }
+    pub pure fn get_x(self) int { self.x }
 }
-pure fn priv_double(x Int) Int requires x >= 0 && x <= 1000 { x + x }
-pub pure fn clamp_non_neg(x Int) Int ensures result >= 0 { if x < 0 { 0 } else { x } }
+pure fn priv_double(x int) int requires x >= 0 && x <= 1000 { x + x }
+pub pure fn clamp_non_neg(x int) int ensures result >= 0 { if x < 0 { 0 } else { x } }
 @verify.lean("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub pure fn pinned_stage(stage Int) Int requires stage >= 0 && stage <= 3 ensures result >= stage && result <= 3 {
+pub pure fn pinned_stage(stage int) int requires stage >= 0 && stage <= 3 ensures result >= stage && result <= 3 {
     if stage < 3 { stage + 1 } else { 3 }
 }
 """
@@ -64,28 +64,33 @@ pub pure fn pinned_stage(stage Int) Int requires stage >= 0 && stage <= 3 ensure
 @test
 fn test_prb_2_negative_controls_fail_closed_buckets_and_cli_flags() {
     let root = cov_test_repo_root()
-    let tmp = match make_unique_temp_dir("tautc_prb_neg") { Ok(d) => d, Err(_) => { assert false; return } }
+    let tmp = match make_unique_temp_dir("tautc_prb_neg") {
+        Ok(d) => d, Err(_) => {
+            assert false
+            return
+        }
+    }
     let sorry_lean = loader.PathUtil.join(tmp, "tainted.lean")
     assert fs.write(sorry_lean, "theorem thm_sorry_bad : True := by sorry\n").is_ok()
     let mixed_file = loader.PathUtil.join(tmp, "mixed_neg.taut")
     let mixed_src = """
-pub pure fn pub_arith_no_ensures(x Int) Int requires x >= 0 && x <= 100 { x + 1 }
-pub pure fn pub_branch_no_ensures(x Int) Int { if x < 0 { 0 } else { x } }
-pub fn pub_mut_no_ensures(inout x Int) { x = 1 }
-pure fn priv_loop_no_inv(n Int) Int requires n >= 0 && n <= 100 { var k = n; while k > 0 { if k > 1 { k = k - 1 } }; k }
-pub pure fn loop_missing_inv(n Int) Int requires n >= 0 && n <= 100 ensures result >= 0 {
+pub pure fn pub_arith_no_ensures(x int) int requires x >= 0 && x <= 100 { x + 1 }
+pub pure fn pub_branch_no_ensures(x int) int { if x < 0 { 0 } else { x } }
+pub fn pub_mut_no_ensures(inout x int) { x = 1 }
+pure fn priv_loop_no_inv(n int) int requires n >= 0 && n <= 100 { var k = n; while k > 0 { if k > 1 { k = k - 1 } }; k }
+pub pure fn loop_missing_inv(n int) int requires n >= 0 && n <= 100 ensures result >= 0 {
     var k = n
     while k > 0 { if k > 1 { k = k - 1 } }
     k
 }
-pub pure fn refuted_ensures(x Int) Int requires x >= 0 && x <= 10 ensures result == x + 1 { x + 2 }
-pub unsafe fn unsafe_boundary(x Int) Int { x }
-pub pure fn sneaky_unsafe_block(x Int) Int { unsafe { x } }
-extern "C" { fn c_ext_hook(x Int) Int }
+pub pure fn refuted_ensures(x int) int requires x >= 0 && x <= 10 ensures result == x + 1 { x + 2 }
+pub unsafe fn unsafe_boundary(x int) int { x }
+pub pure fn sneaky_unsafe_block(x int) int { unsafe { x } }
+extern "C" { fn c_ext_hook(x int) int }
 @verify.lean("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_nonexistent_fake")
-pub pure fn broken_pin_missing_thm(x Int) Int ensures result == x { x }
+pub pure fn broken_pin_missing_thm(x int) int ensures result == x { x }
 @verify.lean("tainted.lean#thm_sorry_bad")
-pub pure fn broken_pin_sorry(x Int) Int ensures result == x { x }
+pub pure fn broken_pin_sorry(x int) int ensures result == x { x }
 """
     assert fs.write(mixed_file, mixed_src).is_ok()
     let cov = match ProofCoverageReporter.analyze_file(mixed_file, CompileOptions.default()) {
@@ -112,10 +117,10 @@ pub pure fn broken_pin_sorry(x Int) Int ensures result == x { x }
 
     // Vacuous 0/0 module & CLI `--proof-coverage`, `--proof-coverage-json`, `--proof-coverage-out`, `--require-full-coverage`
     let vac_file = loader.PathUtil.join(tmp, "vacuous.taut")
-    assert fs.write(vac_file, "pub const ONLY_CONST Int = 42\n").is_ok()
+    assert fs.write(vac_file, "pub const ONLY_CONST int = 42\n").is_ok()
     let cov_vac = match ProofCoverageReporter.analyze_source(
         "vacuous.taut",
-        "pub const ONLY_CONST Int = 42\n",
+        "pub const ONLY_CONST int = 42\n",
         root,
         false
     ) {
@@ -129,7 +134,7 @@ pub pure fn broken_pin_sorry(x Int) Int ensures result == x { x }
     assert cov_vac.total_fns == 0 && cov_vac.require_full_coverage().is_err()
         && cov_vac.gate_detail.contains("vacuous 0/0")
     let ok_file = loader.PathUtil.join(tmp, "ok_cli.taut")
-    assert fs.write(ok_file, "pub record Boxed { pub v Int }\nimpl Boxed { pub pure fn new(v Int) Boxed { Boxed { v } } }\npub pure fn id_ok(x Int) Int ensures result == x { x }\n").is_ok()
+    assert fs.write(ok_file, "pub record Boxed { pub v int }\nimpl Boxed { pub pure fn new(v int) Boxed { Boxed { v } } }\npub pure fn id_ok(x int) int ensures result == x { x }\n").is_ok()
     let out_json = loader.PathUtil.join(tmp, "cov.json")
     assert TautcDriver.usage().contains("--proof-coverage") && TautcDriver.usage().contains("--require-full-coverage")
     assert TautcDriver.run_argv(["check", ok_file, "--proof-coverage", "--require-full-coverage", "--proof-coverage-out", out_json]) == 0
@@ -155,7 +160,11 @@ fn test_prb_3_empirical_8_real_modules_coverage_measurement() {
         "packages/taut-compiler/verify/l0_interval.taut",
         "packages/taut-compiler/driver/types.taut",
     ]
-    var tot_fns = 0; var tot_auto = 0; var tot_tr = 0; var tot_ext = 0; var tot_need = 0
+    var tot_fns = 0
+    var tot_auto = 0
+    var tot_tr = 0
+    var tot_ext = 0
+    var tot_need = 0
     io.println("=== PR-B 8-MODULE EMPIRICAL 3-BUCKET PROOF COVERAGE ===")
     io.println("| Module | Total | AutoProvedByKernel | (transparent_pure_def) | ExternalLeanProved | NeedsProofOrSpec | Covered % |")
     io.println("|---|---:|---:|---:|---:|---:|---:|")
@@ -173,26 +182,29 @@ fn test_prb_3_empirical_8_real_modules_coverage_measurement() {
         let denom = if cov.total_fns > 0 { cov.total_fns } else { 1 }
         io.println(
             "| `" ++ rel ++ "` | " ++ text.from_int(cov.total_fns) ++ " | " ++ text.from_int(cov.auto_proved)
-            ++ " | " ++ text.from_int(cov.transparent_pure_defs) ++ " | " ++ text.from_int(cov.external_lean)
-            ++ " | " ++ text.from_int(cov.needs_proof) ++ " | " ++ text.from_int((cov_cnt * 100) / denom) ++ "% |"
+                ++ " | " ++ text.from_int(cov.transparent_pure_defs) ++ " | " ++ text.from_int(cov.external_lean)
+                ++ " | " ++ text.from_int(cov.needs_proof) ++ " | " ++ text.from_int((cov_cnt * 100) / denom) ++ "% |"
         )
-        tot_fns = d_add(tot_fns, cov.total_fns); tot_auto = d_add(tot_auto, cov.auto_proved)
-        tot_tr = d_add(tot_tr, cov.transparent_pure_defs); tot_ext = d_add(tot_ext, cov.external_lean)
-        tot_need = d_add(tot_need, cov.needs_proof); fi = d_inc(fi)
+        tot_fns = d_add(tot_fns, cov.total_fns)
+        tot_auto = d_add(tot_auto, cov.auto_proved)
+        tot_tr = d_add(tot_tr, cov.transparent_pure_defs)
+        tot_ext = d_add(tot_ext, cov.external_lean)
+        tot_need = d_add(tot_need, cov.needs_proof)
+        fi = d_inc(fi)
     }
     let denom = if tot_fns > 0 { tot_fns } else { 1 }
     let tot_cov = d_add(tot_auto, tot_ext)
     io.println(
         "TOTAL: fns=" ++ text.from_int(tot_fns) ++ " | AutoProvedByKernel=" ++ text.from_int(tot_auto)
-        ++ " (transparent_pure_def=" ++ text.from_int(tot_tr) ++ ") | ExternalLeanProved=" ++ text.from_int(tot_ext)
-        ++ " | Covered=" ++ text.from_int(tot_cov) ++ "/" ++ text.from_int(tot_fns) ++ " (" ++ text.from_int((tot_cov * 100) / denom) ++ "%)"
-        ++ " | NeedsProofOrSpec=" ++ text.from_int(tot_need) ++ " (" ++ text.from_int((tot_need * 100) / denom) ++ "%)"
+            ++ " (transparent_pure_def=" ++ text.from_int(tot_tr) ++ ") | ExternalLeanProved=" ++ text.from_int(tot_ext)
+            ++ " | Covered=" ++ text.from_int(tot_cov) ++ "/" ++ text.from_int(tot_fns) ++ " (" ++ text.from_int((tot_cov * 100) / denom) ++ "%)"
+            ++ " | NeedsProofOrSpec=" ++ text.from_int(tot_need) ++ " (" ++ text.from_int((tot_need * 100) / denom) ++ "%)"
     )
     assert tot_fns >= 229 && tot_ext >= 37 && tot_tr >= 130 && tot_cov == tot_fns && tot_need == 0
 
     // §8 Zero-Friction Counted-Loop Coverage Upgrade + Growing-Container Negative Control
     let s8_src = """
-pure fn priv_scan_counted(xs List[Int], target Int) Int {
+pure fn priv_scan_counted(xs List[int], target int) int {
     var i = 0
     while i < len(xs) {
         if xs[i] == target { return i }
@@ -200,7 +212,7 @@ pure fn priv_scan_counted(xs List[Int], target Int) Int {
     }
     -1
 }
-pub pure fn pub_counted_with_ensures(xs List[Int]) Int
+pub pure fn pub_counted_with_ensures(xs List[int]) int
     ensures result >= 0 && result <= len(xs)
 {
     var i = 0
@@ -210,7 +222,7 @@ pub pure fn pub_counted_with_ensures(xs List[Int]) Int
     }
     i
 }
-pub fn growing_loop_neg(inout xs List[Int]) Int
+pub fn growing_loop_neg(inout xs List[int]) int
     ensures result >= 0
 {
     var i = 0
@@ -242,31 +254,31 @@ fn test_prb_4_coverage_push_positive_and_adversarial_negative_controls() {
     // 1. Positive controls for all new sound verifier & coverage rules (100% AutoProvedByKernel)
     let pos_src = """
 import std.text
-pub record PairRes { pub ok Bool, pub count Int }
+pub record PairRes { pub ok bool, pub count int }
 impl PairRes {
-    pub pure fn verified(count Int) PairRes requires count >= 0 { PairRes { ok = true, count } }
+    pub pure fn verified(count int) PairRes requires count >= 0 { PairRes { ok = true, count } }
     pub pure fn rejected() PairRes { PairRes { ok = false, count = 0 } }
 }
-pub pure fn safe_nonneg(x Int) Bool {
+pub pure fn safe_nonneg(x int) bool {
     if x >= 0 { true } else { false }
 }
-pub pure fn checked_nonneg(x Int) Option[Int]
+pub pure fn checked_nonneg(x int) Option[int]
     ensures !safe_nonneg(x) => result == None
 {
     if !safe_nonneg(x) { return None }
     Some(x)
 }
-pub pure fn zero_or_none(a Int, b Int) Option[Int]
+pub pure fn zero_or_none(a int, b int) Option[int]
     ensures (a == 0 || b == 0) => result == Some(0)
 {
     if a == 0 || b == 0 { return Some(0) }
     None
 }
-pure fn priv_bounded_rec(n Int, depth Int) Int {
+pure fn priv_bounded_rec(n int, depth int) int {
     if depth > 16 || n <= 0 { return 0 }
     priv_bounded_rec(n - 1, depth + 1)
 }
-pure fn priv_triangular_and_const(xs List[Int]) Int {
+pure fn priv_triangular_and_const(xs List[int]) int {
     let n = xs.len()
     var hits = 0
     var i = 0
@@ -282,21 +294,21 @@ pure fn priv_triangular_and_const(xs List[Int]) Int {
     while k < 16 { k = k + 1 }
     hits
 }
-pure fn priv_two_ptr(xs List[Int], lo Int) Int requires lo >= 0 {
+pure fn priv_two_ptr(xs List[int], lo int) int requires lo >= 0 {
     var hi = xs.len()
     while hi > lo {
         hi = hi - 1
     }
     hi
 }
-pub pure fn verified_callee(xs List[Int]) PairRes
+pub pure fn verified_callee(xs List[int]) PairRes
     ensures result.count >= 0 && result.count <= xs.len()
 {
     let n = xs.len()
     if n == 0 { return PairRes.rejected() }
     PairRes.verified(n)
 }
-pub pure fn forwarding_caller(xs List[Int]) PairRes
+pub pure fn forwarding_caller(xs List[int]) PairRes
     ensures result.count >= 0 && result.count <= xs.len()
 {
     verified_callee(xs)
@@ -320,35 +332,35 @@ pub pure fn format_pair(p PairRes) Text {
 
     // 2. Adversarial negative controls: EVERY SINGLE ONE must fail closed in `NeedsProofOrSpec`!
     let neg_src = """
-pub pure fn vac_true(x Int) Int ensures true { x + 1 }
-pub pure fn vac_const_eq(x Int) Int ensures 1 == 1 { x + 1 }
-pub pure fn vac_refl(x Int) Int ensures result == result { x + 1 }
-pub pure fn vac_false_imp(x Int) Int ensures false => result > 0 { x }
-pub pure fn vac_imp_true(x Int) Int ensures x > 0 => true { x }
-pub pure fn vac_lem(x Int) Int ensures x > 0 || !(x > 0) { x }
-pub pure fn wrap_le_unbounded_neg(n Int) Int requires n >= 0 ensures result >= 0 {
+pub pure fn vac_true(x int) int ensures true { x + 1 }
+pub pure fn vac_const_eq(x int) int ensures 1 == 1 { x + 1 }
+pub pure fn vac_refl(x int) int ensures result == result { x + 1 }
+pub pure fn vac_false_imp(x int) int ensures false => result > 0 { x }
+pub pure fn vac_imp_true(x int) int ensures x > 0 => true { x }
+pub pure fn vac_lem(x int) int ensures x > 0 || !(x > 0) { x }
+pub pure fn wrap_le_unbounded_neg(n int) int requires n >= 0 ensures result >= 0 {
     var i = 0
     while i <= n { i = wrapping { i + 1 } }
     i
 }
-pure fn nondec_branch_neg(xs List[Int], flag Bool) Int {
+pure fn nondec_branch_neg(xs List[int], flag bool) int {
     var i = 0
     while i < len(xs) { if flag { i = i + 1 } }
     i
 }
-pure fn unbounded_rec_neg(x Int) Int {
+pure fn unbounded_rec_neg(x int) int {
     if x == 0 { 0 } else { unbounded_rec_neg(x + 1) }
 }
-pure fn and_guard_rec_neg(depth Int, flag Bool) Int {
+pure fn and_guard_rec_neg(depth int, flag bool) int {
     if depth > 16 && flag { return 0 }
     and_guard_rec_neg(depth + 1, flag)
 }
 @verify.opaque
-pub pure fn opaque_pred(x Int) Bool { x > 0 }
-pub pure fn delegate_opaque_neg(x Int) Bool { opaque_pred(x) }
-pub pure fn false_callee_neg(x Int) Int ensures result >= 10 { x }
-pub pure fn caller_of_false_callee_neg(x Int) Int ensures result >= 10 { false_callee_neg(x) }
-pub pure fn bad_opt_ensures_neg(x Int) Option[Int]
+pub pure fn opaque_pred(x int) bool { x > 0 }
+pub pure fn delegate_opaque_neg(x int) bool { opaque_pred(x) }
+pub pure fn false_callee_neg(x int) int ensures result >= 10 { x }
+pub pure fn caller_of_false_callee_neg(x int) int ensures result >= 10 { false_callee_neg(x) }
+pub pure fn bad_opt_ensures_neg(x int) Option[int]
     ensures x < 0 => result == Some(0)
 {
     if x < 0 { return None }
@@ -410,44 +422,44 @@ fn test_endgame80_default_on_full_coverage_and_receipt_stamping() {
 import std.text
 
 pub record Bounds {
-    pub lo Int
-    pub hi Int
+    pub lo int
+    pub hi int
 }
 
 impl Bounds {
-    pub pure fn new(lo Int, hi Int) Bounds {
+    pub pure fn new(lo int, hi int) Bounds {
         Bounds { lo, hi }
     }
 }
 
-pure fn double_bounded(x Int) Int
+pure fn double_bounded(x int) int
     requires x >= 0 && x <= 1000
 {
     x + x
 }
 
-pub pure fn clamp(x Int, lo Int, hi Int) Int
+pub pure fn clamp(x int, lo int, hi int) int
     requires lo <= hi
     ensures result >= lo && result <= hi
 {
     if x < lo { lo } else if x > hi { hi } else { x }
 }
 
-pub pure fn abs_val(x Int) Int
+pub pure fn abs_val(x int) int
     requires x >= -10000 && x <= 10000
     ensures result >= 0
 {
     if x < 0 { -x } else { x }
 }
 
-pub pure fn safe_div(a Int, b Int) Int
+pub pure fn safe_div(a int, b int) int
     requires a >= 0 && a <= 10000 && b >= 1 && b <= 100
     ensures result >= 0
 {
     a / b
 }
 
-pub fn main() Int {
+pub fn main() int {
     let b = Bounds.new(0, 100)
     let c = clamp(abs_val(-42), 0, 100)
     let d = double_bounded(c)
@@ -494,20 +506,20 @@ pub fn main() Int {
     // =========================================================================
     let neg_file = loader.PathUtil.join(tmp, "incomplete_neg.taut")
     let neg_src = """
-pub pure fn clamp_ok(x Int, lo Int, hi Int) Int
+pub pure fn clamp_ok(x int, lo int, hi int) int
     requires lo <= hi
     ensures result >= lo && result <= hi
 {
     if x < lo { lo } else if x > hi { hi } else { x }
 }
 
-pub pure fn uncontracted_step(x Int) Int
+pub pure fn uncontracted_step(x int) int
     requires x >= 0 && x <= 100
 {
     x + 1
 }
 
-pub pure fn unverified_loop(n Int) Int
+pub pure fn unverified_loop(n int) int
     requires n >= 0 && n <= 100
 {
     var k = n
@@ -517,7 +529,7 @@ pub pure fn unverified_loop(n Int) Int
     k
 }
 
-pub fn main() Int {
+pub fn main() int {
     uncontracted_step(clamp_ok(5, 0, 10)) + unverified_loop(3)
 }
 """
@@ -527,7 +539,8 @@ pub fn main() Int {
     // Default-ON `check` fails closed with actionable fn + line diagnostics
     assert TautcDriver.run_argv(["check", neg_file]) == 1
     let neg_res = CompilerPipeline.check_file_with_policy(neg_file, CompileOptions.default())
-    let neg_sum = neg_res.summary; let neg_cov_opt = neg_res.cov
+    let neg_sum = neg_res.summary
+    let neg_cov_opt = neg_res.cov
     assert !neg_sum.ok && neg_sum.json_body.contains("\"full_coverage_failed\":true")
     let neg_human = neg_sum.format_human()
     assert neg_human.contains("E0791") && neg_human.contains("uncontracted_step")
@@ -551,7 +564,8 @@ pub fn main() Int {
     var part_opts = CompileOptions.default()
     part_opts.coverage_policy = CoveragePolicy.PartialAllowed
     let part_res = CompilerPipeline.check_file_with_policy(neg_file, part_opts)
-    let part_sum = part_res.summary; let part_warn = part_res.warn
+    let part_sum = part_res.summary
+    let part_warn = part_res.warn
     assert part_sum.ok && part_warn.contains("WARNING [PartialCoverage]")
         && part_warn.contains("uncontracted_step") && part_warn.contains("unverified_loop")
         && part_sum.json_body.contains("\"coverage_mode\":\"PartialCoverage\"")
@@ -572,7 +586,7 @@ pub fn main() Int {
     assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", part_chk_rec]) == 1
     // Attempting to forge `FullCertified` on a `PartialCoverage` receipt -> `Tampered`!
     assert aud.audit_json(part_chk_json.replace_all("\"PartialCoverage\"", "\"FullCertified\"")).status()
-    == taut_kernel.AuditStatus.Tampered
+        == taut_kernel.AuditStatus.Tampered
 
     if kova == "kova" || fs.is_file(kova) {
         assert TautcDriver.run_argv(["build", neg_file, "--allow-partial-coverage", "-o", part_bin, "--receipt-out", part_bld_rec]) == 0
@@ -595,7 +609,8 @@ pub fn main() Int {
     var unp_opts = CompileOptions.default()
     unp_opts.coverage_policy = CoveragePolicy.UnprovedOptOut
     let unp_res = CompilerPipeline.check_file_with_policy(neg_file, unp_opts)
-    let unp_sum = unp_res.summary; let unp_warn = unp_res.warn
+    let unp_sum = unp_res.summary
+    let unp_warn = unp_res.warn
     assert unp_sum.ok && unp_warn.contains("WARNING [Unproved]")
         && unp_sum.json_body.contains("\"coverage_mode\":\"Unproved\"")
         && unp_sum.json_body.contains("\"full_coverage_certified\":false")
@@ -634,11 +649,11 @@ pub fn main() Int {
     // Neg 5: Vacuous `0/0` files (constants-only AND trivial `main`-only) FAIL BY DEFAULT!
     // =========================================================================
     let vac_const_file = loader.PathUtil.join(tmp, "vac_const.taut")
-    assert fs.write(vac_const_file, "pub const ONLY_CONST Int = 42\n").is_ok()
+    assert fs.write(vac_const_file, "pub const ONLY_CONST int = 42\n").is_ok()
     assert TautcDriver.run_argv(["check", vac_const_file]) == 1
 
     let vac_main_file = loader.PathUtil.join(tmp, "vac_main.taut")
-    assert fs.write(vac_main_file, "pub fn main() Int { 0 }\n").is_ok()
+    assert fs.write(vac_main_file, "pub fn main() int { 0 }\n").is_ok()
     assert TautcDriver.run_argv(["check", vac_main_file]) == 1
     assert TautcDriver.run_argv(["build", vac_main_file, "-o", neg_bin_fail]) == 1
 
@@ -648,7 +663,7 @@ pub fn main() Int {
     let sneaky_unsafe_main = loader.PathUtil.join(tmp, "sneaky_unsafe_main.taut")
     assert fs.write(
         sneaky_unsafe_main,
-        "pub pure fn id_ok(x Int) Int ensures result == x { x }\npub fn main() Int { unsafe { id_ok(0) } }\n"
+        "pub pure fn id_ok(x int) int ensures result == x { x }\npub fn main() int { unsafe { id_ok(0) } }\n"
     ).is_ok()
     assert TautcDriver.run_argv(["check", sneaky_unsafe_main]) == 1
     assert TautcDriver.run_argv(["build", sneaky_unsafe_main, "-o", neg_bin_fail]) == 1
@@ -656,7 +671,7 @@ pub fn main() Int {
     let sneaky_loop_main = loader.PathUtil.join(tmp, "sneaky_loop_main.taut")
     assert fs.write(
         sneaky_loop_main,
-        "pub pure fn id_ok(x Int) Int ensures result == x { x }\npub fn main() Int { var k = 10; while k > 0 { if k > 1 { k = k - 1 } }; id_ok(k) }\n"
+        "pub pure fn id_ok(x int) int ensures result == x { x }\npub fn main() int { var k = 10; while k > 0 { if k > 1 { k = k - 1 } }; id_ok(k) }\n"
     ).is_ok()
     assert TautcDriver.run_argv(["check", sneaky_loop_main]) == 1
     assert TautcDriver.run_argv(["build", sneaky_loop_main, "-o", neg_bin_fail]) == 1
@@ -727,24 +742,24 @@ fn test_taut_kernel_all_19_modules_100pct_default_on_coverage() {
 import std.crypto
 import std.encoding.json
 import std.text
-pub record Good { pub x Int }
+pub record Good { pub x int }
 impl Good {
-    pub pure fn val(self) Int ensures result == self.x { self.x }
+    pub pure fn val(self) int ensures result == self.x { self.x }
 }
-pub record Bad { pub x Int }
+pub record Bad { pub x int }
 impl Bad {
-    pub pure fn val(self) Int { self.x + 1 }
+    pub pure fn val(self) int { self.x + 1 }
 }
-pub pure fn bad_json_arith(x Int) Text {
+pub pure fn bad_json_arith(x int) Text {
     json.JsonValue.object().set("v", json.JInt(x + 1)).stringify()
 }
 pub pure fn bad_json_shadow_call(b Bad) Text {
     json.JsonValue.object().set("v", json.JInt(b.val())).stringify()
 }
-pub pure fn bad_json_unsafe(x Int) Text {
+pub pure fn bad_json_unsafe(x int) Text {
     unsafe { json.JsonValue.object().set("v", json.JInt(x)).stringify() }
 }
-pub pure fn bad_nested_match_arith(opt Option[Int], flag Bool) Int {
+pub pure fn bad_nested_match_arith(opt Option[int], flag bool) int {
     match opt {
         None => 0
         Some(v) => match flag {
@@ -753,10 +768,10 @@ pub pure fn bad_nested_match_arith(opt Option[Int], flag Bool) Int {
         }
     }
 }
-pub pure fn bad_hash_arith(x Int) Text {
+pub pure fn bad_hash_arith(x int) Text {
     crypto.crypto_sha256_hex(text.from_int(x + 1))
 }
-pub pure fn bad_json_assign(x Int) json.JsonValue {
+pub pure fn bad_json_assign(x int) json.JsonValue {
     var y = x
     y = x + 1
     json.JInt(y)
@@ -836,12 +851,12 @@ fn test_wave0_proof_strength_and_explicit_is_transparent_pure_classification() {
 
     // 2. Explicit `is_transparent_pure` + `proof_strength` across all 5 strengths in JSON & Markdown!
     let mix_src = """
-pub record Wrap { pub v Int }
+pub record Wrap { pub v int }
 impl Wrap {
-    pub pure fn new(v Int) Wrap { Wrap { v } }
+    pub pure fn new(v int) Wrap { Wrap { v } }
 }
-pub pure fn exact_auto(x Int) Int ensures result >= 0 { if x < 0 { 0 } else { x } }
-pub pure fn unproved_pub(x Int) Int requires x >= 0 && x <= 100 { x + 1 }
+pub pure fn exact_auto(x int) int ensures result >= 0 { if x < 0 { 0 } else { x } }
+pub pure fn unproved_pub(x int) int requires x >= 0 && x <= 100 { x + 1 }
 """
     let cov = match ProofCoverageReporter.analyze_source("strength_mix.taut", mix_src, root, false) {
         Ok(r) => r
@@ -871,12 +886,12 @@ pub pure fn unproved_pub(x Int) Int requires x >= 0 && x <= 100 { x + 1 }
 fn test_def243_lean_pin_promotes_l0_unsupported_but_rejects_refuted_and_safety_diags() {
     let root = cov_test_repo_root()
     let src = """
-pub pure fn opaque_u(x Int) Int { if x > 0 { x } else { 0 } }
+pub pure fn opaque_u(x int) int { if x > 0 { x } else { 0 } }
 
 // POS: Audited `@verify.lean` theorem on function whose `ensures` L0 escalates as Unsupported (`E0411`)
 // MUST classify as `ExternalLeanProved` (NOT demoted to `NeedsProofOrSpec`)!
 @verify.lean("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub pure fn lean_unsup_ok(x Int) Int
+pub pure fn lean_unsup_ok(x int) int
     requires x >= 0 && x <= 10
     ensures opaque_u(result) >= 0
 {
@@ -886,7 +901,7 @@ pub pure fn lean_unsup_ok(x Int) Int
 // NEG 1: Audited `@verify.lean` theorem on function whose `ensures` L0 genuinely REFUTES (`E0414`)
 // MUST still fail closed in `NeedsProofOrSpec`!
 @verify.lean("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub pure fn lean_refuted_neg(x Int) Int
+pub pure fn lean_refuted_neg(x int) int
     requires x >= 0 && x <= 10
     ensures x > 0 => result == 1
 {
@@ -896,7 +911,7 @@ pub pure fn lean_refuted_neg(x Int) Int
 // NEG 2: Audited `@verify.lean` theorem on `@mem.no_heap` fn violating E0701 MUST fail closed!
 @mem.no_heap
 @verify.lean("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub pure fn lean_noheap_viol_neg(x Int) Int
+pub pure fn lean_noheap_viol_neg(x int) int
     requires x >= 0 && x <= 10
     ensures result >= 0
 {
@@ -905,7 +920,7 @@ pub pure fn lean_noheap_viol_neg(x Int) Int
 }
 
 // NEG 3: Non-`@verify.lean` function with L0 `Unsupported` (`E0411`) MUST stay `NeedsProofOrSpec`!
-pub pure fn no_pin_unsup_neg(x Int) Int
+pub pure fn no_pin_unsup_neg(x int) int
     requires x >= 0 && x <= 10
     ensures opaque_u(result) >= 0
 {
@@ -941,12 +956,12 @@ fn test_phase2_private_inout_scc_and_strict_inc_coverage_controls() {
     let root = cov_test_repo_root()
     let src = """
 // POS 0: private pure MVS `inout` helper (0 diag, acyclic) -> AutoProvedByKernel
-pure fn priv_bump_inout(inout xs List[Int], v Int) {
+pure fn priv_bump_inout(inout xs List[int], v int) {
     xs.push(v)
 }
 
 // POS 1: private pure `inout` helper with strict-inc counted loop -> AutoProvedByKernel
-pure fn priv_zero_even(inout xs List[Int]) {
+pure fn priv_zero_even(inout xs List[int]) {
     var i = 0
     while i < len(xs) {
         xs[i] = 0
@@ -955,22 +970,22 @@ pure fn priv_zero_even(inout xs List[Int]) {
 }
 
 // POS 2 & 3: private pure mutually-recursive depth-bounded SCC -> AutoProvedByKernel
-pure fn scc_even_ok(n Int, depth Int) Int {
+pure fn scc_even_ok(n int, depth int) int {
     if depth > 16 || n <= 0 { return 1 }
     scc_odd_ok(n - 1, depth + 1)
 }
-pure fn scc_odd_ok(n Int, depth Int) Int {
+pure fn scc_odd_ok(n int, depth int) int {
     if depth > 16 || n <= 0 { return 0 }
     scc_even_ok(n - 1, depth + 1)
 }
 
 // NEG 4: `pub pure fn` with `inout` and NO `ensures` MUST stay `NeedsProofOrSpec`!
-pub pure fn pub_inout_no_ensures_neg(inout xs List[Int], v Int) {
+pub pure fn pub_inout_no_ensures_neg(inout xs List[int], v int) {
     xs.push(v)
 }
 
 // NEG 5: private `inout` with conditionally-stalling non-terminating loop MUST stay `NeedsProofOrSpec`!
-pure fn priv_inout_unproved_loop_neg(inout x Int, n Int) requires n >= 0 && n <= 100 {
+pure fn priv_inout_unproved_loop_neg(inout x int, n int) requires n >= 0 && n <= 100 {
     var k = n
     while k > 0 {
         x = k
@@ -979,7 +994,7 @@ pure fn priv_inout_unproved_loop_neg(inout x Int, n Int) requires n >= 0 && n <=
 }
 
 // POS 10: private `inout` with strictly decreasing countdown loop (`k = k - 1`) -> AutoProvedByKernel!
-pure fn priv_inout_countdown_ok(inout x Int, n Int) requires n >= 0 && n <= 100 {
+pure fn priv_inout_countdown_ok(inout x int, n int) requires n >= 0 && n <= 100 {
     var k = n
     while k > 0 {
         x = k
@@ -988,22 +1003,22 @@ pure fn priv_inout_countdown_ok(inout x Int, n Int) requires n >= 0 && n <= 100 
 }
 
 // NEG 6 & 7: private mutually-recursive 0-weight cycle MUST stay `NeedsProofOrSpec`!
-pure fn scc_bad_a_neg(n Int, depth Int) Int {
+pure fn scc_bad_a_neg(n int, depth int) int {
     if depth > 16 || n <= 0 { return 1 }
     scc_bad_b_neg(n - 1, depth)
 }
-pure fn scc_bad_b_neg(n Int, depth Int) Int {
+pure fn scc_bad_b_neg(n int, depth int) int {
     if n <= 0 { return 0 }
     scc_bad_a_neg(n - 1, depth)
 }
 
 // NEG 8: private `inout` with OOB diagnostic MUST stay `NeedsProofOrSpec`!
-pure fn priv_inout_oob_neg(inout xs List[Int], idx Int) requires idx >= 0 {
+pure fn priv_inout_oob_neg(inout xs List[int], idx int) requires idx >= 0 {
     xs[idx] = 1
 }
 
 // NEG 9: impure private `inout` performing I/O MUST stay `NeedsProofOrSpec`!
-fn priv_impure_inout_neg(inout x Int) {
+fn priv_impure_inout_neg(inout x int) {
     println("side effect")
     x = 7
 }
@@ -1050,19 +1065,19 @@ fn test_wave5_checked_index_and_proved_delegate_transparency() {
     let root = cov_test_repo_root()
     let src = """
 pub record Store {
-    pub items List[Int]
-    pub pos Int
+    pub items List[int]
+    pub pos int
 }
 
 impl Store {
-    pub pure fn fallback(self) Int
+    pub pure fn fallback(self) int
         ensures result == -1
     {
         -1
     }
 
     // POS 1: total bounds-checked element accessor with proved fallback -> TransparentPureDef
-    pub pure fn get_at(self, idx Int) Int {
+    pub pure fn get_at(self, idx int) int {
         if idx >= 0 && idx < len(self.items) {
             self.items[idx]
         } else {
@@ -1071,7 +1086,7 @@ impl Store {
     }
 
     // POS 2: total bounds-checked Option accessor -> TransparentPureDef
-    pub pure fn get_opt(self, idx Int) Option[Int] {
+    pub pure fn get_opt(self, idx int) Option[int] {
         if idx >= 0 && idx < len(self.items) {
             Some(self.items[idx])
         } else {
@@ -1080,17 +1095,17 @@ impl Store {
     }
 
     // POS 3: pure delegate to already-proved pure method -> TransparentPureDef
-    pub pure fn current(self) Int {
+    pub pure fn current(self) int {
         self.get_at(self.pos)
     }
 
     // NEG 1: unproved helper (arbitrary arith without ensures) -> NeedsProofOrSpec
-    pub pure fn unproved_helper(self, x Int) Int {
+    pub pure fn unproved_helper(self, x int) int {
         x + 1
     }
 
     // NEG 2: off-by-one bounds check (`idx <= len(self.items)`) -> UnprovedObligation (fail-closed!)
-    pub pure fn bad_oob(self, idx Int) Int {
+    pub pure fn bad_oob(self, idx int) int {
         if idx >= 0 && idx <= len(self.items) {
             self.items[idx]
         } else {
@@ -1099,12 +1114,12 @@ impl Store {
     }
 
     // NEG 3: delegate to UNPROVED method -> MissingEnsures (fail-closed!)
-    pub pure fn bad_delegate(self, x Int) Int {
+    pub pure fn bad_delegate(self, x int) int {
         self.unproved_helper(x)
     }
 
     // NEG 4: bounds-checked accessor calling UNPROVED fallback -> MissingEnsures (fail-closed!)
-    pub pure fn bad_fallback(self, idx Int) Int {
+    pub pure fn bad_fallback(self, idx int) int {
         if idx >= 0 && idx < len(self.items) {
             self.items[idx]
         } else {
@@ -1142,20 +1157,20 @@ fn test_std95_unlock_coverage_positive_and_negative_controls() {
     let root = cov_test_repo_root()
     let src = """
 pub trait PureSer {
-    pure fn emit_i(inout self, v Int)
+    pure fn emit_i(inout self, v int)
 }
 pub trait ImpureSink {
-    fn write_io(inout self, v Int)
+    fn write_io(inout self, v int)
 }
-pub record DummySink { pub fd Int }
+pub record DummySink { pub fd int }
 impl ImpureSink for DummySink {
-    pub fn write_io(inout self, v Int) {
+    pub fn write_io(inout self, v int) {
         println("io")
     }
 }
 
 // POS 1: pure trait delegation (`inout s S`) -> AutoProvedByKernel (TransparentPureDef)
-pub pure fn ser_int[S PureSer](v Int, inout s S) {
+pub pure fn ser_int[S PureSer](v int, inout s S) {
     s.emit_i(v)
 }
 
@@ -1167,16 +1182,16 @@ pub pure fn gen_take[T](inout slot T, repl T) T {
 }
 
 // POS 3: pure `Bytes` wrapper delegation -> AutoProvedByKernel
-pub pure fn mk_bytes(cap Int) Bytes {
+pub pure fn mk_bytes(cap int) Bytes {
     bytes_new(cap)
 }
 
 // POS 4: private pure helper + public wrapper NOT poisoned by sibling failing function!
-pure fn priv_id(x Int) Int { x }
-pub pure fn pub_wrap_priv(x Int) Int { priv_id(x) }
+pure fn priv_id(x int) int { x }
+pub pure fn pub_wrap_priv(x int) int { priv_id(x) }
 
 // NEG 1: impure IO trait delegation MUST stay NeedsProofOrSpec (NEVER TransparentDef!)
-pub fn bad_io_trait_deleg[W ImpureSink](inout w W, v Int) {
+pub fn bad_io_trait_deleg[W ImpureSink](inout w W, v int) {
     w.write_io(v)
 }
 
@@ -1186,12 +1201,12 @@ pub fn bad_direct_io(msg Text) {
 }
 
 // NEG 3: arbitrary `inout` constant mutation MUST stay NeedsProofOrSpec!
-pub pure fn bad_inout_mut(inout x Int) {
+pub pure fn bad_inout_mut(inout x int) {
     x = 1
 }
 
 // NEG 4: sibling function with failing contract (proves per-fn isolation doesn't poison POS 4!)
-pub pure fn bad_sibling_fail(x Int) Int
+pub pure fn bad_sibling_fail(x int) int
     ensures result == x + 1
 {
     x + 2
@@ -1234,19 +1249,19 @@ pub pure fn bad_sibling_fail(x Int) Int
 
     // Round 2 Coverage POS + Adversarial NEG controls:
     let src2 = """
-pub record Wrap { pub val Int }
+pub record Wrap { pub val int }
 impl Wrap {
     // POS A: total `wrapping` record constructor -> TransparentPureDef
     pub pure fn add_w(self, other Wrap) Wrap {
         Wrap { val = wrapping { self.val + other.val } }
     }
     // POS B: fallible `.as?` total cast delegation -> TransparentPureDef
-    pub pure fn try_i8(v Int) Option[Int8] {
-        v.as?(Int8)
+    pub pure fn try_i8(v int) Option[i8] {
+        v.as?(i8)
     }
     // POS C: verified pure `while` loop delegation (with proved invariant!) -> TransparentPureDef
-    pub pure fn copy_all(xs List[Int]) List[Int] {
-        var out List[Int] = []
+    pub pure fn copy_all(xs List[int]) List[int] {
+        var out List[int] = []
         var i = 0
         let n = len(xs)
         while i < n
@@ -1265,8 +1280,8 @@ pub fn gen_swap_np[T](inout a T, inout b T) {
     b = tmp
 }
 // NEG A: unproved `while` loop (missing invariant!) MUST stay NeedsProofOrSpec!
-pub pure fn bad_unproved_while(xs List[Int]) List[Int] {
-    var out List[Int] = []
+pub pure fn bad_unproved_while(xs List[int]) List[int] {
+    var out List[int] = []
     var i = 0
     while i < len(xs) {
         if i < len(xs) { out.push(xs[i]) }
@@ -1275,7 +1290,7 @@ pub pure fn bad_unproved_while(xs List[Int]) List[Int] {
     out
 }
 // NEG B: verified `while` loop doing scalar arithmetic accumulation without `ensures` MUST stay NeedsProofOrSpec!
-pub pure fn bad_while_arith(n Int) Int requires n >= 0 && n <= 100 {
+pub pure fn bad_while_arith(n int) int requires n >= 0 && n <= 100 {
     var acc = 0
     var i = 0
     while i < n
@@ -1287,14 +1302,14 @@ pub pure fn bad_while_arith(n Int) Int requires n >= 0 && n <= 100 {
     acc
 }
 // NEG C: record constructor calling an unproved helper MUST stay NeedsProofOrSpec!
-pub pure fn unproved_step(x Int) Int {
+pub pure fn unproved_step(x int) int {
     if x < 0 { 0 - x } else { x + 1 }
 }
-pub pure fn bad_rec_unproved_call(x Int) Wrap {
+pub pure fn bad_rec_unproved_call(x int) Wrap {
     Wrap { val = unproved_step(x) }
 }
 // NEG D: non-`pure` `inout` scalar mutation MUST stay NeedsProofOrSpec!
-pub fn bad_np_mut(inout x Int) {
+pub fn bad_np_mut(inout x int) {
     x = x + 1
 }
 """
@@ -1333,7 +1348,7 @@ pub fn bad_np_mut(inout x Int) {
 fn test_std98_coverage_combinator_and_concat_controls() {
     let root = cov_test_repo_root()
     let src = """
-pub record Pair { pub a Int, pub b Int }
+pub record Pair { pub a int, pub b int }
 
 // POS 1: Pure callback fold combinator (`List.fold` pattern)
 pub pure fn my_fold[T, U](xs List[T], init U, f fn(U, T) U) U {
@@ -1345,7 +1360,7 @@ pub pure fn my_fold[T, U](xs List[T], init U, f fn(U, T) U) U {
 }
 
 // POS 2: Pure tuple constructor (`Slice.split_at` pattern)
-pub pure fn split_pair(a Int, b Int) (Pair, Pair) {
+pub pure fn split_pair(a int, b int) (Pair, Pair) {
     let l = Pair { a = a, b = b }
     let r = Pair { a = b, b = a }
     (l, r)
@@ -1357,7 +1372,7 @@ pub pure fn fmt_long(a Text, b Text, c Text) Text {
 }
 
 // POS 4: Private counted-scan helper (`http_scan_chunked_bytes_strict` pattern)
-pure fn priv_scan_digits(buf Bytes, start Int) Int
+pure fn priv_scan_digits(buf Bytes, start int) int
     requires start >= 0 && start <= len(buf)
 {
     var i = start
@@ -1382,7 +1397,7 @@ pub fn bad_impure_each[T](xs List[T], f fn(T)) {
 }
 
 // NEG 2: Pure unproved helper called inside long BinConcat chain MUST stay NeedsProofOrSpec!
-pub pure fn unproved_pick(x Int) Text {
+pub pure fn unproved_pick(x int) Text {
     var acc = ""
     var i = 0
     while i < x {
@@ -1391,12 +1406,12 @@ pub pure fn unproved_pick(x Int) Text {
     }
     acc
 }
-pub pure fn bad_concat_unproved(a Text, x Int) Text {
+pub pure fn bad_concat_unproved(a Text, x int) Text {
     "[" ++ a ++ "|" ++ a ++ "|" ++ a ++ "|" ++ a ++ "|" ++ a ++ "|" ++ unproved_pick(x) ++ "]"
 }
 
 // NEG 3: Private helper with unproved loop (missing invariant + OOB risk) MUST stay NeedsProofOrSpec!
-pure fn bad_priv_unproved(buf Bytes, start Int) Int {
+pure fn bad_priv_unproved(buf Bytes, start int) int {
     var i = start
     while i < len(buf) {
         if bytes_get(buf, i) == 0 { return i }
@@ -1440,18 +1455,18 @@ fn test_tier1_driver_lsp_playground_rt_negative_controls() {
     // Positive controls (5) vs mutated-boundary negative controls (5) proving ZERO vacuous specs
     // across `driver`, `lsp`, `playground`, and `taut-rt` contracts!
     let src = """
-pub record LockClass { pub state Int }
+pub record LockClass { pub state int }
 
 // POS 1 (`taut-rt/pal_types.taut` PalSockFd.as_cint safe Int32 clamp)
-pub pure fn pos_sock_as_cint(v Int) Int32
+pub pure fn pos_sock_as_cint(v int) i32
     requires v >= 0
     ensures result >= 0i32
 {
-    if v <= 2147483647 { v.as(Int32) } else { 2147483647i32 }
+    if v <= 2147483647 { v.as(i32) } else { 2147483647i32 }
 }
 
 // POS 2 (`taut-rt/core/bitops_core.taut` rt_clz 0..=64 clamp)
-pub pure fn pos_bitops_clamp(n Int) Int
+pub pure fn pos_bitops_clamp(n int) int
     ensures result >= 0 && result <= 64
 {
     let c0 = if n < 0 { 0 } else { n }
@@ -1459,14 +1474,14 @@ pub pure fn pos_bitops_clamp(n Int) Int
 }
 
 // POS 3 (`driver/cli.taut` clamp_nonneg_exit)
-pub pure fn pos_clamp_exit(code Int) Int
+pub pure fn pos_clamp_exit(code int) int
     ensures result >= 0
 {
     if code >= 0 { code } else { 1 }
 }
 
 // POS 4 (`driver`/`lsp`/`playground` non-empty path guard)
-pub pure fn pos_guarded_path(path Text) Result[Int, Text]
+pub pure fn pos_guarded_path(path Text) Result[int, Text]
     ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
 {
     if path.len() == 0 { return Err("empty") }
@@ -1474,7 +1489,7 @@ pub pure fn pos_guarded_path(path Text) Result[Int, Text]
 }
 
 // POS 5 (`driver/z3_pool.taut` LockClass.state 0..=2)
-pub pure fn pos_lock_state(is_empty Bool, is_stale Bool) LockClass
+pub pure fn pos_lock_state(is_empty bool, is_stale bool) LockClass
     ensures result.state >= 0 && result.state <= 2
 {
     let st = if is_empty { 2 } else if is_stale { 1 } else { 0 }
@@ -1482,15 +1497,15 @@ pub pure fn pos_lock_state(is_empty Bool, is_stale Bool) LockClass
 }
 
 // NEG 1 (mutated Int32 upper bound -> E0413 narrowing violation!)
-pub pure fn neg_sock_as_cint(v Int) Int32
+pub pure fn neg_sock_as_cint(v int) i32
     requires v >= 0
     ensures result >= 0i32
 {
-    if v <= 2147483648 { v.as(Int32) } else { 2147483647i32 }
+    if v <= 2147483648 { v.as(i32) } else { 2147483647i32 }
 }
 
 // NEG 2 (mutated bitops upper bound 65 -> violates ensures result <= 64!)
-pub pure fn neg_bitops_clamp(n Int) Int
+pub pure fn neg_bitops_clamp(n int) int
     ensures result >= 0 && result <= 64
 {
     let c0 = if n < 0 { 0 } else { n }
@@ -1498,21 +1513,21 @@ pub pure fn neg_bitops_clamp(n Int) Int
 }
 
 // NEG 3 (mutated exit clamp allows -1 -> violates ensures result >= 0!)
-pub pure fn neg_clamp_exit(code Int) Int
+pub pure fn neg_clamp_exit(code int) int
     ensures result >= 0
 {
     if code >= -1 { code } else { 1 }
 }
 
 // NEG 4 (removed empty-path guard -> violates ensures Ok(_) => path.len() > 0!)
-pub pure fn neg_unguarded_path(path Text) Result[Int, Text]
+pub pure fn neg_unguarded_path(path Text) Result[int, Text]
     ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
 {
     Ok(1)
 }
 
 // NEG 5 (mutated LockClass.state = 3 -> violates ensures result.state <= 2!)
-pub pure fn neg_lock_state(is_empty Bool) LockClass
+pub pure fn neg_lock_state(is_empty bool) LockClass
     ensures result.state >= 0 && result.state <= 2
 {
     let st = if is_empty { 3 } else { 0 }
@@ -1547,7 +1562,7 @@ attr lean_model(pin Text)
 
 // POS 0: Non-pure Unit runtime procedure with verified loop invariant, 0 diags, audited 0-sorry Lean theorem
 @lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub fn rt_pos_verified_unit(n Int)
+pub fn rt_pos_verified_unit(n int)
     requires n >= 0 && n <= 16
 {
     var i = 0
@@ -1560,15 +1575,15 @@ pub fn rt_pos_verified_unit(n Int)
 
 // NEG 1: `@lean_model` on `pure fn` MUST fail closed (pure fns must use `@verify.lean`)
 @lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub pure fn rt_neg_pure_rejected(x Int) Int { x }
+pub pure fn rt_neg_pure_rejected(x int) int { x }
 
 // NEG 2: `@lean_model` with missing theorem MUST fail closed (`BrokenExternalLeanPin`)
 @lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_does_not_exist")
-pub fn rt_neg_missing_thm(x Int) { let y = x; discard y }
+pub fn rt_neg_missing_thm(x int) { let y = x; discard y }
 
 // NEG 3: `@lean_model` with unproved conditionally-stalling loop (missing invariant) MUST fail closed (`NeedsInvariant`)
 @lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub fn rt_neg_unproved_loop(n Int)
+pub fn rt_neg_unproved_loop(n int)
     requires n >= 0 && n <= 16
 {
     var i = 0
@@ -1580,20 +1595,20 @@ pub fn rt_neg_unproved_loop(n Int)
 // NEG 4: `@lean_model` with `@mem.no_heap` violation MUST fail closed (`UnprovedObligation`)
 @mem.no_heap
 @lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub fn rt_neg_noheap_viol(x Int) {
+pub fn rt_neg_noheap_viol(x int) {
     let xs = [x]
     discard len(xs)
 }
 
 // NEG 5: `@lean_model` with `unsafe` block MUST fail closed (`UnsafeOrExtern`)
 @lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub fn rt_neg_unsafe(x Int) {
+pub fn rt_neg_unsafe(x int) {
     unsafe { discard x }
 }
 
 // NEG 6: `@lean_model` with malformed missing `#theorem` MUST fail closed (`BrokenExternalLeanPin`)
 @lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean")
-pub fn rt_neg_malformed(x Int) { let y = x; discard y }
+pub fn rt_neg_malformed(x int) { let y = x; discard y }
 """
     let cov = match ProofCoverageReporter.analyze_source("lean_model_controls.taut", src, root, false) {
         Ok(r) => r
@@ -1629,21 +1644,21 @@ fn test_stage3_unit_delegation_and_ptr_atomic_coverage_controls() {
     let pos_src = """
 import std.ffi
 
-pub type Handle = USize
+pub type Handle = usize
 impl Handle {
-    pub pure fn from_int(v Int) Handle { Handle.from(v.wrapping_as(USize)) }
-    pub pure fn is_null(self) Bool { self.raw() == 0usize }
-    pub fn work(self, n Int) Int
+    pub pure fn from_int(v int) Handle { Handle.from(v.wrapping_as(usize)) }
+    pub pure fn is_null(self) bool { self.raw() == 0usize }
+    pub fn work(self, n int) int
         ensures result >= 0
     {
         if n >= 0 { n } else { 0 }
     }
 }
 
-pub fn proved_impure_worker(x Int) Int
+pub fn proved_impure_worker(x int) int
     ensures result >= 0
 {
-    var local_b UInt8 = (x & 255).as(UInt8)
+    var local_b u8 = (x & 255).as(u8)
     let mp = MutPtr.of(local_b)
     let a = AtomicInt.new(0)
     a.store(1, 0)
@@ -1652,19 +1667,19 @@ pub fn proved_impure_worker(x Int) Int
 }
 
 @ffi.export("c_wrap_worker")
-pub fn c_wrap_worker(x Int) {
+pub fn c_wrap_worker(x int) {
     discard proved_impure_worker(x)
 }
 
 @ffi.export("c_wrap_handle")
-pub fn c_wrap_handle(h Int, n Int) {
+pub fn c_wrap_handle(h int, n int) {
     let hh = Handle.from_int(h)
     if hh.is_null() { return }
     discard hh.work(n)
 }
 
 @ffi.export("c_wrap_chain")
-pub fn c_wrap_chain(x Int) {
+pub fn c_wrap_chain(x int) {
     c_wrap_worker(x)
 }
 
@@ -1679,37 +1694,37 @@ pub fn c_noop_stub() {}
         }
     }
     if !(cov_pos.total_fns == 8 && cov_pos.auto_proved == 8 && cov_pos.needs_proof == 0
-        && cov_pos.require_full_coverage().is_ok()) {
+            && cov_pos.require_full_coverage().is_ok()) {
         io.println(cov_pos.render_markdown())
         assert false
     }
 
     // 2. Mandatory Fail-Closed Negative Controls (ALL MUST stay NeedsProofOrSpec / UnsafeOrExtern!)
     let neg_src = """
-extern "C" { fn c_raw_ext_hook(x Int) }
+extern "C" { fn c_raw_ext_hook(x int) }
 
-pub record GoodBox { pub v Int }
+pub record GoodBox { pub v int }
 impl GoodBox {
-    pub pure fn act(self) Int ensures result == self.v { self.v }
+    pub pure fn act(self) int ensures result == self.v { self.v }
 }
-pub record BadBox { pub v Int }
+pub record BadBox { pub v int }
 impl BadBox {
-    pub fn act(self) Int { self.v + 1 }
+    pub fn act(self) int { self.v + 1 }
 }
 
-pub fn proved_pos_only(x Int) Int
+pub fn proved_pos_only(x int) int
     requires x > 0
     ensures result > 0
 {
     x
 }
 
-pub fn unproved_callee(x Int) Int {
+pub fn unproved_callee(x int) int {
     if x > 0 { x } else { 0 }
 }
 
 // NEG 1a: Unit wrapper calling unproved `NeedsProofOrSpec` callee -> MUST stay NeedsProofOrSpec!
-pub fn neg1_calls_unproved(x Int) {
+pub fn neg1_calls_unproved(x int) {
     discard unproved_callee(x)
 }
 
@@ -1719,24 +1734,24 @@ pub fn neg1b_method_collision_unproved(b BadBox) {
 }
 
 // NEG 2a: Unit wrapper with unproved division trap -> MUST stay NeedsProofOrSpec!
-pub fn neg2a_div_trap(a Int, b Int) {
+pub fn neg2a_div_trap(a int, b int) {
     discard proved_pos_only(a / b)
 }
 
 // NEG 2b: Unit wrapper with unproved OOB index trap -> MUST stay NeedsProofOrSpec!
-pub fn neg2b_oob_trap(xs List[Int], i Int) {
+pub fn neg2b_oob_trap(xs List[int], i int) {
     discard proved_pos_only(xs[i])
 }
 
 // NEG 3a: Unit wrapper with unproved `while true` loop -> MUST stay NeedsProofOrSpec!
-pub fn neg3a_while_true(x Int) {
+pub fn neg3a_while_true(x int) {
     while true {
         discard proved_pos_only(1)
     }
 }
 
 // NEG 3b: Unit wrapper with `while true invariant true` loop -> MUST STILL stay NeedsProofOrSpec!
-pub fn neg3b_while_true_inv(x Int) {
+pub fn neg3b_while_true_inv(x int) {
     while true
         invariant true
     {
@@ -1745,17 +1760,17 @@ pub fn neg3b_while_true_inv(x Int) {
 }
 
 // NEG 4a: Unit wrapper with `unsafe { ... }` block -> MUST stay UnsafeOrExtern!
-pub fn neg4a_unsafe_block(x Int) {
+pub fn neg4a_unsafe_block(x int) {
     unsafe { discard proved_pos_only(1) }
 }
 
 // NEG 4b: Unit wrapper with direct `extern "C"` call -> MUST stay UnsafeOrExtern!
-pub fn neg4b_direct_extern_call(x Int) {
+pub fn neg4b_direct_extern_call(x int) {
     c_raw_ext_hook(x)
 }
 
 // NEG 5: Unit wrapper with diagnostic error (violated callee `requires x > 0`) -> MUST stay NeedsProofOrSpec!
-pub fn neg5_diag_requires_fail(x Int) {
+pub fn neg5_diag_requires_fail(x int) {
     discard proved_pos_only(x)
 }
 """
@@ -1801,21 +1816,21 @@ pub fn neg5_diag_requires_fail(x Int) {
     // Monotonic Jacobi fixpoint MUST converge past 3 hops without dropping outer delegators.
     let hop_src = """
 pub record Buf {
-    pub xs List[Int]
+    pub xs List[int]
 }
 
 impl Buf {
-    pub pure fn push0(inout self, v Int)
+    pub pure fn push0(inout self, v int)
         ensures self.xs.len() >= old(self.xs.len())
     {
         self.xs.push(v)
     }
 
-    pub pure fn hop1(inout self, v Int) { self.push0(v) }
-    pub pure fn hop2(inout self, v Int) { self.hop1(v) }
-    pub pure fn hop3(inout self, v Int) { self.hop2(v) }
-    pub pure fn hop4(inout self, v Int) { self.hop3(v) }
-    pub pure fn hop5(inout self, v Int) { self.hop4(v) }
+    pub pure fn hop1(inout self, v int) { self.push0(v) }
+    pub pure fn hop2(inout self, v int) { self.hop1(v) }
+    pub pure fn hop3(inout self, v int) { self.hop2(v) }
+    pub pure fn hop4(inout self, v int) { self.hop3(v) }
+    pub pure fn hop5(inout self, v int) { self.hop4(v) }
 }
 """
     let cov_hop = match ProofCoverageReporter.analyze_source("stage3_multi_hop.taut", hop_src, root, false) {

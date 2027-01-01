@@ -7,15 +7,15 @@ import std.core as types
 import std.math
 import std.text
 
-const FFT_PI  Float = 3.141592653589793
-const FFT_TAU Float = 6.283185307179586
+const FFT_PI  float = 3.141592653589793
+const FFT_TAU float = 6.283185307179586
 
 pub record Complex {
-    pub re Float
-    pub im Float
+    pub re float
+    pub im float
 }
 
-pub pure fn c_new(re Float, im Float) Complex {
+pub pure fn c_new(re float, im float) Complex {
     Complex { re, im }
 }
 
@@ -55,7 +55,7 @@ pub pure fn c_conj(a Complex) Complex
     Complex { re = a.re, im = 0.0 - a.im }
 }
 
-pub pure fn c_abs2(a Complex) Float
+pub pure fn c_abs2(a Complex) float
     ensures !(a.re >= 0.0 && a.re <= 0.0 && a.im >= 0.0 && a.im <= 0.0)
     || (is_finite(result) && result >= 0.0 && result <= 0.0)
 {
@@ -75,7 +75,7 @@ pub pure fn c_abs2(a Complex) Float
 }
 
 /// Range-reduced pure-Taut `sin(x)` accurate to `< 1e-13` across all finite angles.
-pub pure fn sin_f64(x Float) Float
+pub pure fn sin_f64(x float) float
     ensures is_finite(result) && result >= -2.0 && result <= 2.0
 {
     if !is_finite(x) {
@@ -84,8 +84,8 @@ pub pure fn sin_f64(x Float) Float
     if x == 0.0 {
         return 0.0
     }
-    let k = ((x / FFT_TAU).as!(Int))
-    var r = x - (k.as(Float)) * FFT_TAU
+    let k = ((x / FFT_TAU).as!(int))
+    var r = x - (k.as(float)) * FFT_TAU
     while r > FFT_PI
         invariant is_finite(FFT_PI)
     { r = r - FFT_TAU }
@@ -121,7 +121,7 @@ pub pure fn sin_f64(x Float) Float
 }
 
 /// Range-reduced pure-Taut `cos(x)` accurate to `< 1e-13`.
-pub pure fn cos_f64(x Float) Float
+pub pure fn cos_f64(x float) float
     ensures is_finite(result) && result >= -2.0 && result <= 2.0
 {
     if x == 0.0 {
@@ -134,14 +134,14 @@ pub pure fn cos_f64(x Float) Float
 /// Direct O(N^2) Discrete Fourier Transform reference supporting ANY length N (including odd N).
 /// Forward (`inverse = false`): X[k] = sum_n x[n] * exp(-2*pi*i*k*n/N) (unnormalized, NumPy convention).
 /// Inverse (`inverse = true`):  x[n] = (1/N) * sum_k X[k] * exp(+2*pi*i*k*n/N).
-pub pure fn dft_reference(xs List[Complex], inverse Bool) List[Complex]
+pub pure fn dft_reference(xs List[Complex], inverse bool) List[Complex]
     ensures len(result) == len(xs)
 {
     let n = len(xs)
     if n == 0 {
         return xs
     }
-    let nf = (n.as(Float))
+    let nf = (n.as(float))
     let sign = if inverse { 1.0 } else { -1.0 }
     var out List[Complex] = []
     var k = 0
@@ -155,7 +155,7 @@ pub pure fn dft_reference(xs List[Complex], inverse Bool) List[Complex]
         while t < n
             invariant t >= 0 && t <= n && kt_mod >= 0 && kt_mod < n
         {
-            let angle = sign * FFT_TAU * (kt_mod.as(Float)) / nf
+            let angle = sign * FFT_TAU * (kt_mod.as(float)) / nf
             let c = cos_f64(angle)
             let s = sin_f64(angle)
             let xt = xs[t]
@@ -181,7 +181,7 @@ pub pure fn dft_reference(xs List[Complex], inverse Bool) List[Complex]
 
 /// Iterative in-place Cooley-Tukey radix-2 FFT/IFFT (NumPy `backward` normalization: `1/N` on inverse).
 /// Rejects non-power-of-2 lengths explicitly (call `dft_reference` for arbitrary odd lengths).
-pub pure fn fft_radix2(xs List[Complex], inverse Bool) Result[List[Complex], Text]
+pub pure fn fft_radix2(xs List[Complex], inverse bool) Result[List[Complex], Text]
     ensures match result { Ok(_) => true, Err(_) => len(xs) > 1 }
 {
     let n = len(xs)
@@ -220,7 +220,7 @@ pub pure fn fft_radix2(xs List[Complex], inverse Bool) Result[List[Complex], Tex
         invariant stage_len >= 2 && len(buf) == len(xs)
     {
         let half = stage_len >> 1
-        let ang_step = sign * FFT_TAU / (stage_len.as(Float))
+        let ang_step = sign * FFT_TAU / (stage_len.as(float))
         var start = 0
         while start < n
             invariant start >= 0 && start <= n && len(buf) == len(xs)
@@ -232,7 +232,7 @@ pub pure fn fft_radix2(xs List[Complex], inverse Bool) Result[List[Complex], Tex
             while k < half
                 invariant k >= 0 && k <= half && len(buf) == len(xs)
             {
-                let ang = ang_step * (k.as(Float))
+                let ang = ang_step * (k.as(float))
                 let w = Complex { re = cos_f64(ang), im = sin_f64(ang) }
                 let idx0 = start + k
                 let idx1 = idx0 + half
@@ -252,7 +252,7 @@ pub pure fn fft_radix2(xs List[Complex], inverse Bool) Result[List[Complex], Tex
         stage_len = stage_len + stage_len
     }
     if inverse {
-        let nf = (n.as(Float))
+        let nf = (n.as(float))
         var idx = 0
         while idx < n
             invariant 0 <= idx && idx <= n && len(buf) == len(xs)
@@ -266,7 +266,7 @@ pub pure fn fft_radix2(xs List[Complex], inverse Bool) Result[List[Complex], Tex
 }
 
 /// Total signal energy `sum_n |x[n]|^2` for Parseval's identity check (`E_time == E_freq / N`).
-pub pure fn fft_energy(xs List[Complex]) Float
+pub pure fn fft_energy(xs List[Complex]) float
     ensures len(xs) != 0 || (result >= 0.0 && result <= 0.0 && is_finite(result))
 {
     if len(xs) == 0 {

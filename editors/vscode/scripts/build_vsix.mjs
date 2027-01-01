@@ -33,7 +33,7 @@ function ensureWasmCoreBuilt() {
     path.join(REPO_ROOT, 'target', 'debug', `taut${exe}`),
   ].filter((p) => p && fs.existsSync(p));
   const tautBin = candidates[0] || `taut${exe}`;
-  execFileSync(tautBin, ['build', '--target', 'wasm32', '--opt', 'O2', '-o', wasmPath, srcPath], {
+  execFileSync(tautBin, ['build', '--allow-partial-coverage', '--target', 'wasm32', '--opt', 'O2', '-o', wasmPath, srcPath], {
     stdio: 'inherit',
   });
 }

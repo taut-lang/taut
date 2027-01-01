@@ -94,7 +94,7 @@ impl[T] PcmAuth[T] {
     }
 
     /// Checks agreement against an expected fragment value.
-    pub ghost fn agree(inout self, expected T) Bool {
+    pub ghost fn agree(inout self, expected T) bool {
         discard expected
         true
     }

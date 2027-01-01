@@ -14,21 +14,21 @@
 import std.text as builder
 import std.verify
 
-const HTTP_MAX_CONTENT_LEN Int = 1073741824
-const HTTP_MAX_CHUNK_SIZE  Int = 67108864
+const HTTP_MAX_CONTENT_LEN int = 1073741824
+const HTTP_MAX_CHUNK_SIZE  int = 67108864
 
-type HttpByteOff = Int where self >= 0
+type HttpByteOff = int where self >= 0
 
 /// Structured HTTP/1.1 request parse outcome distinguishing partial buffers from
 /// malformed/smuggled requests that MUST be rejected immediately with `400 Bad Request`.
 pub enum HttpParseResult {
-    Complete(HttpRequest, Int)
+    Complete(HttpRequest, int)
     Incomplete
     BadRequest(Text)
 }
 
 @verify.checkfree
-pure fn http_is_tchar(b Int) Bool {
+pure fn http_is_tchar(b int) bool {
     if (b >= b'0' && b <= b'9') || (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') {
         return true
     }
@@ -36,20 +36,20 @@ pure fn http_is_tchar(b Int) Bool {
 }
 
 @verify.checkfree
-pure fn http_is_field_value_byte(b Int) Bool {
+pure fn http_is_field_value_byte(b int) bool {
     // VCHAR (0x21..=0x7E), SP (0x20), HTAB (0x09), or obs-text (0x80..=0xFF); rejects CTLs & NUL/CR/LF.
     b == b'\t' || (b >= 32 && b <= 126) || (b >= 128 && b <= 255)
 }
 
 @verify.checkfree
-pure fn http_is_qdtext_byte(b Int) Bool {
+pure fn http_is_qdtext_byte(b int) bool {
     // RFC 9110 §5.6.4: HTAB / SP / %x21 / %x23-5B / %x5D-7E / obs-text
     b.match(b'\t' | b' ' | 33) || (b >= 35 && b <= 91) || (b >= 93 && b <= 126)
         || (b >= 128 && b <= 255)
 }
 
 @verify.checkfree
-pure fn http_is_quoted_pair_byte(b Int) Bool {
+pure fn http_is_quoted_pair_byte(b int) bool {
     // RFC 9110 §5.6.4: HTAB / SP / VCHAR / obs-text
     b == b'\t' || (b >= 32 && b <= 126) || (b >= 128 && b <= 255)
 }
@@ -57,7 +57,7 @@ pure fn http_is_quoted_pair_byte(b Int) Bool {
 /// Strictly validates one RFC 9112 §5 header/trailer field-line (`1*tchar ":" *( field-value-byte )`),
 /// rejecting missing `:`, empty field-name, obs-fold / whitespace before `:`, NUL, and CTLs.
 @verify.checkfree
-pure fn http_is_valid_header_line_bytes(b Bytes, start Int, end Int) Bool {
+pure fn http_is_valid_header_line_bytes(b Bytes, start int, end int) bool {
     let n = b.len()
     let lim = if end < 0 { 0 } else if end > n { n } else { end }
     let st = if start < 0 { 0 } else if start > lim { lim } else { start }
@@ -66,7 +66,7 @@ pure fn http_is_valid_header_line_bytes(b Bytes, start Int, end Int) Bool {
         invariant colon >= st && colon <= lim && lim <= b.len() && st >= 0
         decreases lim - colon
     {
-        if !http_is_tchar(b[colon].as(Int)) {
+        if !http_is_tchar(b[colon].as(int)) {
             return false
         }
         colon += 1
@@ -79,7 +79,7 @@ pure fn http_is_valid_header_line_bytes(b Bytes, start Int, end Int) Bool {
         invariant p >= colon + 1 && p <= lim && lim <= b.len() && p >= 0
         decreases lim - p
     {
-        if !http_is_field_value_byte(b[p].as(Int)) {
+        if !http_is_field_value_byte(b[p].as(int)) {
             return false
         }
         p += 1
@@ -87,7 +87,7 @@ pure fn http_is_valid_header_line_bytes(b Bytes, start Int, end Int) Bool {
     true
 }
 
-pure fn http_has_bare_lf_or_cr(s Text, start Int, end Int) Bool
+pure fn http_has_bare_lf_or_cr(s Text, start int, end int) bool
     requires start >= 0 && end >= 0 && start <= end
     ensures !result || end > start
 {
@@ -116,7 +116,7 @@ pure fn http_has_bare_lf_or_cr(s Text, start Int, end Int) Bool
 }
 
 /// Strictly parses a decimal `Content-Length` value (`1*DIGIT`, bounded <= 1 GiB).
-pure fn parse_strict_content_length(s Text) Option[Int]
+pure fn parse_strict_content_length(s Text) Option[int]
     ensures match result {
     Some(v) => v >= 0 && v <= HTTP_MAX_CONTENT_LEN
     None => true
@@ -150,13 +150,13 @@ pure fn parse_strict_content_length(s Text) Option[Int]
 }
 
 record HttpChunkSizeLine {
-    valid Bool
-    size  Int
+    valid bool
+    size  int
 }
 
 impl HttpChunkSizeLine {
     @verify.checkfree
-    pure fn ok(sz Int) HttpChunkSizeLine
+    pure fn ok(sz int) HttpChunkSizeLine
         requires sz >= 0 && sz <= HTTP_MAX_CHUNK_SIZE
         ensures result.valid && result.size == sz
     {
@@ -172,13 +172,13 @@ impl HttpChunkSizeLine {
 }
 
 record HttpScanStep {
-    ok   Bool
+    ok   bool
     next HttpByteOff
 }
 
 impl HttpScanStep {
     @verify.checkfree
-    pure fn ok(n Int) HttpScanStep
+    pure fn ok(n int) HttpScanStep
         requires n >= 0
         ensures result.ok && result.next.raw() == n
     {
@@ -186,7 +186,7 @@ impl HttpScanStep {
     }
 
     @verify.checkfree
-    pure fn fail(n Int) HttpScanStep
+    pure fn fail(n int) HttpScanStep
         requires n >= 0
         ensures !result.ok && result.next.raw() == n
     {
@@ -196,7 +196,7 @@ impl HttpScanStep {
 
 /// Scans one RFC 9110 §5.6.4 `quoted-string` starting at opening `"` (`b[start] == b'"'`).
 @verify.checkfree
-pure fn http_scan_quoted_string_bytes(b Bytes, start Int, line_end Int) HttpScanStep {
+pure fn http_scan_quoted_string_bytes(b Bytes, start int, line_end int) HttpScanStep {
     let n = b.len()
     let lim = if line_end < 0 { 0 } else if line_end > n { n } else { line_end }
     let st = if start < 0 { 0 } else if start > lim { lim } else { start }
@@ -209,7 +209,7 @@ pure fn http_scan_quoted_string_bytes(b Bytes, start Int, line_end Int) HttpScan
         invariant p >= st + 1 && p <= lim && lim <= b.len() && st >= 0
         decreases lim - p
     {
-        let q = b[p].as(Int)
+        let q = b[p].as(int)
         if escaped {
             if !http_is_quoted_pair_byte(q) {
                 return HttpScanStep.fail(st)
@@ -229,7 +229,7 @@ pure fn http_scan_quoted_string_bytes(b Bytes, start Int, line_end Int) HttpScan
 
 /// Scans ONE RFC 9112 §7.1.1 chunk-ext: `BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ]`.
 @verify.checkfree
-pure fn http_scan_one_chunk_ext_bytes(b Bytes, start Int, line_end Int) HttpScanStep {
+pure fn http_scan_one_chunk_ext_bytes(b Bytes, start int, line_end int) HttpScanStep {
     let n = b.len()
     let lim = if line_end < 0 { 0 } else if line_end > n { n } else { line_end }
     let st = if start < 0 { 0 } else if start > lim { lim } else { start }
@@ -254,7 +254,7 @@ pure fn http_scan_one_chunk_ext_bytes(b Bytes, start Int, line_end Int) HttpScan
         p += 1
     }
     let name_start = p
-    while p < lim && p < b.len() && http_is_tchar(b[p].as(Int))
+    while p < lim && p < b.len() && http_is_tchar(b[p].as(int))
         invariant p >= name_start && p >= st + 1 && p <= lim && lim <= b.len() && st >= 0
         decreases lim - p
     {
@@ -293,7 +293,7 @@ pure fn http_scan_one_chunk_ext_bytes(b Bytes, start Int, line_end Int) HttpScan
             return HttpScanStep.ok(qnext)
         }
         let val_start = p
-        while p < lim && p < b.len() && http_is_tchar(b[p].as(Int))
+        while p < lim && p < b.len() && http_is_tchar(b[p].as(int))
             invariant p >= val_start && p >= st + 1 && p <= lim && lim <= b.len() && st >= 0
             decreases lim - p
         {
@@ -320,7 +320,7 @@ pure fn http_scan_one_chunk_ext_bytes(b Bytes, start Int, line_end Int) HttpScan
 /// `1*HEXDIG *( BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] )`
 /// bounded to `0..=HTTP_MAX_CHUNK_SIZE` (64 MiB).
 @verify.checkfree
-pure fn http_parse_chunk_size_line_bytes(b Bytes, pos Int, line_end Int) HttpChunkSizeLine
+pure fn http_parse_chunk_size_line_bytes(b Bytes, pos int, line_end int) HttpChunkSizeLine
     ensures result.size >= 0 && result.size <= HTTP_MAX_CHUNK_SIZE
 {
     let n = b.len()
@@ -334,7 +334,7 @@ pure fn http_parse_chunk_size_line_bytes(b Bytes, pos Int, line_end Int) HttpChu
         invariant chunk_sz >= 0 && chunk_sz <= HTTP_MAX_CHUNK_SIZE
         decreases lim - p
     {
-        let c = b[p].as(Int)
+        let c = b[p].as(int)
         var d = 16
         if c >= b'0' && c <= b'9' {
             d = c - b'0'
@@ -382,7 +382,7 @@ pure fn http_parse_chunk_size_line_bytes(b Bytes, pos Int, line_end Int) HttpChu
 }
 
 /// Strictly parses an RFC 9112 §7.1.1 chunk-size line using the single shared validator.
-pure fn parse_strict_chunk_size(s Text) Option[Int] {
+pure fn parse_strict_chunk_size(s Text) Option[int] {
     let sb = text_to_bytes(s)
     let parsed = http_parse_chunk_size_line_bytes(sb, 0, sb.len())
     if parsed.valid { Some(parsed.size) } else { None }
@@ -396,13 +396,13 @@ enum HttpChunkScanKind {
 
 record HttpChunkScanResult {
     kind     HttpChunkScanKind
-    complete Bool
+    complete bool
     consumed HttpByteOff
 }
 
 impl HttpChunkScanResult {
     @verify.checkfree
-    pure fn complete(end_pos Int) HttpChunkScanResult
+    pure fn complete(end_pos int) HttpChunkScanResult
         requires end_pos >= 0
         ensures result.complete && result.consumed.raw() == end_pos
     {
@@ -410,7 +410,7 @@ impl HttpChunkScanResult {
     }
 
     @verify.checkfree
-    pure fn incomplete(start Int) HttpChunkScanResult
+    pure fn incomplete(start int) HttpChunkScanResult
         requires start >= 0
         ensures !result.complete && result.consumed.raw() == start
     {
@@ -418,7 +418,7 @@ impl HttpChunkScanResult {
     }
 
     @verify.checkfree
-    pure fn malformed(start Int) HttpChunkScanResult
+    pure fn malformed(start int) HttpChunkScanResult
         requires start >= 0
         ensures !result.complete && result.consumed.raw() == start
     {
@@ -430,7 +430,7 @@ impl HttpChunkScanResult {
 /// shared by `http_message_ready`, `decode_chunked_bytes_strict`, and `decode_chunked_body_strict`.
 /// Guarantees readiness and strict decoders NEVER diverge on any byte sequence.
 @verify.checkfree
-pure fn http_scan_chunked_bytes_strict(raw Bytes, start Int) HttpChunkScanResult {
+pure fn http_scan_chunked_bytes_strict(raw Bytes, start int) HttpChunkScanResult {
     let n = raw.len()
     if n > 4611686018427387903 {
         return HttpChunkScanResult.malformed(0)
@@ -451,7 +451,7 @@ pure fn http_scan_chunked_bytes_strict(raw Bytes, start Int) HttpChunkScanResult
             invariant line_end >= pos && line_end <= n
             decreases n - scan
         {
-            let b = raw[scan].as(Int)
+            let b = raw[scan].as(int)
             if b == 0 {
                 return HttpChunkScanResult.malformed(st)
             }
@@ -493,7 +493,7 @@ pure fn http_scan_chunked_bytes_strict(raw Bytes, start Int) HttpChunkScanResult
                     invariant tline_end >= tpos && tline_end <= n
                     decreases n - tscan
                 {
-                    let tb = raw[tscan].as(Int)
+                    let tb = raw[tscan].as(int)
                     if tb == 0 {
                         return HttpChunkScanResult.malformed(st)
                     }
@@ -549,12 +549,12 @@ pure fn http_scan_chunked_bytes_strict(raw Bytes, start Int) HttpChunkScanResult
 }
 
 enum ChunkDecodeResult {
-    ChunkComplete(Text, Int)
+    ChunkComplete(Text, int)
     ChunkIncomplete
     ChunkBad(Text)
 }
 
-pure fn decode_chunked_body_strict(raw Text, start Int) ChunkDecodeResult {
+pure fn decode_chunked_body_strict(raw Text, start int) ChunkDecodeResult {
     let raw_b = text_to_bytes(raw)
     let n = raw_b.len()
     let st = if start < 0 { 0 } else if start <= n { start } else { n }
@@ -830,7 +830,7 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
     _parse_http_request_strict_impl(raw)
 }
 
-pure fn find_header_end_bytes_from(b Bytes, start Int) Int
+pure fn find_header_end_bytes_from(b Bytes, start int) int
     requires start >= 0
     ensures result >= -1 && result < b.len()
 {
@@ -850,7 +850,7 @@ pure fn find_header_end_bytes_from(b Bytes, start Int) Int
     -1
 }
 
-pure fn find_header_end_bytes(b Bytes) Int
+pure fn find_header_end_bytes(b Bytes) int
     ensures result >= -1 && result < b.len()
 {
     let n = b.len()
@@ -866,7 +866,7 @@ pure fn find_header_end_bytes(b Bytes) Int
     -1
 }
 
-pure fn http_has_bare_lf_or_cr_bytes(b Bytes, start Int, end Int) Bool
+pure fn http_has_bare_lf_or_cr_bytes(b Bytes, start int, end int) bool
     requires start >= 0 && end >= 0 && start <= end
     ensures !result || end > start
 {
@@ -879,13 +879,13 @@ pure fn http_has_bare_lf_or_cr_bytes(b Bytes, start Int, end Int) Bool
     while i < lim
         invariant start <= i && i <= lim && lim <= end
     {
-        let ch = bytes_get(b, i).as(Int)
+        let ch = bytes_get(b, i).as(int)
         if ch == b'\n' {
-            if i == start || bytes_get(b, i - 1).as(Int) != b'\r' {
+            if i == start || bytes_get(b, i - 1).as(int) != b'\r' {
                 return true
             }
         } else if ch == b'\r' {
-            if lim - i <= 1 || bytes_get(b, i + 1).as(Int) != b'\n' {
+            if lim - i <= 1 || bytes_get(b, i + 1).as(int) != b'\n' {
                 return true
             }
         } else if ch == 0 {
@@ -897,12 +897,12 @@ pure fn http_has_bare_lf_or_cr_bytes(b Bytes, start Int, end Int) Bool
 }
 
 enum ChunkBytesDecodeResult {
-    ChunkBytesComplete(Bytes, Int)
+    ChunkBytesComplete(Bytes, int)
     ChunkBytesIncomplete
     ChunkBytesBad(Text)
 }
 
-pure fn decode_chunked_bytes_strict(raw Bytes, start Int) ChunkBytesDecodeResult {
+pure fn decode_chunked_bytes_strict(raw Bytes, start int) ChunkBytesDecodeResult {
     let raw_len = raw.len()
     let st = if start < 0 { 0 } else if start > raw_len { raw_len } else { start }
     let scan_res = http_scan_chunked_bytes_strict(raw, st)
@@ -949,7 +949,7 @@ pure fn decode_chunked_bytes_strict(raw Bytes, start Int) ChunkBytesDecodeResult
 /// Binary-safe strict RFC 9112 HTTP/1.1 request parser over raw `Bytes` starting at byte cursor `start`.
 /// Enables O(1) zero-copy pipelined Keep-Alive request draining without per-request buffer tail copies.
 /// On `Complete(req, next_offset)`, `next_offset` is the absolute end byte index in `raw` (`next_offset > start`).
-pure fn _parse_http_request_bytes_strict_from_impl(raw Bytes, start Int) HttpParseResult
+pure fn _parse_http_request_bytes_strict_from_impl(raw Bytes, start int) HttpParseResult
     requires start >= 0
 {
     let raw_len = raw.len()
@@ -962,11 +962,11 @@ pure fn _parse_http_request_bytes_strict_from_impl(raw Bytes, start Int) HttpPar
         while s < raw_len
             invariant start <= s && s <= raw_len && raw.len() > 0
         {
-            let b = bytes_get(raw, s).as(Int)
+            let b = bytes_get(raw, s).as(int)
             if b == 0 {
                 return BadRequest("NUL byte in HTTP header")
             }
-            if b == b'\n' && (s == start || bytes_get(raw, s - 1).as(Int) != b'\r') {
+            if b == b'\n' && (s == start || bytes_get(raw, s - 1).as(int) != b'\r') {
                 return BadRequest("bare LF in HTTP header")
             }
             s += 1
@@ -1225,7 +1225,7 @@ pure fn _parse_http_request_bytes_strict_from_impl(raw Bytes, start Int) HttpPar
 /// Binary-safe strict RFC 9112 HTTP/1.1 request parser over raw `Bytes` starting at byte cursor `start`.
 /// Enables O(1) zero-copy pipelined Keep-Alive request draining without per-request buffer tail copies.
 /// On `Complete(req, next_offset)`, `next_offset` is the absolute end byte index in `raw` (`next_offset > start`).
-pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start Int) HttpParseResult
+pub pure fn parse_http_request_bytes_strict_from(raw Bytes, start int) HttpParseResult
     requires start >= 0
 {
     _parse_http_request_bytes_strict_from_impl(raw, start)

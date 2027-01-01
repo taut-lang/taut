@@ -4,13 +4,13 @@ import std.core as types
 import std.random as rngmod
 
 pub record Order {
-    id    Int
-    price Int
-    qty   Int
-    side  Int
+    id    int
+    price int
+    qty   int
+    side  int
 }
 
-pub fn main() Int {
+pub fn main() int {
     let n = 500000
     var rng = rngmod.Rng.from_seed(7777777)
     var xs List[Order] = []
@@ -18,10 +18,10 @@ pub fn main() Int {
     while i < n {
         let r = rng.next_int()
         xs = push(xs, Order {
-            id = i,
-            price = (r & 65535) + 100,
-            qty = ((r >> 16) & 1023) + 1,
-            side = (r >> 26) & 1
+                id = i,
+                price = (r & 65535) + 100,
+                qty = ((r >> 16) & 1023) + 1,
+                side = (r >> 26) & 1
         })
         i += 1
     }

@@ -8,13 +8,13 @@ import std.verify
 
 pub record ShaderSubwordInfo {
     pub name   Text
-    pub bytes  Int
-    pub signed Bool
+    pub bytes  int
+    pub signed bool
 }
 
 pub record ShaderBf16Buf {
     pub name     Text
-    pub is_inout Bool
+    pub is_inout bool
 }
 
 pub record ShaderEmitCtx {
@@ -28,18 +28,18 @@ pub record ShaderEmitCtx {
     pub var_types          TextMap
     pub rename_env         TextMap
     pub visible_names      TextSet
-    pub next_tmp           Int
-    pub next_shadow        Int
-    sh_depth               Int
+    pub next_tmp           int
+    pub next_shadow        int
+    sh_depth               int
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
-pub pure fn sh_indent_pad(indent Int) Text {
+pub pure fn sh_indent_pad(indent int) Text {
     let n = if indent >= 0 && indent <= 256 { indent } else { 0 }
     " ".repeat(n)
 }
 
-pure fn sh_is_wgsl_reserved_1(name Text) Bool {
+pure fn sh_is_wgsl_reserved_1(name Text) bool {
     name == "NULL" || name == "Self" || name == "abstract" || name == "active"
         || name == "alignas" || name == "alignof" || name == "as" || name == "asm"
         || name == "asm_fragment" || name == "async" || name == "attribute" || name == "auto"
@@ -51,47 +51,47 @@ pure fn sh_is_wgsl_reserved_1(name Text) Bool {
         || name == "debugger" || name == "decltype" || name == "delete" || name == "demote"
 }
 
-pure fn sh_is_wgsl_reserved_2(name Text) Bool {
+pure fn sh_is_wgsl_reserved_2(name Text) bool {
     name.match(
         "demote_to_helper" | "do" | "dynamic_cast" | "enum" | "explicit" | "export"
-        | "extends" | "extern" | "external" | "fallthrough" | "filter" | "final"
-        | "finally" | "friend" | "from" | "fxgroup" | "get" | "goto" | "groupshared"
-        | "highp" | "impl" | "implements" | "import" | "inline" | "instanceof"
-        | "interface" | "layout" | "lowp" | "macro" | "macro_rules" | "match"
-        | "mediump" | "meta" | "mod" | "module" | "move"
+            | "extends" | "extern" | "external" | "fallthrough" | "filter" | "final"
+            | "finally" | "friend" | "from" | "fxgroup" | "get" | "goto" | "groupshared"
+            | "highp" | "impl" | "implements" | "import" | "inline" | "instanceof"
+            | "interface" | "layout" | "lowp" | "macro" | "macro_rules" | "match"
+            | "mediump" | "meta" | "mod" | "module" | "move"
     )
 }
 
-pure fn sh_is_wgsl_reserved_3(name Text) Bool {
+pure fn sh_is_wgsl_reserved_3(name Text) bool {
     name.match(
         "mut" | "mutable" | "namespace" | "new" | "nil" | "noexcept" | "noinline"
-        | "nointerpolation" | "noperspective" | "null" | "nullptr" | "of" | "operator"
-        | "package" | "packoffset" | "partition" | "pass" | "patch" | "pixelfragment"
-        | "precise" | "precision" | "premerge" | "priv" | "protected" | "pub" | "public"
-        | "readonly" | "ref" | "regardless" | "register" | "reinterpret_cast" | "require"
-        | "resource" | "restrict" | "self"
+            | "nointerpolation" | "noperspective" | "null" | "nullptr" | "of" | "operator"
+            | "package" | "packoffset" | "partition" | "pass" | "patch" | "pixelfragment"
+            | "precise" | "precision" | "premerge" | "priv" | "protected" | "pub" | "public"
+            | "readonly" | "ref" | "regardless" | "register" | "reinterpret_cast" | "require"
+            | "resource" | "restrict" | "self"
     )
 }
 
-pure fn sh_is_wgsl_reserved_4(name Text) Bool {
+pure fn sh_is_wgsl_reserved_4(name Text) bool {
     name.match(
         "set" | "shared" | "sizeof" | "smooth" | "snorm" | "static" | "static_assert"
-        | "static_cast" | "std" | "subroutine" | "super" | "target" | "template" | "this"
-        | "thread_local" | "throw" | "trait" | "try" | "type" | "typedef" | "typeid"
-        | "typename" | "typeof" | "union" | "unless" | "unorm" | "unsafe" | "unsized"
-        | "use" | "using" | "varying" | "virtual" | "volatile" | "wgsl" | "where"
-        | "with" | "writeonly" | "yield"
+            | "static_cast" | "std" | "subroutine" | "super" | "target" | "template" | "this"
+            | "thread_local" | "throw" | "trait" | "try" | "type" | "typedef" | "typeid"
+            | "typename" | "typeof" | "union" | "unless" | "unorm" | "unsafe" | "unsized"
+            | "use" | "using" | "varying" | "virtual" | "volatile" | "wgsl" | "where"
+            | "with" | "writeonly" | "yield"
     )
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
-pub pure fn sh_is_wgsl_reserved(name Text) Bool {
+pub pure fn sh_is_wgsl_reserved(name Text) bool {
     sh_is_wgsl_reserved_1(name) || sh_is_wgsl_reserved_2(name)
         || sh_is_wgsl_reserved_3(name) || sh_is_wgsl_reserved_4(name)
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_shader_lowering_contract")
-pub pure fn sh_is_msl_reserved(name Text) Bool {
+pub pure fn sh_is_msl_reserved(name Text) bool {
     name == "half" || name == "device" || name == "thread" || name == "threadgroup"
         || name == "constant" || name == "kernel" || name == "uchar" || name == "ushort"
         || name == "uint" || name == "ulong" || name == "bfloat" || name == "sampler"
@@ -103,7 +103,7 @@ pure fn sh_infer_pattern_bindings_d(
     val_expr json.JsonValue,
     outer TextMap,
     inout arm TextMap,
-    depth Int
+    depth int
 ) {
     if depth < 0 || depth >= 64 { return }
     let nd = depth + 1
@@ -231,7 +231,7 @@ impl ShaderEmitCtx {
         self.rename_env.get(name) ?? (self.subst_idents.get(name) ?? name)
     }
 
-    pub pure fn find_bf16_buf(self, name Text) Option[Bool] {
+    pub pure fn find_bf16_buf(self, name Text) Option[bool] {
         for b in self.bf16_bufs {
             if b.name == name {
                 return Some(b.is_inout)
@@ -249,7 +249,7 @@ impl ShaderEmitCtx {
         None
     }
 
-    pure fn emit_temp_decl(self, indent Int, cty Text, tmp Text, b text.TextBuilder) {
+    pure fn emit_temp_decl(self, indent int, cty Text, tmp Text, b text.TextBuilder) {
         let pad = sh_indent_pad(indent)
         if self.target.is_msl() {
             match sh_zero_init_msl(cty) {
@@ -263,7 +263,7 @@ impl ShaderEmitCtx {
 
     pure fn emit_snapshot_const(
         inout self,
-        indent Int,
+        indent int,
         prefix Text,
         cty Text,
         val Text,
@@ -279,7 +279,7 @@ impl ShaderEmitCtx {
         tmp
     }
 
-    pure fn emit_discard(self, indent Int, expr_s Text, b text.TextBuilder) {
+    pure fn emit_discard(self, indent int, expr_s Text, b text.TextBuilder) {
         let pad = sh_indent_pad(indent)
         if self.target.is_msl() {
             b.push_line(pad ++ "(void)(" ++ expr_s ++ ");")

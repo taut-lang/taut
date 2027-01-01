@@ -20,7 +20,7 @@ import taut_verify_pure as tv
 // 2. Fast 4-Stage Mutation-to-Proof Auditor + Container/Statement Operators
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum MutVerdict {
     MutKilled = 0
@@ -38,16 +38,16 @@ pub record MutantEntry {
 
 pub record MutationAuditReport {
     pub fn_name            Text
-    pub total              Int
-    pub killed             Int
-    pub equivalent         Int
-    pub survived_weak_spec Int
-    pub effective_kill_pct Int
-    pub elapsed_ms         Int
-    pub lean_invocations   Int
-    pub concrete_kills     Int
-    pub concrete_witnesses Int
-    pub cache_hit          Bool
+    pub total              int
+    pub killed             int
+    pub equivalent         int
+    pub survived_weak_spec int
+    pub effective_kill_pct int
+    pub elapsed_ms         int
+    pub lean_invocations   int
+    pub concrete_kills     int
+    pub concrete_witnesses int
+    pub cache_hit          bool
     pub entries            List[MutantEntry]
 }
 
@@ -64,7 +64,7 @@ impl MutationAuditReport {
 
     /// Fail-closed `--require-strong-specs` gate: passes ONLY when `total > 0` and `0` weak
     /// or fail-closed error survivors exist (rejects both `SpecWeak` and `SpecPartial`).
-    pub pure fn require_strong_specs(self) Result[Bool, Text]
+    pub pure fn require_strong_specs(self) Result[bool, Text]
         ensures match result { Ok(_) => self.total > 0 && self.survived_weak_spec == 0, Err(_) => true }
     {
         if self.total > 0 && self.survived_weak_spec == 0 {
@@ -72,12 +72,12 @@ impl MutationAuditReport {
         } else if self.survived_weak_spec > 0 {
             Err(
                 "error[PCC-MUTATE]: `--require-strong-specs` rejected `" ++ self.fn_name
-                ++ "` (WEAK SPEC: " ++ text.from_int(self.survived_weak_spec) ++ " survivor(s))"
+                    ++ "` (WEAK SPEC: " ++ text.from_int(self.survived_weak_spec) ++ " survivor(s))"
             )
         } else {
             Err(
                 "error[PCC-MUTATE]: `--require-strong-specs` rejected `" ++ self.fn_name
-                ++ "` (PARTIAL: 0 evaluated mutants)"
+                    ++ "` (PARTIAL: 0 evaluated mutants)"
             )
         }
     }
@@ -110,7 +110,7 @@ impl PccMutationAuditor {
         out
     }
 
-    pub pure fn count_ifs(s Text) Int
+    pub pure fn count_ifs(s Text) int
         ensures result >= 0
     {
         var c = 0
@@ -632,14 +632,14 @@ impl PccMutationAuditor {
         //   4. Run ONE combined `PccMutateBatch.run_combined_batch` across ALL uncached functions!
         let n_fns = target_fns.len()
         var reports List[MutationAuditReport] = []
-        var is_cached List[Bool] = []
+        var is_cached List[bool] = []
         var fn_ckeys List[Text] = []
         var fn_mut_ids List[List[Text]] = []
         var fn_mut_descs List[List[Text]] = []
         var fn_verdicts List[List[MutVerdict]] = []
         var fn_details List[List[Text]] = []
         var fn_witnesses List[List[Text]] = []
-        var fn_ckills List[Int] = []
+        var fn_ckills List[int] = []
         var any_miss = false
         var ti = 0
         while ti < n_fns {
@@ -662,8 +662,12 @@ impl PccMutationAuditor {
                     any_miss = true
                 }
             }
-            fn_mut_ids.push([]); fn_mut_descs.push([]); fn_verdicts.push([])
-            fn_details.push([]); fn_witnesses.push([]); fn_ckills.push(0)
+            fn_mut_ids.push([])
+            fn_mut_descs.push([])
+            fn_verdicts.push([])
+            fn_details.push([])
+            fn_witnesses.push([])
+            fn_ckills.push(0)
             ti = d_inc(ti)
         }
         if !any_miss {
@@ -700,14 +704,20 @@ impl PccMutationAuditor {
                     None => { return Err("missing export metadata for `" ++ tfn ++ "`") }
                 }
                 let muts = PccMutationAuditor.generate_mutants(scoped, tfn)
-                var ids List[Text] = []; var descs List[Text] = []
-                var vds List[MutVerdict] = []; var dets List[Text] = []; var wits List[Text] = []
+                var ids List[Text] = []
+                var descs List[Text] = []
+                var vds List[MutVerdict] = []
+                var dets List[Text] = []
+                var wits List[Text] = []
                 var ckills = 0
                 var mi = 0
                 while mi < muts.len() {
                     let (mid, mdesc, msrc) = muts[mi]
-                    ids.push(mid); descs.push(mdesc)
-                    vds.push(MutVerdict.MutKilled); dets.push(""); wits.push("")
+                    ids.push(mid)
+                    descs.push(mdesc)
+                    vds.push(MutVerdict.MutKilled)
+                    dets.push("")
+                    wits.push("")
                     let cur_m = dets.len() - 1
                     match syntax.Parser.parse_source(msrc) {
                         Err(pe) => { if cur_m >= 0 && cur_m < dets.len() { dets[cur_m] = "rejected at parse: " ++ pe.message } }
@@ -760,8 +770,11 @@ impl PccMutationAuditor {
                     }
                     mi = d_inc(mi)
                 }
-                fn_mut_ids[ti] = ids; fn_mut_descs[ti] = descs
-                fn_verdicts[ti] = vds; fn_details[ti] = dets; fn_witnesses[ti] = wits
+                fn_mut_ids[ti] = ids
+                fn_mut_descs[ti] = descs
+                fn_verdicts[ti] = vds
+                fn_details[ti] = dets
+                fn_witnesses[ti] = wits
                 fn_ckills[ti] = ckills
             }
             ti = d_inc(ti)
@@ -817,7 +830,10 @@ impl PccMutationAuditor {
             if !is_cached[ti] {
                 let n_m = fn_mut_ids[ti].len()
                 var ents List[MutantEntry] = []
-                var k_cnt = 0; var e_cnt = 0; var w_cnt = 0; var cw_cnt = 0
+                var k_cnt = 0
+                var e_cnt = 0
+                var w_cnt = 0
+                var cw_cnt = 0
                 var mi = 0
                 while mi < n_m && mi < fn_mut_descs[ti].len() && mi < fn_verdicts[ti].len()
                     && mi < fn_details[ti].len() && mi < fn_witnesses[ti].len()
@@ -882,7 +898,7 @@ impl PccMutationAuditor {
     }
 
     /// Fail-closed `--require-strong-specs` checker across all audited function reports.
-    pub pure fn check_require_strong_specs(reports List[MutationAuditReport]) Result[Bool, Text]
+    pub pure fn check_require_strong_specs(reports List[MutationAuditReport]) Result[bool, Text]
         ensures match result { Ok(_) => reports.len() > 0, Err(_) => true }
     {
         if reports.len() == 0 {
@@ -904,8 +920,8 @@ impl PccMutationAuditor {
 // ============================================================================
 
 pub record DiffOracleReport {
-    pub ok              Bool
-    pub cases_checked   Int
+    pub ok              bool
+    pub cases_checked   int
     pub lean_outputs    List[Text]
     pub kova_o0_outputs List[Text]
     pub kova_o2_outputs List[Text]
@@ -1064,7 +1080,7 @@ impl PccCexTestSynth {
     pub pure fn synthesize_cex_test(
         prov mir.MirHighProvenance,
         fn_name Text,
-        mir_bindings List[(mir.MirValId, Int)],
+        mir_bindings List[(mir.MirValId, int)],
         ensures_expr Text
     ) (List[(Text, Text)], Text) {
         PccCexTestSynth.synthesize_cex_test_impl(prov, fn_name, mir_bindings, ensures_expr)
@@ -1073,7 +1089,7 @@ impl PccCexTestSynth {
     pure fn synthesize_cex_test_impl(
         prov mir.MirHighProvenance,
         fn_name Text,
-        mir_bindings List[(mir.MirValId, Int)],
+        mir_bindings List[(mir.MirValId, int)],
         ensures_expr Text
     ) (List[(Text, Text)], Text) {
         var pairs List[(Text, Text)] = []
@@ -1116,7 +1132,7 @@ impl PccCexTestSynth {
         (pairs, b.finish())
     }
 
-    pure fn literal_for_mir_type(val Int, ty mir.MirType) Text {
+    pure fn literal_for_mir_type(val int, ty mir.MirType) Text {
         let base = text.from_int(val)
         match ty.kind {
             mir.MirTypeKind.MtInt8 => base ++ "i8"
@@ -1140,7 +1156,7 @@ impl PccCexTestSynth {
         prov mir.MirHighProvenance,
         fn_name Text,
         param_tys List[mir.MirType],
-        mir_bindings List[(mir.MirValId, Int)],
+        mir_bindings List[(mir.MirValId, int)],
         ensures_expr Text
     ) (List[(Text, Text)], Text) {
         var pairs List[(Text, Text)] = []
@@ -1188,7 +1204,7 @@ impl PccCexTestSynth {
     }
 
     /// Runs a synthesized `@test` appended to `fn_src` via `taut test --backend kova`; returns exit code.
-    pub fn run_synthesized_test(fn_src Text, test_snippet Text) Result[Int, Text]
+    pub fn run_synthesized_test(fn_src Text, test_snippet Text) Result[int, Text]
         ensures match result { Ok(_) => fn_src.len() > 0 || test_snippet.len() > 0, Err(_) => true }
     {
         if fn_src.len() == 0 && test_snippet.len() == 0 {

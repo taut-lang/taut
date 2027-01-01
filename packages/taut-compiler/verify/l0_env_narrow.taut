@@ -74,7 +74,7 @@ impl L0Env {
 /// Zero-allocation term-set comparison between two canonicalized `LinExpr`s (unique non-zero terms):
 /// returns `1` if `a` and `b` have identical linear terms (`a - b = const`), `-1` if exact negations
 /// (`a + b = const`), or `0` otherwise.
-pure fn lin_terms_match_sign(a LinExpr, b LinExpr) Int {
+pure fn lin_terms_match_sign(a LinExpr, b LinExpr) int {
     let n = a.terms.len()
     if n != b.terms.len() || n == 0 { return 0 }
     if n == 1 {
@@ -110,7 +110,7 @@ pure fn lin_terms_match_sign(a LinExpr, b LinExpr) Int {
 }
 
 impl L0Env {
-    pure fn has_stronger_or_eq_lin_le_fact(self, lin LinExpr) Bool {
+    pure fn has_stronger_or_eq_lin_le_fact(self, lin LinExpr) bool {
         var i = 0
         while i < self.ext.lin_le_facts.len() {
             let ex = self.ext.lin_le_facts[i].lin
@@ -122,7 +122,7 @@ impl L0Env {
         false
     }
 
-    pure fn proves_lin_le_via_facts_fast(self, diff LinExpr) Bool {
+    pure fn proves_lin_le_via_facts_fast(self, diff LinExpr) bool {
         var i = 0
         while i < self.ext.lin_le_facts.len() {
             let ex = self.ext.lin_le_facts[i].lin
@@ -228,8 +228,8 @@ pure fn expr_is_proven_int_in_env(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 12 || !eid.is_some() {
         return false
     }
@@ -240,7 +240,7 @@ pure fn expr_is_proven_int_in_env(
             syntax.ExprKind.ExField => match expr_arr_key(arena, eid) {
                 Some(k) => list_has_text(env.ext.int_scalar_vars, k)
                     || (!env.has_binding(key_root_ident(k)) && !list_has_text(env.ext.non_int_vars, k)
-                    && env.has_const_name(en.text))
+                        && env.has_const_name(en.text))
                 None => false
             }
             syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
@@ -250,11 +250,11 @@ pure fn expr_is_proven_int_in_env(
                 (en.text == "len" && en.args.len() == 0 && env_allows_builtin_len(arena, en.lhs, env))
                     || (en.text == "byte_at" && en.args.len() == 1)
                     || (en.text == "tag" && en.args.len() == 0
-                    && (resolve_repr_enum_variant_discr(arena, en.lhs, env).is_some()
-                        || expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth))))
+                        && (resolve_repr_enum_variant_discr(arena, en.lhs, env).is_some()
+                            || expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth))))
                     || (en.text == "raw" && en.args.len() == 0
-                    && env.allows_raw_identity(arena, en.lhs)
-                    && expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth)))
+                        && env.allows_raw_identity(arena, en.lhs)
+                        && expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth)))
             }
             syntax.ExprKind.ExIndex => match expr_arr_key_in_env(arena, en.lhs, env) {
                 Some(ak) => list_has_text(env.ext.int_elem_arrs, ak)
@@ -264,9 +264,9 @@ pure fn expr_is_proven_int_in_env(
                 && expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth))
             syntax.ExprKind.ExBinary => en.bin_op.match(
                 syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
-                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
-                | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
-                | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+                    | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                    | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                    | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
             ) && expr_is_proven_int_in_env(arena, en.lhs, env, v_inc(depth))
                 && expr_is_proven_int_in_env(arena, en.rhs, env, v_inc(depth))
             syntax.ExprKind.ExOld => en.args.len() == 1
@@ -278,7 +278,7 @@ pure fn expr_is_proven_int_in_env(
                         let tn = canonical_prim_type_name(arena.types[tidx].name)
                         return tn.match(
                             "Int" | "Int64" | "Int32" | "Int16" | "Int8"
-                            | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "USize" | "ISize"
+                                | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "Byte" | "USize" | "ISize"
                         )
                     }
                 }
@@ -328,7 +328,7 @@ pure fn expr_is_proven_int_in_env(
 pure fn record_pure_bool_call_fact(
     arena syntax.AstArena,
     eid syntax.ExprId,
-    polarity Bool,
+    polarity bool,
     snames List[Text],
     sexprs List[syntax.ExprId],
     inout env L0Env
@@ -350,7 +350,7 @@ pure fn check_ret_var_len_bound(
     ret_eid syntax.ExprId,
     lhs_eid syntax.ExprId,
     rhs_eid syntax.ExprId,
-    op_tag UInt8,
+    op_tag u8,
     env L0Env
 ) Option[AtomicCheckRes] {
     let eff_ret = match arena_get_expr(arena, ret_eid) {
@@ -392,7 +392,7 @@ pure fn snapshot_pre_mutation_old_facts(root Text, key Text, inout env L0Env) {
 
 /// True iff any function contract clause mentions `old(...)` or `result`, avoiding `local_rel_le`
 /// bloat at entry of contractless methods on large records (e.g. `L0Verifier` with 50+ fields).
-pure fn clauses_need_old_rels(arena syntax.AstArena, clauses List[syntax.ExprId]) Bool {
+pure fn clauses_need_old_rels(arena syntax.AstArena, clauses List[syntax.ExprId]) bool {
     var i = 0
     while i < clauses.len() {
         if expr_mentions_result_or_old(arena, clauses[i], 0) { return true }
@@ -501,7 +501,7 @@ pure fn preserve_field_unit_inc_or_dec(
                                 let tnm = sl.terms[0].name
                                 let matches_f = tnm == fkey
                                     || (tnm == "old(" ++ fkey ++ ")"
-                                    && !pre_env.is_path_mutated(key_root_ident(fkey), fkey))
+                                        && !pre_env.is_path_mutated(key_root_ident(fkey), fkey))
                                 if matches_f && sl.const_val == -1 { is_dec = true }
                                 if matches_f && sl.const_val == 1 { is_inc = true }
                             }
@@ -527,7 +527,7 @@ pure fn extract_span_len_field_key(
     arena syntax.AstArena,
     en syntax.ExprNode,
     env L0Env,
-    depth Int
+    depth int
 ) Option[Text] {
     if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && en.args.len() == 0 {
         match expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth)) {
@@ -547,8 +547,8 @@ pure fn scope_local_rel_key_visible(
     env L0Env,
     key Text,
     local_decls List[Text],
-    has_locals Bool
-) Bool {
+    has_locals bool
+) bool {
     let n = key.len()
     let base = if key.starts_with("#len:") && n > 5 {
         key[5..n]
@@ -584,8 +584,8 @@ pure fn extract_local_rel_key_ext(
     eid syntax.ExprId,
     env L0Env,
     ret_eid syntax.ExprId,
-    allow_result Bool
-) Option[(Text, Bool)] {
+    allow_result bool
+) Option[(Text, bool)] {
     match arena_get_expr(arena, eid) {
         Some(en) => if en.kind.tag() == syntax.ExprKind.ExOld.tag() && en.args.len() == 1 {
             match extract_len_target_name(arena, en.args[0]) {
@@ -626,7 +626,7 @@ pure fn build_record_where_entry_env(prefix Text, rec_fields List[Text]) L0Env {
     out
 }
 
-pure fn lin_terms_all_entry_fields_of(lin LinExpr, prefix Text) Bool {
+pure fn lin_terms_all_entry_fields_of(lin LinExpr, prefix Text) bool {
     if lin.terms.len() == 0 {
         return false
     }
@@ -646,15 +646,15 @@ pure fn expr_strict_inc_step(
     a syntax.AstArena,
     eid syntax.ExprId,
     ctr Text,
-    step Int,
+    step int,
     aliases List[Text],
     av List[Text],
     uinc List[Text],
     fs L0FrameIndex,
     nio List[Text],
     hio List[Text],
-    d Int
-) (Bool, Int) {
+    d int
+) (bool, int) {
     if d > 32 { return (false, 0) }
     if !eid.is_some() { return (true, step) }
     let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return (false, 0) } }

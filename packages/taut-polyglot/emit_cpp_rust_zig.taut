@@ -3,7 +3,7 @@
 
 import std.text
 
-pure fn crz_cpp_type(ty AbiType, is_param Bool) Text {
+pure fn crz_cpp_type(ty AbiType, is_param bool) Text {
     match ty.kind {
         TyFloat => "double"
         TyFloat32 => "float"
@@ -37,7 +37,7 @@ pure fn crz_rust_field_type(ty AbiType) Text {
     }
 }
 
-pure fn crz_rust_hi_type(ty AbiType, is_param Bool) Text {
+pure fn crz_rust_hi_type(ty AbiType, is_param bool) Text {
     match ty.kind {
         TyFloat => "f64"
         TyFloat32 => "f32"

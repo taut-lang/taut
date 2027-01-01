@@ -26,7 +26,7 @@ pub record Resolver {
     pub matmul_impls     List[MatMulImplInfo]
     pub active_ret_ty    SemTypeId
     pub expected_call_ty SemTypeId
-    pub has_std_proof    Bool
+    pub has_std_proof    bool
     pub lean_unqual_syms List[Text]
 }
 
@@ -177,8 +177,8 @@ impl Resolver {
                                 is_linear = attrs_has(d.attrs, "linear")
                                 is_ghost = d.is_ghost
                                 is_view = attrs_has(d.attrs, "mem.view")
-                                || attrs_has(d.attrs, "view")
-                                || ((d.name == "Span" || d.name == "MutSpan") && d.type_params.len() > 0)
+                                    || attrs_has(d.attrs, "view")
+                                    || ((d.name == "Span" || d.name == "MutSpan") && d.type_params.len() > 0)
                                 is_external = attrs_has(d.attrs, "external_pkg") || attrs_has(d.attrs, "foreign_pkg")
                                 where_exprs = d.clauses
                         })
@@ -354,6 +354,14 @@ impl Resolver {
                                 Some(md) => {
                                     if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
                                         self.register_impl_method(arena, owner_name, md, d.methods[mi])
+                                    } else if md.kind.tag() == syntax.DeclKind.DkConst.tag() {
+                                        let cty = self.resolve_ast_type_in_resolver(arena, md.ret_ty)
+                                        self.types.assoc_consts.push(AssocConstInfo {
+                                                owner = owner_name
+                                                name = md.name
+                                                ty = cty
+                                                expr = md.expr
+                                        })
                                     }
                                 }
                                 None => {}
@@ -437,7 +445,7 @@ impl Resolver {
         self.hir
     }
 
-    pure fn is_non_pod_ty_d80(self, tid SemTypeId, depth Int) Bool {
+    pure fn is_non_pod_ty_d80(self, tid SemTypeId, depth int) bool {
         if depth > 8 {
             return true
         }
@@ -522,7 +530,7 @@ impl Resolver {
     pure fn register_fn_sig(inout self, arena syntax.AstArena, d syntax.DeclNode, did syntax.DeclId) {
         var pnames List[Text] = []
         var ptys List[SemTypeId] = []
-        var pinouts List[Bool] = []
+        var pinouts List[bool] = []
         var i = 0
         while i < d.params.len() {
             let p = d.params[i]
@@ -713,7 +721,7 @@ impl Resolver {
                 fi = v_inc(fi)
             }
             if D85TacticStep.classify_proof_fn_body_with_fns(arena, dfns, d).tag()
-            == ProofFnBodyKind.PfbFlatTacticBody.tag() {
+                == ProofFnBodyKind.PfbFlatTacticBody.tag() {
                 self.syms.truncate_to(mark)
                 return
             }
@@ -736,7 +744,7 @@ impl Resolver {
         self.syms.truncate_to(mark)
     }
 
-    pure fn types_compatible(self, expected SemTypeId, actual SemTypeId) Bool {
+    pure fn types_compatible(self, expected SemTypeId, actual SemTypeId) bool {
         let et = self.types.get(expected)
         let at = self.types.get(actual)
         if et.kind.tag() == TyKind.TyUnknown.tag() || at.kind.tag() == TyKind.TyUnknown.tag() {
@@ -790,7 +798,7 @@ impl Resolver {
         owner Text,
         stmts List[syntax.StmtId],
         ret_ty SemTypeId,
-        depth Int
+        depth int
     ) SemTypeId {
         if depth > VERIFY_MAX_DEPTH {
             return self.types.ty_unknown()
@@ -885,7 +893,7 @@ impl Resolver {
                         let prev_exp = self.expected_call_ty
                         if v_inc(i) == stmts.len()
                             && (self.alg_info_of(ret_ty).is_some() || self.types.get(ret_ty).name.contains("[")
-                            || (self.has_std_proof && self.types.get(ret_ty).name == "Nat")) {
+                                || (self.has_std_proof && self.types.get(ret_ty).name == "Nat")) {
                             self.expected_call_ty = ret_ty
                         }
                         last_ty = self.check_expr(arena, owner, st.expr, v_inc(depth))
@@ -1147,7 +1155,7 @@ impl Resolver {
         self.check_match_arm_pat(arena, sc, pid, scrut_id, scrut_t, sp, dummy_cov, dummy_wild, 0)
     }
 
-    pure fn enum_has_variant(self, ename Text, vname Text) Bool {
+    pure fn enum_has_variant(self, ename Text, vname Text) bool {
         match self.types.find_enum(ename) {
             Some(ei) => list_has_text(ei.variants, vname)
             None => false
@@ -1169,7 +1177,7 @@ pure fn attr_has_arg_ident(
     attrs List[syntax.AttrNode],
     attr_path Text,
     arg_name Text
-) Bool {
+) bool {
     var i = 0
     while i < attrs.len() {
         if attrs[i].path == attr_path {
@@ -1192,11 +1200,11 @@ pure fn attr_has_arg_ident(
 }
 
 /// Returns index of first byte `target` in `s`, or `-1` if absent.
-pub pure fn find_byte(s Text, target UInt8) Int
+pub pure fn find_byte(s Text, target u8) int
     ensures result >= -1 && result < s.len()
 {
     let n = s.len()
-    let t = target.as(Int)
+    let t = target.as(int)
     var i = 0
     while i < n
         invariant i >= 0 && i <= n

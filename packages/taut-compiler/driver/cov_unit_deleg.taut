@@ -18,8 +18,8 @@ import std.text
 import taut_compiler.syntax as sx
 import taut_verify_pure as tv
 
-pure fn cov_collect_auto_loops(rep tv.VerifyReport, off Int) List[Int] {
-    var out List[Int] = []
+pure fn cov_collect_auto_loops(rep tv.VerifyReport, off int) List[int] {
+    var out List[int] = []
     var i = 0
     while i < rep.proofs.len() {
         let p = rep.proofs[i]
@@ -32,8 +32,8 @@ pure fn cov_collect_auto_loops(rep tv.VerifyReport, off Int) List[Int] {
     out
 }
 
-pure fn cov_slice_auto_loops(all_loops List[Int], off Int, line_cnt Int) List[Int] {
-    var out List[Int] = []
+pure fn cov_slice_auto_loops(all_loops List[int], off int, line_cnt int) List[int] {
+    var out List[int] = []
     let hi = d_add(off, line_cnt)
     var i = 0
     while i < all_loops.len() {
@@ -89,7 +89,7 @@ pure fn cov_collect_extern_fns(a sx.AstArena) tv.StrIndex {
     idx
 }
 
-pure fn cov_ret_is_unit(a sx.AstArena, tid sx.TypeId) Bool {
+pure fn cov_ret_is_unit(a sx.AstArena, tid sx.TypeId) bool {
     if !tid.is_some() { return true }
     let idx = tid.raw() - 1
     idx >= 0 && idx < a.types.len()
@@ -138,7 +138,7 @@ pure fn cov_unit_infer_recv_ty(
     lnames List[Text],
     ltys List[Text],
     types tv.TypeTable,
-    d Int
+    d int
 ) Text {
     if d > 12 || !eid.is_some() { return "" }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return "" } }
@@ -227,10 +227,10 @@ pure fn cov_unit_infer_recv_ty(
 pure fn cov_unit_is_total_builtin_method(
     rty Text,
     mname Text,
-    is_type_qual Bool,
-    argc Int,
+    is_type_qual bool,
+    argc int,
     types tv.TypeTable
-) Bool {
+) bool {
     if is_type_qual && !rty.is_empty() {
         if mname.match("from" | "try_from") && argc == 1 && types.find_distinct(rty).is_some() {
             return true
@@ -252,9 +252,9 @@ pure fn cov_unit_is_total_builtin_method(
     }
     if tv.canonical_prim_type_name(rty).match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" |
         "Byte" | "UInt16"
-        | "UInt32" | "UInt64" | "USize" | "Char")
+            | "UInt32" | "UInt64" | "USize" | "Char")
         && ((mname.match("wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add" | "saturating_sub"
-                | "saturating_mul") && argc == 1) || (mname == "wrapping_neg" && argc == 0)) {
+                    | "saturating_mul") && argc == 1) || (mname == "wrapping_neg" && argc == 0)) {
         return true
     }
     if rty.match("Option" | "Result" | "List" | "Text" | "Bytes")
@@ -273,8 +273,8 @@ pure fn cov_unit_wrapping_arg(
     types tv.TypeTable,
     pfns tv.StrIndex,
     extern_fns tv.StrIndex,
-    d Int
-) Bool {
+    d int
+) bool {
     if d > 12 || !eid.is_some() { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     let nd = d_inc(d)
@@ -300,8 +300,8 @@ pure fn cov_unit_deleg_arg(
     types tv.TypeTable,
     pfns tv.StrIndex,
     extern_fns tv.StrIndex,
-    d Int
-) Bool {
+    d int
+) bool {
     if d > 12 || !eid.is_some() { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     let nd = d_inc(d)
@@ -337,7 +337,7 @@ pure fn cov_unit_deleg_arg(
         sx.ExprKind.ExCall => {
             let cn = cov_ident(a, en.lhs)
             let is_ctor = !cn.is_empty() && (cn.match("Some" | "Ok" | "Err")
-                || (cn.byte_at(0) >= b'A' && cn.byte_at(0) <= b'Z'))
+                    || (cn.byte_at(0) >= b'A' && cn.byte_at(0) <= b'Z'))
             if is_ctor && extern_fns.get(cn) < 0 {
                 var i = 0
                 while i < en.args.len() {
@@ -349,7 +349,7 @@ pure fn cov_unit_deleg_arg(
             cov_unit_deleg_call(a, eid, lnames, ltys, types, pfns, extern_fns, nd)
         }
         sx.ExprKind.ExBinary => (en.bin_op.is_comparison()
-            || en.bin_op.match(sx.BinOpKind.BinAnd | sx.BinOpKind.BinOr))
+                || en.bin_op.match(sx.BinOpKind.BinAnd | sx.BinOpKind.BinOr))
             && cov_unit_deleg_arg(a, en.lhs, lnames, ltys, types, pfns, extern_fns, nd)
             && cov_unit_deleg_arg(a, en.rhs, lnames, ltys, types, pfns, extern_fns, nd)
         sx.ExprKind.ExMethodCall => cov_unit_deleg_call(a, eid, lnames, ltys, types, pfns, extern_fns, nd)
@@ -374,8 +374,8 @@ pure fn cov_unit_deleg_call(
     types tv.TypeTable,
     pfns tv.StrIndex,
     extern_fns tv.StrIndex,
-    d Int
-) Bool {
+    d int
+) bool {
     if d > 12 || !eid.is_some() { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     let nd = d_inc(d)
@@ -408,7 +408,7 @@ pure fn cov_unit_deleg_call(
             let qk = rty ++ "." ++ en.text
             pfns.get(qk) >= 0
                 || (types.find_method(rty, en.text).is_none()
-                && cov_unit_is_total_builtin_method(rty, en.text, is_tqual, en.args.len(), types))
+                    && cov_unit_is_total_builtin_method(rty, en.text, is_tqual, en.args.len(), types))
         } else {
             false
         }
@@ -432,8 +432,8 @@ pure fn cov_unit_deleg_pred(
     types tv.TypeTable,
     pfns tv.StrIndex,
     extern_fns tv.StrIndex,
-    d Int
-) Bool {
+    d int
+) bool {
     if d > 10 || !eid.is_some() { return false }
     let en = match tv.arena_get_expr(a, cov_unw(a, eid)) { Some(v) => v, None => { return false } }
     let nd = d_inc(d)
@@ -467,9 +467,9 @@ pure fn cov_unit_deleg_stmts(
     types tv.TypeTable,
     pfns tv.StrIndex,
     extern_fns tv.StrIndex,
-    require_call Bool,
-    d Int
-) Bool {
+    require_call bool,
+    d int
+) bool {
     if d > 8 || stmts.len() == 0 || stmts.len() > 12 { return false }
     let nd = d_inc(d)
     var cur_names = lnames
@@ -566,10 +566,10 @@ pure fn cov_verified_unit_delegation(
     types tv.TypeTable,
     pfns tv.StrIndex,
     extern_fns tv.StrIndex,
-    has_inout Bool,
+    has_inout bool,
     vs FnVerifyStatus,
     sc FnScan
-) Bool {
+) bool {
     if !cov_ret_is_unit(a, d.ret_ty) || has_inout { return false }
     if d.is_unsafe || sc.has_unsafe || sc.has_extern_call { return false }
     if vs.has_diag || vs.bad_cl > 0 { return false }

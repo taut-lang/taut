@@ -16,7 +16,7 @@ pub const NOOP_SEAL_SCHEMA Text = "taut-noop-seal-v1"
 pub const CACHE_DU_SCHEMA Text = "taut-cache-du-v1"
 pub const CACHE_DOCTOR_SCHEMA Text = "taut-cache-doctor-v1"
 
-pure fn bs_inc(i Int) Int
+pure fn bs_inc(i int) int
     ensures result >= 0
 {
     if i < 0 {
@@ -28,7 +28,7 @@ pure fn bs_inc(i Int) Int
     }
 }
 
-pure fn bs_dec(i Int) Int
+pure fn bs_dec(i int) int
     ensures result >= 0
 {
     if i <= 0 { 0 } else { i - 1 }
@@ -45,7 +45,7 @@ pure fn bs_dec(i Int) Int
 ///   - `DomainCodegenObj`: depends on `verify-meta` + `opt_level` + `backend` + `--tests` mode
 ///     (isolated so `test` NEVER overwrites `build` objects).
 ///   - `DomainTestResult`: depends on test closure + `TAUT_TEST_*` env + flags.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum CacheDomain {
     DomainVerifyMeta = 0
@@ -73,7 +73,7 @@ impl CacheDomain {
     }
 
     @deny(wildcard_match)
-    pub pure fn depends_on_opt_level(self) Bool {
+    pub pure fn depends_on_opt_level(self) bool {
         match self {
             CacheDomain.DomainVerifyMeta => false
             CacheDomain.DomainCodegenObj | CacheDomain.DomainTestResult => true
@@ -81,7 +81,7 @@ impl CacheDomain {
     }
 
     @deny(wildcard_match)
-    pub pure fn depends_on_backend(self) Bool {
+    pub pure fn depends_on_backend(self) bool {
         match self {
             CacheDomain.DomainVerifyMeta => false
             CacheDomain.DomainCodegenObj | CacheDomain.DomainTestResult => true
@@ -89,7 +89,7 @@ impl CacheDomain {
     }
 
     @deny(wildcard_match)
-    pub pure fn depends_on_tests_flag(self) Bool {
+    pub pure fn depends_on_tests_flag(self) bool {
         match self {
             CacheDomain.DomainVerifyMeta => false
             CacheDomain.DomainCodegenObj | CacheDomain.DomainTestResult => true
@@ -98,7 +98,7 @@ impl CacheDomain {
 }
 
 /// Execution mode for the 30ms-class No-Op Build Seal (`TAUT_FAST_NOOP=1|shadow|0`).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum NoopMode {
     NoopOff    = 0
@@ -127,7 +127,7 @@ impl NoopMode {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_enabled(self) Bool {
+    pub pure fn is_enabled(self) bool {
         match self {
             NoopMode.NoopOff => false
             NoopMode.NoopFast | NoopMode.NoopShadow => true
@@ -135,7 +135,7 @@ impl NoopMode {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_shadow(self) Bool {
+    pub pure fn is_shadow(self) bool {
         match self {
             NoopMode.NoopShadow => true
             NoopMode.NoopOff | NoopMode.NoopFast => false
@@ -153,7 +153,7 @@ impl NoopMode {
 }
 
 /// Underlying OS copy mechanism used by `CowStore.cow_copy_atomic`.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum CowCopyMode {
     CowApfsClone  = 0
@@ -172,7 +172,7 @@ impl CowCopyMode {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_zero_copy(self) Bool {
+    pub pure fn is_zero_copy(self) bool {
         match self {
             CowCopyMode.CowApfsClone | CowCopyMode.CowReflink => true
             CowCopyMode.CowAtomicCopy => false
@@ -181,7 +181,7 @@ impl CowCopyMode {
 }
 
 /// Classification tag recorded inside cross-process CPU Jobserver slot lockfiles.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum JobKind {
     JobVerify = 0
@@ -205,7 +205,7 @@ impl JobKind {
 }
 
 /// Overall health verdict emitted by `tautc cache doctor`.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum DoctorHealth {
     HealthOk      = 0
@@ -224,7 +224,7 @@ impl DoctorHealth {
     }
 
     @deny(wildcard_match)
-    pub pure fn is_healthy(self) Bool {
+    pub pure fn is_healthy(self) bool {
         match self {
             DoctorHealth.HealthOk => true
             DoctorHealth.HealthWarn | DoctorHealth.HealthCorrupt => false
@@ -234,12 +234,12 @@ impl DoctorHealth {
 
 /// Decoded cross-process Jobserver / Z3 slot lockfile metadata.
 pub record ParsedJobLock {
-    pub pid        Int
-    pub created_ms Int
-    pub slot       Int
+    pub pid        int
+    pub created_ms int
+    pub slot       int
     pub kind       Text
     pub token      Text
-    pub valid      Bool
+    pub valid      bool
 }
 
 // ============================================================================
@@ -396,11 +396,16 @@ impl StoreKeyBuilder {
         let sorted_tree = StoreKeyBuilder.canonical_dep_digest_input_impl(rel_paths, file_shas)
         let b = text.TextBuilder.new()
         b.push(COW_BLOB_META_SCHEMA)
-        b.push("|dom="); b.push(domain.label())
-        b.push("|ver="); b.push(compiler_ver)
-        b.push("|std="); b.push(std_digest)
-        b.push("|flg="); b.push(flags_digest)
-        b.push("|tree="); b.push(sorted_tree)
+        b.push("|dom=")
+        b.push(domain.label())
+        b.push("|ver=")
+        b.push(compiler_ver)
+        b.push("|std=")
+        b.push(std_digest)
+        b.push("|flg=")
+        b.push(flags_digest)
+        b.push("|tree=")
+        b.push(sorted_tree)
         b.finish()
     }
 
@@ -409,14 +414,18 @@ impl StoreKeyBuilder {
         domain CacheDomain,
         key_sha256 Text,
         blob_sha256 Text,
-        byte_len Int
+        byte_len int
     ) Text {
         let b = text.TextBuilder.new()
         b.push(COW_BLOB_META_SCHEMA)
-        b.push("|dom="); b.push(domain.label())
-        b.push("|key="); b.push(key_sha256)
-        b.push("|sha="); b.push(blob_sha256)
-        b.push("|len="); b.push_int(byte_len)
+        b.push("|dom=")
+        b.push(domain.label())
+        b.push("|key=")
+        b.push(key_sha256)
+        b.push("|sha=")
+        b.push(blob_sha256)
+        b.push("|len=")
+        b.push_int(byte_len)
         b.finish()
     }
 
@@ -427,22 +436,30 @@ impl StoreKeyBuilder {
         schema Text,
         compiler_ver Text,
         target_key Text,
-        strict_overflow Bool,
-        max_z3_per_fn Int,
+        strict_overflow bool,
+        max_z3_per_fn int,
         ext_dep_sha Text,
         embed_sha Text,
         exp_src_sha Text
     ) Text {
         let b = text.TextBuilder.new()
         b.push(schema)
-        b.push("|domain="); b.push(CacheDomain.DomainVerifyMeta.label())
-        b.push("|ver="); b.push(compiler_ver)
-        b.push("|tkey="); b.push(target_key)
-        b.push("|ovf="); b.push(if strict_overflow { "1" } else { "0" })
-        b.push("|mz3="); b.push_int(max_z3_per_fn)
-        b.push("|ext="); b.push(ext_dep_sha)
-        b.push("|emb="); b.push(embed_sha)
-        b.push("|src="); b.push(exp_src_sha)
+        b.push("|domain=")
+        b.push(CacheDomain.DomainVerifyMeta.label())
+        b.push("|ver=")
+        b.push(compiler_ver)
+        b.push("|tkey=")
+        b.push(target_key)
+        b.push("|ovf=")
+        b.push(if strict_overflow { "1" } else { "0" })
+        b.push("|mz3=")
+        b.push_int(max_z3_per_fn)
+        b.push("|ext=")
+        b.push(ext_dep_sha)
+        b.push("|emb=")
+        b.push(embed_sha)
+        b.push("|src=")
+        b.push(exp_src_sha)
         b.finish()
     }
 
@@ -451,8 +468,8 @@ impl StoreKeyBuilder {
         schema Text,
         compiler_ver Text,
         target_key Text,
-        strict_overflow Bool,
-        max_z3_per_fn Int,
+        strict_overflow bool,
+        max_z3_per_fn int,
         ext_dep_sha Text,
         embed_sha Text,
         fn_name Text,
@@ -461,16 +478,26 @@ impl StoreKeyBuilder {
     ) Text {
         let b = text.TextBuilder.new()
         b.push(schema)
-        b.push("|domain="); b.push(CacheDomain.DomainVerifyMeta.label())
-        b.push("|ver="); b.push(compiler_ver)
-        b.push("|tkey="); b.push(target_key)
-        b.push("|ovf="); b.push(if strict_overflow { "1" } else { "0" })
-        b.push("|mz3="); b.push_int(max_z3_per_fn)
-        b.push("|ext="); b.push(ext_dep_sha)
-        b.push("|emb="); b.push(embed_sha)
-        b.push("|fn="); b.push(fn_name)
-        b.push("|body="); b.push(fn_body_sha)
-        b.push("|cone="); b.push(dep_cone_sha)
+        b.push("|domain=")
+        b.push(CacheDomain.DomainVerifyMeta.label())
+        b.push("|ver=")
+        b.push(compiler_ver)
+        b.push("|tkey=")
+        b.push(target_key)
+        b.push("|ovf=")
+        b.push(if strict_overflow { "1" } else { "0" })
+        b.push("|mz3=")
+        b.push_int(max_z3_per_fn)
+        b.push("|ext=")
+        b.push(ext_dep_sha)
+        b.push("|emb=")
+        b.push(embed_sha)
+        b.push("|fn=")
+        b.push(fn_name)
+        b.push("|body=")
+        b.push(fn_body_sha)
+        b.push("|cone=")
+        b.push(dep_cone_sha)
         b.finish()
     }
 
@@ -484,36 +511,52 @@ impl StoreKeyBuilder {
         verify_meta_key Text,
         canonical_pkg_id Text,
         target Text,
-        ptr_bits Int,
+        ptr_bits int,
         opt_level spec.OptLevel,
         backend_label Text,
-        is_lib_mode Bool,
-        is_entry Bool,
-        is_test_mode Bool,
-        debug_info Bool,
-        no_runtime Bool,
+        is_lib_mode bool,
+        is_entry bool,
+        is_test_mode bool,
+        debug_info bool,
+        no_runtime bool,
         artifact_kind Text,
         dep_ifaces_sha Text,
         embed_sha Text
     ) Text {
         let b = text.TextBuilder.new()
         b.push(schema)
-        b.push("|domain="); b.push(CacheDomain.DomainCodegenObj.label())
-        b.push("|kind="); b.push(artifact_kind)
-        b.push("|ver="); b.push(compiler_ver)
-        b.push("|vmeta="); b.push(verify_meta_key)
-        b.push("|pkg="); b.push(canonical_pkg_id)
-        b.push("|tgt="); b.push(target)
-        b.push("|pb="); b.push_int(ptr_bits)
-        b.push("|opt="); b.push(opt_level.cli_name())
-        b.push("|bk="); b.push(backend_label)
-        b.push("|lib="); b.push(if is_lib_mode { "1" } else { "0" })
-        b.push("|ent="); b.push(if is_entry { "1" } else { "0" })
-        b.push("|tests="); b.push(if is_test_mode { "1" } else { "0" })
-        b.push("|dbg="); b.push(if debug_info { "1" } else { "0" })
-        b.push("|nrt="); b.push(if no_runtime { "1" } else { "0" })
-        b.push("|dep="); b.push(dep_ifaces_sha)
-        b.push("|emb="); b.push(embed_sha)
+        b.push("|domain=")
+        b.push(CacheDomain.DomainCodegenObj.label())
+        b.push("|kind=")
+        b.push(artifact_kind)
+        b.push("|ver=")
+        b.push(compiler_ver)
+        b.push("|vmeta=")
+        b.push(verify_meta_key)
+        b.push("|pkg=")
+        b.push(canonical_pkg_id)
+        b.push("|tgt=")
+        b.push(target)
+        b.push("|pb=")
+        b.push_int(ptr_bits)
+        b.push("|opt=")
+        b.push(opt_level.cli_name())
+        b.push("|bk=")
+        b.push(backend_label)
+        b.push("|lib=")
+        b.push(if is_lib_mode { "1" } else { "0" })
+        b.push("|ent=")
+        b.push(if is_entry { "1" } else { "0" })
+        b.push("|tests=")
+        b.push(if is_test_mode { "1" } else { "0" })
+        b.push("|dbg=")
+        b.push(if debug_info { "1" } else { "0" })
+        b.push("|nrt=")
+        b.push(if no_runtime { "1" } else { "0" })
+        b.push("|dep=")
+        b.push(dep_ifaces_sha)
+        b.push("|emb=")
+        b.push(embed_sha)
         b.finish()
     }
 
@@ -529,18 +572,26 @@ impl StoreKeyBuilder {
 
     /// Formats a cross-process Jobserver lockfile payload cleanly.
     pub pure fn format_jobserver_lock(
-        pid Int,
-        created_ms Int,
-        slot Int,
+        pid int,
+        created_ms int,
+        slot int,
         kind JobKind,
         token Text
     ) Text {
         let b = text.TextBuilder.new()
-        b.push("pid="); b.push_int(pid); b.push_line("")
-        b.push("created_ms="); b.push_int(created_ms); b.push_line("")
-        b.push("slot="); b.push_int(slot); b.push_line("")
-        b.push("kind="); b.push_line(kind.label())
-        b.push("token="); b.push_line(token)
+        b.push("pid=")
+        b.push_int(pid)
+        b.push_line("")
+        b.push("created_ms=")
+        b.push_int(created_ms)
+        b.push_line("")
+        b.push("slot=")
+        b.push_int(slot)
+        b.push_line("")
+        b.push("kind=")
+        b.push_line(kind.label())
+        b.push("token=")
+        b.push_line(token)
         b.finish()
     }
 
@@ -596,7 +647,7 @@ impl StoreKeyBuilder {
     }
 
     /// Pure self-hostable invariant verifier exercised live inside `compiler_selfhost_main.taut`.
-    pub pure fn check_domain_isolation_selfhost(force_false Bool = false) Bool
+    pub pure fn check_domain_isolation_selfhost(force_false bool = false) bool
         ensures force_false => !result
     {
         var ok = false

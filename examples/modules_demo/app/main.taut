@@ -8,7 +8,7 @@ import demo.util.{tag_label, shout as loud}
 import std.text.*
 
 // Pure function runnable BOTH at compile time and runtime
-pure fn ct_fib(n Int) Int {
+pure fn ct_fib(n int) int {
     if n < 2 {
         n
     } else {
@@ -53,7 +53,7 @@ pub fn describe_kind[T](val T) Text {
 }
 
 // Private helper shared with `main_test.taut` in the same package
-fn app_secret_offset() Int {
+fn app_secret_offset() int {
     comptime if config("mode") == "fast" {
         42
     } else {
@@ -61,7 +61,7 @@ fn app_secret_offset() Int {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     // Go-style qualified type, record literal, function, and constant
     let a vec.Vec2 = vec.Vec2 { x = 3, y = 4 }
     let b = vec.Vec2 { x = 1, y = 2 }

@@ -10,14 +10,14 @@ import std.encoding.serde
 // using generic `TypeInfo` / `type_alias_info` / `type_generic_parts` reflection.
 // =========================================================================
 
-comptime fn _json_is_int_ty(name Text) Bool {
-    name == "Int" || name == "Int8" || name == "Int16" || name == "Int32" || name == "Int64" ||
-    name == "UInt8" || name == "UInt16" || name == "UInt32" || name == "UInt64" ||
-    name == "ISize" || name == "USize" || name == "Byte"
+comptime fn _json_is_int_ty(name Text) bool {
+    name == "int" || name == "i8" || name == "i16" || name == "i32" || name == "i64" ||
+    name == "u8" || name == "u16" || name == "u32" || name == "u64" ||
+    name == "isize" || name == "usize" || name == "byte"
 }
 
-comptime fn _json_is_float_ty(name Text) Bool {
-    name == "Float" || name == "Float32" || name == "Float64"
+comptime fn _json_is_float_ty(name Text) bool {
+    name == "float" || name == "f32" || name == "f64"
 }
 
 comptime fn _json_quote_str(s Text) Text {
@@ -35,23 +35,23 @@ comptime fn _json_resolve_base(ty Text) Text {
     if al.exists { al.base_ty } else { ty }
 }
 
-comptime fn _json_is_upper(b Int) Bool {
+comptime fn _json_is_upper(b int) bool {
     b >= 65 && b <= 90
 }
 
-comptime fn _json_is_lower(b Int) Bool {
+comptime fn _json_is_lower(b int) bool {
     b >= 97 && b <= 122
 }
 
-comptime fn _json_is_digit(b Int) Bool {
+comptime fn _json_is_digit(b int) bool {
     b >= 48 && b <= 57
 }
 
-comptime fn _json_to_lower_byte(b Int) Int {
+comptime fn _json_to_lower_byte(b int) int {
     if b >= 65 && b <= 90 { b + 32 } else { b }
 }
 
-comptime fn _json_to_upper_byte(b Int) Int {
+comptime fn _json_to_upper_byte(b int) int {
     if b >= 97 && b <= 122 { b - 32 } else { b }
 }
 
@@ -100,7 +100,7 @@ comptime fn _json_split_words(name Text) List[Text] {
     words
 }
 
-comptime fn _json_push_word_lower(h Int, w Text) {
+comptime fn _json_push_word_lower(h int, w Text) {
     let n = len(w)
     var i = 0
     while i < n {
@@ -109,7 +109,7 @@ comptime fn _json_push_word_lower(h Int, w Text) {
     }
 }
 
-comptime fn _json_push_word_upper(h Int, w Text) {
+comptime fn _json_push_word_upper(h int, w Text) {
     let n = len(w)
     var i = 0
     while i < n {
@@ -118,7 +118,7 @@ comptime fn _json_push_word_upper(h Int, w Text) {
     }
 }
 
-comptime fn _json_push_word_cap(h Int, w Text) {
+comptime fn _json_push_word_cap(h int, w Text) {
     let n = len(w)
     var i = 0
     while i < n {
@@ -195,7 +195,7 @@ comptime fn _json_get_rename_all(info TypeInfo) Text {
     ""
 }
 
-comptime fn _json_check_untagged_str(info TypeInfo) Bool {
+comptime fn _json_check_untagged_str(info TypeInfo) bool {
     if !has_attr(info, "serde.untagged_str") {
         return false
     }
@@ -279,7 +279,7 @@ comptime fn _json_validate_enum_tag_key(info TypeInfo, tag_key Text) {
     }
 }
 
-comptime fn _json_has_explicit_trait_impl(tname Text, trait_name Text) Bool {
+comptime fn _json_has_explicit_trait_impl(tname Text, trait_name Text) bool {
     let impls = all_impls()
     let dot_suffix = "." ++ trait_name
     let dunder_suffix = "__" ++ trait_name
@@ -293,7 +293,7 @@ comptime fn _json_has_explicit_trait_impl(tname Text, trait_name Text) Bool {
     false
 }
 
-comptime fn _json_is_unsupported_map(head Text, arg_count Int, trait_name Text) Bool {
+comptime fn _json_is_unsupported_map(head Text, arg_count int, trait_name Text) bool {
     if arg_count != 2 {
         return false
     }
@@ -306,7 +306,7 @@ comptime fn _json_is_unsupported_map(head Text, arg_count Int, trait_name Text) 
     !_json_has_explicit_trait_impl(head, trait_name)
 }
 
-comptime fn _json_list_contains_str(xs List[Text], needle Text) Bool {
+comptime fn _json_list_contains_str(xs List[Text], needle Text) bool {
     for i in 0..len(xs) {
         if xs[i] == needle {
             return true
@@ -315,7 +315,7 @@ comptime fn _json_list_contains_str(xs List[Text], needle Text) Bool {
     false
 }
 
-comptime fn _json_schema_reaches_owner(ty Text, owner Text, visited List[Text], depth Int) Bool {
+comptime fn _json_schema_reaches_owner(ty Text, owner Text, visited List[Text], depth int) bool {
     if depth > 16 {
         compile_error("`JsonSchema` derivation recursion depth limit (16) exceeded while checking `" ++ owner ++ "` via `" ++ ty ++ "`; implement `JsonSchema` manually using `$defs`/`$ref`")
         return true
@@ -332,7 +332,7 @@ comptime fn _json_schema_reaches_owner(ty Text, owner Text, visited List[Text], 
             return true
         }
     }
-    if _json_is_int_ty(head) || _json_is_float_ty(head) || head == "Bool" || head == "Text" || head == "JsonValue"
+    if _json_is_int_ty(head) || _json_is_float_ty(head) || head == "bool" || head == "Text" || head == "JsonValue"
         || head == "Option" || head == "List" {
         return false
     }
@@ -412,7 +412,7 @@ comptime fn _json_self_ty(info TypeInfo) Text {
     f"{info.name}[{args}]"
 }
 
-comptime fn _json_encode_expr(val_src Text, ty Text, depth Int) Text {
+comptime fn _json_encode_expr(val_src Text, ty Text, depth int) Text {
     let base = _json_resolve_base(ty)
     let parts = type_generic_parts(base)
     let head = parts.head
@@ -421,21 +421,21 @@ comptime fn _json_encode_expr(val_src Text, ty Text, depth Int) Text {
         return "JNull"
     }
     if _json_is_int_ty(head) {
-        if head == "Int" {
+        if head == "int" {
             return "JInt(" ++ val_src ++ ")"
         }
-        if head == "UInt64" || head == "USize" {
-            return "JInt((" ++ val_src ++ ").wrapping_as(Int))"
+        if head == "u64" || head == "usize" {
+            return "JInt((" ++ val_src ++ ").wrapping_as(int))"
         }
-        return "JInt((" ++ val_src ++ ").as(Int))"
+        return "JInt((" ++ val_src ++ ").as(int))"
     }
     if _json_is_float_ty(head) {
-        if head == "Float" || head == "Float64" {
+        if head == "float" || head == "f64" {
             return "JFloat(" ++ val_src ++ ")"
         }
-        return "JFloat((" ++ val_src ++ ").as(Float))"
+        return "JFloat((" ++ val_src ++ ").as(float))"
     }
-    if head == "Bool" {
+    if head == "bool" {
         return "JBool(" ++ val_src ++ ")"
     }
     if head == "Text" {
@@ -468,7 +468,7 @@ comptime fn _json_encode_expr(val_src Text, ty Text, depth Int) Text {
     val_src ++ ".to_json()"
 }
 
-comptime fn _json_decode_expr(jval_src Text, ty Text, label Text, depth Int, check_alias_ref Bool) Text {
+comptime fn _json_decode_expr(jval_src Text, ty Text, label Text, depth int, check_alias_ref bool) Text {
     let al = type_alias_info(ty)
     let base = if al.exists { al.base_ty } else { ty }
     let parts = type_generic_parts(base)
@@ -480,7 +480,7 @@ comptime fn _json_decode_expr(jval_src Text, ty Text, label Text, depth Int, che
     let ds = text.from_int(depth)
     var raw_expr = ""
     if _json_is_int_ty(head) {
-        if head == "Int" {
+        if head == "int" {
             raw_expr = "match (" ++ jval_src ++ ").as_int() { Some(__n_" ++ ds ++ ") => __n_" ++ ds ++
             " None => { return " ++ _json_err_expr("expected integer for `" ++ label ++ "`") ++ " } }"
         } else {
@@ -489,14 +489,14 @@ comptime fn _json_decode_expr(jval_src Text, ty Text, label Text, depth Int, che
             " None => { return " ++ _json_err_expr("expected integer for `" ++ label ++ "`") ++ " } }"
         }
     } else if _json_is_float_ty(head) {
-        if head == "Float" || head == "Float64" {
+        if head == "float" || head == "f64" {
             raw_expr = "match (" ++ jval_src ++ ").as_float() { Some(__f_" ++ ds ++ ") => __f_" ++ ds ++
             " None => { return " ++ _json_err_expr("expected number for `" ++ label ++ "`") ++ " } }"
         } else {
-            raw_expr = "match (" ++ jval_src ++ ").as_float() { Some(__f_" ++ ds ++ ") => (__f_" ++ ds ++ " as " ++ head ++ ")" ++
+            raw_expr = "match (" ++ jval_src ++ ").as_float() { Some(__f_" ++ ds ++ ") => (__f_" ++ ds ++ ").as(" ++ head ++ ")" ++
             " None => { return " ++ _json_err_expr("expected number for `" ++ label ++ "`") ++ " } }"
         }
-    } else if head == "Bool" {
+    } else if head == "bool" {
         raw_expr = "match (" ++ jval_src ++ ").as_bool() { Some(__b_" ++ ds ++ ") => __b_" ++ ds ++
         " None => { return " ++ _json_err_expr("expected boolean for `" ++ label ++ "`") ++ " } }"
     } else if head == "Text" {
@@ -538,7 +538,7 @@ comptime fn _json_decode_expr(jval_src Text, ty Text, label Text, depth Int, che
     raw_expr
 }
 
-comptime fn _json_has_explicit_schema_impl(tname Text) Bool {
+comptime fn _json_has_explicit_schema_impl(tname Text) bool {
     let impls = all_impls()
     for i in 0..len(impls) {
         let imp = impls[i]
@@ -573,24 +573,24 @@ comptime fn _json_find_record_field_alias(tname Text) List[Text] {
     []
 }
 
-comptime fn _json_narrow_int_min(head Text) (Bool, Int) {
-    if head == "Int8" { return (true, -128) }
-    if head == "Int16" { return (true, -32768) }
-    if head == "Int32" { return (true, -2147483648) }
-    if head == "UInt8" || head == "Byte" || head == "UInt16" || head == "UInt32" || head == "UInt64"
-        || head == "USize" {
+comptime fn _json_narrow_int_min(head Text) (bool, int) {
+    if head == "i8" { return (true, -128) }
+    if head == "i16" { return (true, -32768) }
+    if head == "i32" { return (true, -2147483648) }
+    if head == "u8" || head == "byte" || head == "u16" || head == "u32" || head == "u64"
+        || head == "usize" {
         return (true, 0)
     }
     (false, 0)
 }
 
-comptime fn _json_narrow_int_max(head Text) (Bool, Int) {
-    if head == "Int8" { return (true, 127) }
-    if head == "Int16" { return (true, 32767) }
-    if head == "Int32" { return (true, 2147483647) }
-    if head == "UInt8" || head == "Byte" { return (true, 255) }
-    if head == "UInt16" { return (true, 65535) }
-    if head == "UInt32" { return (true, 4294967295) }
+comptime fn _json_narrow_int_max(head Text) (bool, int) {
+    if head == "i8" { return (true, 127) }
+    if head == "i16" { return (true, 32767) }
+    if head == "i32" { return (true, 2147483647) }
+    if head == "u8" || head == "byte" { return (true, 255) }
+    if head == "u16" { return (true, 65535) }
+    if head == "u32" { return (true, 4294967295) }
     (false, 0)
 }
 
@@ -600,7 +600,7 @@ comptime fn _json_schema_expr_ext(
     field_pred Text,
     base_hint Text,
     alias_ref_hint Text,
-    depth Int
+    depth int
 ) Text {
     let al = type_alias_info(ty)
     let base = if al.exists { al.base_ty } else { ty }
@@ -675,7 +675,7 @@ comptime fn _json_schema_expr_ext(
     } else if _json_is_float_ty(head) {
         body = "var " ++ v ++ " = JsonValue.object()\n" ++
         v ++ " = " ++ v ++ ".set(\"type\", JStr(\"number\"))\n"
-    } else if head == "Bool" {
+    } else if head == "bool" {
         body = "var " ++ v ++ " = JsonValue.object()\n" ++
         v ++ " = " ++ v ++ ".set(\"type\", JStr(\"boolean\"))\n"
     } else if head == "Text" {
@@ -697,11 +697,11 @@ comptime fn _json_schema_expr_ext(
         if ti.kind == "Record" || ti.kind == "Enum" {
             body = "var " ++ v ++ " = " ++ base ++ ".json_schema()\n"
         } else if ti.kind == "Int" || ti.kind == "UInt" {
-            return _json_schema_expr_ext("Int", doc, field_pred, "", alias_ref_hint, depth)
+            return _json_schema_expr_ext("int", doc, field_pred, "", alias_ref_hint, depth)
         } else if ti.kind == "Float" {
-            return _json_schema_expr_ext("Float", doc, field_pred, "", alias_ref_hint, depth)
+            return _json_schema_expr_ext("float", doc, field_pred, "", alias_ref_hint, depth)
         } else if ti.kind == "Bool" {
-            return _json_schema_expr_ext("Bool", doc, field_pred, "", alias_ref_hint, depth)
+            return _json_schema_expr_ext("bool", doc, field_pred, "", alias_ref_hint, depth)
         } else if ti.kind == "Text" {
             return _json_schema_expr_ext("Text", doc, field_pred, "", alias_ref_hint, depth)
         } else if ti.kind == "Refined" {
@@ -720,6 +720,6 @@ comptime fn _json_schema_expr_ext(
     "{\n" ++ body ++ v ++ "\n}"
 }
 
-comptime fn _json_schema_expr(ty Text, doc Text, field_pred Text, depth Int) Text {
+comptime fn _json_schema_expr(ty Text, doc Text, field_pred Text, depth int) Text {
     _json_schema_expr_ext(ty, doc, field_pred, "", "", depth)
 }

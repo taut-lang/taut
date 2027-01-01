@@ -8,7 +8,7 @@ import std.text
 import std.sync
 import std.net.http
 
-pub fn main() Int {
+pub fn main() int {
     let port_str = env.Env.get("BENCH_PORT") ?? "0"
     let workers = match env.Env.get("BENCH_WORKERS") {
         Some(v) => match v.parse_int() {

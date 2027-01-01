@@ -33,19 +33,19 @@ pub enum SchedVelReject {
 }
 
 pub record UnifiedDoneWaiterState {
-    pub buggy_non_atomic_park Bool
-    pub task_state            Int
-    pub has_result            Bool
-    pub runner_done           Bool
-    pub joiner_pc             Int
-    pub wakes_sent            Int
-    pub wake_pending          Bool
-    pub lost_wakeup           Bool
-    pub early_return          Bool
-    pub leaked_slot           Bool
-    where 0 <= task_state && task_state <= 4
-    where 0 <= joiner_pc && joiner_pc <= 2
-    where 0 <= wakes_sent && wakes_sent <= 2
+    pub buggy_non_atomic_park bool
+    pub task_state            int
+    pub has_result            bool
+    pub runner_done           bool
+    pub joiner_pc             int
+    pub wakes_sent            int
+    pub wake_pending          bool
+    pub lost_wakeup           bool
+    pub early_return          bool
+    pub leaked_slot           bool
+        where 0 <= task_state && task_state <= 4
+        where 0 <= joiner_pc && joiner_pc <= 2
+        where 0 <= wakes_sent && wakes_sent <= 2
 }
 
 pub pure fn init_unified_safe() UnifiedDoneWaiterState {
@@ -82,35 +82,35 @@ pub pure fn unified_join_events(s UnifiedDoneWaiterState) List[UnifiedJoinEvent]
     [AllocTask, RunnerFinish, JoinerPark, JoinerEarlyUnpark, JoinerConsume, ReleaseDetached, Recycle]
 }
 
-pub pure fn inv_unified_zero_lost_wakeup(s UnifiedDoneWaiterState) Bool {
+pub pure fn inv_unified_zero_lost_wakeup(s UnifiedDoneWaiterState) bool {
     !s.lost_wakeup && !(s.joiner_pc == 1 && s.runner_done && !s.wake_pending)
 }
 
-pub pure fn inv_unified_zero_double_wake(s UnifiedDoneWaiterState) Bool {
+pub pure fn inv_unified_zero_double_wake(s UnifiedDoneWaiterState) bool {
     s.wakes_sent <= 1
 }
 
-pub pure fn inv_unified_zero_early_return(s UnifiedDoneWaiterState) Bool {
+pub pure fn inv_unified_zero_early_return(s UnifiedDoneWaiterState) bool {
     !s.early_return && (s.joiner_pc != 2 || (s.has_result && s.runner_done))
 }
 
-pub pure fn inv_unified_zero_leak(s UnifiedDoneWaiterState) Bool {
+pub pure fn inv_unified_zero_leak(s UnifiedDoneWaiterState) bool {
     !s.leaked_slot
 }
 
-pub pure fn pred_unified_active(s UnifiedDoneWaiterState) Bool {
+pub pure fn pred_unified_active(s UnifiedDoneWaiterState) bool {
     s.task_state == 1 || s.task_state == 2
 }
 
-pub pure fn pred_unified_reclaimed(s UnifiedDoneWaiterState) Bool {
+pub pure fn pred_unified_reclaimed(s UnifiedDoneWaiterState) bool {
     s.task_state == 0 && (s.joiner_pc == 2 || s.runner_done)
 }
 
-pub pure fn wit_unified_park_and_wake(s UnifiedDoneWaiterState) Bool {
+pub pure fn wit_unified_park_and_wake(s UnifiedDoneWaiterState) bool {
     s.task_state == 3 && s.wakes_sent == 1 && s.wake_pending
 }
 
-pub pure fn wit_unified_detached_reclaim(s UnifiedDoneWaiterState) Bool {
+pub pure fn wit_unified_detached_reclaim(s UnifiedDoneWaiterState) bool {
     s.task_state == 4 && !s.runner_done
 }
 
@@ -243,14 +243,14 @@ pub enum DirectChainEvent {
 }
 
 pub record RunnextDirectChainState {
-    pub allow_unbounded_bug Bool
-    pub chain_hops          Int
-    pub runnext_full        Bool
-    pub glob_pending        Bool
-    pub glob_served         Bool
-    pub stolen_once         Bool
-    pub double_exec         Bool
-    where 0 <= chain_hops && chain_hops <= 4
+    pub allow_unbounded_bug bool
+    pub chain_hops          int
+    pub runnext_full        bool
+    pub glob_pending        bool
+    pub glob_served         bool
+    pub stolen_once         bool
+    pub double_exec         bool
+        where 0 <= chain_hops && chain_hops <= 4
 }
 
 pub pure fn init_direct_chain_safe() RunnextDirectChainState {
@@ -281,19 +281,19 @@ pub pure fn direct_chain_events(s RunnextDirectChainState) List[DirectChainEvent
     [ChainBounceRunnext, FairPollGlobal, ThiefStealRunnext, ResetChainRound]
 }
 
-pub pure fn inv_chain_bounded_and_no_double_exec(s RunnextDirectChainState) Bool {
+pub pure fn inv_chain_bounded_and_no_double_exec(s RunnextDirectChainState) bool {
     s.chain_hops >= 0 && s.chain_hops <= 4 && !s.double_exec
 }
 
-pub pure fn pred_glob_pending(s RunnextDirectChainState) Bool {
+pub pure fn pred_glob_pending(s RunnextDirectChainState) bool {
     s.glob_pending && !s.glob_served
 }
 
-pub pure fn pred_glob_served(s RunnextDirectChainState) Bool {
+pub pure fn pred_glob_served(s RunnextDirectChainState) bool {
     s.glob_served
 }
 
-pub pure fn wit_runnext_stolen(s RunnextDirectChainState) Bool {
+pub pure fn wit_runnext_stolen(s RunnextDirectChainState) bool {
     s.stolen_once && !s.runnext_full
 }
 

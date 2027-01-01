@@ -10,7 +10,7 @@ import taut_compiler.syntax
 impl L0Env {
     /// Transitive relational `idx_var < len(arr_var)` propagation:
     /// `idx_var < hi && hi <= len(arr)` or `idx_var <= hi && hi < len(arr)` or `idx_var < hi && hi == len(arr)`.
-    pure fn proves_lt_len_trans(self, idx_var Text, arr_var Text) Bool {
+    pure fn proves_lt_len_trans(self, idx_var Text, arr_var Text) bool {
         var ei = 0
         while ei < self.le_len.len() {
             if self.le_len[ei].arr_var == arr_var {
@@ -53,7 +53,7 @@ impl L0Env {
     }
 
     /// Transitive relational `idx_var <= len(arr_var)` propagation.
-    pure fn proves_le_len_trans(self, idx_var Text, arr_var Text) Bool {
+    pure fn proves_le_len_trans(self, idx_var Text, arr_var Text) bool {
         var ei = 0
         while ei < self.le_len.len() {
             if self.le_len[ei].arr_var == arr_var {
@@ -95,7 +95,7 @@ pure fn extract_var_plus_const(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env
-) Option[(Text, Int)] {
+) Option[(Text, int)] {
     match extract_ident_or_raw_in_env(arena, eid, env) {
         Some(v) => { return Some((v, 0)) }
         None => {}
@@ -138,9 +138,9 @@ pure fn refine_offset_add_lt_len(
     arena syntax.AstArena,
     lhs_e syntax.ExprId,
     rhs_e syntax.ExprId,
-    op_tag UInt8,
+    op_tag u8,
     inout env L0Env
-) Bool {
+) bool {
     let is_rev = op_tag == syntax.BinOpKind.BinGt.tag() || op_tag == syntax.BinOpKind.BinGe.tag()
     let strict = op_tag == syntax.BinOpKind.BinLt.tag() || op_tag == syntax.BinOpKind.BinGt.tag()
     let incl = op_tag == syntax.BinOpKind.BinLe.tag() || op_tag == syntax.BinOpKind.BinGe.tag()
@@ -216,7 +216,7 @@ pure fn env_proves_idx_lt_len_lin(
     idx_eid syntax.ExprId,
     arr_name Text,
     env L0Env
-) Bool {
+) bool {
     let idx_lin = match expr_to_cur_state_lin(arena, idx_eid, env, false, 0) {
         Some(l) => l
         None => match extract_var_plus_const(arena, idx_eid, env) {
@@ -331,7 +331,7 @@ pure fn record_method_call_edge_in_summary(
 
 /// Conservatively checks whether a `match` guard expression may mutate live bindings
 /// (e.g. `7 if reset(x)`): exhaustive over `ExprKind` (zero `_ =>`).
-pure fn guard_expr_may_mutate(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn guard_expr_may_mutate(arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
     if !eid.is_some() {
         return false
     }
@@ -390,27 +390,27 @@ record RecNodeMeta {
     decl_id        syntax.DeclId
     qn             Text
     owner_ty       Text
-    has_peek_guard Bool
+    has_peek_guard bool
 }
 
 record RecGuardDetail {
     depth_param      Text
-    depth_slot       Int
-    depth_bound      Int
+    depth_slot       int
+    depth_bound      int
     guard_field      Text
     guard_param      Text
-    guard_param_slot Int
-    has_guard        Bool
-    ok               Bool
+    guard_param_slot int
+    has_guard        bool
+    ok               bool
 }
 
 pure fn rec_collect_callees_expr(
     a syntax.AstArena,
     eid syntax.ExprId,
     caller_owner Text,
-    name_map collections.Map[Text, Int],
-    inout out List[Int],
-    d Int
+    name_map collections.Map[Text, int],
+    inout out List[int],
+    d int
 ) {
     if d > 40 || !eid.is_some() { return }
     let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return } }
@@ -463,9 +463,9 @@ pure fn rec_collect_callees_stmts(
     a syntax.AstArena,
     stmts List[syntax.StmtId],
     caller_owner Text,
-    name_map collections.Map[Text, Int],
-    inout out List[Int],
-    d Int
+    name_map collections.Map[Text, int],
+    inout out List[int],
+    d int
 ) {
     if d > 40 || stmts.len() == 0 { return }
     let nd = v_inc(d)
@@ -484,7 +484,7 @@ pure fn rec_collect_callees_stmts(
     }
 }
 
-pure fn list_has_int(xs List[Int], v Int) Bool {
+pure fn list_has_int(xs List[int], v int) bool {
     var i = 0
     while i < xs.len() {
         if xs[i] == v { return true }
@@ -500,7 +500,7 @@ pure fn rec_arg_is_depth_inc(
     pnm Text,
     depth_aliases List[Text],
     uinc List[Text]
-) Bool {
+) bool {
     if match_verified_unit_inc_call(a, arg_eid, pnm, [], uinc) {
         return true
     }
@@ -524,16 +524,16 @@ pure fn rec_scc_check_expr(
     pnm Text,
     caller_gparam Text,
     depth_aliases List[Text],
-    name_map collections.Map[Text, Int],
-    scc_members List[Int],
+    name_map collections.Map[Text, int],
+    scc_members List[int],
     scc_details List[RecGuardDetail],
     nodes List[RecNodeMeta],
     uinc List[Text],
-    d Int,
-    inout strict_hits Int,
-    inout zero_dsts List[Int],
-    inout all_dsts List[Int]
-) Bool {
+    d int,
+    inout strict_hits int,
+    inout zero_dsts List[int],
+    inout all_dsts List[int]
+) bool {
     if !eid.is_some() { return true }
     if d > 40 { return false }
     let en = match arena_get_expr(a, eid) { Some(v) => v, None => { return false } }
@@ -588,7 +588,7 @@ pure fn rec_scc_check_expr(
         if !target_qn.is_empty() {
             match name_map.get(target_qn) {
                 Some(tidx) => {
-                    let ti Int = tidx
+                    let ti int = tidx
                     let sidx = list_index_of_int(scc_members, ti)
                     if sidx >= 0 && sidx < scc_details.len() && ti >= 0 && ti < nodes.len() {
                         let td = scc_details[sidx]
@@ -722,16 +722,16 @@ pure fn rec_scc_check_stmts(
     pnm Text,
     caller_gparam Text,
     depth_aliases List[Text],
-    name_map collections.Map[Text, Int],
-    scc_members List[Int],
+    name_map collections.Map[Text, int],
+    scc_members List[int],
     scc_details List[RecGuardDetail],
     nodes List[RecNodeMeta],
     uinc List[Text],
-    d Int,
-    inout strict_hits Int,
-    inout zero_dsts List[Int],
-    inout all_dsts List[Int]
-) Bool {
+    d int,
+    inout strict_hits int,
+    inout zero_dsts List[int],
+    inout all_dsts List[int]
+) bool {
     if stmts.len() == 0 { return true }
     if d > 40 { return false }
     let nd = v_inc(d)
@@ -803,7 +803,7 @@ pure fn rec_scc_check_stmts(
     true
 }
 
-pure fn list_index_of_int(xs List[Int], v Int) Int {
+pure fn list_index_of_int(xs List[int], v int) int {
     var i = 0
     while i < xs.len() {
         if xs[i] == v { return i }
@@ -814,7 +814,7 @@ pure fn list_index_of_int(xs List[Int], v Int) Int {
 
 /// Scans up to the first 5 straight-line prefix statements (pure non-recursive `let`s and
 /// diverging early-return `if ... { return ... }` guards) to see if any guard bounds a depth param.
-pure fn decl_peek_has_rec_guard(a syntax.AstArena, d syntax.DeclNode, consts L0ConstTable) Bool {
+pure fn decl_peek_has_rec_guard(a syntax.AstArena, d syntax.DeclNode, consts L0ConstTable) bool {
     if !d.is_pure || d.is_unsafe || attrs_has(d.attrs, "verify.opaque")
         || d.body.len() == 0 || d.params.len() == 0 {
         return false
@@ -837,8 +837,8 @@ pure fn decl_peek_has_rec_guard(a syntax.AstArena, d syntax.DeclNode, consts L0C
                         let pn = d.params[pi].name
                         if !d.params[pi].is_inout
                             && (extract_rec_depth_guard(a, ife.cond, pn, consts, pnames, 0).is_some()
-                            || extract_rec_self_field_guard(a, ife.cond, pn, 0).is_some()
-                            || extract_rec_param_guard(a, ife.cond, pn, pnames, 0).is_some()) {
+                                || extract_rec_self_field_guard(a, ife.cond, pn, 0).is_some()
+                                || extract_rec_param_guard(a, ife.cond, pn, pnames, 0).is_some()) {
                             return true
                         }
                         pi = v_inc(pi)
@@ -865,8 +865,8 @@ impl L0Verifier {
     /// passes strictly incremented `depth` (`depth + 1` / `unit_inc(depth)` / `let nd = unit_inc(depth)`).
     pure fn analyze_scc_bounded_recursion(inout self, a syntax.AstArena, prog syntax.ProgramNode) {
         var nodes List[RecNodeMeta] = []
-        var name_map collections.Map[Text, Int] = collections.Map.new()
-        var guarded_idxs List[Int] = []
+        var name_map collections.Map[Text, int] = collections.Map.new()
+        var guarded_idxs List[int] = []
         var di = 0
         while di < prog.decls.len() {
             let did = prog.decls[di]
@@ -916,8 +916,8 @@ impl L0Verifier {
             self.certify_structural_adt_nodes_direct(a, nodes)
             return
         }
-        var adj List[List[Int]] = []
-        var rev_adj List[List[Int]] = []
+        var adj List[List[int]] = []
+        var rev_adj List[List[int]] = []
         var init_i = 0
         while init_i < n {
             adj.push([])
@@ -928,7 +928,7 @@ impl L0Verifier {
         while ni < n {
             match arena_get_decl(a, nodes[ni].decl_id) {
                 Some(d) => {
-                    var outs List[Int] = []
+                    var outs List[int] = []
                     rec_collect_callees_stmts(a, d.body, nodes[ni].owner_ty, name_map, outs, 0)
                     adj[ni] = outs
                     var oi = 0
@@ -954,7 +954,7 @@ impl L0Verifier {
             }
             // Forward BFS from `u` (strictly >= 1 edge so self-cycles and mutual cycles set `fwd[u] = true`).
             var fwd = List.filled(n, false)
-            var q List[Int] = []
+            var q List[int] = []
             var k0 = 0
             while k0 < adj[u].len() {
                 let nxt = adj[u][k0]
@@ -989,7 +989,7 @@ impl L0Verifier {
             // Reverse BFS from `u` restricted to `fwd` yields the exact SCC of `u` in O(V + E)!
             var bwd = List.filled(n, false)
             if u < bwd.len() { bwd[u] = true }
-            var scc List[Int] = [u]
+            var scc List[int] = [u]
             var bh = 0
             while bh < scc.len() && bh < max_q {
                 let cur = scc[bh]
@@ -1091,8 +1091,8 @@ impl L0Verifier {
                 }
             }
             var total_strict_hits = 0
-            var zero_edges List[List[Int]] = []
-            var unguarded_edges List[List[Int]] = []
+            var zero_edges List[List[int]] = []
+            var unguarded_edges List[List[int]] = []
             if all_ok {
                 si = 0
                 while si < scc.len() && si < scc_details.len() {
@@ -1102,8 +1102,8 @@ impl L0Verifier {
                         break
                     }
                     let det = scc_details[si]
-                    var z_dsts List[Int] = []
-                    var a_dsts List[Int] = []
+                    var z_dsts List[int] = []
+                    var a_dsts List[int] = []
                     let body_ok = match arena_get_decl(a, nodes[m].decl_id) {
                         Some(md) => {
                             var sh = 0
@@ -1121,7 +1121,7 @@ impl L0Verifier {
                         break
                     }
                     zero_edges.push(z_dsts)
-                    var ug_dsts List[Int] = []
+                    var ug_dsts List[int] = []
                     if !det.has_guard {
                         var di2 = 0
                         while di2 < a_dsts.len() {
@@ -1176,8 +1176,8 @@ impl L0Verifier {
         a syntax.AstArena,
         d syntax.DeclNode,
         owner_ty Text,
-        name_map collections.Map[Text, Int],
-        scc_members List[Int]
+        name_map collections.Map[Text, int],
+        scc_members List[int]
     ) RecGuardDetail {
         let empty = RecGuardDetail {
             depth_param = "", depth_slot = -1, depth_bound = 0, guard_field = "",
@@ -1327,7 +1327,7 @@ impl L0Verifier {
 impl LinExpr {
     /// Checks whether a linear fact `self <= 0` is strictly unsatisfiable under `env` via either
     /// interval evaluation (`self.lo > 0`) or 1-pair relational difference substitution (`v - u <= d => c*(u - v) >= -c*d`).
-    pure fn is_unsat_in_env(self, env L0Env) Bool {
+    pure fn is_unsat_in_env(self, env L0Env) bool {
         let iv = self.eval_interval(env)
         if !iv.empty && iv.lo > 0 {
             return true

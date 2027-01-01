@@ -488,11 +488,11 @@ ALLOWLIST pkg/partial fn_b
             good_f = Path(td) / "good.taut"
             bad_f = Path(td) / "bad.taut"
             good_f.write_text(
-                "pub pure fn ok_clamp(x Int) Int ensures result >= 0 { if x >= 0 { x } else { 0 } }\n",
+                "pub pure fn ok_clamp(x int) int ensures result >= 0 { if x >= 0 { x } else { 0 } }\n",
                 encoding="utf-8",
             )
             bad_f.write_text(
-                "pub pure fn bad_unproved(x Int) Int ensures result >= 0 { x - 1 }\n",
+                "pub pure fn bad_unproved(x int) int ensures result >= 0 { x - 1 }\n",
                 encoding="utf-8",
             )
             cache = Path(td) / "cache"

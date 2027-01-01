@@ -6,13 +6,13 @@ import std.mem
 @test
 fn test_fixed_vec_scalar_and_rc_zero_growth() {
     // Fallible constructor validation
-    match FixedVec[Int].try_with_capacity(-1) {
+    match FixedVec[int].try_with_capacity(-1) {
         Err(mem.AllocErr.InvalidLayout) => {}
         _ => { assert false }
     }
 
     // Zero-capacity FixedVec rejects first push cleanly
-    var zvec = FixedVec[Int].with_capacity(0)
+    var zvec = FixedVec[int].with_capacity(0)
     assert zvec.len() == 0 && zvec.cap() == 0 && zvec.is_empty() && zvec.is_full()
     match zvec.try_push(1) {
         Err(mem.AllocErr.CapacityExceeded) => {}
@@ -20,7 +20,7 @@ fn test_fixed_vec_scalar_and_rc_zero_growth() {
     }
 
     // Scalar FixedVec[Int] bounded to 4 elements
-    var v = FixedVec[Int].with_capacity(4)
+    var v = FixedVec[int].with_capacity(4)
     assert v.len() == 0 && v.cap() == 4 && v.remaining() == 4 && v.is_empty() && !v.is_full()
 
     match v.try_push(10) {

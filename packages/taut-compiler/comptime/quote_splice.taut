@@ -11,7 +11,7 @@ impl ComptimeEvaluator {
         inout self,
         fields List[syntax.FieldNode],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.FieldNode], ComptimeError] {
         if depth > MAX_EVAL_DEPTH {
             return Err(ComptimeError.budget_exceeded("quote field instantiation depth exceeded", syntax.Span.zero()))
@@ -64,7 +64,7 @@ impl ComptimeEvaluator {
         inout self,
         stmts List[syntax.StmtId],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.FieldNode], ComptimeError] {
         var out List[syntax.FieldNode] = []
         var i = 0
@@ -98,7 +98,7 @@ impl ComptimeEvaluator {
         inout self,
         ce_id syntax.ExprId,
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.FieldNode], ComptimeError] {
         let ce = match self.ctx.get_expr(ce_id) {
             Some(x) => x
@@ -146,7 +146,7 @@ impl ComptimeEvaluator {
         inout self,
         variants List[syntax.VariantNode],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.VariantNode], ComptimeError] {
         if depth > MAX_EVAL_DEPTH {
             return Err(ComptimeError.budget_exceeded("quote variant instantiation depth exceeded", syntax.Span.zero()))
@@ -203,7 +203,7 @@ impl ComptimeEvaluator {
         inout self,
         stmts List[syntax.StmtId],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.VariantNode], ComptimeError] {
         var out List[syntax.VariantNode] = []
         var i = 0
@@ -237,7 +237,7 @@ impl ComptimeEvaluator {
         inout self,
         ce_id syntax.ExprId,
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.VariantNode], ComptimeError] {
         let ce = match self.ctx.get_expr(ce_id) {
             Some(x) => x
@@ -284,7 +284,7 @@ impl ComptimeEvaluator {
         inout self,
         stmts List[syntax.StmtId],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.ParamNode], ComptimeError] {
         var out List[syntax.ParamNode] = []
         var bi = 0
@@ -319,7 +319,7 @@ impl ComptimeEvaluator {
         inout self,
         params List[syntax.ParamNode],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.ParamNode], ComptimeError] {
         if depth > MAX_EVAL_DEPTH {
             return Err(ComptimeError.budget_exceeded("quote param instantiation depth exceeded", syntax.Span.zero()))
@@ -417,7 +417,7 @@ impl ComptimeEvaluator {
         inout self,
         arms List[syntax.MatchArmNode],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.MatchArmNode], ComptimeError] {
         if depth > MAX_EVAL_DEPTH {
             return Err(ComptimeError.budget_exceeded("quote match-arm instantiation depth exceeded", syntax.Span.zero()))
@@ -487,7 +487,7 @@ impl ComptimeEvaluator {
                             if be.args.len() != mdecl.params.len() {
                                 return Err(ComptimeError.eval_err(
                                         "macro `" ++ mdecl.name ++ "!` expects " ++ text.from_int(mdecl.params.len())
-                                        ++ " argument(s), got " ++ text.from_int(be.args.len()),
+                                            ++ " argument(s), got " ++ text.from_int(be.args.len()),
                                         be.span
                                 ))
                             }
@@ -615,7 +615,7 @@ impl ComptimeEvaluator {
         inout self,
         eid syntax.ExprId,
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[syntax.ExprId, ComptimeError] {
         if !eid.is_some() {
             return Ok(eid)
@@ -1168,7 +1168,7 @@ impl ComptimeEvaluator {
         inout self,
         stmts List[syntax.StmtId],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.StmtId], ComptimeError] {
         let saved_rt = self.runtime_locals
         let res = self.instantiate_stmts_inner(stmts, env, depth)
@@ -1180,7 +1180,7 @@ impl ComptimeEvaluator {
         inout self,
         stmts List[syntax.StmtId],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.StmtId], ComptimeError] {
         if depth > MAX_EVAL_DEPTH {
             return Err(ComptimeError.budget_exceeded("quote statement instantiation depth exceeded", syntax.Span.zero()))

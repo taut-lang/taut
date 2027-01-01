@@ -12,7 +12,7 @@ pub fn bench_handler(req http.HttpRequest) http.HttpResponse {
     http.http_text(404, "not found")
 }
 
-pub fn run_client_burst(host Text, count Int) Int {
+pub fn run_client_burst(host Text, count int) int {
     var conn = match http.http_connect(host) {
         Ok(c) => c
         Err(_) => { return 0 }
@@ -34,13 +34,13 @@ pub fn run_client_burst(host Text, count Int) Int {
     ok
 }
 
-pub fn main() Int {
+pub fn main() int {
     let port_box = AtomicInt.new(0)
     let stop_flag = AtomicInt.new(0)
     let per_worker = 1000
 
     let srv_thread = sync.thread_start(|| {
-        http.http_serve_reactor("127.0.0.1:0", 4, port_box, stop_flag, |req| bench_handler(req))
+            http.http_serve_reactor("127.0.0.1:0", 4, port_box, stop_flag, |req| bench_handler(req))
     })
 
     var port = 0

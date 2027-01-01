@@ -28,11 +28,11 @@ import taut_compiler.mir
 pub const PKG_OBJ_CACHE_SCHEMA Text = "taut-pkg-obj-v1"
 
 pub record PkgObjCacheStats {
-    pub used_multi_obj_link Bool
-    pub total_units         Int
-    pub obj_hits            Int
-    pub obj_misses          Int
-    pub corrupt_rejects     Int
+    pub used_multi_obj_link bool
+    pub total_units         int
+    pub obj_hits            int
+    pub obj_misses          int
+    pub corrupt_rejects     int
 }
 
 impl PkgObjCacheStats {
@@ -59,50 +59,50 @@ pub record PkgObjMetaRecord {
 
 record PobjFnEntry {
     name        Text
-    is_extern   Bool
-    fn_start    Int
-    fn_end      Int
-    cc_off      Int
-    sig_end     Int
-    inst_start  Int
-    inst_count  Int
+    is_extern   bool
+    fn_start    int
+    fn_end      int
+    cc_off      int
+    sig_end     int
+    inst_start  int
+    inst_count  int
 }
 
 record PobjBlobEntry {
     name       Text
-    align_val  Int
-    data_start Int
-    data_end   Int
+    align_val  int
+    data_start int
+    data_end   int
 }
 
 record PobjParsedUnit {
-    flags       Int
+    flags       int
     mod_name    Text
     fns         List[PobjFnEntry]
     blobs       List[PobjBlobEntry]
-    has_relocs  Bool
-    ext_start   Int
+    has_relocs  bool
+    ext_start   int
 }
 
-pure fn pobj_read_u32_le(buf Bytes, off Int) Option[Int] {
+pure fn pobj_read_u32_le(buf Bytes, off int) Option[int] {
     if off < 0 || off > buf.len() - 4 { return None }
-    let b0 = buf[off].as(Int)
-    let b1 = buf[off + 1].as(Int)
-    let b2 = buf[off + 2].as(Int)
-    let b3 = buf[off + 3].as(Int)
+    let b0 = buf[off].as(int)
+    let b1 = buf[off + 1].as(int)
+    let b2 = buf[off + 2].as(int)
+    let b3 = buf[off + 3].as(int)
     Some(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
 }
 
-pure fn pobj_read_u16_le(buf Bytes, off Int) Option[Int] {
+pure fn pobj_read_u16_le(buf Bytes, off int) Option[int] {
     if off < 0 || off > buf.len() - 2 { return None }
-    Some(buf[off].as(Int) | (buf[off + 1].as(Int) << 8))
+    Some(buf[off].as(int) | (buf[off + 1].as(int) << 8))
 }
 
-pure fn pobj_push_u32_le(inout out Bytes, v Int) {
-    out.push((v & 255).wrapping_as(UInt8))
-    out.push(((v >> 8) & 255).wrapping_as(UInt8))
-    out.push(((v >> 16) & 255).wrapping_as(UInt8))
-    out.push(((v >> 24) & 255).wrapping_as(UInt8))
+pure fn pobj_push_u32_le(inout out Bytes, v int) {
+    out.push((v & 255).wrapping_as(u8))
+    out.push(((v >> 8) & 255).wrapping_as(u8))
+    out.push(((v >> 16) & 255).wrapping_as(u8))
+    out.push(((v >> 24) & 255).wrapping_as(u8))
 }
 
 pure fn pobj_push_lp(inout out Bytes, s Text) {
@@ -111,7 +111,7 @@ pure fn pobj_push_lp(inout out Bytes, s Text) {
     out.append(bs)
 }
 
-pure fn pobj_append_slice(inout out Bytes, src Bytes, start Int, end Int) {
+pure fn pobj_append_slice(inout out Bytes, src Bytes, start int, end int) {
     let s = if start < 0 { 0 } else if start > src.len() { src.len() } else { start }
     let e = if end < s { s } else if end > src.len() { src.len() } else { end }
     var i = s
@@ -123,7 +123,7 @@ pure fn pobj_append_slice(inout out Bytes, src Bytes, start Int, end Int) {
     }
 }
 
-pure fn pobj_read_lp(buf Bytes, off Int) Option[(Text, Int)] {
+pure fn pobj_read_lp(buf Bytes, off int) Option[(Text, int)] {
     let slen = pobj_read_u32_le(buf, off) ?? return None
     let st = d_add(off, 4)
     if slen < 0 || st < 0 || st > buf.len() || slen > buf.len() - st {
@@ -261,9 +261,9 @@ pure fn pobj_parse_kbc_unit(buf Bytes) Option[PobjParsedUnit] {
 pure fn pobj_unit_defined_fns_ref_blob(
     buf Bytes,
     unit PobjParsedUnit,
-    externalize_mask List[Bool],
-    target_bidx Int
-) Bool {
+    externalize_mask List[bool],
+    target_bidx int
+) bool {
     if target_bidx < 0 { return false }
     var fi = 0
     while fi < unit.fns.len()
@@ -278,7 +278,7 @@ pure fn pobj_unit_defined_fns_ref_blob(
             {
                 let ioff = d_add(fe.inst_start, ii * 16)
                 if ioff >= 0 && ioff <= buf.len() - 16 {
-                    let op = buf[ioff].as(Int)
+                    let op = buf[ioff].as(int)
                     if op == mir.K_OP_SYM_ADDR {
                         let ex = pobj_read_u16_le(buf, d_add(ioff, 4)) ?? -1
                         let a0 = pobj_read_u32_le(buf, d_add(ioff, 8)) ?? -1
@@ -305,8 +305,8 @@ pure fn pobj_rewrite_unit_link_clean_prefixed(
     buf Bytes,
     unit PobjParsedUnit,
     upref Text,
-    externalize_mask List[Bool],
-    keep_cli_args Bool
+    externalize_mask List[bool],
+    keep_cli_args bool
 ) Option[Bytes] {
     if unit.has_relocs || upref.is_empty() { return None }
     var cli_bidx = -1
@@ -323,7 +323,10 @@ pure fn pobj_rewrite_unit_link_clean_prefixed(
     }
     var out = Bytes.with_capacity(buf.len())
     // Header (16 bytes) + module name
-    out.push(75u8); out.push(66u8); out.push(67u8); out.push(0u8)
+    out.push(75u8)
+    out.push(66u8)
+    out.push(67u8)
+    out.push(0u8)
     pobj_push_u32_le(out, mir.KBC_VERSION_VAL)
     pobj_push_u32_le(out, unit.flags)
     pobj_push_u32_le(out, unit.fns.len())
@@ -392,9 +395,9 @@ pure fn pobj_rewrite_unit_link_clean_prefixed(
 pure fn pobj_rewrite_unit_link_clean(
     buf Bytes,
     unit PobjParsedUnit,
-    unit_idx Int,
-    externalize_mask List[Bool],
-    keep_cli_args Bool
+    unit_idx int,
+    externalize_mask List[bool],
+    keep_cli_args bool
 ) Option[Bytes] {
     pobj_rewrite_unit_link_clean_prefixed(
         buf, unit, "u" ++ text.from_int(unit_idx) ++ "_", externalize_mask, keep_cli_args
@@ -436,7 +439,7 @@ impl PkgObjCache {
     }
 
     /// Fail-closed `tautc cache doctor` validator for per-package `.objmeta` + companion `.o`.
-    pub fn verify_objmeta_for_doctor(meta_path Text) Result[Bool, Text]
+    pub fn verify_objmeta_for_doctor(meta_path Text) Result[bool, Text]
         ensures match result { Ok(_) => meta_path.len() > 0, Err(_) => true }
     {
         if meta_path.len() == 0 {
@@ -483,13 +486,13 @@ impl PkgObjCache {
     pure fn sidecar_seal(rec PkgObjMetaRecord) Text {
         crypto.crypto_sha256_hex(
             PKG_OBJ_CACHE_SCHEMA
-            ++ "|k=" ++ rec.obj_key
-            ++ "|tgt=" ++ rec.target_triple
-            ++ "|opt=" ++ rec.opt_level
-            ++ "|kv=" ++ rec.kova_ver
-            ++ "|kbc=" ++ rec.pkg_kbc_sha256
-            ++ "|exp=" ++ rec.symbol_export_mode
-            ++ "|obj=" ++ rec.obj_sha256
+                ++ "|k=" ++ rec.obj_key
+                ++ "|tgt=" ++ rec.target_triple
+                ++ "|opt=" ++ rec.opt_level
+                ++ "|kv=" ++ rec.kova_ver
+                ++ "|kbc=" ++ rec.pkg_kbc_sha256
+                ++ "|exp=" ++ rec.symbol_export_mode
+                ++ "|obj=" ++ rec.obj_sha256
         )
     }
 
@@ -598,7 +601,7 @@ impl PkgObjCache {
             invariant ui >= 0
         {
             let pu = parsed[ui]
-            var ext_mask List[Bool] = []
+            var ext_mask List[bool] = []
             var fi = 0
             while fi < pu.fns.len()
                 invariant fi >= 0
@@ -609,8 +612,8 @@ impl PkgObjCache {
                 } else {
                     let is_cli_rt = fe.name.match(
                         "taut_rt_save_args_abi" | "taut_rt_saved_argc_abi" | "taut_rt_saved_argv_abi"
-                        | "__mir_rc_stat_alloc" | "__mir_rc_stat_cow" | "__mir_rc_stat_free"
-                        | "__mir_maybe_print_stats"
+                            | "__mir_rc_stat_alloc" | "__mir_rc_stat_cow" | "__mir_rc_stat_free"
+                            | "__mir_maybe_print_stats"
                     )
                     let already = if is_cli_rt {
                         ui != cli_owner
@@ -644,7 +647,7 @@ impl PkgObjCache {
     pub fn try_load_cached_obj(
         pkg_obj_dir Text,
         obj_key Text
-    ) (Option[Text], Bool)
+    ) (Option[Text], bool)
         ensures pkg_obj_dir.len() == 0 => !result.1
     {
         if pkg_obj_dir.len() == 0 || obj_key.len() != 64 { return (None, false) }
@@ -735,7 +738,7 @@ impl PkgObjCache {
         opts CompileOptions,
         work_dir Text,
         export_mode Text
-    ) Option[(List[Text], Int, PkgObjCacheStats)]
+    ) Option[(List[Text], int, PkgObjCacheStats)]
         ensures match result { Some(_) => raw_units.len() >= 2, None => true }
     {
         if raw_units.len() < 2 || target.contains("wasm") || opts.no_runtime
@@ -780,7 +783,7 @@ impl PkgObjCache {
                     let ukbc_p = loader.PathUtil.join(work_dir, "pkg_unit_" ++ text.from_int(ui) ++ ".kbc")
                     let uobj_p = loader.PathUtil.join(work_dir, "pkg_unit_" ++ text.from_int(ui) ++ ".o")
                     if !fs.write_bytes(ukbc_p, u_kbc).is_ok() { return None }
-                    var kargs List[Text] = ["compile", ukbc_p, target, uobj_p]
+                    var kargs List[Text] = ["compile", ukbc_p, LibArtifactLinker.kova_compile_target(target), uobj_p]
                     if !oflag.is_empty() { kargs.push(oflag) }
                     if opts.debug_info { kargs.push("-g") }
                     var jlease = JobserverPool.acquire_build_slot_for_opts(opts, JobKind.JobKova)
@@ -846,11 +849,17 @@ impl PkgObjCache {
             var oi = 0
             while oi < obj_paths.len()
                 invariant oi >= 0
-            { objs.push(obj_paths[oi]); oi = d_inc(oi) }
+            {
+                objs.push(obj_paths[oi])
+                oi = d_inc(oi)
+            }
             var ci = 0
             while ci < c_objs.len()
                 invariant ci >= 0
-            { objs.push(c_objs[ci]); ci = d_inc(ci) }
+            {
+                objs.push(c_objs[ci])
+                ci = d_inc(ci)
+            }
             let ar_res = LibArtifactLinker.archive_static_lib(objs, out_bin, target)
             if need_aux_dir { remove_temp_dir_best_effort(aux_dir) }
             discard ar_res?
@@ -866,7 +875,8 @@ impl PkgObjCache {
             []
         }
         if opts.lib_kind != BuildLibKind.LibShared && target == "x86_64-macos" {
-            cc_args.push("-arch"); cc_args.push("x86_64")
+            cc_args.push("-arch")
+            cc_args.push("x86_64")
         }
         CompanionBuildHelper.append_pre_obj_link_flags(cc_args, target, opts)
         CompanionBuildHelper.append_size_link_flags(cc_args, target, opts)
@@ -881,18 +891,28 @@ impl PkgObjCache {
             var ei = 0
             while ei < exp_args.len()
                 invariant ei >= 0
-            { cc_args.push(exp_args[ei]); ei = d_inc(ei) }
+            {
+                cc_args.push(exp_args[ei])
+                ei = d_inc(ei)
+            }
         }
         var oi = 0
         while oi < obj_paths.len()
             invariant oi >= 0
-        { cc_args.push(obj_paths[oi]); oi = d_inc(oi) }
+        {
+            cc_args.push(obj_paths[oi])
+            oi = d_inc(oi)
+        }
         var ci = 0
         while ci < c_objs.len()
             invariant ci >= 0
-        { cc_args.push(c_objs[ci]); ci = d_inc(ci) }
+        {
+            cc_args.push(c_objs[ci])
+            ci = d_inc(ci)
+        }
         CompanionBuildHelper.append_post_obj_link_flags_for_target(cc_args, target, opts)
-        cc_args.push("-o"); cc_args.push(out_bin)
+        cc_args.push("-o")
+        cc_args.push(out_bin)
         let link_res = match LinkRspHelper.spawn_cc_link(cc_bin, cc_args, target, aux_dir) {
             Ok(lr) => lr
             Err(e) => {
@@ -936,7 +956,7 @@ impl PkgObjCache {
         kova_bin Text,
         opts CompileOptions,
         work_dir Text,
-        keep_work_dir Bool
+        keep_work_dir bool
     ) Option[BuildArtifact]
         ensures match result { Some(_) => stage.unit_kbcs.len() >= 2, None => true }
     {

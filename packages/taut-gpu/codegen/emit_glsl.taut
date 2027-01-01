@@ -97,7 +97,7 @@ pure fn glsl_math_fn(name Text) Text {
     gpu_sanitize_ident(name)
 }
 
-pure fn glsl_emit_expr(b text.TextBuilder, k GpuKernel, eidx ExprIdx, depth Int) {
+pure fn glsl_emit_expr(b text.TextBuilder, k GpuKernel, eidx ExprIdx, depth int) {
     if depth > 64 {
         b.push("0u")
         return
@@ -189,7 +189,7 @@ pure fn glsl_emit_expr(b text.TextBuilder, k GpuKernel, eidx ExprIdx, depth Int)
     }
 }
 
-pure fn glsl_emit_stmts(b text.TextBuilder, k GpuKernel, sids List[StmtIdx], indent Int, depth Int) {
+pure fn glsl_emit_stmts(b text.TextBuilder, k GpuKernel, sids List[StmtIdx], indent int, depth int) {
     if depth < 0 || depth > 64 || indent < 0 || indent > 64 {
         return
     }

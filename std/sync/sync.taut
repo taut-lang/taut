@@ -4,34 +4,34 @@ import std.core as ops
 
 attr lean_model(pin Text)
 
-pub const ORDER_RELAXED Int = 0
-pub const ORDER_ACQUIRE Int = 1
-pub const ORDER_RELEASE Int = 2
-pub const ORDER_ACQ_REL Int = 3
-pub const ORDER_SEQ_CST Int = 4
+pub const ORDER_RELAXED int = 0
+pub const ORDER_ACQUIRE int = 1
+pub const ORDER_RELEASE int = 2
+pub const ORDER_ACQ_REL int = 3
+pub const ORDER_SEQ_CST int = 4
 
 /// Opaque OS mutex handle, nominally distinct from channels, threads, and bare `Int`.
 @derive(Eq, Ord, Hash, Display)
-pub type MutexHandle = Int
+pub type MutexHandle = int
 
 /// Opaque OS channel handle, nominally distinct from mutexes, threads, and bare `Int`.
 @derive(Eq, Ord, Hash, Display)
-pub type ChanHandle = Int
+pub type ChanHandle = int
 
 /// Opaque OS thread handle, nominally distinct from mutexes, channels, and bare `Int`.
 @derive(Eq, Ord, Hash, Display)
-pub type ThreadHandle = Int
+pub type ThreadHandle = int
 
 /// Opaque OS condition-variable handle, nominally distinct from bare `Int`.
 @derive(Eq, Ord, Hash, Display)
-pub type CondvarHandle = Int
+pub type CondvarHandle = int
 
 /// Opaque raw atomic memory address handle, nominally distinct from counts and IDs.
 @derive(Eq, Ord, Hash, Display)
-pub type AtomicPtr = Int
+pub type AtomicPtr = int
 
 impl MutexHandle {
-    pub pure fn is_valid(self) Bool
+    pub pure fn is_valid(self) bool
         ensures result == (self.raw() != 0)
     {
         self.raw() != 0
@@ -39,7 +39,7 @@ impl MutexHandle {
 }
 
 impl ChanHandle {
-    pub pure fn is_valid(self) Bool
+    pub pure fn is_valid(self) bool
         ensures result == (self.raw() != 0)
     {
         self.raw() != 0
@@ -47,7 +47,7 @@ impl ChanHandle {
 }
 
 impl ThreadHandle {
-    pub pure fn is_valid(self) Bool
+    pub pure fn is_valid(self) bool
         ensures result == (self.raw() != 0)
     {
         self.raw() != 0
@@ -55,7 +55,7 @@ impl ThreadHandle {
 }
 
 impl CondvarHandle {
-    pub pure fn is_valid(self) Bool
+    pub pure fn is_valid(self) bool
         ensures result == (self.raw() != 0)
     {
         self.raw() != 0
@@ -63,7 +63,7 @@ impl CondvarHandle {
 }
 
 impl AtomicPtr {
-    pub pure fn is_null(self) Bool
+    pub pure fn is_null(self) bool
         ensures result == (self.raw() == 0)
     {
         self.raw() == 0
@@ -75,7 +75,7 @@ pub record Thread {
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#sync_thread_start_contract")
-pub fn thread_start(f fn() Int) Thread {
+pub fn thread_start(f fn() int) Thread {
     Thread { handle = ThreadHandle.from(thread_spawn(f)) }
 }
 
@@ -86,7 +86,7 @@ impl Thread {
         self.handle
     }
 
-    pub fn join(self) Int
+    pub fn join(self) int
         ensures self.handle.raw() != 0 || result == 0
     {
         if self.handle.raw() == 0 {
@@ -97,53 +97,53 @@ impl Thread {
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#sync_sleep_ms_contract")
-pub fn sleep_ms(ms Int) {
+pub fn sleep_ms(ms int) {
     if ms <= 0 {
         return
     }
     thread_sleep_ms(ms)
 }
 
-pub fn hw_concurrency() Int
+pub fn hw_concurrency() int
     ensures result >= 1
 {
-    let n Int = thread_hw_concurrency()
+    let n int = thread_hw_concurrency()
     if n < 1 { 1 } else { n }
 }
 
 impl AtomicInt {
     @lean_model("proofs/lean4/StdWave3Soundness.lean#atomic_int_new_contract")
-    pub fn new(init Int) AtomicInt {
+    pub fn new(init int) AtomicInt {
         atomic_new(init)
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#atomic_int_load_contract")
-    pub fn load(self, ord Int) Int {
+    pub fn load(self, ord int) int {
         atomic_load(self, ord)
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#atomic_int_store_contract")
-    pub fn store(self, val Int, ord Int) {
+    pub fn store(self, val int, ord int) {
         atomic_store(self, val, ord)
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#atomic_int_fetch_add_contract")
-    pub fn fetch_add(self, delta Int, ord Int) Int {
+    pub fn fetch_add(self, delta int, ord int) int {
         atomic_fetch_add(self, delta, ord)
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#atomic_int_fetch_sub_contract")
-    pub fn fetch_sub(self, delta Int, ord Int) Int {
+    pub fn fetch_sub(self, delta int, ord int) int {
         atomic_fetch_sub(self, delta, ord)
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#atomic_int_cas_contract")
-    pub fn cas(self, expected Int, desired Int, ord Int) Bool {
+    pub fn cas(self, expected int, desired int, ord int) bool {
         atomic_cas(self, expected, desired, ord)
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#atomic_int_swap_contract")
-    pub fn swap(self, val Int, ord Int) Int {
+    pub fn swap(self, val int, ord int) int {
         atomic_swap(self, val, ord)
     }
 }
@@ -172,12 +172,12 @@ impl[T] Mutex[T] {
 
 impl[T] Channel[T] {
     @lean_model("proofs/lean4/StdWave3Soundness.lean#channel_send_contract")
-    pub fn send(self, val T) Bool {
+    pub fn send(self, val T) bool {
         chan_send(self, val)
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#channel_try_send_contract")
-    pub fn try_send(self, val T) Bool {
+    pub fn try_send(self, val T) bool {
         chan_try_send(self, val)
     }
 
@@ -201,7 +201,7 @@ impl[T] Channel[T] {
 /// Returns `Some(Ok(a))` when `ch_a` delivers, `Some(Err(b))` when `ch_b` delivers,
 /// or `None` on timeout. Alternates probe order so neither channel starves under load.
 // lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
-pub fn select2_recv_timeout[A, B](ch_a Channel[A], ch_b Channel[B], timeout_ms Int) Option[Result[A, B]]
+pub fn select2_recv_timeout[A, B](ch_a Channel[A], ch_b Channel[B], timeout_ms int) Option[Result[A, B]]
     ensures match result {
     Some(_) => true
     None => timeout_ms >= 0
@@ -285,13 +285,13 @@ pub fn select2_recv[A, B](ch_a Channel[A], ch_b Channel[B]) Option[Result[A, B]]
 
 /// Result returned by N-way channel multiplexers (`select_recv_any` / `select_recv_any_timeout`).
 pub record SelectReady[T] {
-    pub index Int
+    pub index int
     pub value T
 }
 
 /// Fairly multiplexes an arbitrary list of N typed channels with bounded timeout (`timeout_ms < 0` waits indefinitely).
 /// Rotates probe start index across ticks so no channel starves under load.
-pub fn select_recv_any_timeout[T](chans List[Channel[T]], timeout_ms Int) Option[SelectReady[T]]
+pub fn select_recv_any_timeout[T](chans List[Channel[T]], timeout_ms int) Option[SelectReady[T]]
     ensures match result {
     Some(r) => r.index >= 0 && r.index < chans.len()
     None => true
@@ -368,7 +368,7 @@ pub fn select_recv_any[T](chans List[Channel[T]]) Option[SelectReady[T]]
 {
     match select_recv_any_timeout(chans, -1) {
         Some(r) => {
-            let idx Int = r.index
+            let idx int = r.index
             if idx >= 0 && idx < chans.len() {
                 Some(SelectReady { index = idx, value = r.value })
             } else {
@@ -382,7 +382,7 @@ pub fn select_recv_any[T](chans List[Channel[T]]) Option[SelectReady[T]]
 /// Asynchronous pull stream backed by a typed `Channel[T]`.
 pub record ChannelStream[T] {
     chan Channel[T]
-    closed Bool
+    closed bool
 }
 
 // lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
@@ -411,7 +411,7 @@ impl[T] ChannelStream[T] {
 
 /// Drains up to `limit` items from a `ChannelStream[T]` inside an `async` context.
 // lint_style:allow(S020) — ADR-0008 frozen Tier-1 API
-pub async fn async_stream_collect[T](inout stream ChannelStream[T], limit Int) List[T]
+pub async fn async_stream_collect[T](inout stream ChannelStream[T], limit int) List[T]
     ensures limit > 0 || result.len() == 0
 {
     var out List[T] = []
@@ -438,7 +438,7 @@ pub async fn async_stream_collect[T](inout stream ChannelStream[T], limit Int) L
 /// Package-private M:N scheduler task handle used internally by `SchedTaskScope`
 /// (zero-cost erased `USize`, keeping `Thread`/`TaskScope` safe for blocking OS work while preserving `ADR-0008`).
 @derive(Eq, Ord, Hash)
-type SchedTaskHandle = USize
+type SchedTaskHandle = usize
 
 // Structured Concurrency: TaskScope guarantees every spawned worker thread is joined
 // deterministically before scope exit, with lock-free cooperative cancellation.
@@ -456,7 +456,7 @@ impl TaskScope {
         TaskScope { handles = [], cancelled = atomic_new(0) }
     }
 
-    pub fn spawn(inout self, f fn() Int)
+    pub fn spawn(inout self, f fn() int)
         ensures self.handles.len() == old(self.handles.len()) + 1
     {
         let h = ThreadHandle.from(thread_spawn(f))
@@ -469,20 +469,20 @@ impl TaskScope {
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#task_scope_is_cancelled_contract")
-    pub fn is_cancelled(self) Bool {
+    pub fn is_cancelled(self) bool {
         atomic_load(self.cancelled, ORDER_ACQUIRE) != 0
     }
 
-    pub fn len(self) Int
+    pub fn len(self) int
         ensures result >= 0
     {
         len(self.handles)
     }
 
-    pub fn join_all(inout self) List[Int]
+    pub fn join_all(inout self) List[int]
         ensures self.handles.len() == 0
     {
-        var results List[Int] = []
+        var results List[int] = []
         var i = 0
         let n = len(self.handles)
         while i < n
@@ -496,7 +496,7 @@ impl TaskScope {
         results
     }
 
-    pub fn cancel_and_join(inout self) List[Int]
+    pub fn cancel_and_join(inout self) List[int]
         ensures self.handles.len() == 0
     {
         self.cancel()
@@ -519,10 +519,10 @@ impl SchedTaskScope {
         SchedTaskScope { handles = [], cancelled = atomic_new(0) }
     }
 
-    pub fn spawn(inout self, f fn() Int)
+    pub fn spawn(inout self, f fn() int)
         ensures self.handles.len() == old(self.handles.len()) + 1
     {
-        let h = SchedTaskHandle.from(task_spawn(f).wrapping_as(USize))
+        let h = SchedTaskHandle.from(task_spawn(f).wrapping_as(usize))
         self.handles.push(h)
     }
 
@@ -532,26 +532,26 @@ impl SchedTaskScope {
     }
 
     @lean_model("proofs/lean4/StdWave3Soundness.lean#task_scope_is_cancelled_contract")
-    pub fn is_cancelled(self) Bool {
+    pub fn is_cancelled(self) bool {
         atomic_load(self.cancelled, ORDER_ACQUIRE) != 0
     }
 
-    pub fn len(self) Int
+    pub fn len(self) int
         ensures result >= 0
     {
         self.handles.len()
     }
 
-    pub fn join_all(inout self) List[Int]
+    pub fn join_all(inout self) List[int]
         ensures self.handles.len() == 0
     {
-        var results List[Int] = []
+        var results List[int] = []
         var i = 0
         let n = self.handles.len()
         while i < n
             invariant 0 <= i && i <= n && results.len() == i && self.handles.len() == n
         {
-            let h = self.handles[i].raw().wrapping_as(Int)
+            let h = self.handles[i].raw().wrapping_as(int)
             let rv = if h == 0 { 0 } else { task_join(h) }
             results.push(rv)
             i += 1
@@ -560,7 +560,7 @@ impl SchedTaskScope {
         results
     }
 
-    pub fn cancel_and_join(inout self) List[Int]
+    pub fn cancel_and_join(inout self) List[int]
         ensures self.handles.len() == 0
     {
         self.cancel()
@@ -588,7 +588,7 @@ pub record OneShotRx[T] {
 
 impl[T] OneShotTx[T] {
     @lean_model("proofs/lean4/StdWave3Soundness.lean#oneshot_send_once_contract")
-    pub fn send_once(self, val T) Bool {
+    pub fn send_once(self, val T) bool {
         let ok = self.ch.send(val)
         self.ch.close()
         ok
@@ -636,7 +636,7 @@ impl LinearTaskScope {
         LinearTaskScope { handles = [], cancelled = atomic_new(0) }
     }
 
-    pub fn spawn(inout self, f fn() Int)
+    pub fn spawn(inout self, f fn() int)
         ensures self.handles.len() == old(self.handles.len()) + 1
     {
         let h = ThreadHandle.from(thread_spawn(f))
@@ -649,10 +649,10 @@ impl LinearTaskScope {
         atomic_store(self.cancelled, 1, ORDER_RELEASE)
     }
 
-    pub fn join_all(self) List[Int]
+    pub fn join_all(self) List[int]
         ensures result.len() == self.handles.len()
     {
-        var results List[Int] = []
+        var results List[int] = []
         var i = 0
         let n = len(self.handles)
         while i < n
@@ -665,11 +665,11 @@ impl LinearTaskScope {
         results
     }
 
-    pub fn cancel_and_join(self) List[Int]
+    pub fn cancel_and_join(self) List[int]
         ensures result.len() == self.handles.len()
     {
         atomic_store(self.cancelled, 1, ORDER_RELEASE)
-        var results List[Int] = []
+        var results List[int] = []
         var i = 0
         let n = self.handles.len()
         while i < n
@@ -720,7 +720,7 @@ impl Condvar {
 
     /// Atomically unlocks `m`, blocks up to `timeout_ns` nanoseconds (`< 0` waits indefinitely),
     /// then re-locks `m`. Returns `true` if woken/notified, `false` if timed out.
-    pub fn wait_timeout_ns[T](self, m Mutex[T], timeout_ns Int) Bool
+    pub fn wait_timeout_ns[T](self, m Mutex[T], timeout_ns int) bool
         ensures !result || self.handle.raw() != 0
     {
         if self.handle.raw() == 0 {
@@ -768,60 +768,60 @@ impl ops.Drop for Condvar {
 }
 
 /// Return codes for `atomic_wait32` / `atomic_wait64` (aligns with Wasm `memory.atomic.wait*`).
-pub const WAIT_OK        Int = 0
-pub const WAIT_NOT_EQUAL Int = 1
-pub const WAIT_TIMED_OUT Int = 2
+pub const WAIT_OK        int = 0
+pub const WAIT_NOT_EQUAL int = 1
+pub const WAIT_TIMED_OUT int = 2
 
 /// Operation codes for `atomic_mem_rmw`.
-pub const RMW_ADD  Int = 0
-pub const RMW_SUB  Int = 1
-pub const RMW_AND  Int = 2
-pub const RMW_OR   Int = 3
-pub const RMW_XOR  Int = 4
-pub const RMW_XCHG Int = 5
+pub const RMW_ADD  int = 0
+pub const RMW_SUB  int = 1
+pub const RMW_AND  int = 2
+pub const RMW_OR   int = 3
+pub const RMW_XOR  int = 4
+pub const RMW_XCHG int = 5
 
 /// Blocks if the 32-bit word at `addr` equals `expected`, waiting up to `timeout_ns` (`< 0` = infinite).
 /// Returns `WAIT_OK` (0), `WAIT_NOT_EQUAL` (1), or `WAIT_TIMED_OUT` (2).
-pub unsafe fn atomic_wait32(addr MutPtr[UInt8], expected Int, timeout_ns Int) Int {
+pub unsafe fn atomic_wait32(addr MutPtr[u8], expected int, timeout_ns int) int {
     sys_atomic_wait32(addr, expected, timeout_ns)
 }
 
 /// Blocks if the 64-bit word at `addr` equals `expected`, waiting up to `timeout_ns` (`< 0` = infinite).
 /// Returns `WAIT_OK` (0), `WAIT_NOT_EQUAL` (1), or `WAIT_TIMED_OUT` (2).
-pub unsafe fn atomic_wait64(addr MutPtr[UInt8], expected Int, timeout_ns Int) Int {
+pub unsafe fn atomic_wait64(addr MutPtr[u8], expected int, timeout_ns int) int {
     sys_atomic_wait64(addr, expected, timeout_ns)
 }
 
 /// Wakes up to `max_count` threads parked in `atomic_wait32`/`atomic_wait64` on `addr` (`< 0` wakes all).
 /// Returns the exact number of waiters woken.
-pub unsafe fn atomic_notify(addr MutPtr[UInt8], max_count Int) Int {
+pub unsafe fn atomic_notify(addr MutPtr[u8], max_count int) int {
     sys_atomic_notify(addr, max_count)
 }
 
 /// Cross-thread sequentially-consistent atomic load of `width` bytes (`1`, `2`, `4`, or `8`).
-pub unsafe fn atomic_mem_load(addr Ptr[UInt8], width Int) Int {
+pub unsafe fn atomic_mem_load(addr Ptr[u8], width int) int {
     sys_atomic_mem_load(addr, width)
 }
 
 /// Cross-thread sequentially-consistent atomic store of `width` bytes (`1`, `2`, `4`, or `8`).
-pub unsafe fn atomic_mem_store(addr MutPtr[UInt8], width Int, val Int) {
+pub unsafe fn atomic_mem_store(addr MutPtr[u8], width int, val int) {
     discard sys_atomic_mem_store(addr, width, val)
 }
 
 /// Cross-thread sequentially-consistent atomic RMW (`RMW_ADD`..`RMW_XCHG`) of `width` bytes (`1`, `2`, `4`, or `8`).
 /// Returns the previous value stored at `addr`.
-pub unsafe fn atomic_mem_rmw(addr MutPtr[UInt8], width Int, op Int, rhs Int) Int {
+pub unsafe fn atomic_mem_rmw(addr MutPtr[u8], width int, op int, rhs int) int {
     sys_atomic_mem_rmw(addr, width, op, rhs)
 }
 
 /// Cross-thread sequentially-consistent atomic compare-exchange of `width` bytes (`1`, `2`, `4`, or `8`).
 /// Returns the previous value stored at `addr` (succeeded iff `result == expected`).
-pub unsafe fn atomic_mem_cas(addr MutPtr[UInt8], width Int, expected Int, desired Int) Int {
+pub unsafe fn atomic_mem_cas(addr MutPtr[u8], width int, expected int, desired int) int {
     sys_atomic_mem_cas(addr, width, expected, desired)
 }
 
 /// Cross-thread hardware memory fence with ordering (`ORDER_ACQUIRE`..`ORDER_SEQ_CST`).
-pub unsafe fn atomic_mem_fence(ord Int) {
+pub unsafe fn atomic_mem_fence(ord int) {
     discard sys_atomic_mem_fence(ord)
 }
 
@@ -841,7 +841,7 @@ impl[T] Frozen[T] {
         self.val
     }
 
-    pub pure fn is_immortal(self) Bool {
+    pub pure fn is_immortal(self) bool {
         rc_is_immortal(self)
     }
 }

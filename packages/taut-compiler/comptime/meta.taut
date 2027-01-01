@@ -7,12 +7,12 @@ import std.ffi
 import std.text
 import taut_compiler.syntax
 
-pub const MAX_COMPTIME_INT Int = 9223372036854775807
-pub const MAX_EVAL_STEPS Int = 200000
-pub const MAX_CALL_DEPTH Int = 64
-pub const MAX_MACRO_DEPTH Int = 32
-pub const MAX_AST_DEPTH Int = 256
-pub const MAX_EVAL_DEPTH Int = 1024
+pub const MAX_COMPTIME_INT int = 9223372036854775807
+pub const MAX_EVAL_STEPS int = 200000
+pub const MAX_CALL_DEPTH int = 64
+pub const MAX_MACRO_DEPTH int = 32
+pub const MAX_AST_DEPTH int = 256
+pub const MAX_EVAL_DEPTH int = 1024
 
 /// Returns the root package segment of a dotted package path (`"foo.bar.baz"` -> `"foo"`).
 pure fn pkg_root_name(pkg Text) Text {
@@ -22,7 +22,7 @@ pure fn pkg_root_name(pkg Text) Text {
     }
 }
 
-pub pure fn scalar_size_align(ty_name Text) (Int, Int) {
+pub pure fn scalar_size_align(ty_name Text) (int, int) {
     target_scalar_size_align(ty_name, 8)
 }
 
@@ -35,7 +35,7 @@ pub pure fn arena_type_to_str(arena syntax.AstArena, tid syntax.TypeId) Text {
     b.finish()
 }
 
-pure fn arena_write_type_str(arena syntax.AstArena, tid syntax.TypeId, b text.TextBuilder, depth Int) {
+pure fn arena_write_type_str(arena syntax.AstArena, tid syntax.TypeId, b text.TextBuilder, depth int) {
     if !tid.is_some() || depth > 32 {
         return
     }
@@ -102,7 +102,7 @@ pure fn arena_write_type_str(arena syntax.AstArena, tid syntax.TypeId, b text.Te
 }
 
 /// Checked saturating non-negative increment for loop counters under unified checked arithmetic.
-pub pure fn ct_step_inc(i Int) Int
+pub pure fn ct_step_inc(i int) int
     ensures result >= 0
 {
     if i < 0 {
@@ -115,14 +115,14 @@ pub pure fn ct_step_inc(i Int) Int
 }
 
 /// Checked non-negative decrement bounded below by 0.
-pub pure fn ct_step_dec(i Int) Int
+pub pure fn ct_step_dec(i int) int
     ensures result >= 0
 {
     if i <= 0 { 0 } else { i - 1 }
 }
 
 /// Verified kernel: fresh hygiene scope allocator strictly increases and never yields `0`.
-pub pure fn hygiene_id_next(cur Int) Int
+pub pure fn hygiene_id_next(cur int) int
     requires cur >= 0 && cur < MAX_COMPTIME_INT
     ensures result == cur + 1 && result >= 1
 {
@@ -130,14 +130,14 @@ pub pure fn hygiene_id_next(cur Int) Int
 }
 
 /// Verified kernel: 16-lane byte SIMD comparison bitmask stays within `[0, 65535]`.
-pub pure fn mask16_in_range(mask Int) Bool
+pub pure fn mask16_in_range(mask int) bool
     ensures result == (mask >= 0 && mask <= 65535)
 {
     mask >= 0 && mask <= 65535
 }
 
 /// Verified kernel: deterministic scalar trailing-zero count in `[0, 64]`.
-pub pure fn ctz64_bounded(x Int) Int
+pub pure fn ctz64_bounded(x int) int
     ensures result >= 0 && result <= 64
 {
     if x == 0 {
@@ -159,23 +159,23 @@ pub pure fn ctz64_bounded(x Int) Int
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type ModuleId = Int where self >= 0
+pub type ModuleId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type HygieneId = Int where self >= 0
+pub type HygieneId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type BufId = Int where self >= 0
+pub type BufId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type CtValId = Int where self >= 0
+pub type CtValId = int where self >= 0
 
 impl ModuleId {
     pub pure fn none() ModuleId {
         ModuleId.from(0)
     }
 
-    pub pure fn is_some(self) Bool {
+    pub pure fn is_some(self) bool {
         self.raw() >= 1
     }
 }
@@ -185,7 +185,7 @@ impl HygieneId {
         HygieneId.from(0)
     }
 
-    pub pure fn is_valid(self) Bool {
+    pub pure fn is_valid(self) bool {
         self.raw() >= 1
     }
 }
@@ -195,7 +195,7 @@ impl BufId {
         BufId.from(0)
     }
 
-    pub pure fn is_valid(self) Bool {
+    pub pure fn is_valid(self) bool {
         self.raw() >= 1
     }
 }
@@ -205,7 +205,7 @@ impl CtValId {
         CtValId.from(0)
     }
 
-    pub pure fn is_some(self) Bool {
+    pub pure fn is_some(self) bool {
         self.raw() >= 1
     }
 }
@@ -214,7 +214,7 @@ impl CtValId {
 // Fail-Closed Comptime Diagnostics
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum ComptimeErrKind {
     ErrEval = 0
@@ -312,11 +312,11 @@ impl ComptimeError {
 // Strict Fail-Closed Anti-Injection Validators (`unquote_ident` / `unquote_path`)
 // ============================================================================
 
-pure fn is_ascii_ident_start(b Int) Bool {
+pure fn is_ascii_ident_start(b int) bool {
     (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_'
 }
 
-pure fn is_ascii_ident_cont(b Int) Bool {
+pure fn is_ascii_ident_cont(b int) bool {
     is_ascii_ident_start(b) || (b >= b'0' && b <= b'9')
 }
 
@@ -430,15 +430,15 @@ pure fn validate_type_path_strict(raw Text, sp syntax.Span) Result[syntax.ParseO
 // ============================================================================
 
 pub record SpanInfo {
-    pub file_id Int
-    pub line    Int
-    pub col     Int
-    pub start   Int
-    pub end     Int
+    pub file_id int
+    pub line    int
+    pub col     int
+    pub start   int
+    pub end     int
 }
 
 impl SpanInfo {
-    pub pure fn from_span(file_id Int, sp syntax.Span) SpanInfo {
+    pub pure fn from_span(file_id int, sp syntax.Span) SpanInfo {
         SpanInfo {
             file_id = file_id
             line = sp.line
@@ -494,16 +494,16 @@ pub record ParamInfo {
     pub name        Text
     pub ty          Text
     pub base_ty     Text
-    pub index       Int
-    pub is_inout    Bool
-    pub has_default Bool
+    pub index       int
+    pub is_inout    bool
+    pub has_default bool
     pub default_src Text
     pub doc         Text
     pub span        SpanInfo
 }
 
 impl ParamInfo {
-    pub pure fn is_self_param(self) Bool {
+    pub pure fn is_self_param(self) bool {
         self.name == "self"
     }
 }
@@ -512,32 +512,32 @@ pub record FieldInfo {
     pub name                 Text
     pub ty                   Text
     pub base_ty              Text
-    pub index                Int
+    pub index                int
     pub vis                  syntax.VisKind
-    pub is_ghost             Bool
-    pub bit_width            Int
+    pub is_ghost             bool
+    pub bit_width            int
     pub attrs                List[AttrInfo]
-    pub has_refinement       Bool
+    pub has_refinement       bool
     pub refinement           Text
     pub refinement_ast       syntax.ExprId
-    pub has_field_refinement Bool
+    pub has_field_refinement bool
     pub field_refinement     Text
     pub field_refinement_ast syntax.ExprId
-    pub has_alias_refinement Bool
+    pub has_alias_refinement bool
     pub alias_refinement     Text
     pub alias_refinement_ast syntax.ExprId
-    pub has_default          Bool
+    pub has_default          bool
     pub default_src          Text
     pub default_ast          syntax.ExprId
-    pub byte_offset          Int
-    pub byte_size            Int
-    pub align                Int
+    pub byte_offset          int
+    pub byte_size            int
+    pub align                int
     pub doc                  Text
     pub span                 SpanInfo
 }
 
 impl FieldInfo {
-    pub pure fn has_attr(self, attr_name Text) Bool {
+    pub pure fn has_attr(self, attr_name Text) bool {
         attr_list_has(self.attrs, attr_name)
     }
 
@@ -552,23 +552,23 @@ impl FieldInfo {
 
 pub record VariantInfo {
     pub name                      Text
-    pub index                     Int
-    pub discriminant              Int
-    pub has_explicit_discriminant Bool
+    pub index                     int
+    pub discriminant              int
+    pub has_explicit_discriminant bool
     pub payload_types             List[Text]
     pub fields                    List[FieldInfo]
-    pub has_named_fields          Bool
+    pub has_named_fields          bool
     pub attrs                     List[AttrInfo]
     pub doc                       Text
     pub span                      SpanInfo
 }
 
 impl VariantInfo {
-    pub pure fn is_unit(self) Bool {
+    pub pure fn is_unit(self) bool {
         len(self.payload_types) == 0 && len(self.fields) == 0
     }
 
-    pub pure fn has_attr(self, attr_name Text) Bool {
+    pub pure fn has_attr(self, attr_name Text) bool {
         attr_list_has(self.attrs, attr_name)
     }
 }
@@ -576,9 +576,9 @@ impl VariantInfo {
 pub record TypeInfo {
     pub name          Text
     pub kind          Text
-    pub is_distinct   Bool
-    pub is_comptime   Bool
-    pub is_unit_enum  Bool
+    pub is_distinct   bool
+    pub is_comptime   bool
+    pub is_unit_enum  bool
     pub repr_ty       Text
     pub type_params   List[Text]
     pub fields        List[FieldInfo]
@@ -586,14 +586,14 @@ pub record TypeInfo {
     pub attrs             List[AttrInfo]
     pub where_clauses     List[Text]
     pub where_clauses_ast List[syntax.ExprId]
-    pub size              Int
-    pub align         Int
+    pub size              int
+    pub align         int
     pub doc           Text
     pub span          SpanInfo
 }
 
 impl TypeInfo {
-    pub pure fn has_attr(self, attr_name Text) Bool {
+    pub pure fn has_attr(self, attr_name Text) bool {
         attr_list_has(self.attrs, attr_name)
     }
 
@@ -621,7 +621,7 @@ impl TypeInfo {
         None
     }
 
-    pub pure fn offset_of(self, fname Text) Option[Int]
+    pub pure fn offset_of(self, fname Text) Option[int]
         ensures match result { Some(_) => len(self.fields) > 0, None => true }
     {
         if len(self.fields) == 0 {
@@ -643,12 +643,12 @@ pub record FnInfo {
     pub attrs            List[AttrInfo]
     pub params           List[ParamInfo]
     pub ret_ty           Text
-    pub is_pub           Bool
-    pub is_pure          Bool
-    pub is_async         Bool
-    pub is_unsafe        Bool
-    pub is_ghost         Bool
-    pub is_comptime      Bool
+    pub is_pub           bool
+    pub is_pure          bool
+    pub is_async         bool
+    pub is_unsafe        bool
+    pub is_ghost         bool
+    pub is_comptime      bool
     pub requires_clauses List[Text]
     pub ensures_clauses  List[Text]
     pub doc              Text
@@ -656,7 +656,7 @@ pub record FnInfo {
 }
 
 impl FnInfo {
-    pub pure fn has_attr(self, attr_name Text) Bool {
+    pub pure fn has_attr(self, attr_name Text) bool {
         attr_list_has(self.attrs, attr_name)
     }
 
@@ -688,20 +688,20 @@ impl FnInfo {
 }
 
 pub record AliasInfo {
-    pub exists         Bool
+    pub exists         bool
     pub name           Text
     pub base_ty        Text
     pub refinement     Text
-    pub has_refinement Bool
+    pub has_refinement bool
     pub refinement_ast syntax.ExprId
-    pub has_min        Bool
-    pub min_val        Int
-    pub has_max        Bool
-    pub max_val        Int
+    pub has_min        bool
+    pub min_val        int
+    pub has_max        bool
+    pub max_val        int
 }
 
 impl AttrInfo {
-    pure fn matches_name(self, target Text) Bool {
+    pure fn matches_name(self, target Text) bool {
         if target.contains(".") {
             // Canonical/qualified attribute identity MUST match exact defining module (P0-5, Case 20)!
             return self.name == target
@@ -716,7 +716,7 @@ impl AttrInfo {
     }
 }
 
-pure fn attr_list_has(attrs List[AttrInfo], target Text) Bool {
+pure fn attr_list_has(attrs List[AttrInfo], target Text) bool {
     var i = 0
     while i < len(attrs) {
         if attrs[i].matches_name(target) {
@@ -758,7 +758,7 @@ pub record ImportBinding {
     pub pkg_path        Text
     pub alias_name      Text
     pub selective_names List[Text]
-    pub is_glob         Bool
+    pub is_glob         bool
 }
 
 pure fn parse_import_alias(pkg Text, target_name Text) Text {
@@ -833,15 +833,15 @@ pub record ExportEntry {
     pub decl_kind           syntax.DeclKind
     pub decl_id             syntax.DeclId
     pub vis                 syntax.VisKind
-    pub is_stage2_generated Bool
+    pub is_stage2_generated bool
     pub origin_file         Text
 }
 
-pure fn ct_hash_text(s Text) Int {
+pure fn ct_hash_text(s Text) int {
     var h = 5381
     var i = 0
     while i < s.len() {
-        h = wrapping { ((h << 5) + h) ^ s.byte_at(i).as(Int) }
+        h = wrapping { ((h << 5) + h) ^ s.byte_at(i).as(int) }
         i = ct_step_inc(i)
     }
     h
@@ -850,10 +850,10 @@ pure fn ct_hash_text(s Text) Int {
 pub record ModuleExportTable {
     pub entries  List[ExportEntry]
     idx_keys     List[Text]
-    idx_vals     List[Int]
-    idx_cap      Int
-    idx_count    Int
-    sym_buckets  List[List[Int]]
+    idx_vals     List[int]
+    idx_cap      int
+    idx_count    int
+    sym_buckets  List[List[int]]
 }
 
 impl ModuleExportTable {
@@ -899,7 +899,7 @@ impl ModuleExportTable {
         }
     }
 
-    pure fn find_sym_bucket(self, symbol_name Text) Int {
+    pure fn find_sym_bucket(self, symbol_name Text) int {
         if self.idx_cap <= 0 || self.idx_count <= 0 {
             return -1
         }
@@ -921,7 +921,7 @@ impl ModuleExportTable {
         -1
     }
 
-    pure fn insert_sym_bucket(inout self, symbol_name Text, bidx Int) {
+    pure fn insert_sym_bucket(inout self, symbol_name Text, bidx int) {
         if self.idx_cap <= 0 || wrapping { (self.idx_count + 1) * 2 } >= self.idx_cap {
             self.grow_idx()
         }
@@ -952,7 +952,7 @@ impl ModuleExportTable {
         decl_kind syntax.DeclKind,
         decl_id syntax.DeclId,
         vis syntax.VisKind,
-        is_stage2 Bool,
+        is_stage2 bool,
         origin_file Text
     )
         ensures len(self.entries) >= old(len(self.entries))
@@ -1112,8 +1112,8 @@ pub record ExpansionOrigin {
     pub label       Text
     pub source_pkg  Text
     pub source_file Text
-    pub line        Int
-    pub col         Int
+    pub line        int
+    pub col         int
 }
 
 impl ExpansionOrigin {
@@ -1138,7 +1138,7 @@ impl ExpansionOrigin {
 }
 
 pub record DeferredComptimeItem {
-    pub module_idx        Int
+    pub module_idx        int
     pub decl_id           syntax.DeclId
     pub origin_pkg        Text
     pub origin_file       Text

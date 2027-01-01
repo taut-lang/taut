@@ -13,11 +13,11 @@ record DagForbidRule {
     to_norm     Text
     to_dot      Text
     reason      Text
-    lineno      Int
+    lineno      int
 }
 
 impl DagForbidRule {
-    pure fn new(from_prefix Text, to_prefix Text, reason Text, lineno Int) DagForbidRule {
+    pure fn new(from_prefix Text, to_prefix Text, reason Text, lineno int) DagForbidRule {
         let fn_s = from_prefix.replace_all("-", "_")
         let tn_s = to_prefix.replace_all("-", "_")
         DagForbidRule {
@@ -36,7 +36,7 @@ impl DagForbidRule {
 record DagPolicy {
     rules         List[DagForbidRule]
     excludes      List[Text]
-    forbid_cycles Bool
+    forbid_cycles bool
 }
 
 impl DagPolicy {
@@ -46,7 +46,7 @@ impl DagPolicy {
         DagPolicy { rules = r, excludes = e, forbid_cycles = false }
     }
 
-    pure fn is_excluded(self, rel Text) Bool {
+    pure fn is_excluded(self, rel Text) bool {
         let n = self.excludes.len()
         var i = 0
         while i < n
@@ -64,11 +64,11 @@ impl DagPolicy {
 
 record ImportRef {
     target Text
-    line   Int
+    line   int
 }
 
 impl ImportRef {
-    pure fn new(target Text, line Int) ImportRef {
+    pure fn new(target Text, line int) ImportRef {
         ImportRef { target, line }
     }
 }
@@ -88,18 +88,18 @@ impl PkgFileInfo {
 
 record EdgeWitness {
     rel    Text
-    line   Int
+    line   int
     target Text
 }
 
 impl EdgeWitness {
-    pure fn new(rel Text, line Int, target Text) EdgeWitness {
+    pure fn new(rel Text, line int, target Text) EdgeWitness {
         EdgeWitness { rel, line, target }
     }
 }
 
 pub record ArchDagGate {
-    pub unit Int
+    pub unit int
 }
 
 impl ArchDagGate {
@@ -107,11 +107,11 @@ impl ArchDagGate {
         s.replace_all("-", "_")
     }
 
-    pure fn prefix_matches_pre(mod_norm Text, pref_norm Text, pref_dot Text) Bool {
+    pure fn prefix_matches_pre(mod_norm Text, pref_norm Text, pref_dot Text) bool {
         mod_norm == pref_norm || mod_norm.starts_with(pref_dot)
     }
 
-    pure fn is_valid_dag_prefix(s Text) Bool {
+    pure fn is_valid_dag_prefix(s Text) bool {
         if s == "." {
             return true
         }
@@ -200,7 +200,7 @@ impl ArchDagGate {
                 if !ArchDagGate.is_valid_dag_prefix(from_p) || !ArchDagGate.is_valid_dag_prefix(to_p) {
                     errors.push(
                         "[H24:arch-dag] arch_dag.txt:" ++ lineno.to_text()
-                        ++ ": invalid module prefix in `" ++ from_p ++ " -> " ++ to_p ++ "`"
+                            ++ ": invalid module prefix in `" ++ from_p ++ " -> " ++ to_p ++ "`"
                     )
                     return None
                 }
@@ -225,7 +225,7 @@ impl ArchDagGate {
         Some(pol)
     }
 
-    pure fn skip_ws_and_comments(src Text, start Int, inout line Int) Int {
+    pure fn skip_ws_and_comments(src Text, start int, inout line int) int {
         let n = src.len()
         var i = start
         while i < n {
@@ -441,9 +441,9 @@ impl ArchDagGate {
         witness collections.Map[Text, EdgeWitness],
         inout errors List[Text]
     ) {
-        var state = collections.Map[Text, Int].new()
+        var state = collections.Map[Text, int].new()
         var stack List[Text] = []
-        var stack_pos = collections.Map[Text, Int].new()
+        var stack_pos = collections.Map[Text, int].new()
         var reported = collections.Set[Text].new()
         var i = 0
         while i < pkg_nodes.len()
@@ -461,9 +461,9 @@ impl ArchDagGate {
         u Text,
         adj collections.Map[Text, List[Text]],
         witness collections.Map[Text, EdgeWitness],
-        inout state collections.Map[Text, Int],
+        inout state collections.Map[Text, int],
         inout stack List[Text],
-        inout stack_pos collections.Map[Text, Int],
+        inout stack_pos collections.Map[Text, int],
         inout reported collections.Set[Text],
         inout errors List[Text]
     ) {
@@ -487,13 +487,12 @@ impl ArchDagGate {
                             var cyc List[Text] = []
                             var sorted_cyc List[Text] = []
                             if slen > 0 && start_idx <= slen {
-                                var k = start_idx
-                                while k < slen
-                                    invariant 0 <= k && k <= slen
-                                {
-                                    cyc.push(stack[k])
-                                    sorted_cyc.push(stack[k])
-                                    k += 1
+                                for ki in 0..stack.len() {
+                                    if ki >= start_idx {
+                                        let item = stack[ki]
+                                        cyc.push(item)
+                                        sorted_cyc.push(item)
+                                    }
                                 }
                             }
                             collections.sort(sorted_cyc)
@@ -505,8 +504,8 @@ impl ArchDagGate {
                                 let w = witness.get(wkey) ?? EdgeWitness.new(u, 1, v)
                                 errors.push(
                                     "[H24:arch-dag] " ++ w.rel ++ ":" ++ w.line.to_text()
-                                    ++ ": import cycle detected: " ++ chain
-                                    ++ " (offending `import " ++ w.target ++ "` violates `forbid_cycles`)"
+                                        ++ ": import cycle detected: " ++ chain
+                                        ++ " (offending `import " ++ w.target ++ "` violates `forbid_cycles`)"
                                 )
                             }
                         } else if sv == 0 {
@@ -607,9 +606,9 @@ impl ArchDagGate {
                 if ArchDagGate.prefix_matches_pre(imp_norm, rule.to_norm, rule.to_dot) {
                     errors.push(
                         "[H24:arch-dag] " ++ rel ++ ":" ++ imp.line.to_text()
-                        ++ ": forbidden dependency `" ++ pkg ++ "` -> `" ++ imp.target
-                        ++ "` (violates `forbid " ++ rule.from_prefix ++ " -> " ++ rule.to_prefix
-                        ++ "`: " ++ rule.reason ++ ")"
+                            ++ ": forbidden dependency `" ++ pkg ++ "` -> `" ++ imp.target
+                            ++ "` (violates `forbid " ++ rule.from_prefix ++ " -> " ++ rule.to_prefix
+                            ++ "`: " ++ rule.reason ++ ")"
                     )
                 }
                 ai += 1

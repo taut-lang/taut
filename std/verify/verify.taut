@@ -54,7 +54,7 @@ pub attr unique_result()
 @builtin_attr("verify.law")
 pub attr law()
 
-comptime fn _verify_has_key(keys List[Text], target Text) Bool {
+comptime fn _verify_has_key(keys List[Text], target Text) bool {
     for k in keys {
         if k == target { return true }
     }
@@ -72,7 +72,7 @@ comptime fn _verify_named_val(keys List[Text], vals List[Text], target Text) Tex
     ""
 }
 
-comptime fn _verify_valid_mc_key(k Text) Bool {
+comptime fn _verify_valid_mc_key(k Text) bool {
     if k == "machine" || k == "name" || k == "case" || k == "init" || k == "events" { return true }
     if k == "step" || k == "fault_step" || k == "invariants" || k == "witnesses" { return true }
     if k == "eventually" || k == "leads_to" || k == "weak_fair" || k == "wf" { return true }
@@ -82,7 +82,7 @@ comptime fn _verify_valid_mc_key(k Text) Bool {
     false
 }
 
-comptime fn _verify_is_pos_int_text(s Text) Bool {
+comptime fn _verify_is_pos_int_text(s Text) bool {
     let n = len(s)
     if n == 0 { return false }
     var all_zero = true
@@ -96,7 +96,7 @@ comptime fn _verify_is_pos_int_text(s Text) Bool {
     !all_zero
 }
 
-comptime fn _verify_check_mc_attr(ae AttrInfo, allow_defaults Bool) {
+comptime fn _verify_check_mc_attr(ae AttrInfo, allow_defaults bool) {
     if len(ae.positional_args) > 0 {
         compile_error_at(
             ae.span,

@@ -6,8 +6,8 @@ import std.ffi
 import std.text
 import taut_compiler.syntax
 
-pub const EFFECT_MAX_DEPTH Int = 64
-pub const EFFECT_MAX_FIXPOINT_ITERS Int = 64
+pub const EFFECT_MAX_DEPTH int = 64
+pub const EFFECT_MAX_FIXPOINT_ITERS int = 64
 
 /// Fail-closed sentinel returned when alias expansion exceeds 32 hops or encounters a cycle.
 /// Function (not `const Text`) so Stage-2 `mir/lower.taut` lowers it as a valid string literal.
@@ -19,7 +19,7 @@ pub pure fn effect_unknown_alias_sentinel() Text {
 // 1. Canonical Effect Mask, Callable Alias Semilattice & Function Summaries
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum AliasKind {
     AliasFn      = 0
@@ -30,9 +30,9 @@ pub enum AliasKind {
 }
 
 pub record EffectMask {
-    pub heap_alloc Bool
-    pub may_trap   Bool
-    pub io         Bool
+    pub heap_alloc bool
+    pub may_trap   bool
+    pub io         bool
 }
 
 impl EffectMask {
@@ -57,18 +57,18 @@ impl EffectMask {
         EffectMask { heap_alloc = false, may_trap = false, io = true }
     }
 
-    pub pure fn is_empty(self) Bool {
+    pub pure fn is_empty(self) bool {
         !self.heap_alloc && !self.may_trap && !self.io
     }
 
-    pub pure fn equals(self, other EffectMask) Bool {
+    pub pure fn equals(self, other EffectMask) bool {
         self.heap_alloc == other.heap_alloc
             && self.may_trap == other.may_trap
             && self.io == other.io
     }
 
     /// Joins `other` into `self`. Returns `true` iff any effect bit flipped false -> true.
-    pure fn union_with(inout self, other EffectMask) Bool {
+    pure fn union_with(inout self, other EffectMask) bool {
         var changed = false
         if other.heap_alloc && !self.heap_alloc {
             self.heap_alloc = true
@@ -101,15 +101,15 @@ pub record LocalFnAlias {
     pub var_name           Text
     pub kind               AliasKind
     pub target_fn          Text
-    pub param_idx          Int
+    pub param_idx          int
     pub target_fns         List[Text]
     pub lambda_effects     EffectMask
-    pub lambda_used_params List[Int]
+    pub lambda_used_params List[int]
     pub lambda_mutated     List[Text]
-    pub has_inout_param    Bool
-    pub is_capturing       Bool
-    pub is_mut             Bool
-    pub binding_id         Int
+    pub has_inout_param    bool
+    pub is_capturing       bool
+    pub is_mut             bool
+    pub binding_id         int
 }
 
 impl LocalFnAlias {
@@ -130,7 +130,7 @@ impl LocalFnAlias {
         }
     }
 
-    pub pure fn to_param(var_name Text, idx Int) LocalFnAlias {
+    pub pure fn to_param(var_name Text, idx int) LocalFnAlias {
         LocalFnAlias {
             var_name = var_name
             kind = AliasKind.AliasParam
@@ -150,10 +150,10 @@ impl LocalFnAlias {
     pub pure fn to_lambda(
         var_name Text,
         eff EffectMask,
-        used_params List[Int],
+        used_params List[int],
         mutated List[Text],
-        has_inout Bool,
-        is_cap Bool
+        has_inout bool,
+        is_cap bool
     ) LocalFnAlias {
         LocalFnAlias {
             var_name = var_name
@@ -188,7 +188,7 @@ impl LocalFnAlias {
         }
     }
 
-    pure fn equals(self, other LocalFnAlias) Bool {
+    pure fn equals(self, other LocalFnAlias) bool {
         self.var_name == other.var_name
             && self.kind.tag() == other.kind.tag()
             && self.target_fn == other.target_fn
@@ -220,7 +220,7 @@ impl LocalFnAlias {
             return a
         }
         var fns List[Text] = []
-        var params List[Int] = []
+        var params List[int] = []
         var mutated List[Text] = []
         var mask = EffectMask.empty()
         effect_absorb_alias_into_choice(a, fns, params, mutated, mask)
@@ -244,9 +244,9 @@ impl LocalFnAlias {
 
 pub record FnEffectSummary {
     pub fn_name            Text
-    pub is_no_heap         Bool
-    pub is_checkfree       Bool
-    pub is_pure            Bool
+    pub is_no_heap         bool
+    pub is_checkfree       bool
+    pub is_pure            bool
     pub fn_type_params       List[Text]
     pub fn_type_param_bounds List[Text]
     pub effect_params        List[Text]
@@ -254,15 +254,15 @@ pub record FnEffectSummary {
     pub all_param_names    List[Text]
     pub param_type_names   List[Text]
     pub ret_type_name      Text
-    pub inout_param_idxs   List[Int]
+    pub inout_param_idxs   List[int]
     pub fn_param_names     List[Text]
-    pub fn_param_idxs      List[Int]
+    pub fn_param_idxs      List[int]
     pub fn_param_eff_vars  List[Text]
-    pub invoked_param_idxs List[Int]
-    pub escaped_param_idxs List[Int]
+    pub invoked_param_idxs List[int]
+    pub escaped_param_idxs List[int]
     pub direct_effects     EffectMask
     pub total_effects      EffectMask
-    pub is_nounwind        Bool
+    pub is_nounwind        bool
     pub span               syntax.Span
 }
 
@@ -293,11 +293,11 @@ impl FnEffectSummary {
         }
     }
 
-    pub pure fn is_polymorphic_hof(self) Bool {
+    pub pure fn is_polymorphic_hof(self) bool {
         self.effect_params.len() > 0 || self.invoked_param_idxs.len() > 0
     }
 
-    pure fn param_idx_by_name(self, name Text) Int {
+    pure fn param_idx_by_name(self, name Text) int {
         var i = 0
         while i < self.fn_param_names.len() && i < self.fn_param_idxs.len() {
             if self.fn_param_names[i] == name {
@@ -308,7 +308,7 @@ impl FnEffectSummary {
         -1
     }
 
-    pure fn add_invoked_param(inout self, pidx Int) Bool {
+    pure fn add_invoked_param(inout self, pidx int) bool {
         if pidx < 0 {
             return false
         }
@@ -323,7 +323,7 @@ impl FnEffectSummary {
         true
     }
 
-    pure fn add_escaped_param(inout self, pidx Int) Bool {
+    pure fn add_escaped_param(inout self, pidx int) bool {
         if pidx < 0 {
             return false
         }
@@ -341,8 +341,8 @@ impl FnEffectSummary {
 
 pub record ExprEffectRes {
     pub mask           EffectMask
-    pub used_params    List[Int]
-    pub escaped_params List[Int]
+    pub used_params    List[int]
+    pub escaped_params List[int]
 }
 
 impl ExprEffectRes {
@@ -350,7 +350,7 @@ impl ExprEffectRes {
         ExprEffectRes { mask = EffectMask.empty(), used_params = [], escaped_params = [] }
     }
 
-    pure fn add_param(inout self, pidx Int) {
+    pure fn add_param(inout self, pidx int) {
         if pidx < 0 {
             return
         }
@@ -360,7 +360,7 @@ impl ExprEffectRes {
         self.add_escaped_param(pidx)
     }
 
-    pure fn add_escaped_param(inout self, pidx Int) {
+    pure fn add_escaped_param(inout self, pidx int) {
         if pidx >= 0 && !effect_int_list_has(self.escaped_params, pidx) {
             self.escaped_params.push(pidx)
         }
@@ -400,11 +400,11 @@ record RecordTypeParams {
 record TraitMethodInfo {
     trait_name       Text
     method_name      Text
-    is_no_heap       Bool
-    is_checkfree     Bool
-    is_pure          Bool
+    is_no_heap       bool
+    is_checkfree     bool
+    is_pure          bool
     all_param_names  List[Text]
-    inout_param_idxs List[Int]
+    inout_param_idxs List[int]
     ret_type_name    Text
 }
 
@@ -431,13 +431,13 @@ record DeferredEntry {
     snap_aliases     List[LocalFnAlias]
     snap_var_tys     List[VarTyEntry]
     snap_scope       List[Text]
-    mutated_bindings List[Int]
+    mutated_bindings List[int]
     mutated_captured List[Text]
 }
 
 record LambdaHeaderInfo {
     params     List[Text]
-    inout_idxs List[Int]
+    inout_idxs List[int]
 }
 
 record VarTyEntry {
@@ -451,9 +451,9 @@ record EffectEnv {
     var_tys          List[VarTyEntry]
     scope_vars       List[Text]
     mutated          List[Text]
-    mutated_ids      List[Int]
+    mutated_ids      List[int]
     captured_mutated List[Text]
-    next_binding_id  Int
+    next_binding_id  int
 }
 
 impl EffectEnv {
@@ -469,7 +469,7 @@ impl EffectEnv {
         }
     }
 
-    pure fn alloc_binding_id(inout self) Int {
+    pure fn alloc_binding_id(inout self) int {
         let id = self.next_binding_id
         self.next_binding_id = v_inc(self.next_binding_id)
         id
@@ -487,7 +487,7 @@ impl EffectEnv {
         }
     }
 
-    pure fn record_mutated_binding(inout self, bid Int) {
+    pure fn record_mutated_binding(inout self, bid int) {
         if bid > 0 && !effect_int_list_has(self.mutated_ids, bid) {
             self.mutated_ids.push(bid)
         }
@@ -554,7 +554,7 @@ impl EffectEnv {
 pure fn effect_absorb_alias_into_choice(
     al LocalFnAlias,
     inout fns List[Text],
-    inout params List[Int],
+    inout params List[int],
     inout mutated List[Text],
     inout mask EffectMask
 ) {
@@ -614,7 +614,7 @@ pure fn effect_shadow_pat(
     pid syntax.PatId,
     inout env EffectEnv,
     inout local_decls List[Text],
-    depth Int
+    depth int
 ) {
     if !pid.is_some() || depth > 32 {
         return
@@ -684,7 +684,7 @@ pure fn effect_add_for_names(raw Text, inout dst List[Text]) {
 }
 
 /// Advances `pos` past ASCII whitespace, `// ...` line comments, and nested `/* ... */` block comments.
-pure fn effect_skip_ws_comments(src Text, pos Int) Int {
+pure fn effect_skip_ws_comments(src Text, pos int) int {
     let n = src.len()
     var i = pos
     var steps = 0
@@ -723,7 +723,7 @@ pure fn effect_skip_ws_comments(src Text, pos Int) Int {
 /// Lexes a lambda parameter header (`|...|`, `||`, `pure |...|`, `async |...|`) using
 /// `syntax.Lexer.tokenize` so comments (`/* ... */`, `// ...`) and `pure`/`async`/`inout`
 /// prefixes match the parser 100%.
-pure fn effect_extract_lambda_header(src Text, start_off Int) LambdaHeaderInfo {
+pure fn effect_extract_lambda_header(src Text, start_off int) LambdaHeaderInfo {
     var empty = LambdaHeaderInfo { params = [], inout_idxs = [] }
     let n = src.len()
     if start_off < 0 || start_off >= n {
@@ -808,7 +808,7 @@ pure fn effect_extract_lambda_header(src Text, start_off Int) LambdaHeaderInfo {
         Err(_) => { return empty }
     }
     var params List[Text] = []
-    var inout_idxs List[Int] = []
+    var inout_idxs List[int] = []
     var ti = 0
     while ti < toks.len() && !toks[ti].is_kind(syntax.TokKind.Pipe) {
         if toks[ti].is_kind(syntax.TokKind.PipePipe) {
@@ -865,7 +865,7 @@ pure fn effect_extract_lambda_header(src Text, start_off Int) LambdaHeaderInfo {
     LambdaHeaderInfo { params = params, inout_idxs = inout_idxs }
 }
 
-pure fn effect_extract_lambda_params(src Text, start_off Int) List[Text] {
+pure fn effect_extract_lambda_params(src Text, start_off int) List[Text] {
     effect_extract_lambda_header(src, start_off).params
 }
 
@@ -876,8 +876,8 @@ pure fn effect_lambda_captures_outer(
     en syntax.ExprNode,
     lam_params List[Text],
     outer_scope List[Text],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if outer_scope.len() == 0 || depth > 32 {
         return false
     }
@@ -891,7 +891,7 @@ pure fn effect_lambda_captures_outer(
     effect_stmts_capture(arena, src, en.stmts, bound, outer_scope, v_inc(depth))
 }
 
-pure fn effect_collect_pat_names(arena syntax.AstArena, pid syntax.PatId, inout dst List[Text], depth Int) {
+pure fn effect_collect_pat_names(arena syntax.AstArena, pid syntax.PatId, inout dst List[Text], depth int) {
     if !pid.is_some() || depth > 32 {
         return
     }
@@ -930,8 +930,8 @@ pure fn effect_stmts_capture(
     stmts List[syntax.StmtId],
     bound List[Text],
     outer_scope List[Text],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 32 {
         return true
     }
@@ -986,8 +986,8 @@ pure fn effect_expr_captures(
     eid syntax.ExprId,
     bound List[Text],
     outer_scope List[Text],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if !eid.is_some() {
         return false
     }
@@ -1133,7 +1133,7 @@ pure fn effect_invalidate_captured_vars(names List[Text], inout env EffectEnv) {
     }
 }
 
-pure fn effect_defer_mark_binding(inout defers List[DeferredEntry], bid Int) {
+pure fn effect_defer_mark_binding(inout defers List[DeferredEntry], bid int) {
     if bid <= 0 {
         return
     }
@@ -1197,8 +1197,8 @@ pure fn effect_resolve_call_arg(
     call_args List[syntax.ExprId],
     call_arg_names List[Text],
     param_names List[Text],
-    pidx Int,
-    has_self Bool
+    pidx int,
+    has_self bool
 ) Option[syntax.ExprId] {
     if pidx < 0 || pidx >= param_names.len() {
         return None
@@ -1224,7 +1224,7 @@ pure fn effect_resolve_call_arg(
     None
 }
 
-pure fn effect_type_is_fn(arena syntax.AstArena, tid syntax.TypeId) Bool {
+pure fn effect_type_is_fn(arena syntax.AstArena, tid syntax.TypeId) bool {
     if !tid.is_some() {
         return false
     }
@@ -1261,14 +1261,14 @@ pure fn effect_type_head_name(arena syntax.AstArena, tid syntax.TypeId) Text {
     }
 }
 
-pure fn effect_expr_is_num_lit(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn effect_expr_is_num_lit(arena syntax.AstArena, eid syntax.ExprId) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => en.kind.tag() == syntax.ExprKind.ExInt.tag() || en.kind.tag() == syntax.ExprKind.ExFloat.tag()
         None => false
     }
 }
 
-pure fn effect_aliases_equal(a List[LocalFnAlias], b List[LocalFnAlias]) Bool {
+pure fn effect_aliases_equal(a List[LocalFnAlias], b List[LocalFnAlias]) bool {
     if a.len() != b.len() {
         return false
     }
@@ -1282,7 +1282,7 @@ pure fn effect_aliases_equal(a List[LocalFnAlias], b List[LocalFnAlias]) Bool {
     true
 }
 
-pure fn effect_int_lists_equal(a List[Int], b List[Int]) Bool {
+pure fn effect_int_lists_equal(a List[int], b List[int]) bool {
     if a.len() != b.len() {
         return false
     }
@@ -1296,7 +1296,7 @@ pure fn effect_int_lists_equal(a List[Int], b List[Int]) Bool {
     true
 }
 
-pure fn effect_text_lists_equal(a List[Text], b List[Text]) Bool {
+pure fn effect_text_lists_equal(a List[Text], b List[Text]) bool {
     if a.len() != b.len() {
         return false
     }
@@ -1310,7 +1310,7 @@ pure fn effect_text_lists_equal(a List[Text], b List[Text]) Bool {
     true
 }
 
-pure fn effect_int_list_has(xs List[Int], v Int) Bool {
+pure fn effect_int_list_has(xs List[int], v int) bool {
     var i = 0
     while i < xs.len() {
         if xs[i] == v { return true }
@@ -1362,22 +1362,22 @@ pure fn effect_clone_texts(src List[Text]) List[Text] {
     out
 }
 
-pure fn effect_is_allocating_method(mname Text) Bool {
+pure fn effect_is_allocating_method(mname Text) bool {
     mname.match("push" | "push_int" | "push_line" | "push_char" | "push_byte" | "push_text" | "append" | "concat"
-        | "clone" | "replace_all" | "split" | "slice" | "to_string" | "finish" | "insert" | "lines" | "to_bytes")
+            | "clone" | "replace_all" | "split" | "slice" | "to_string" | "finish" | "insert" | "lines" | "to_bytes")
 }
-pure fn effect_is_bigint_ty(h Text) Bool { h == "BigInt" || h.ends_with(".BigInt") }
-pure fn effect_is_bigint_method(m Text) Bool {
+pure fn effect_is_bigint_ty(h Text) bool { h == "BigInt" || h.ends_with(".BigInt") }
+pure fn effect_is_bigint_method(m Text) bool {
     m.match("zero" | "one" | "from" | "parse" | "is_zero" | "is_negative" | "is_positive" | "abs" | "neg"
-        | "cmp" | "eq" | "add" | "sub" | "mul" | "div_rem" | "div_checked" | "rem_checked" | "div" | "rem"
-        | "pow" | "to_int" | "to_text" | "display")
+            | "cmp" | "eq" | "add" | "sub" | "mul" | "div_rem" | "div_checked" | "rem_checked" | "div" | "rem"
+            | "pow" | "to_int" | "to_text" | "display")
 }
 
-pure fn effect_is_allocating_static_call(mname Text) Bool {
+pure fn effect_is_allocating_static_call(mname Text) bool {
     mname.match("new" | "filled" | "with_capacity" | "from_int" | "from_float" | "from_bytes" | "zeroed")
 }
 
-pure fn effect_is_combinator_method(mname Text) Bool {
+pure fn effect_is_combinator_method(mname Text) bool {
     mname.match("map" | "filter" | "fold" | "any" | "all" | "and_then" | "map_err" | "unwrap_or_else" | "or_else")
 }
 
@@ -1385,8 +1385,8 @@ pure fn effect_is_no_heap_prim_type_id(
     aliases List[TypeAliasInfo],
     arena syntax.AstArena,
     tid syntax.TypeId,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 16 || !tid.is_some() {
         return false
     }

@@ -25,13 +25,13 @@ pub enum PbtBarrierReject {
 }
 
 pub record PbtBarrierState {
-    pub proved_before  Int
-    pub proved_after   Int
-    pub unknown_count  Int
-    pub refuted_count  Int
-    pub shrink_val     Int
-    pub shrink_req_ok  Bool
-    pub shrink_cex_ok  Bool
+    pub proved_before  int
+    pub proved_after   int
+    pub unknown_count  int
+    pub refuted_count  int
+    pub shrink_val     int
+    pub shrink_req_ok  bool
+    pub shrink_cex_ok  bool
 }
 
 pub pure fn init_pbt_barrier() PbtBarrierState {
@@ -73,11 +73,11 @@ pub pure fn pbt_barrier_fault_shrink_events(s PbtBarrierState) List[PbtBarrierEv
     ]
 }
 
-pub pure fn inv_proved_never_inflated(s PbtBarrierState) Bool {
+pub pure fn inv_proved_never_inflated(s PbtBarrierState) bool {
     s.proved_after == s.proved_before
 }
 
-pub pure fn inv_shrink_preserves_valid_cex(s PbtBarrierState) Bool {
+pub pure fn inv_shrink_preserves_valid_cex(s PbtBarrierState) bool {
     s.shrink_req_ok && s.shrink_cex_ok && s.shrink_val >= 0
 }
 
@@ -171,11 +171,11 @@ pub enum GidMergeReject {
 }
 
 pub record GidMergeState {
-    pub first_gid     Int
-    pub second_gid    Int
-    pub merged        Bool
-    pub fast_w2       Int
-    pub slow_w2       Int
+    pub first_gid     int
+    pub second_gid    int
+    pub merged        bool
+    pub fast_w2       int
+    pub slow_w2       int
 }
 
 pub pure fn init_gid_merge() GidMergeState {
@@ -204,11 +204,11 @@ pub pure fn gid_merge_fault_events(s GidMergeState) List[GidMergeEvent] {
     ]
 }
 
-pub pure fn inv_merge_order_deterministic(s GidMergeState) Bool {
+pub pure fn inv_merge_order_deterministic(s GidMergeState) bool {
     !s.merged || (s.first_gid == 10 && s.second_gid == 20 && s.first_gid < s.second_gid)
 }
 
-pub pure fn inv_bit63_fast_slow_disjoint(s GidMergeState) Bool {
+pub pure fn inv_bit63_fast_slow_disjoint(s GidMergeState) bool {
     s.fast_w2 >= 0 && s.slow_w2 < 0 && s.fast_w2 != s.slow_w2
 }
 

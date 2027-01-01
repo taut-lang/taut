@@ -23,7 +23,7 @@ import taut_nn.gpu
 // 1. Refined Types & Zero-Boilerplate `@verify.checkfree` Loops (No Bounds/Div Checks!)
 // =========================================================================
 
-pub alias Percentage = Int where 0 <= self && self <= 100
+pub alias Percentage = int where 0 <= self && self <= 100
 
 /// Notice: ZERO manual `invariant` needed — Taut auto-synthesizes `0 <= i <= len(scores)`
 /// AND `0 <= sum <= 100 * i` from `List[Percentage]`, eliminates every bounds check, and proves
@@ -57,17 +57,17 @@ pub pure fn weighted_blend(
 @derive(Eq, Serialize, Deserialize)
 pub record Order {
     symbol Text
-    qty    types.Positive[Int]
-    price  types.Positive[Int]
+    qty    types.Positive[int]
+    price  types.Positive[int]
 }
 
-pub pure fn swap_ints(inout a Int, inout b Int) {
+pub pure fn swap_ints(inout a int, inout b int) {
     let tmp = a
     a = b
     b = tmp
 }
 
-pub pure fn apply_fill(inout order Order, filled types.Positive[Int]) Result[Order, Text] {
+pub pure fn apply_fill(inout order Order, filled types.Positive[int]) Result[Order, Text] {
     if filled >= order.qty {
         return Err(f"fill {filled} exceeds order qty {order.qty}")
     }
@@ -82,27 +82,27 @@ pub pure fn apply_fill(inout order Order, filled types.Positive[Int]) Result[Ord
 
 @linear
 pub record DbTransaction {
-    id       Int
-    ops_done Int
+    id       int
+    ops_done int
 }
 
 impl DbTransaction {
-    pub fn begin(id Int) DbTransaction {
+    pub fn begin(id int) DbTransaction {
         DbTransaction { id, ops_done = 0 }
     }
 
     /// `inout self` borrows the linear transaction -> stays alive for more queries!
-    pub fn exec(inout self, rows Int) {
+    pub fn exec(inout self, rows int) {
         self.ops_done = self.ops_done + rows
     }
 
     /// By-value `self` consumes the transaction -> statically prevents use-after-commit!
-    pub fn commit(self) Int {
+    pub fn commit(self) int {
         self.ops_done
     }
 }
 
-pub fn run_safe_transaction() Int {
+pub fn run_safe_transaction() int {
     var tx = DbTransaction.begin(101)
     tx.exec(3)
     tx.exec(4)
@@ -117,14 +117,14 @@ pub fn run_safe_transaction() Int {
 // =========================================================================
 
 @gpu.kernel("elementwise")
-pub fn tour_scale_kernel(src List[Float32], inout dst List[Float32], n UInt32) {
+pub fn tour_scale_kernel(src List[f32], inout dst List[f32], n u32) {
     let i = gpu_global_id_x()
-    if i < (n.as(Int)) {
+    if i < (n.as(int)) {
         dst[i] = src[i] * 2.0
     }
 }
 
-pub fn run_verified_tensor_pipeline() Int {
+pub fn run_verified_tensor_pipeline() int {
     let a tensor.Matrix[2, 3] = tensor.tensor2d_from_data(2, 3, [1.0f32, 2.0f32, 3.0f32, 4.0f32, 5.0f32, 6.0f32])
     let b tensor.Matrix[3, 2] = tensor.tensor2d_from_data(3, 2, [7.0f32, 8.0f32, 9.0f32, 10.0f32, 11.0f32, 12.0f32])
     let c tensor.Matrix[2, 2] = a @ b // Statically proved: Matrix[2, 3] @ Matrix[3, 2] -> Matrix[2, 2]!
@@ -133,14 +133,14 @@ pub fn run_verified_tensor_pipeline() Int {
     // let bad tensor.Matrix[4, 2] = tensor.tensor2d_zeros(4, 2)
     // discard a @ bad
 
-    (c.data[0].as!(Int))
+    (c.data[0].as!(int))
 }
 
 // =========================================================================
 // 5. Run the Full Interactive Tour!
 // =========================================================================
 
-pub fn main() Int {
+pub fn main() int {
     io.println("=== Welcome to the Taut Language Experience Tour ===")
 
     // 1. Refined Types & Bounds-Check-Free Average

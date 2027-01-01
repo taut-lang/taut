@@ -5,9 +5,9 @@
 import std.text
 import taut_compiler.syntax
 
-pub const FRAME_MAX_DEPTH Int = 24
-pub const FRAME_MAX_PATH_DEPTH Int = 6
-pub const FRAME_MAX_FIXPOINT_ITERS Int = 32
+pub const FRAME_MAX_DEPTH int = 24
+pub const FRAME_MAX_PATH_DEPTH int = 6
+pub const FRAME_MAX_FIXPOINT_ITERS int = 32
 
 // ============================================================================
 // 1. Canonical Frame Data Model (`FieldFrameSet`, `ParamFrame`, `FnFrameSummary`)
@@ -17,7 +17,7 @@ pub const FRAME_MAX_FIXPOINT_ITERS Int = 32
 /// either `is_all = true` (whole parameter or unknown paths, fail-closed)
 /// or a sorted, deduplicated list of dotted relative field paths (e.g. `"balance"`, `"inner.pos"`).
 pub record FieldFrameSet {
-    pub is_all Bool
+    pub is_all bool
     pub paths  List[Text]
 }
 
@@ -47,11 +47,11 @@ impl FieldFrameSet {
         fset
     }
 
-    pub pure fn is_empty(self) Bool {
+    pub pure fn is_empty(self) bool {
         !self.is_all && len(self.paths) == 0
     }
 
-    pure fn equals(self, other FieldFrameSet) Bool {
+    pure fn equals(self, other FieldFrameSet) bool {
         if self.is_all != other.is_all {
             return false
         }
@@ -72,7 +72,7 @@ impl FieldFrameSet {
     }
 
     /// Marks the entire parameter as accessed (fail-closed). Returns `true` iff state changed.
-    pure fn set_all(inout self) Bool {
+    pure fn set_all(inout self) bool {
         if self.is_all {
             return false
         }
@@ -84,7 +84,7 @@ impl FieldFrameSet {
     /// Inserts a dotted relative path keeping `self.paths` sorted and deduplicated.
     /// Widens fail-closed to `All` when `path` is empty or exceeds `FRAME_MAX_PATH_DEPTH`.
     /// Returns `true` iff the set grew.
-    pure fn insert(inout self, path Text) Bool {
+    pure fn insert(inout self, path Text) bool {
         if self.is_all {
             return false
         }
@@ -123,7 +123,7 @@ impl FieldFrameSet {
     }
 
     /// Joins `other` into `self` via single-pass O(N + M) sorted merge (zero allocations when unchanged).
-    pure fn union_with(inout self, other FieldFrameSet) Bool {
+    pure fn union_with(inout self, other FieldFrameSet) bool {
         if other.is_empty() {
             return false
         }
@@ -192,7 +192,7 @@ impl FieldFrameSet {
 
     /// Sound prefix-conflict query: returns `true` iff `field_path` is accessed directly,
     /// has an ancestor accessed (`field_path` under `m`), or has a descendant accessed (`m` under `field_path`).
-    pure fn touches_field(self, field_path Text) Bool {
+    pure fn touches_field(self, field_path Text) bool {
         if self.is_all {
             return true
         }
@@ -207,7 +207,7 @@ impl FieldFrameSet {
     }
 
     /// Sound overlap test between two `FieldFrameSet`s (prefix/descendant-aware).
-    pure fn overlaps(self, other FieldFrameSet) Bool {
+    pure fn overlaps(self, other FieldFrameSet) bool {
         if self.is_empty() || other.is_empty() {
             return false
         }
@@ -280,7 +280,7 @@ impl FieldFrameSet {
 
 pub record ParamFrame {
     pub param_name          Text
-    pub is_inout            Bool
+    pub is_inout            bool
     pub reads               FieldFrameSet
     pub writes              FieldFrameSet
     pub len_writes          FieldFrameSet
@@ -288,7 +288,7 @@ pub record ParamFrame {
 }
 
 impl ParamFrame {
-    pub pure fn new(name Text, is_inout Bool) ParamFrame {
+    pub pure fn new(name Text, is_inout bool) ParamFrame {
         ParamFrame {
             param_name = name
             is_inout = is_inout
@@ -299,7 +299,7 @@ impl ParamFrame {
         }
     }
 
-    pure fn fail_closed(name Text, is_inout Bool) ParamFrame {
+    pure fn fail_closed(name Text, is_inout bool) ParamFrame {
         ParamFrame {
             param_name = name
             is_inout = is_inout
@@ -310,24 +310,24 @@ impl ParamFrame {
         }
     }
 
-    pub pure fn has_writes(self) Bool {
+    pub pure fn has_writes(self) bool {
         !self.writes.is_empty()
     }
 
-    pub pure fn has_reads(self) Bool {
+    pub pure fn has_reads(self) bool {
         !self.reads.is_empty()
     }
 }
 
 pub record FnFrameSummary {
     pub fn_name       Text
-    pub is_public     Bool
+    pub is_public     bool
     pub params        List[ParamFrame]
-    pub reads_global  Bool
-    pub writes_global Bool
-    pub is_readonly   Bool
-    pub is_readnone   Bool
-    pub digest        UInt64
+    pub reads_global  bool
+    pub writes_global bool
+    pub is_readonly   bool
+    pub is_readnone   bool
+    pub digest        u64
 }
 
 impl FnFrameSummary {
@@ -359,7 +359,7 @@ impl FnFrameSummary {
         None
     }
 
-    pub pure fn param_at(self, idx Int) Option[ParamFrame] {
+    pub pure fn param_at(self, idx int) Option[ParamFrame] {
         if idx >= 0 && idx < len(self.params) {
             Some(self.params[idx])
         } else {
@@ -405,7 +405,7 @@ impl FnFrameSummary {
 
     /// Deterministic FNV-1a 64-bit digest over the canonical frame summary ONLY
     /// (changes iff `reads`/`writes`/`globals`/`readonly`/`readnone` changes; invariant to body refactors).
-    pure fn compute_digest(self) UInt64 {
+    pure fn compute_digest(self) u64 {
         var h = fnv64_offset_basis()
         h = fnv64_feed_text(h, "frame-v1:")
         h = fnv64_feed_text(h, self.fn_name)
@@ -473,36 +473,36 @@ impl FnFrameSummary {
 // 2. Pure Helpers (FNV-64, Path Ordering/Conflict, Scalar Type Classification)
 // ============================================================================
 
-pure fn fnv64_offset_basis() UInt64 {
+pure fn fnv64_offset_basis() u64 {
     // 0xCBF29CE484222325u64 assembled from 32-bit halves so both Stage-0 and Pure-Taut MIR parse identically.
     wrapping { (0xCBF29CE4u64 << 32u64) | 0x84222325u64 }
 }
 
-pure fn fnv64_prime() UInt64 {
+pure fn fnv64_prime() u64 {
     1099511628211u64
 }
 
-pure fn fnv64_feed_byte(h UInt64, b UInt64) UInt64 {
+pure fn fnv64_feed_byte(h u64, b u64) u64 {
     wrapping { (h ^ (b & 0xFFu64)) * fnv64_prime() }
 }
 
-pure fn fnv64_feed_text(h UInt64, s Text) UInt64 {
+pure fn fnv64_feed_text(h u64, s Text) u64 {
     var acc = h
     let n = s.len()
     var i = 0
     while i < n {
-        let ch = s.byte_at(i).wrapping_as(UInt64)
+        let ch = s.byte_at(i).wrapping_as(u64)
         acc = fnv64_feed_byte(acc, ch)
         i = v_inc(i)
     }
     acc
 }
 
-pure fn fnv64_feed_int(h UInt64, v Int) UInt64 {
+pure fn fnv64_feed_int(h u64, v int) u64 {
     fnv64_feed_text(h, text.from_int(v))
 }
 
-pure fn fnv64_feed_frame_set(h UInt64, fs FieldFrameSet) UInt64 {
+pure fn fnv64_feed_frame_set(h u64, fs FieldFrameSet) u64 {
     if fs.is_all {
         return fnv64_feed_text(h, "*")
     }
@@ -518,7 +518,7 @@ pure fn fnv64_feed_frame_set(h UInt64, fs FieldFrameSet) UInt64 {
     fnv64_feed_byte(acc, 0x5Du64)
 }
 
-pure fn frame_hex_nibble(n Int) Text {
+pure fn frame_hex_nibble(n int) Text {
     let digits = "0123456789abcdef"
     if n >= 0 && n < 16 {
         digits.slice(n, v_inc(n))
@@ -527,20 +527,20 @@ pure fn frame_hex_nibble(n Int) Text {
     }
 }
 
-pure fn frame_u64_to_hex16(v UInt64) Text {
+pure fn frame_u64_to_hex16(v u64) Text {
     let b = text.TextBuilder.new()
     var ni = 0
     while ni < 16 {
         let shift = 60 - ni * 4
-        let sh_u = shift.wrapping_as(UInt64)
-        let nib = wrapping { (v >> sh_u) & 0xFu64 }.wrapping_as(Int)
+        let sh_u = shift.wrapping_as(u64)
+        let nib = wrapping { (v >> sh_u) & 0xFu64 }.wrapping_as(int)
         b.push(frame_hex_nibble(nib))
         ni = v_inc(ni)
     }
     b.finish()
 }
 
-pure fn frame_text_lt(a Text, b Text) Bool {
+pure fn frame_text_lt(a Text, b Text) bool {
     let na = a.len()
     let nb = b.len()
     let lim = if na < nb { na } else { nb }
@@ -556,7 +556,7 @@ pure fn frame_text_lt(a Text, b Text) Bool {
     na < nb
 }
 
-pure fn frame_path_depth(path Text) Int {
+pure fn frame_path_depth(path Text) int {
     if path.is_empty() {
         return 0
     }
@@ -572,7 +572,7 @@ pure fn frame_path_depth(path Text) Int {
 }
 
 /// True iff dotted field paths `a` and `b` alias (equal, `a` is ancestor of `b`, or `b` is ancestor of `a`).
-pure fn frame_path_conflicts(a Text, b Text) Bool {
+pure fn frame_path_conflicts(a Text, b Text) bool {
     let la = a.len()
     let lb = b.len()
     if la == lb {
@@ -584,64 +584,64 @@ pure fn frame_path_conflicts(a Text, b Text) Bool {
     la > 0 && b.byte_at(la) == b'.' && b.starts_with(a)
 }
 
-pure fn frame_is_scalar_ty_name(tname Text) Bool {
+pure fn frame_is_scalar_ty_name(tname Text) bool {
     canonical_prim_type_name(tname).match(
         "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
-        | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Unit"
+            | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
+            | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16" | "Unit"
     )
 }
 
-pure fn frame_is_readonly_builtin_fn(name Text) Bool {
+pure fn frame_is_readonly_builtin_fn(name Text) bool {
     name.match("len" | "abs" | "min" | "max" | "is_finite" | "is_nan" | "float_is_nan")
 }
 
-pure fn frame_is_readonly_method(name Text) Bool {
+pure fn frame_is_readonly_method(name Text) bool {
     name.match(
         "len"
-        | "byte_len"
-        | "is_empty"
-        | "get"
-        | "first"
-        | "last"
-        | "byte_at"
-        | "slice"
-        | "starts_with"
-        | "ends_with"
-        | "contains"
-        | "trim"
-        | "find"
-        | "raw"
-        | "tag"
-        | "is_some"
-        | "is_none"
-        | "is_ok"
-        | "is_err"
-        | "clone"
-        | "to_bytes"
-        | "to_text"
-        | "name"
+            | "byte_len"
+            | "is_empty"
+            | "get"
+            | "first"
+            | "last"
+            | "byte_at"
+            | "slice"
+            | "starts_with"
+            | "ends_with"
+            | "contains"
+            | "trim"
+            | "find"
+            | "raw"
+            | "tag"
+            | "is_some"
+            | "is_none"
+            | "is_ok"
+            | "is_err"
+            | "clone"
+            | "to_bytes"
+            | "to_text"
+            | "name"
     )
 }
 
-pure fn frame_is_mutating_container_method(name Text) Bool {
+pure fn frame_is_mutating_container_method(name Text) bool {
     name.match(
         "push"
-        | "pop"
-        | "clear"
-        | "extend"
-        | "append"
-        | "append_range"
-        | "push_text"
-        | "push_u32_le"
-        | "push_u32_be"
-        | "set"
-        | "put"
-        | "remove"
+            | "pop"
+            | "clear"
+            | "extend"
+            | "append"
+            | "append_range"
+            | "push_text"
+            | "push_u32_le"
+            | "push_u32_be"
+            | "set"
+            | "put"
+            | "remove"
     )
 }
 
-pure fn frame_is_literal_arg(arg Text) Bool {
+pure fn frame_is_literal_arg(arg Text) bool {
     if arg.is_empty() {
         return false
     }
@@ -649,7 +649,7 @@ pure fn frame_is_literal_arg(arg Text) Bool {
         return true
     }
     let b0 = arg.byte_at(0)
-    (b0 >= (b'0'.as(Int)) && b0 <= (b'9'.as(Int))) || b0 == (b'-'.as(Int)) || b0 == (b'"'.as(Int))
+    (b0 >= (b'0'.as(int)) && b0 <= (b'9'.as(int))) || b0 == (b'-'.as(int)) || b0 == (b'"'.as(int))
 }
 
 pure fn frame_ast_type_head(arena syntax.AstArena, tid syntax.TypeId) Text {
@@ -667,7 +667,7 @@ pure fn frame_ast_type_head(arena syntax.AstArena, tid syntax.TypeId) Text {
     ""
 }
 
-pure fn frame_text_list_contains(xs List[Text], target Text) Bool {
+pure fn frame_text_list_contains(xs List[Text], target Text) bool {
     var i = 0
     while i < len(xs) {
         if xs[i] == target {
@@ -694,7 +694,7 @@ pure fn frame_push_unique(inout xs List[Text], v Text) {
     }
 }
 
-pure fn frame_collect_pat_names(arena syntax.AstArena, pid syntax.PatId, inout out List[Text], depth Int) {
+pure fn frame_collect_pat_names(arena syntax.AstArena, pid syntax.PatId, inout out List[Text], depth int) {
     if depth > 12 || !pid.is_some() {
         return
     }
@@ -706,7 +706,7 @@ pure fn frame_collect_pat_names(arena syntax.AstArena, pid syntax.PatId, inout o
         syntax.PatKind.PatIdent | syntax.PatKind.PatBind => {
             if !(pn.kind.tag() == syntax.PatKind.PatBind.tag() && pn.incl) && !pn.name.is_empty() {
                 let b0 = pn.name.byte_at(0)
-                if !(b0 >= (b'A'.as(Int)) && b0 <= (b'Z'.as(Int))) {
+                if !(b0 >= (b'A'.as(int)) && b0 <= (b'Z'.as(int))) {
                     frame_push_unique(out, pn.name)
                 }
             }
@@ -772,12 +772,12 @@ pure fn project_call_frame_places(f FnFrameSummary, args List[Text]) (FieldFrame
 // ============================================================================
 
 /// Deterministic FNV-1a 64-bit hash over UTF-8 bytes (zero external deps, self-hostable).
-pure fn v_fnv1a_text(s Text) Int {
+pure fn v_fnv1a_text(s Text) int {
     var h = -3750763034362895579
     let n = s.len()
     var i = 0
     while i < n {
-        let b = s.byte_at(i).as(Int)
+        let b = s.byte_at(i).as(int)
         h = wrapping { (h ^ b) * 1099511628211 }
         i = v_inc(i)
     }
@@ -785,13 +785,13 @@ pure fn v_fnv1a_text(s Text) Int {
 }
 
 /// Deterministic FNV-1a 64-bit hash over a `(k1, k2)` pair with zero string concatenation.
-pure fn v_fnv1a_pair(a Text, b Text) Int {
+pure fn v_fnv1a_pair(a Text, b Text) int {
     var h = v_fnv1a_text(a)
     h = wrapping { (h ^ 31) * 1099511628211 }
     let nb = b.len()
     var i = 0
     while i < nb {
-        let ch = b.byte_at(i).as(Int)
+        let ch = b.byte_at(i).as(int)
         h = wrapping { (h ^ ch) * 1099511628211 }
         i = v_inc(i)
     }
@@ -801,10 +801,10 @@ pure fn v_fnv1a_pair(a Text, b Text) Int {
 /// Deterministic open-addressing `Text -> Int` hash index (`-1` = empty slot).
 pub record StrIndex {
     pub keys        List[Text]
-    pub vals        List[Int]
-    pub cap         Int
-    pub count       Int
-    pub indexed_len Int
+    pub vals        List[int]
+    pub cap         int
+    pub count       int
+    pub indexed_len int
 }
 
 impl StrIndex {
@@ -812,7 +812,7 @@ impl StrIndex {
         StrIndex { keys = [], vals = [], cap = 0, count = 0, indexed_len = 0 }
     }
 
-    pub pure fn with_capacity(min_entries Int) StrIndex
+    pub pure fn with_capacity(min_entries int) StrIndex
         ensures result.cap >= 16 && result.count == 0 && result.indexed_len == 0
     {
         var c = 16
@@ -866,7 +866,7 @@ impl StrIndex {
         }
     }
 
-    pub pure fn get(self, key Text) Int
+    pub pure fn get(self, key Text) int
         ensures (self.cap <= 0 || self.count <= 0) => result == -1
     {
         if self.cap <= 0 || self.count <= 0 {
@@ -890,7 +890,7 @@ impl StrIndex {
         -1
     }
 
-    pub pure fn insert_if_absent(inout self, key Text, val Int)
+    pub pure fn insert_if_absent(inout self, key Text, val int)
         ensures (val == -1 => self.indexed_len == old(self.indexed_len))
         && (val != -1 => self.indexed_len >= old(self.indexed_len))
     {
@@ -922,7 +922,7 @@ impl StrIndex {
         self.indexed_len = next_il
     }
 
-    pure fn put(inout self, key Text, val Int) {
+    pure fn put(inout self, key Text, val int) {
         if val == -1 {
             return
         }
@@ -956,10 +956,10 @@ impl StrIndex {
 pub record StrPairIndex {
     pub k1          List[Text]
     pub k2          List[Text]
-    pub vals        List[Int]
-    pub cap         Int
-    pub count       Int
-    pub indexed_len Int
+    pub vals        List[int]
+    pub cap         int
+    pub count       int
+    pub indexed_len int
 }
 
 impl StrPairIndex {
@@ -967,7 +967,7 @@ impl StrPairIndex {
         StrPairIndex { k1 = [], k2 = [], vals = [], cap = 0, count = 0, indexed_len = 0 }
     }
 
-    pub pure fn with_capacity(min_entries Int) StrPairIndex
+    pub pure fn with_capacity(min_entries int) StrPairIndex
         ensures result.cap >= 16 && result.count == 0 && result.indexed_len == 0
     {
         var c = 16
@@ -1027,7 +1027,7 @@ impl StrPairIndex {
         }
     }
 
-    pub pure fn get(self, a Text, b Text) Int
+    pub pure fn get(self, a Text, b Text) int
         ensures (self.cap <= 0 || self.count <= 0) => result == -1
     {
         if self.cap <= 0 || self.count <= 0 {
@@ -1051,13 +1051,13 @@ impl StrPairIndex {
         -1
     }
 
-    pure fn set_indexed_len(inout self, n Int)
+    pure fn set_indexed_len(inout self, n int)
         ensures self.indexed_len == n
     {
         self.indexed_len = n
     }
 
-    pub pure fn insert_if_absent(inout self, a Text, b Text, val Int)
+    pub pure fn insert_if_absent(inout self, a Text, b Text, val int)
         ensures (val == -1 => self.indexed_len == old(self.indexed_len))
         && (val != -1 => self.indexed_len >= old(self.indexed_len))
     {
@@ -1116,13 +1116,15 @@ impl TypeTable {
             di = v_inc(di)
         }
         self.fn_idx = StrIndex.with_capacity(len(self.fns))
-        var fi = 0; let n_fn = len(self.fns)
+        var fi = 0
+        let n_fn = len(self.fns)
         while fi < n_fn && fi < len(self.fns) {
             self.fn_idx.insert_if_absent(self.fns[fi].name, fi)
             fi = v_inc(fi)
         }
         self.method_idx = StrPairIndex.with_capacity(len(self.methods))
-        var mi = 0; let n_m = len(self.methods)
+        var mi = 0
+        let n_m = len(self.methods)
         while mi < n_m && mi < len(self.methods) {
             let idx = mi
             self.method_idx.insert_if_absent(self.methods[mi].owner, self.methods[mi].name, idx)
@@ -1211,7 +1213,7 @@ impl TypeTable {
         syntax.TypeId.none()
     }
 
-    pure fn find_record_decl_idx(self, rec_name Text) Int {
+    pure fn find_record_decl_idx(self, rec_name Text) int {
         if !self.rec_arena_indexed {
             return -1
         }
@@ -1222,7 +1224,7 @@ impl TypeTable {
         -1
     }
 
-    pure fn record_has_any_where(self, rec_name Text) Bool {
+    pure fn record_has_any_where(self, rec_name Text) bool {
         if !self.rec_arena_indexed {
             return true
         }
@@ -1293,28 +1295,30 @@ impl EffectAnalyzer {
             si = v_inc(si)
         }
         self.rec_field_idx = StrPairIndex.with_capacity(len(self.record_fields))
-        var ri = 0; let n_rf = len(self.record_fields)
+        var ri = 0
+        let n_rf = len(self.record_fields)
         while ri < n_rf && ri < len(self.record_fields) {
             let idx = ri
             self.rec_field_idx.insert_if_absent(self.record_fields[ri].rec_name, self.record_fields[ri].field_name, idx)
             ri = v_inc(ri)
         }
         self.rec_tparam_idx = StrIndex.with_capacity(len(self.record_tparams))
-        var ti = 0; let n_rt = len(self.record_tparams)
+        var ti = 0
+        let n_rt = len(self.record_tparams)
         while ti < n_rt && ti < len(self.record_tparams) {
             self.rec_tparam_idx.insert_if_absent(self.record_tparams[ti].rec_name, ti)
             ti = v_inc(ti)
         }
     }
 
-    pure fn find_trait_impl_summaries(self, owner Text, mname Text) List[Int] {
+    pure fn find_trait_impl_summaries(self, owner Text, mname Text) List[int] {
         if self.summary_idx.indexed_len == len(self.summaries) {
             let tb = self.trait_sfx_idx.get(owner, mname)
             if tb >= 0 && tb < len(self.trait_sfx_buks) { return self.trait_sfx_buks[tb] }
             return []
         }
         let tsuf = "::" ++ owner ++ "." ++ mname
-        var out List[Int] = []
+        var out List[int] = []
         var i = 0
         while i < len(self.summaries) {
             if self.summaries[i].fn_name.ends_with(tsuf) { out.push(i) }
@@ -1323,14 +1327,14 @@ impl EffectAnalyzer {
         out
     }
 
-    pure fn find_method_sfx_summaries(self, mname Text) List[Int] {
+    pure fn find_method_sfx_summaries(self, mname Text) List[int] {
         if self.summary_idx.indexed_len == len(self.summaries) {
             let mb = self.method_sfx_idx.get(mname)
             if mb >= 0 && mb < len(self.method_sfx_buks) { return self.method_sfx_buks[mb] }
             return []
         }
         let sfx = "." ++ mname
-        var out List[Int] = []
+        var out List[int] = []
         var i = 0
         while i < len(self.summaries) {
             if self.summaries[i].fn_name.ends_with(sfx) { out.push(i) }

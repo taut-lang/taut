@@ -5,32 +5,32 @@
 // verified `requires`/`ensures` contracts, recursion (`fib`, `gcd`), loops, and ghost erasure.
 
 pub record InnerSlot {
-    pub val Int
+    pub val int
 }
 
 pub record OuterFrame {
     pub inner InnerSlot
-    pub bias  Int
+    pub bias  int
 }
 
 pub enum MiniOp {
-    OpPush(Int)
-    OpAdd(Int)
-    OpMul(Int)
+    OpPush(int)
+    OpAdd(int)
+    OpMul(int)
     OpHalt
 }
 
-pub pure fn make_outer_frame(base Int, bias Int) OuterFrame {
+pub pure fn make_outer_frame(base int, bias int) OuterFrame {
     OuterFrame { inner = InnerSlot { val = base }, bias = bias }
 }
 
 /// DEF-134 nested projection test: borrows `inner` out of fresh `OuterFrame` temporary.
-pub pure fn eval_nested_frame(base Int, bias Int) Int {
+pub pure fn eval_nested_frame(base int, bias int) int {
     let v = make_outer_frame(base, bias).inner.val
     v + bias
 }
 
-pub pure fn eval_op(acc Int, op MiniOp) Int {
+pub pure fn eval_op(acc int, op MiniOp) int {
     match op {
         MiniOp.OpPush(x) => x
         MiniOp.OpAdd(x) => acc + x
@@ -39,7 +39,7 @@ pub pure fn eval_op(acc Int, op MiniOp) Int {
     }
 }
 
-pub pure fn fib(n Int) Int
+pub pure fn fib(n int) int
     requires n >= 0 && n <= 30
 {
     if n <= 1 {
@@ -49,7 +49,7 @@ pub pure fn fib(n Int) Int
     }
 }
 
-pub pure fn gcd(a Int, b Int) Int
+pub pure fn gcd(a int, b int) int
     requires a >= 0 && b >= 0
 {
     if b <= 0 {
@@ -60,7 +60,7 @@ pub pure fn gcd(a Int, b Int) Int
 }
 
 /// Evaluates a tiny stack/accumulator bytecode sequence deterministically.
-pub pure fn run_mini_compiler_vm() Int {
+pub pure fn run_mini_compiler_vm() int {
     var acc = eval_op(0, MiniOp.OpPush(10))
     acc = eval_op(acc, MiniOp.OpAdd(11))
     acc = eval_op(acc, MiniOp.OpMul(2))
@@ -68,7 +68,7 @@ pub pure fn run_mini_compiler_vm() Int {
     acc
 }
 
-pub fn main() Int {
+pub fn main() int {
     ghost {
         let proof_tag = 999999
         discard proof_tag

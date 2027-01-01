@@ -21,11 +21,11 @@ impl Resolver {
         decl_id syntax.DeclId,
         param_names List[Text],
         param_tys List[SemTypeId],
-        offset Int,
-        arg_count Int,
+        offset int,
+        arg_count int,
         arg_names List[Text],
         arg_tys List[SemTypeId]
-    ) (Bool, Bool) {
+    ) (bool, bool) {
         let plan = match bind_callee_call_args(arena, decl_id, param_names, offset, arg_count, arg_names) {
             Ok(p) => p
             Err(_) => { return (false, false) }
@@ -73,8 +73,8 @@ impl Resolver {
         arena syntax.AstArena,
         owner Text,
         mname Text,
-        want_self Bool,
-        arg_count Int,
+        want_self bool,
+        arg_count int,
         arg_names List[Text],
         arg_tys List[SemTypeId]
     ) Option[MethodInfo] {
@@ -123,7 +123,7 @@ impl Resolver {
         arena syntax.AstArena,
         owner Text,
         en syntax.ExprNode,
-        want_self Bool,
+        want_self bool,
         arg_tys List[SemTypeId]
     ) Option[MethodInfo] {
         self.find_method_overload(arena, owner, en.text, want_self, en.args.len(), en.arg_names, arg_tys)
@@ -135,7 +135,7 @@ impl Resolver {
         self,
         arena syntax.AstArena,
         fname Text,
-        arg_count Int,
+        arg_count int,
         arg_names List[Text],
         arg_tys List[SemTypeId]
     ) Option[FnSigInfo] {
@@ -181,7 +181,7 @@ impl Resolver {
         callee_name Text,
         param_name Text,
         elem_ty SemTypeId,
-        pack_indices List[Int],
+        pack_indices List[int],
         arg_tys List[SemTypeId],
         sp syntax.Span
     ) {
@@ -198,8 +198,8 @@ impl Resolver {
                     self.add_diag(
                         DiagCode.E0205,
                         "argument `" ++ param_name ++ "` of `" ++ callee_name ++ "` expects `"
-                        ++ self.types.get(elem_ty).display_name() ++ "`, found `"
-                        ++ self.types.get(arg_tys[ai]).display_name() ++ "`",
+                            ++ self.types.get(elem_ty).display_name() ++ "`, found `"
+                            ++ self.types.get(arg_tys[ai]).display_name() ++ "`",
                         "",
                         sp
                     )
@@ -218,8 +218,8 @@ pure fn find_arity_matching_method_overload(
     types TypeTable,
     owner Text,
     mname Text,
-    off Int,
-    arg_count Int,
+    off int,
+    arg_count int,
     arg_names List[Text]
 ) Option[MethodInfo] {
     let base_owner = if owner.contains("[") { strip_generic_inst_args(owner) } else { owner }
@@ -239,7 +239,7 @@ pure fn find_arity_matching_fn_overload(
     arena syntax.AstArena,
     types TypeTable,
     fname Text,
-    arg_count Int,
+    arg_count int,
     arg_names List[Text]
 ) Option[FnSigInfo] {
     var i = 0
@@ -259,7 +259,7 @@ pure fn resolve_l0_method_overload(
     types TypeTable,
     owner Text,
     mname Text,
-    arg_count Int,
+    arg_count int,
     arg_names List[Text]
 ) Option[MethodInfo] {
     let first = match types.find_method(owner, mname) { Some(m) => m, None => { return None } }
@@ -277,7 +277,7 @@ pure fn resolve_l0_fn_overload(
     arena syntax.AstArena,
     types TypeTable,
     fname Text,
-    arg_count Int,
+    arg_count int,
     arg_names List[Text]
 ) Option[FnSigInfo] {
     let first = match types.find_fn(fname) { Some(f) => f, None => { return None } }
@@ -317,7 +317,7 @@ impl Resolver {
         inout self,
         callee_name Text,
         sl syntax.SlotBinding,
-        pi Int,
+        pi int,
         param_names List[Text],
         param_tys List[SemTypeId],
         arg_tys List[SemTypeId],
@@ -336,8 +336,8 @@ impl Resolver {
                     self.add_diag(
                         DiagCode.E0205,
                         "argument `" ++ param_names[pi] ++ "` of `" ++ callee_name ++ "` expects `"
-                        ++ self.types.get(param_tys[pi]).display_name() ++ "`, found `"
-                        ++ self.types.get(arg_tys[sl.arg_index]).display_name() ++ "`",
+                            ++ self.types.get(param_tys[pi]).display_name() ++ "`, found `"
+                            ++ self.types.get(arg_tys[sl.arg_index]).display_name() ++ "`",
                         "",
                         sp
                     )
@@ -358,7 +358,7 @@ impl Resolver {
         recv_t Ty,
         recv_owner Text,
         method_name Text,
-        argc Int
+        argc int
     ) Option[SemTypeId] {
         if recv_t.name.match("Ptr" | "MutPtr") || recv_t.name.starts_with("Ptr[")
             || recv_t.name.starts_with("MutPtr[") {
@@ -429,7 +429,7 @@ impl Resolver {
         eid syntax.ExprId,
         type_qual_name Text,
         method_name Text,
-        argc Int
+        argc int
     ) Option[SemTypeId] {
         let ok = if type_qual_name == "Float32x4" {
             (method_name == "new" && argc == 4) || (method_name == "splat" && argc == 1)
@@ -471,7 +471,7 @@ impl Resolver {
         recv_id SemTypeId,
         recv_name Text,
         method_name Text,
-        argc Int
+        argc int
     ) Option[SemTypeId] {
         if !effect_is_simd_vec_ty(recv_name) { return None }
         var rty_opt Option[SemTypeId] = None
@@ -522,7 +522,7 @@ impl Resolver {
             if method_name == "lane_u64" && argc == 1 {
                 rty_opt = Some(self.types.lookup_named_type("UInt64"))
             } else if (method_name.match("and" | "or" | "xor" | "aes_enc" | "aes_enc_last" | "aes_dec" | "aes_dec_last")
-                && argc == 1) || (method_name == "aes_imc" && argc == 0) {
+                    && argc == 1) || (method_name == "aes_imc" && argc == 0) {
                 rty_opt = Some(recv_id)
             }
         }
@@ -532,7 +532,7 @@ impl Resolver {
         rty_opt
     }
 
-    pure fn is_imported_mod_prefix(self, qual_prefix Text) Bool {
+    pure fn is_imported_mod_prefix(self, qual_prefix Text) bool {
         if qual_prefix.is_empty() { return false }
         list_has_text(self.imported_mods, qual_prefix)
             || list_has_text(self.imported_mods, self.pat_short_variant(qual_prefix))
@@ -584,14 +584,14 @@ impl Resolver {
         scrut_t Ty,
         sp syntax.Span,
         inout covered List[Text],
-        inout has_wild Bool
+        inout has_wild bool
     ) {
         let short_v = self.pat_short_variant(pn.name)
         let qual_prefix = self.pat_qual_prefix(pn.name)
         let scrut_owns_short = scrut_t.kind.tag() == TyKind.TyEnum.tag()
             && self.enum_has_variant(scrut_t.name, short_v)
             && (qual_prefix.is_empty() || qual_prefix == scrut_t.name
-            || qual_prefix.ends_with("." ++ scrut_t.name))
+                || qual_prefix.ends_with("." ++ scrut_t.name))
         let is_builtin_res = !scrut_owns_short && (short_v == "Ok" || short_v == "Err")
             && (qual_prefix.is_empty() || qual_prefix == "Result" || qual_prefix.ends_with(".Result"))
         let is_builtin_opt = !scrut_owns_short && (short_v == "Some" || short_v == "None")
@@ -618,7 +618,7 @@ impl Resolver {
                     self.add_diag(
                         DiagCode.E0205,
                         "constant pattern `" ++ pn.name ++ "` of type `" ++ self.types.get(cty).display_name()
-                        ++ "` cannot match scrutinee type `" ++ scrut_t.display_name() ++ "`",
+                            ++ "` cannot match scrutinee type `" ++ scrut_t.display_name() ++ "`",
                         "",
                         sp
                     )
@@ -703,8 +703,8 @@ impl Resolver {
         }
         if is_range_idx
             && (tgt_t.kind.tag() == TyKind.TyList.tag()
-            || tgt_t.kind.tag() == TyKind.TyBytes.tag()
-            || tgt_t.kind.tag() == TyKind.TyText.tag()) {
+                || tgt_t.kind.tag() == TyKind.TyBytes.tag()
+                || tgt_t.kind.tag() == TyKind.TyText.tag()) {
             tgt_id
         } else if tgt_t.kind.tag() == TyKind.TyList.tag() {
             tgt_t.elem

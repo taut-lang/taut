@@ -92,7 +92,7 @@ pub ghost pure fn lemma_sqrt2_descent_step(p Int, q Int)
 
 /// Terminating executable Euclidean GCD with explicit well-founded `decreases y` termination proof
 /// and proven bounds `0 < result <= min(a, b)` for positive integers.
-pub pure fn gcd(a Int, b Int) Int
+pub pure fn gcd(a int, b int) int
     requires a > 0 && b > 0
     ensures result > 0 && result <= a && result <= b
 {
@@ -113,7 +113,7 @@ pub pure fn gcd(a Int, b Int) Int
 
 /// Verified LCM computed via division-first to prevent intermediate overflow.
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_lcm_contract")
-pub pure fn lcm(a Int where self > 0 && self <= 1000000, b Int where self > 0 && self <= 1000000) Int
+pub pure fn lcm(a int where self > 0 && self <= 1000000, b int where self > 0 && self <= 1000000) int
     ensures result > 0
 {
     let g = gcd(a, b)

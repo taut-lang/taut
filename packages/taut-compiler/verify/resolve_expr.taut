@@ -46,7 +46,7 @@ pure fn bitfield_record_repr_name(arena syntax.AstArena, rec_name Text) Text {
     ""
 }
 
-pure fn l0_expr_is_embed_const(arena syntax.AstArena, eid syntax.ExprId, lens List[EmbedLenEntry]) Bool {
+pure fn l0_expr_is_embed_const(arena syntax.AstArena, eid syntax.ExprId, lens List[EmbedLenEntry]) bool {
     match arena_get_expr(arena, eid) {
         Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
             var i = 0
@@ -95,7 +95,7 @@ pure fn int_lit_suffix_type_head(raw Text) Text {
 }
 
 impl Resolver {
-    pure fn check_expr(inout self, arena syntax.AstArena, owner Text, eid syntax.ExprId, depth Int) SemTypeId {
+    pure fn check_expr(inout self, arena syntax.AstArena, owner Text, eid syntax.ExprId, depth int) SemTypeId {
         if depth > VERIFY_MAX_DEPTH {
             return self.types.ty_unknown()
         }
@@ -296,10 +296,25 @@ impl Resolver {
                 }
                 if !is_dot_type_prop {
                     var is_scalar_const = false
-                    match resolve_scalar_assoc_const_lhs(self.types, self.syms, arena, en.lhs, en.text) {
-                        Some(sct) => {
-                            is_scalar_const = true
-                            res = sct
+                    match arena_get_expr(arena, en.lhs) {
+                        Some(ln) => {
+                            if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && self.syms.lookup(ln.text).is_none() {
+                                match resolve_scalar_assoc_const_type(self.types, ln.text, en.text) {
+                                    Some(sct) => {
+                                        is_scalar_const = true
+                                        res = sct
+                                    }
+                                    None => {
+                                        match self.resolve_assoc_const_or_enum_count(ln.text, en.text) {
+                                            Some(act) => {
+                                                is_scalar_const = true
+                                                res = act
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                }
+                            }
                         }
                         None => {}
                     }
@@ -428,7 +443,7 @@ impl Resolver {
                     self.add_diag(
                         DiagCode.E0205,
                         "`if` branch type mismatch: `" ++ self.types.get(t_ty).display_name()
-                        ++ "` vs `" ++ self.types.get(e_ty).display_name() ++ "`",
+                            ++ "` vs `" ++ self.types.get(e_ty).display_name() ++ "`",
                         "ensure both `if` and `else` branches produce compatible types",
                         en.span
                     )
@@ -476,7 +491,7 @@ impl Resolver {
                     self.add_diag(
                         DiagCode.E0205,
                         "`?` error type mismatch: expected `" ++ self.types.get(ret_t.extra).display_name()
-                        ++ "`, found `" ++ self.types.get(it.extra).display_name() ++ "`",
+                            ++ "`, found `" ++ self.types.get(it.extra).display_name() ++ "`",
                         "",
                         en.span
                     )
@@ -549,7 +564,7 @@ impl Resolver {
         res
     }
 
-    pure fn stmt_list_diverges_resolved(self, arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+    pure fn stmt_list_diverges_resolved(self, arena syntax.AstArena, stmts List[syntax.StmtId], depth int) bool {
         if depth > 64 { return false }
         var i = 0
         while i < stmts.len() {
@@ -574,7 +589,7 @@ impl Resolver {
         false
     }
 
-    pure fn expr_diverges_resolved(self, arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    pure fn expr_diverges_resolved(self, arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
         if depth > 64 || !eid.is_some() { return false }
         let en = match arena_get_expr(arena, eid) {
             Some(n) => n
@@ -620,7 +635,7 @@ impl Resolver {
         eid syntax.ExprId,
         en syntax.ExprNode,
         expected_ret_ty SemTypeId,
-        depth Int
+        depth int
     ) SemTypeId {
         match self.check_alg_method_call(arena, owner, eid, en, expected_ret_ty, depth) { Some(at) => { return at } None => {} }
         if en.text == "offset_of" {
@@ -784,31 +799,20 @@ impl Resolver {
         }
         if en.text == "raw" && en.args.len() == 0 && recv_t.kind.tag() == TyKind.TyRecord.tag() {
             let bf_repr = bitfield_record_repr_name_indexed(arena, self.types, recv_t.name)
-            if !bf_repr.is_empty() {
-                return self.types.lookup_named_type(bf_repr)
-            }
+            if !bf_repr.is_empty() { return self.types.lookup_named_type(bf_repr) }
         }
-        if en.text == "tag" && recv_t.kind.tag() == TyKind.TyEnum.tag() {
-            return self.types.ty_int()
-        }
+        if en.text == "tag" && recv_t.kind.tag() == TyKind.TyEnum.tag() { return self.types.ty_int() }
         if en.text == "len"
             && (recv_t.kind.tag() == TyKind.TyList.tag() || recv_t.kind.tag() == TyKind.TyText.tag()
-            || recv_t.kind.tag() == TyKind.TyBytes.tag()
-            || recv_t.name == "Span" || recv_t.name.starts_with("Span[")
-            || recv_t.name == "MutSpan" || recv_t.name.starts_with("MutSpan[")) {
-            return self.types.ty_int()
-        }
+                || recv_t.kind.tag() == TyKind.TyBytes.tag() || recv_t.name == "Span"
+                || recv_t.name.starts_with("Span[") || recv_t.name == "MutSpan"
+                || recv_t.name.starts_with("MutSpan[") || recv_t.name == "EmbedDir") { return self.types.ty_int() }
+        match self.resolve_embed_dir_method_ty(recv_t.name, en.text) { Some(et) => { return et }, None => {} }
         if en.text == "as_ptr" && en.args.len() == 0
             && (recv_t.name == "Span" || recv_t.name.starts_with("Span[")
-            || recv_t.name == "MutSpan" || recv_t.name.starts_with("MutSpan[")) {
-            return self.types.lookup_named_type("CStr")
-        }
-        if en.text == "push" && recv_t.kind.tag() == TyKind.TyList.tag() {
-            return self.types.ty_unit()
-        }
-        if en.text == "pop" && recv_t.kind.tag() == TyKind.TyList.tag() {
-            return self.types.intern_compound(TyKind.TyOption, "Option", recv_t.elem, self.types.ty_unknown())
-        }
+                || recv_t.name == "MutSpan" || recv_t.name.starts_with("MutSpan[")) { return self.types.lookup_named_type("CStr") }
+        if en.text == "push" && recv_t.kind.tag() == TyKind.TyList.tag() { return self.types.ty_unit() }
+        if en.text == "pop" && recv_t.kind.tag() == TyKind.TyList.tag() { return self.types.intern_compound(TyKind.TyOption, "Option", recv_t.elem, self.types.ty_unknown()) }
         if en.text == "enumerate" && recv_t.kind.tag() == TyKind.TyList.tag() {
             let tup_ty = self.types.intern_compound(TyKind.TyTuple, "Tuple", self.types.ty_int(), recv_t.elem)
             return self.types.intern_compound(TyKind.TyList, "List", tup_ty, self.types.ty_unknown())
@@ -825,7 +829,7 @@ impl Resolver {
         }
         if en.text == "to_text"
             && (recv_t.name.is_empty()
-            || self.find_method_ov(arena, recv_t.name, en, true, arg_tys).is_none()) {
+                || self.find_method_ov(arena, recv_t.name, en, true, arg_tys).is_none()) {
             return self.types.ty_text()
         }
         if en.text == "to_bytes" {
@@ -837,7 +841,7 @@ impl Resolver {
         if recv_t.is_int_scalar()
             && en.text.match(
             "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
-            | "saturating_add" | "saturating_sub" | "saturating_mul"
+                | "saturating_add" | "saturating_sub" | "saturating_mul"
         ) {
             return recv_id
         }
@@ -893,7 +897,7 @@ impl Resolver {
         eid syntax.ExprId,
         en syntax.ExprNode,
         expected_ret_ty SemTypeId,
-        depth Int
+        depth int
     ) SemTypeId {
         let arg_tys = self.check_alg_call_args(arena, owner, en, depth)
         match arena_get_expr(arena, en.lhs) {
@@ -955,7 +959,7 @@ impl Resolver {
         self.types.ty_unknown()
     }
 
-    pure fn check_match_expr(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth Int) SemTypeId {
+    pure fn check_match_expr(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth int) SemTypeId {
         let scrut_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
         let scrut_t = self.types.get(scrut_id)
         var has_wild = false
@@ -1083,8 +1087,8 @@ impl Resolver {
         scrut_t Ty,
         sp syntax.Span,
         inout covered List[Text],
-        inout has_wild Bool,
-        depth Int
+        inout has_wild bool,
+        depth int
     ) {
         if depth > 24 || !pid.is_some() {
             return
@@ -1191,7 +1195,7 @@ impl Resolver {
         sc ScopeId,
         pid syntax.PatId,
         expected_ty SemTypeId,
-        depth Int
+        depth int
     ) {
         if depth > 24 || !pid.is_some() {
             return

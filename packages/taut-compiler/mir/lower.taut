@@ -13,10 +13,10 @@ pub record LoopTargets {
 
 pub record ConstBinding {
     pub name          Text
-    pub val           Int
+    pub val           int
     pub str_val       Text
     pub ty            MirType
-    pub is_embed_blob Bool
+    pub is_embed_blob bool
 }
 
 pub record LocalScopeEntry {
@@ -40,20 +40,21 @@ pub record AstLowerer {
     pub prune_roots        List[Text]
     pub extern_fn_names    List[Text]
     pub skip_std_shim_mods List[Text]
+    pub ghost_record_names List[Text]
     pub bitfields          List[MirBitfieldDef]
     pub self_type       Text
-    pub next_blk        Int
-    pub in_wrapping     Bool
-    pub ptr_bits        Int
-    pub has_hir         Bool
-    pub record_prov     Bool
-    pub hosted_c_main   Bool
+    pub next_blk        int
+    pub in_wrapping     bool
+    pub ptr_bits        int
+    pub has_hir         bool
+    pub record_prov     bool
+    pub hosted_c_main   bool
     pub expr_hints      List[MirType]
-    pub proved_masks    List[Int]
-    pub call_kinds      List[Int]
+    pub proved_masks    List[int]
+    pub call_kinds      List[int]
     pub call_targets    List[Text]
     pub call_owners     List[Text]
-    pub call_bind_idx   List[Int]
+    pub call_bind_idx   List[int]
     pub call_bind_table List[MirCallBindingHint]
     pub fn_decl_ids         List[syntax.DeclId]
     pub import_aliases      List[MirImportAlias]
@@ -78,13 +79,13 @@ impl AstLowerer {
         let pbits = if cfg.ptr_bits == 32 { 32 } else { 64 }
         let dense_n = mir_inc(arena.exprs.len())
         var dense_hints List[MirType] = if cfg.expr_hints.len() > 0 { List.filled(dense_n, MirType.unit()) } else { [] }
-        var dense_proved List[Int] = if cfg.has_hir
+        var dense_proved List[int] = if cfg.has_hir
             && cfg.proved_sites.len() > 0 { List.filled(dense_n, 0) } else { [] }
         let has_rc = cfg.has_hir && cfg.resolved_calls.len() > 0
-        var dense_ckinds List[Int] = if has_rc { List.filled(dense_n, MirCallHintKind.MchNone.code()) } else { [] }
+        var dense_ckinds List[int] = if has_rc { List.filled(dense_n, MirCallHintKind.MchNone.code()) } else { [] }
         var dense_ctargets List[Text] = if has_rc { List.filled(dense_n, "") } else { [] }
         var dense_cowners List[Text] = if has_rc { List.filled(dense_n, "") } else { [] }
-        var dense_cbinds List[Int] = if cfg.has_hir
+        var dense_cbinds List[int] = if cfg.has_hir
             && cfg.call_bindings.len() > 0 { List.filled(dense_n, -1) } else { [] }
         var hi = 0
         while hi < cfg.expr_hints.len() {
@@ -139,6 +140,7 @@ impl AstLowerer {
             prune_roots = cfg.prune_roots
             extern_fn_names = cfg.extern_fn_names
             skip_std_shim_mods = cfg.skip_std_shim_mods
+            ghost_record_names = []
             bitfields = []
             self_type = ""
             next_blk = 1
@@ -164,11 +166,14 @@ impl AstLowerer {
         lo.register_builtin_enums()
         discard lo.parse_and_register_precompiled_std_stubs(cfg.precompiled_std_stub_src)?
         let std_shim_opt = lo.parse_and_register_std_shims(prog.decls)?
-        lo.fn_decl_ids = []; discard lo.register_decls(prog.decls)?
-        lo.module.rebuild_indexes(); lo.module.fn_escape_hints = cfg.fn_escape_hints
+        lo.fn_decl_ids = []
+        discard lo.register_decls(prog.decls)?
+        lo.module.rebuild_indexes()
+        lo.module.fn_escape_hints = cfg.fn_escape_hints
         discard lo.register_d84_traits_and_vtables(prog.decls)?
         discard lo.maybe_lower_builtin_text_helpers_force(std_shim_opt.is_some())?
-        discard lo.lower_registered_std_shims(std_shim_opt)?; discard lo.lower_decls(prog.decls)?
+        discard lo.lower_registered_std_shims(std_shim_opt)?
+        discard lo.lower_decls(prog.decls)?
         let m = lo.finalize_module_ssa(cfg.prune_roots)?
         if m.ptr_bits == 32 || m.ptr_bits == 64 { return Ok(m) }
         Err("invalid MIR ptr_bits")
@@ -190,7 +195,7 @@ impl AstLowerer {
         Err("invalid MIR ptr_bits")
     }
 
-    pub pure fn lower_source_for_target(mod_name Text, src Text, ptr_bits Int) Result[MirModule, Text]
+    pub pure fn lower_source_for_target(mod_name Text, src Text, ptr_bits int) Result[MirModule, Text]
         ensures match result {
         Ok(m) => m.ptr_bits == 32 || m.ptr_bits == 64
         Err(_) => true
@@ -289,7 +294,7 @@ impl AstLowerer {
 
     /// Parses a decimal/hex/binary/octal integer literal into exact 64-bit two's-complement bits
     /// (supporting full `0u64..=18446744073709551615u64` and `-9223372036854775808` without silent clamping).
-    pure fn parse_int_literal_bits(raw Text) Result[Int, Text] {
+    pure fn parse_int_literal_bits(raw Text) Result[int, Text] {
         let (digits_part, _) = AstLowerer.split_int_literal_suffix(raw)
         let n = digits_part.len()
         if n == 0 {
@@ -331,10 +336,10 @@ impl AstLowerer {
             } else if base == 16u64 && ch >= b'A' && ch <= b'F' {
                 digit = 10 + (ch - b'A')
             }
-            if digit < 0 || digit >= base.as(Int) {
+            if digit < 0 || digit >= base.as(int) {
                 break
             }
-            let du = digit.wrapping_as(UInt64)
+            let du = digit.wrapping_as(u64)
             let max_before_mul = if base == 16u64 {
                 0x0FFFFFFFFFFFFFFFu64
             } else if base == 2u64 {
@@ -362,13 +367,13 @@ impl AstLowerer {
             if acc == 0x8000000000000000u64 {
                 return Ok(-9223372036854775808)
             }
-            Ok(wrapping { 0 - acc.wrapping_as(Int) })
+            Ok(wrapping { 0 - acc.wrapping_as(int) })
         } else {
-            Ok(acc.wrapping_as(Int))
+            Ok(acc.wrapping_as(int))
         }
     }
 
-    pure fn resolve_type_name(self, raw_tname Text, depth Int) MirType {
+    pure fn resolve_type_name(self, raw_tname Text, depth int) MirType {
         if depth > 32 {
             return MirType.int64()
         }
@@ -387,7 +392,9 @@ impl AstLowerer {
         if tname == "Bool" { return MirType.bool_ty() }
         if tname.match("Float32" | "Float16" | "BFloat16") { return MirType.float32() }
         if tname == "Float" || tname == "Float64" { return MirType.float64() }
-        if tname == "Text" || tname == "CStr" { return MirType.text_ty() }
+        if tname == "Text" { return MirType.text_ty() }
+        if tname == "CStr" { return AstLowerer.cstr_mir_ty() }
+        if self.is_ghost_record_name(tname) { return AstLowerer.ghost_erased_mir_ty() }
         if tname == "V128" { return MirType.v128() }
         if tname == "Float32x4" { return MirType.f32x4() }
         if tname == "Float64x2" { return MirType.f64x2() }
@@ -453,6 +460,7 @@ impl AstLowerer {
             tty.elem_name = inner
             return tty
         }
+        match self.try_resolve_container_type_name(tname) { Some(cty) => { return cty }, None => {} }
         if tname == "Bytes" {
             return MirType.bytes_ty()
         }
@@ -501,23 +509,7 @@ impl AstLowerer {
         MirType.int64()
     }
 
-    pub pure fn mir_type_key(t MirType) Text {
-        if t.kind.tag() == MirTypeKind.MtList.tag() && !t.elem_name.is_empty() {
-            return "List[" ++ t.elem_name ++ "]"
-        }
-        if t.name == "Option" && !t.elem_name.is_empty() {
-            return "Option[" ++ t.elem_name ++ "]"
-        }
-        if t.name == "Result" && (!t.elem_name.is_empty() || !t.err_name.is_empty()) {
-            return "Result[" ++ t.elem_name ++ "," ++ t.err_name ++ "]"
-        }
-        if t.kind.tag() == MirTypeKind.MtTuple.tag() && !t.elem_name.is_empty() {
-            return "Tuple[" ++ t.elem_name ++ "]"
-        }
-        t.name
-    }
-
-    pure fn tuple_elem_type(self, tty MirType, idx Int) MirType {
+    pure fn tuple_elem_type(self, tty MirType, idx int) MirType {
         if idx < 0 || tty.elem_name.is_empty() {
             return MirType.int64()
         }
@@ -554,7 +546,7 @@ impl AstLowerer {
         MirType.int64()
     }
 
-    pure fn resolve_type_id(self, tid syntax.TypeId, depth Int) MirType {
+    pure fn resolve_type_id(self, tid syntax.TypeId, depth int) MirType {
         if depth > 64 {
             return MirType.unit()
         }
@@ -607,15 +599,19 @@ impl AstLowerer {
         if (tn.name == "Map" || tn.name.ends_with(".Map")) && tn.args.len() == 2 {
             return self.resolve_map_type_node(tn, depth)
         }
+        if (tn.name == "Set" || tn.name.ends_with(".Set")) && tn.args.len() == 1 {
+            return self.resolve_set_type_node(tn, depth)
+        }
         if mir_is_refinement_wrapper(tn.name) && tn.args.len() == 1 {
             return self.resolve_type_id(tn.args[0], mir_inc(depth))
         }
+        match self.try_resolve_sync_type_node(tn, depth) { Some(st) => { return st }, None => {} }
         match self.try_resolve_ptr_or_span_type_node(tn, depth) { Some(pt) => { return pt }, None => {} }
         match self.try_resolve_alg_type_node(tn, depth) { Some(at) => { return at }, None => {} }
         self.resolve_type_name(tn.name, 0)
     }
 
-    pure fn split_top_level_key(s Text, sep Int) List[Text] {
+    pure fn split_top_level_key(s Text, sep int) List[Text] {
         var parts List[Text] = []
         var depth = 0
         var start = 0
@@ -642,7 +638,7 @@ impl AstLowerer {
         parts
     }
 
-    pub pure fn merge_type_keys(ka Text, kb Text, depth Int) Text {
+    pub pure fn merge_type_keys(ka Text, kb Text, depth int) Text {
         let b = text.TextBuilder.new()
         b.push(AstLowerer.merge_type_keys_rec(ka, kb, 0, depth))
         b.finish()
@@ -695,7 +691,7 @@ impl AstLowerer {
         self.cur_fn.new_block(prefix ++ "_" ++ text.from_int(tag))
     }
 
-    pure fn cur_block_terminated(self) Bool {
+    pure fn cur_block_terminated(self) bool {
         let idx = self.cur_bb.raw()
         if idx >= 0 && idx < self.cur_fn.blocks.len() {
             self.cur_fn.blocks[idx].is_terminated()
@@ -716,11 +712,11 @@ impl AstLowerer {
         }
     }
 
-    pure fn emit_const_int(inout self, v Int) MirValId {
+    pure fn emit_const_int(inout self, v int) MirValId {
         self.emit_const_int_typed(v, MirType.int64())
     }
 
-    pure fn emit_const_int_typed(inout self, v Int, ty MirType) MirValId {
+    pure fn emit_const_int_typed(inout self, v int, ty MirType) MirValId {
         let bits = ty.kind.int_bits()
         let norm_v = if bits > 0 && bits < 64 {
             mir_int_trunc_bits(v, bits, ty.kind.is_signed_int())
@@ -749,7 +745,7 @@ impl AstLowerer {
         dst
     }
 
-    pure fn emit_const_bool(inout self, b Bool) MirValId {
+    pure fn emit_const_bool(inout self, b bool) MirValId {
         let dst = self.fresh_val(MirType.bool_ty())
         var ins = MirInst.make(dst, MirOpKind.OpConstBool, MirType.bool_ty())
         ins.imm_int = if b { 1 } else { 0 }
@@ -764,18 +760,18 @@ impl AstLowerer {
         dst
     }
 
-    pure fn bind_local(inout self, name Text, ty MirType, is_mut Bool) MirLocalId {
+    pure fn bind_local(inout self, name Text, ty MirType, is_mut bool) MirLocalId {
         self.bind_local_ext(name, ty, is_mut, false)
     }
 
-    pure fn bind_local_ext(inout self, name Text, ty MirType, is_mut Bool, is_inout Bool) MirLocalId {
+    pure fn bind_local_ext(inout self, name Text, ty MirType, is_mut bool, is_inout bool) MirLocalId {
         let lid = self.cur_fn.add_local_ext(name, ty, is_mut, is_inout)
         self.scope_env.push(LocalScopeEntry { name = name, lid = lid })
         lid
     }
 
     /// Pass 1: Register `@distinct` aliases, records, enums, constants, externs, functions, and impl methods.
-    pure fn register_decls(inout self, decls List[syntax.DeclId]) Result[Bool, Text] {
+    pure fn register_decls(inout self, decls List[syntax.DeclId]) Result[bool, Text] {
         // Sub-pass 0: register `@distinct` and type aliases first so record fields & fn sigs resolve them.
         var ti0 = 0
         while ti0 < decls.len() {
@@ -793,6 +789,7 @@ impl AstLowerer {
             }
             ti0 = mir_inc(ti0)
         }
+        self.prescan_erased_ghost_records()
         // Sub-pass 1a: pre-register all non-ghost record & enum names so cross-file / forward references resolve.
         var ti1 = 0
         while ti1 < decls.len() {
@@ -801,7 +798,11 @@ impl AstLowerer {
                 let idx1 = did1.raw() - 1
                 if idx1 >= 0 && idx1 < self.arena.decls.len() {
                     let d1 = self.arena.decls[idx1]
-                    if d1.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d1.is_ghost {
+                    if d1.kind.tag() == syntax.DeclKind.DkRecord.tag() && d1.is_ghost {
+                        if !self.is_ghost_record_name(d1.name) {
+                            self.ghost_record_names.push(d1.name)
+                        }
+                    } else if d1.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d1.is_ghost {
                         if self.try_register_bitfield_record(d1) {
                             ti1 = mir_inc(ti1)
                             continue
@@ -875,8 +876,8 @@ impl AstLowerer {
                         }
                         syntax.DeclKind.DkEnum => {
                             var vnames List[Text] = []
-                            var vtags List[Int] = []
-                            var vpay List[Bool] = []
+                            var vtags List[int] = []
+                            var vpay List[bool] = []
                             var vptys List[MirType] = []
                             var vi = 0
                             while vi < d.variants.len() {
@@ -936,9 +937,12 @@ impl AstLowerer {
                         syntax.DeclKind.DkConst => {
                             discard self.register_const_decl(d)?
                         }
+                        syntax.DeclKind.DkStaticVar => {
+                            discard self.register_static_var_decl(d)?
+                        }
                         syntax.DeclKind.DkImport | syntax.DeclKind.DkFn | syntax.DeclKind.DkUnion
                             | syntax.DeclKind.DkTrait | syntax.DeclKind.DkImpl | syntax.DeclKind.DkTypeAlias
-                            | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern | syntax.DeclKind.DkMacro
+                            | syntax.DeclKind.DkExtern | syntax.DeclKind.DkMacro
                             | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime | syntax.DeclKind.DkMacroCall => {}
                     }
                 }
@@ -991,6 +995,10 @@ impl AstLowerer {
                         }
                         syntax.DeclKind.DkImpl => {
                             let owner_ty = mir_canonical_scalar_impl_owner(d.name)
+                            if self.is_ghost_record_name(owner_ty) {
+                                i = mir_inc(i)
+                                continue
+                            }
                             let pfx = if !d.target_name.is_empty() {
                                 owner_ty ++ "__" ++ d.target_name ++ "__"
                             } else {
@@ -1003,7 +1011,9 @@ impl AstLowerer {
                                     let midx = mdid.raw() - 1
                                     if midx >= 0 && midx < self.arena.decls.len() {
                                         let md = self.arena.decls[midx]
-                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
+                                        if md.kind.tag() == syntax.DeclKind.DkConst.tag() {
+                                            discard self.register_const_decl_named(md, owner_ty ++ "__CONST__" ++ md.name)?
+                                        } else if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
                                             let new_mfid = self.module.funcs.len()
                                             let mfull = pfx ++ md.name
                                             let m_ext = mir_text_list_has(self.extern_fn_names, mfull)
@@ -1047,8 +1057,8 @@ impl AstLowerer {
         d syntax.DeclNode,
         full_name Text,
         owner_ty Text,
-        is_extern Bool
-    ) Result[Bool, Text] {
+        is_extern bool
+    ) Result[bool, Text] {
         discard self.validate_type_id_supported(d.ret_ty)?
         let fid = MirFuncId.from(self.module.funcs.len())
         self.self_type = owner_ty
@@ -1083,7 +1093,7 @@ impl AstLowerer {
     }
 
     /// Pass 2: Lower all function bodies into SSA MIR basic blocks.
-    pure fn lower_decls(inout self, decls List[syntax.DeclId]) Result[Bool, Text] {
+    pure fn lower_decls(inout self, decls List[syntax.DeclId]) Result[bool, Text] {
         let use_reach = self.prune_roots.len() > 0
         let reach = if use_reach { self.compute_reachable_decl_names(decls, self.prune_roots) } else { [] }
         var i = 0
@@ -1113,6 +1123,10 @@ impl AstLowerer {
                         }
                         syntax.DeclKind.DkImpl => {
                             let owner_ty = mir_canonical_scalar_impl_owner(d.name)
+                            if self.is_ghost_record_name(owner_ty) {
+                                i = mir_inc(i)
+                                continue
+                            }
                             let pfx = if !d.target_name.is_empty() {
                                 owner_ty ++ "__" ++ d.target_name ++ "__"
                             } else {
@@ -1164,7 +1178,7 @@ impl AstLowerer {
         Ok(true)
     }
 
-    pure fn lower_fn_body(inout self, d syntax.DeclNode, full_name Text, owner_ty Text) Result[Bool, Text] {
+    pure fn lower_fn_body(inout self, d syntax.DeclNode, full_name Text, owner_ty Text) Result[bool, Text] {
         let fidx = self.module.find_func(full_name)
         if fidx < 0 || fidx >= self.module.funcs.len() {
             return Err("internal error: unregistered function `" ++ full_name ++ "`")
@@ -1218,7 +1232,7 @@ impl AstLowerer {
         Ok(true)
     }
 
-    pure fn record_field_index(self, rec_name Text, field_name Text) Int {
+    pure fn record_field_index(self, rec_name Text, field_name Text) int {
         let ridx = self.module.find_record(rec_name)
         if ridx < 0 || ridx >= self.module.records.len() {
             return -1
@@ -1234,7 +1248,7 @@ impl AstLowerer {
         -1
     }
 
-    pure fn record_field_type(self, rec_name Text, fidx Int) MirType {
+    pure fn record_field_type(self, rec_name Text, fidx int) MirType {
         let ridx = self.module.find_record(rec_name)
         if ridx >= 0 && ridx < self.module.records.len() && fidx >= 0
             && fidx < self.module.records[ridx].field_tys.len() {

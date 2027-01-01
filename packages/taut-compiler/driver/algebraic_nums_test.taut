@@ -77,15 +77,15 @@ pure fn extract_kir_fn_body(kir Text, fn_name Text) Text {
 fn test_d86_from_int_lit_contextual_and_checkfree_verify() {
     let src = """
 @verify.checkfree
-pub pure fn fnv1a_step(h0 Wrapping[UInt32], b Wrapping[UInt32]) Wrapping[UInt32] {
-    var h Wrapping[UInt32] = h0
+pub pure fn fnv1a_step(h0 Wrapping[u32], b Wrapping[u32]) Wrapping[u32] {
+    var h Wrapping[u32] = h0
     h = (h ^ b) * 16777619
     h
 }
 
 @verify.checkfree
-pub pure fn fnv1a_init(b Wrapping[UInt32]) Wrapping[UInt32] {
-    var h Wrapping[UInt32] = 0x811c9dc5wu32
+pub pure fn fnv1a_init(b Wrapping[u32]) Wrapping[u32] {
+    var h Wrapping[u32] = 0x811c9dc5wu32
     h = (h ^ b) * 16777619
     h
 }
@@ -97,8 +97,8 @@ pub pure fn mod7_poly(x ModInt[7]) ModInt[7] {
 }
 
 @verify.checkfree
-pub pure fn sat_u8_clamp(x Saturating[UInt8]) Saturating[UInt8] {
-    let y Saturating[UInt8] = x + 20
+pub pure fn sat_u8_clamp(x Saturating[u8]) Saturating[u8] {
+    let y Saturating[u8] = x + 20
     y * 2 - 5
 }
 
@@ -109,7 +109,7 @@ pub pure fn call_and_ret_from_int_lit() ModInt[7] {
 }
 
 @verify.checkfree
-pub pure fn mod7_raw_in_range(x ModInt[7]) Int
+pub pure fn mod7_raw_in_range(x ModInt[7]) int
     ensures result >= 0 && result < 7
 {
     x.raw()
@@ -132,13 +132,13 @@ pub pure fn mod7_raw_in_range(x ModInt[7]) Int
 fn test_d86_negative_controls_range_non_mixing_modulus_and_divzero() {
     // 1. Out-of-range untyped & suffixed literals -> E0414 (never silently truncate/reduce!)
     let range_cases = [
-        "pub pure fn f() Wrapping[UInt8] { let a Wrapping[UInt8] = 256; a }\n",
-        "pub pure fn f() Saturating[UInt8] { let b Saturating[UInt8] = 300; b }\n",
+        "pub pure fn f() Wrapping[u8] { let a Wrapping[u8] = 256; a }\n",
+        "pub pure fn f() Saturating[u8] { let b Saturating[u8] = 300; b }\n",
         "pub pure fn f() ModInt[7] { let c ModInt[7] = 7; c }\n",
         "pub pure fn f() ModInt[7] { let d ModInt[7] = -1; d }\n",
-        "pub pure fn f() Wrapping[UInt8] { let e Wrapping[UInt8] = -1; e }\n",
-        "pub pure fn f() Saturating[Int8] { let g = 128si8; g }\n",
-        "pub pure fn f() Saturating[Int8] { let h = -129si8; h }\n",
+        "pub pure fn f() Wrapping[u8] { let e Wrapping[u8] = -1; e }\n",
+        "pub pure fn f() Saturating[i8] { let g = 128si8; g }\n",
+        "pub pure fn f() Saturating[i8] { let h = -129si8; h }\n",
         "pub pure fn f() ModInt[1] { ModInt[1].new(0) }\n",
         "pub pure fn f() ModInt[0] { ModInt[0].new(0) }\n",
         "pub pure fn f() ModInt[-5] { ModInt[-5].new(0) }\n",
@@ -153,14 +153,14 @@ fn test_d86_negative_controls_range_non_mixing_modulus_and_divzero() {
 
     // 2. Strict variable non-mixing & illegal ops -> E0301
     let mix_cases = [
-        "pub pure fn f(w Wrapping[UInt32], u UInt32) Wrapping[UInt32] { w + u }\n",
-        "pub pure fn f(w Wrapping[UInt32], s Saturating[UInt32]) Wrapping[UInt32] { w + s }\n",
+        "pub pure fn f(w Wrapping[u32], u u32) Wrapping[u32] { w + u }\n",
+        "pub pure fn f(w Wrapping[u32], s Saturating[u32]) Wrapping[u32] { w + s }\n",
         "pub pure fn f(a ModInt[7], b ModInt[11]) ModInt[7] { a + b }\n",
-        "pub pure fn f(a ModInt[7], n Int) ModInt[7] { a + n }\n",
-        "pub pure fn f() Wrapping[UInt8] { let x Wrapping[UInt8] = 1su8; x }\n",
+        "pub pure fn f(a ModInt[7], n int) ModInt[7] { a + n }\n",
+        "pub pure fn f() Wrapping[u8] { let x Wrapping[u8] = 1su8; x }\n",
         "pub pure fn f(a ModInt[6], b ModInt[6]) ModInt[6] { a / b }\n",
         "pub pure fn f(a ModInt[9]) ModInt[9] { a.inv() }\n",
-        "pub pure fn f() Saturating[UInt8] { -1su8 }\n",
+        "pub pure fn f() Saturating[u8] { -1su8 }\n",
     ]
     var j = 0
     while j < len(mix_cases) {
@@ -188,7 +188,7 @@ fn test_d86_negative_controls_range_non_mixing_modulus_and_divzero() {
 @test
 fn test_d86_legacy_wrapping_block_w0460_warning_and_allow_suppression() {
     let warn_src = """
-pub pure fn legacy_add(x UInt8) UInt8 {
+pub pure fn legacy_add(x u8) u8 {
     wrapping { x + 1u8 }
 }
 """
@@ -199,7 +199,7 @@ pub pure fn legacy_add(x UInt8) UInt8 {
 
     let allow_src = """
 @allow(legacy_wrapping_block)
-pub pure fn legacy_add_allowed(x UInt8) UInt8 {
+pub pure fn legacy_add_allowed(x u8) u8 {
     wrapping { x + 1u8 }
 }
 """
@@ -216,47 +216,47 @@ fn test_d86_live_native_kova_execution_and_zero_ovf_traps_o0_o2() {
     }
     let src = """
 @verify.checkfree
-pub pure fn wrap_u8_ops(a Wrapping[UInt8], b Wrapping[UInt8]) Wrapping[UInt8] {
+pub pure fn wrap_u8_ops(a Wrapping[u8], b Wrapping[u8]) Wrapping[u8] {
     let s = a + b
     let d = s - 1
     d
 }
 
 @verify.checkfree
-pub pure fn wrap_i8_inc(a Wrapping[Int8]) Wrapping[Int8] {
+pub pure fn wrap_i8_inc(a Wrapping[i8]) Wrapping[i8] {
     a + 1
 }
 
 @verify.checkfree
-pub pure fn wrap_u32_fnv(b Wrapping[UInt32]) Wrapping[UInt32] {
-    var h Wrapping[UInt32] = 0x811c9dc5wu32
+pub pure fn wrap_u32_fnv(b Wrapping[u32]) Wrapping[u32] {
+    var h Wrapping[u32] = 0x811c9dc5wu32
     h = (h ^ b) * 16777619
     h.rotate_left(7).rotate_right(7)
 }
 
 @verify.checkfree
-pub pure fn sat_u8_add(a Saturating[UInt8], b Saturating[UInt8]) Saturating[UInt8] { a + b }
+pub pure fn sat_u8_add(a Saturating[u8], b Saturating[u8]) Saturating[u8] { a + b }
 
 @verify.checkfree
-pub pure fn sat_u8_sub(a Saturating[UInt8], b Saturating[UInt8]) Saturating[UInt8] { a - b }
+pub pure fn sat_u8_sub(a Saturating[u8], b Saturating[u8]) Saturating[u8] { a - b }
 
 @verify.checkfree
-pub pure fn sat_u8_mul(a Saturating[UInt8], b Saturating[UInt8]) Saturating[UInt8] { a * b }
+pub pure fn sat_u8_mul(a Saturating[u8], b Saturating[u8]) Saturating[u8] { a * b }
 
 @verify.checkfree
-pub pure fn sat_i8_add(a Saturating[Int8], b Saturating[Int8]) Saturating[Int8] { a + b }
+pub pure fn sat_i8_add(a Saturating[i8], b Saturating[i8]) Saturating[i8] { a + b }
 
 @verify.checkfree
-pub pure fn sat_i8_sub(a Saturating[Int8], b Saturating[Int8]) Saturating[Int8] { a - b }
+pub pure fn sat_i8_sub(a Saturating[i8], b Saturating[i8]) Saturating[i8] { a - b }
 
 @verify.checkfree
-pub pure fn sat_i8_neg(a Saturating[Int8]) Saturating[Int8] { -a }
+pub pure fn sat_i8_neg(a Saturating[i8]) Saturating[i8] { -a }
 
 @verify.checkfree
-pub pure fn sat_i64_mul(a Saturating[Int64], b Saturating[Int64]) Saturating[Int64] { a * b }
+pub pure fn sat_i64_mul(a Saturating[i64], b Saturating[i64]) Saturating[i64] { a * b }
 
 @verify.checkfree
-pub pure fn sat_u64_ops(a Saturating[UInt64], b Saturating[UInt64]) Saturating[UInt64] { (a + b) - 1 }
+pub pure fn sat_u64_ops(a Saturating[u64], b Saturating[u64]) Saturating[u64] { (a + b) - 1 }
 
 @verify.checkfree
 pub pure fn mod7_ops(a ModInt[7], b ModInt[7]) ModInt[7] {
@@ -286,7 +286,7 @@ pub pure fn mod_ntt_inv_check(a ModInt[998244353]) ModInt[998244353]
     a * a.inv()
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Wrapping[UInt8]
     if (255wu8 + 1) != 0wu8 { return 1 }
     if (0wu8 - 1) != 255wu8 { return 2 }
@@ -294,8 +294,8 @@ pub fn main() Int {
     if 0x81wu8.rotate_left(1) != 0x03wu8 { return 4 }
     if 0x03wu8.rotate_right(1) != 0x81wu8 { return 5 }
     if wrap_u8_ops(255wu8, 1wu8) != 255wu8 { return 6 }
-    if Wrapping[UInt8].new(42u8).raw() != 42u8 { return 7 }
-    if Wrapping[UInt8].from_bits(99u8).raw() != 99u8 { return 8 }
+    if Wrapping[u8].new(42u8).raw() != 42u8 { return 7 }
+    if Wrapping[u8].from_bits(99u8).raw() != 99u8 { return 8 }
 
     // 2. Wrapping[Int8]
     if wrap_i8_inc(127wi8) != -128wi8 { return 9 }
@@ -305,7 +305,7 @@ pub fn main() Int {
     // 3. Wrapping[UInt32] FNV-1a & bit shifts/rotates
     let fnv = wrap_u32_fnv(0x61wu32)
     if fnv.raw() != 0xe40c292cu32 { return 12 }
-    var wsh Wrapping[UInt32] = 1wu32
+    var wsh Wrapping[u32] = 1wu32
     wsh <<= 4
     if wsh != 16wu32 { return 13 }
 
@@ -313,7 +313,7 @@ pub fn main() Int {
     if sat_u8_add(250su8, 20su8) != 255su8 { return 14 }
     if sat_u8_sub(5su8, 10su8) != 0su8 { return 15 }
     if sat_u8_mul(20su8, 20su8) != 255su8 { return 16 }
-    if Saturating[UInt8].new(77u8).raw() != 77u8 { return 17 }
+    if Saturating[u8].new(77u8).raw() != 77u8 { return 17 }
 
     // 5. Saturating[Int8]
     if sat_i8_add(120si8, 20si8) != 127si8 { return 18 }
@@ -323,11 +323,11 @@ pub fn main() Int {
 
     // 6. Saturating[UInt32], Saturating[Int64], Saturating[UInt64]
     if (100000su32 * 100000) != 4294967295su32 { return 22 }
-    let i64_min = Saturating[Int64].new(-9223372036854775808i64)
-    let i64_max = Saturating[Int64].new(9223372036854775807i64)
+    let i64_min = Saturating[i64].new(-9223372036854775808i64)
+    let i64_max = Saturating[i64].new(9223372036854775807i64)
     if -i64_min != i64_max { return 23 }
     if sat_i64_mul(i64_min, -1si64) != i64_max { return 24 }
-    let u64_max = Saturating[UInt64].new(18446744073709551615u64)
+    let u64_max = Saturating[u64].new(18446744073709551615u64)
     if (u64_max + 1) != u64_max { return 25 }
     if (0su64 - 1) != 0su64 { return 26 }
     if (u64_max * 2) != u64_max { return 27 }

@@ -13,13 +13,13 @@ import std.verify
 // =========================================================================
 
 pub pure fn check_farkas_1var_unsat(
-    a1 Int,
-    b1 Int,
-    a2 Int,
-    b2 Int,
-    lam1 Int,
-    lam2 Int
-) Bool
+    a1 int,
+    b1 int,
+    a2 int,
+    b2 int,
+    lam1 int,
+    lam2 int
+) bool
     ensures result == (lam1 >= 0 && lam2 >= 0 && (lam1 > 0 || lam2 > 0) && lam1 * a1 + lam2 * a2 == 0 && lam1 * b1 + lam2 * b2 < 0)
 {
     lam1 >= 0 && lam2 >= 0 && (lam1 > 0 || lam2 > 0) && lam1 * a1 + lam2 * a2 == 0 && lam1 * b1 + lam2 * b2 < 0
@@ -86,19 +86,19 @@ pub ghost pure fn lemma_farkas_1var_sound(
 }
 
 pub pure fn check_farkas_2var_unsat(
-    a1 Int,
-    c1 Int,
-    b1 Int,
-    a2 Int,
-    c2 Int,
-    b2 Int,
-    a3 Int,
-    c3 Int,
-    b3 Int,
-    l1 Int,
-    l2 Int,
-    l3 Int
-) Bool
+    a1 int,
+    c1 int,
+    b1 int,
+    a2 int,
+    c2 int,
+    b2 int,
+    a3 int,
+    c3 int,
+    b3 int,
+    l1 int,
+    l2 int,
+    l3 int
+) bool
     ensures result == (l1 >= 0 && l2 >= 0 && l3 >= 0 && (l1 > 0 || l2 > 0 || l3 > 0) && l1 * a1 + l2 * a2 + l3 * a3 == 0 && l1 * c1 + l2 * c2 + l3 * c3 == 0 && l1 * b1 + l2 * b2 + l3 * b3 < 0)
 {
     l1 >= 0 && l2 >= 0 && l3 >= 0 && (l1 > 0 || l2 > 0 || l3 > 0) && l1 * a1 + l2 * a2 + l3 * a3 == 0
@@ -148,10 +148,10 @@ pub ghost pure fn lemma_farkas_2var_sound(
 // Bounds-eliminated multi-constraint Farkas checker over arbitrary-length coefficient vectors.
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_farkas_vec_unsat_contract")
 pub pure fn check_farkas_vec_unsat(
-    coeffs List[Int],
-    rhss List[Int],
-    lams List[Int]
-) Bool
+    coeffs List[int],
+    rhss List[int],
+    lams List[int]
+) bool
     requires coeffs.len() == rhss.len() && rhss.len() == lams.len() && lams.len() > 0
 {
     var i = 0
@@ -182,13 +182,13 @@ pub pure fn check_farkas_vec_unsat(
 // =========================================================================
 
 pub pure fn check_bv_add_no_wrap_u8(
-    a_lo Int,
-    a_hi Int,
-    b_lo Int,
-    b_hi Int,
-    out_lo Int,
-    out_hi Int
-) Bool
+    a_lo int,
+    a_hi int,
+    b_lo int,
+    b_hi int,
+    out_lo int,
+    out_hi int
+) bool
     ensures result == (0 <= a_lo && a_lo <= a_hi && a_hi <= 255 && 0 <= b_lo && b_lo <= b_hi && b_hi <= 255 && 0 <= out_lo && out_lo <= out_hi && out_hi <= 255 && a_lo + b_lo >= out_lo && a_hi + b_hi <= out_hi)
 {
     0 <= a_lo && a_lo <= a_hi && a_hi <= 255 && 0 <= b_lo && b_lo <= b_hi && b_hi <= 255 && 0 <= out_lo
@@ -221,7 +221,7 @@ pub ghost pure fn lemma_bv_add_no_wrap_u8_sound(
 
 // Soundness Theorem (RUP Unit Propagation):
 // Given a binary clause `(l1 || l2)` and a unit refutation `!l1`, `l2` is logically forced.
-pub ghost pure fn lemma_rup_unit_prop_sound(l1 Bool, l2 Bool)
+pub ghost pure fn lemma_rup_unit_prop_sound(l1 bool, l2 bool)
     requires l1 || l2
     requires !l1
     ensures l2
@@ -233,7 +233,7 @@ pub ghost pure fn lemma_rup_unit_prop_sound(l1 Bool, l2 Bool)
 
 // Soundness Theorem (RUP Transitive Chain Refutation):
 // Clauses `(p || q)`, `(!p || r)`, `(!q || r)` together with negated goal `!r` are UNSAT.
-pub ghost pure fn lemma_rup_chain_unsat_sound(p Bool, q Bool, r Bool)
+pub ghost pure fn lemma_rup_chain_unsat_sound(p bool, q bool, r bool)
     requires p || q
     requires !p || r
     requires !q || r
@@ -247,7 +247,7 @@ pub ghost pure fn lemma_rup_chain_unsat_sound(p Bool, q Bool, r Bool)
 // Executable 2-literal clause evaluator against an integer assignment vector
 // (`assign[var] == 1` => true, `-1` => false, `0` => unassigned).
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_eval_lit_contract")
-pub pure fn eval_lit(lit Int, assign List[Int]) Int
+pub pure fn eval_lit(lit int, assign List[int]) int
     requires lit != 0 && lit >= -9223372036854775807
     requires (lit > 0 => lit < assign.len()) && (lit < 0 => -lit < assign.len())
     ensures result == -1 || result == 0 || result == 1
@@ -283,7 +283,7 @@ pub pure fn eval_lit(lit Int, assign List[Int]) Int
 // Executable unit-conflict checker on a single 2-literal clause `(l1 || l2)`:
 // returns `true` iff BOTH literals are falsified under `assign` (RUP conflict detected!).
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_2clause_conflict_contract")
-pub pure fn check_2clause_conflict(l1 Int, l2 Int, assign List[Int]) Bool
+pub pure fn check_2clause_conflict(l1 int, l2 int, assign List[int]) bool
     requires l1 != 0 && l1 >= -9223372036854775807 && l2 != 0 && l2 >= -9223372036854775807
     requires (l1 > 0 => l1 < assign.len()) && (l1 < 0 => -l1 < assign.len())
     requires (l2 > 0 => l2 < assign.len()) && (l2 < 0 => -l2 < assign.len())
@@ -297,12 +297,12 @@ pub pure fn check_2clause_conflict(l1 Int, l2 Int, assign List[Int]) Bool
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_farkas_matrix_unsat_contract")
 pub pure fn check_farkas_matrix_unsat(
-    n_vars Int,
-    n_rows Int,
-    flat_coeffs List[Int],
-    rhss List[Int],
-    lams List[Int]
-) Bool
+    n_vars int,
+    n_rows int,
+    flat_coeffs List[int],
+    rhss List[int],
+    lams List[int]
+) bool
     requires n_vars >= 0 && n_rows > 0
     requires rhss.len() == n_rows && lams.len() == n_rows
     requires flat_coeffs.len() == n_rows * n_vars
@@ -375,20 +375,20 @@ pub ghost pure fn lemma_bv_forbid_disjoint_sound(
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_bv_bounds_unsat_contract")
 pub pure fn check_bv_bounds_unsat(
-    op_code Int,
-    width_lo Int,
-    width_hi Int,
-    a_lo Int,
-    a_hi Int,
-    b_lo Int,
-    b_hi Int,
-    out_lo Int,
-    out_hi Int,
-    require_no_wrap Bool,
-    has_forbid Bool,
-    forbid_lo Int,
-    forbid_hi Int
-) Bool
+    op_code int,
+    width_lo int,
+    width_hi int,
+    a_lo int,
+    a_hi int,
+    b_lo int,
+    b_hi int,
+    out_lo int,
+    out_hi int,
+    require_no_wrap bool,
+    has_forbid bool,
+    forbid_lo int,
+    forbid_hi int
+) bool
     requires width_lo <= width_hi
 {
     if a_lo > a_hi || b_lo > b_hi || out_lo > out_hi {
@@ -569,7 +569,7 @@ pub ghost pure fn lemma_euf_congruence_sound(
     }
 }
 
-pub pure fn uf_find_root(parent List[Int], start Int) Int
+pub pure fn uf_find_root(parent List[int], start int) int
     requires parent.len() > 0 && 0 <= start && start < parent.len()
     ensures 0 <= result && result < parent.len()
 {
@@ -597,15 +597,15 @@ pub pure fn uf_find_root(parent List[Int], start Int) Int
 // - Returns `true` iff `eq_lhs[k] == eq_rhs[k]` + congruence closure entail `diseq_lhs == diseq_rhs`.
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_euf_congruence_unsat_contract")
 pub pure fn check_euf_congruence_unsat(
-    n_nodes Int,
-    func_ids List[Int],
-    arg1s List[Int],
-    arg2s List[Int],
-    eq_lhs List[Int],
-    eq_rhs List[Int],
-    diseq_lhs Int,
-    diseq_rhs Int
-) Bool
+    n_nodes int,
+    func_ids List[int],
+    arg1s List[int],
+    arg2s List[int],
+    eq_lhs List[int],
+    eq_rhs List[int],
+    diseq_lhs int,
+    diseq_rhs int
+) bool
     requires n_nodes > 0 && func_ids.len() == n_nodes && arg1s.len() == n_nodes && arg2s.len() == n_nodes
     requires eq_lhs.len() == eq_rhs.len()
     requires 0 <= diseq_lhs && diseq_lhs < n_nodes && 0 <= diseq_rhs && diseq_rhs < n_nodes
@@ -710,12 +710,12 @@ pub pure fn check_euf_congruence_unsat(
 // - Clauses `n_base..len(cl_offs)` are derived RUP lemmas; the final lemma MUST be empty (`len == 0`).
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_rup_refutation_contract")
 pub pure fn check_rup_refutation(
-    n_vars Int,
-    cl_data List[Int],
-    cl_offs List[Int],
-    cl_lens List[Int],
-    n_base Int
-) Bool
+    n_vars int,
+    cl_data List[int],
+    cl_offs List[int],
+    cl_lens List[int],
+    n_base int
+) bool
     requires n_vars > 0 && n_vars <= 1000000
     requires cl_offs.len() == cl_lens.len() && cl_offs.len() > 0
     requires 0 <= n_base && n_base < cl_offs.len()
@@ -861,14 +861,14 @@ pub pure fn check_rup_refutation(
 // 8. Dependent-Type Equality & Nat Induction Kernel Checks (Theory 5 Full)
 // =========================================================================
 
-pub pure fn check_dep_eq_refl(a Int, b Int) Bool
+pub pure fn check_dep_eq_refl(a int, b int) bool
     ensures result == (a == b)
 {
     a == b
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_dep_eq_sym_contract")
-pub pure fn check_dep_eq_sym(a Int, b Int, eq_ab Bool) Bool
+pub pure fn check_dep_eq_sym(a int, b int, eq_ab bool) bool
     requires eq_ab => a == b
     ensures result => b == a
 {
@@ -876,7 +876,7 @@ pub pure fn check_dep_eq_sym(a Int, b Int, eq_ab Bool) Bool
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_dep_eq_trans_contract")
-pub pure fn check_dep_eq_trans(a Int, b Int, c Int, eq_ab Bool, eq_bc Bool) Bool
+pub pure fn check_dep_eq_trans(a int, b int, c int, eq_ab bool, eq_bc bool) bool
     requires eq_ab => a == b
     requires eq_bc => b == c
     ensures result => a == c
@@ -885,7 +885,7 @@ pub pure fn check_dep_eq_trans(a Int, b Int, c Int, eq_ab Bool, eq_bc Bool) Bool
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_check_dep_congr_succ_contract")
-pub pure fn check_dep_congr_succ(a Int, b Int, eq_ab Bool) Bool
+pub pure fn check_dep_congr_succ(a int, b int, eq_ab bool) bool
     requires eq_ab => a == b
     ensures result => a + 1 == b + 1
 {
@@ -915,7 +915,7 @@ pub ghost pure fn lemma_dep_nat_add_succ_sound(a Int, b Int)
 // =========================================================================
 
 // Soundness of binary resolution step: `(p || q) && (!p || r) => (q || r)`.
-pub ghost pure fn lemma_alethe_resolution_sound(p Bool, q Bool, r Bool)
+pub ghost pure fn lemma_alethe_resolution_sound(p bool, q bool, r bool)
     requires (p || q) && (!p || r)
     ensures q || r
 {
@@ -928,13 +928,13 @@ pub ghost pure fn lemma_alethe_resolution_sound(p Bool, q Bool, r Bool)
 // Given `a1 * x <= b1` and `a2 * x <= b2` with `l1 > 0`, `l2 > 0`,
 // `l1 * a1 + l2 * a2 == 0`, and `l1 * b1 + l2 * b2 < 0`, no integer `x` can satisfy both!
 pub pure fn check_alethe_la_generic_1var(
-    a1 Int,
-    b1 Int,
-    l1 Int,
-    a2 Int,
-    b2 Int,
-    l2 Int
-) Bool
+    a1 int,
+    b1 int,
+    l1 int,
+    a2 int,
+    b2 int,
+    l2 int
+) bool
     requires a1 >= -10000 && a1 <= 10000 && b1 >= -10000 && b1 <= 10000
     requires a2 >= -10000 && a2 <= 10000 && b2 >= -10000 && b2 <= 10000
     requires l1 >= 0 && l1 <= 10000 && l2 >= 0 && l2 <= 10000
@@ -973,7 +973,7 @@ pub ghost pure fn lemma_alethe_la_generic_1var_sound(
 
 // Verifies a single Alethe binary resolution step cancelling complementary pivot `lit` (`-lit`)
 // between unit/binary clauses `(c1_a, c1_b)` and `(c2_a, c2_b)` (`0` marks unused slot).
-pub pure fn check_alethe_resolution_unit(c1 Int, c2 Int) Bool
+pub pure fn check_alethe_resolution_unit(c1 int, c2 int) bool
     requires c1 >= -1000000 && c1 <= 1000000 && c2 >= -1000000 && c2 <= 1000000
     ensures result == (c1 != 0 && c1 + c2 == 0)
 {

@@ -266,11 +266,12 @@ impl DepTautMetaCache {
         ensures match result { Some(_) => pkg_dir.len() > 0, None => true }
     {
         if pkg_dir.len() == 0 { return None }
-        let proj = TautPkgStdManager.load_project_with_tautpkg(pkg_dir, opts, false)
+        let proj = TautPkgStdManager.load_project_for_entry_with_tautpkg(pkg_dir, entry_file, opts, false)
         if !proj.is_ok() { return None }
-        let entry_mod_key = proj.manifest.name.replace_all("-", "_")
+        let root_mod_key = proj.manifest.name.replace_all("-", "_")
+        let entry_mod_key = ws_resolve_entry_mod_key(proj, pkg_dir, entry_file)
         var inlined_mod_keys List[Text] = []
-        var mod_indices List[Int] = []
+        var mod_indices List[int] = []
         var sym_tbl = WsSymTable.new()
         var oi = 0
         while oi < proj.topo_order.len() {
@@ -298,6 +299,7 @@ impl DepTautMetaCache {
         }
         // Only activate cross-package `.tautmeta` reuse when there is at least 1 dependency package!
         if mod_indices.len() < 2 { return None }
+        sym_tbl.propagate_pub_reexports(proj, inlined_mod_keys, root_mod_key)
 
         let norm_entry_file = if entry_file.is_empty() { "" } else { loader.PathUtil.normalize(entry_file) }
         var units List[DepPkgUnit] = []
@@ -334,11 +336,7 @@ impl DepTautMetaCache {
                     while ii < lf.imports.len() {
                         let imp = lf.imports[ii]
                         let mk = imp.module_key
-                        let eff_mk = if ws_text_list_has(inlined_mod_keys, mk) {
-                            mk
-                        } else if ws_text_list_has(inlined_mod_keys, entry_mod_key ++ "." ++ mk) {
-                            entry_mod_key ++ "." ++ mk
-                        } else { "" }
+                        let eff_mk = if ws_text_list_has(inlined_mod_keys, mk) { mk } else if ws_text_list_has(inlined_mod_keys, root_mod_key ++ "." ++ mk) { root_mod_key ++ "." ++ mk } else if ws_text_list_has(inlined_mod_keys, entry_mod_key ++ "." ++ mk) { entry_mod_key ++ "." ++ mk } else { "" }
                         if !eff_mk.is_empty() {
                             if eff_mk != lm.key && !ws_text_list_has(mod_deps, eff_mk) {
                                 mod_deps.push(eff_mk)
@@ -367,8 +365,7 @@ impl DepTautMetaCache {
                         }
                         ii = d_inc(ii)
                     }
-                    let strip_main = !is_entry
-                        || (!norm_entry_file.is_empty() && loader.PathUtil.normalize(lf.path) != norm_entry_file)
+                    let strip_main = if !norm_entry_file.is_empty() { !ws_same_file_path(lf.path, norm_entry_file) } else { !is_entry }
                     let rewritten = match rewrite_inlined_file_ast_aware_indexed(
                         lm.key, lf, qts, sym_tbl, strip_main
                     ) {
@@ -401,7 +398,7 @@ impl DepTautMetaCache {
     }
 
     pure fn collect_dep_closure(
-        dep_idx Int,
+        dep_idx int,
         dep_units List[DepPkgUnit],
         done_keys List[Text],
         done_metas List[DepPkgTautMeta],
@@ -470,7 +467,7 @@ impl DepTautMetaCache {
         entry_file Text,
         audit_root Text,
         opts CompileOptions,
-        allow_unsealed_dep_raw Bool,
+        allow_unsealed_dep_raw bool,
         prefer_warm_whole_path Text
     ) Option[DepSummaryBundle]
         ensures match result { Some(_) => pdir.len() > 0, None => true }
@@ -525,7 +522,7 @@ impl DepTautMetaCache {
         var wi = 0
         while wi < waves.len() {
             let wave = waves[wi]
-            var miss_indices List[Int] = []
+            var miss_indices List[int] = []
             var miss_up_metas List[List[DepPkgTautMeta]] = []
             var miss_up_shas List[Text] = []
             var miss_dep_keys List[Text] = []
@@ -837,7 +834,7 @@ impl DepTautMetaCache {
 
     /// Launches parallel `tautc __verify-dep-meta` subprocesses for independent deps in the same DAG wave.
     fn run_wave_parallel_subprocess(
-        miss_indices List[Int],
+        miss_indices List[int],
         dep_units List[DepPkgUnit],
         miss_up_metas List[List[DepPkgTautMeta]],
         miss_up_shas List[Text],
@@ -847,7 +844,7 @@ impl DepTautMetaCache {
         pdir Text,
         opts CompileOptions,
         self_bin Text,
-        max_wave_jobs Int
+        max_wave_jobs int
     ) Option[List[DepPkgTautMeta]]
         ensures match result { Some(_) => miss_indices.len() > 0, None => true }
     {
@@ -969,7 +966,7 @@ impl DepTautMetaCache {
     }
 
     /// Internal worker CLI entrypoint: `tautc __verify-dep-meta <job.json>`.
-    pub fn run_dep_meta_worker_cli(argv List[Text]) Int
+    pub fn run_dep_meta_worker_cli(argv List[Text]) int
         ensures result >= 0
     {
         if argv.len() != 2 {
@@ -1059,7 +1056,7 @@ impl DepTautMetaCache {
             ""
         ) ?? return None
         if dsb.exp_spans.len() == 0 { return None }
-        var span_for_pfile List[Int] = []
+        var span_for_pfile List[int] = []
         var pi = 0
         while pi < pfiles.len() {
             let base_pf = loader.PathUtil.file_name(pfiles[pi])
@@ -1067,7 +1064,8 @@ impl DepTautMetaCache {
             var si = 0
             while si < dsb.exp_spans.len() {
                 if loader.PathUtil.file_name(dsb.exp_spans[si].path) == base_pf {
-                    found = si; break
+                    found = si
+                    break
                 }
                 si = d_inc(si)
             }
@@ -1197,10 +1195,7 @@ impl DepTautMetaCache {
         if !fs.is_file(loader.PathUtil.join(pdir, "taut.toml")) {
             return None
         }
-        let audit_root = match cov_walk_up(pdir, "AGENTS.md", 10) {
-            Some(p) => loader.PathUtil.parent_dir(p)
-            None => pdir
-        }
+        let audit_root = cov_resolve_audit_root(pdir, pdir)
         let entry_file = if fs.is_dir(norm_p) { "" } else { norm_p }
         let dsb = DepTautMetaCache.try_prepare_entry_with_dep_stubs_mode(
             pdir, entry_file, audit_root, opts, false, path
@@ -1215,10 +1210,10 @@ impl DepTautMetaCache {
             dsb.dep_prefix_end_line, dsb.upstream_seals_sha, dsb.pkg_name
         )
         let rep = ec.report
-        if !rep.ok {
-            return None
-        }
+        let lean_cert = !rep.ok && verify_report_certified_by_lean_pins(path, comb_parsed, rep)
+        if !rep.ok && !lean_cert { return None }
         var base = CompilerPipeline.summary_from_report(rep)
+        if lean_cert { base = clear_summary_for_lean_cert(base) }
         base.files_checked = dsb.exp_spans.len()
         base.modules_loaded = d_inc(d_add(dsb.dep_hits, dsb.dep_misses))
         let tot_verified = d_add(dsb.dep_fns_verified, ec.entry_fns_verified)

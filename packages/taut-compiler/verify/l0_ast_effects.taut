@@ -10,18 +10,18 @@ pub record AstEffectSummary {
     pub writes            List[Text]
     pub write_paths       List[Text]
     pub call_arg_roots    List[Text]
-    pub has_unlabeled_brk Bool
-    pub has_labeled_brk   Bool
-    pub has_unlabeled_cnt Bool
-    pub has_labeled_cnt   Bool
-    pub has_return        Bool
-    pub has_call_effect   Bool
-    pub has_unknown_node  Bool
+    pub has_unlabeled_brk bool
+    pub has_labeled_brk   bool
+    pub has_unlabeled_cnt bool
+    pub has_labeled_cnt   bool
+    pub has_return        bool
+    pub has_call_effect   bool
+    pub has_unknown_node  bool
     pub target_var        Text
     pub owner_ty          Text
-    pub target_non_dec    Bool
-    pub target_non_unit   Bool
-    pub target_dec_count  Int
+    pub target_non_dec    bool
+    pub target_non_unit   bool
+    pub target_dec_count  int
 }
 
 impl AstEffectSummary {
@@ -45,17 +45,17 @@ impl AstEffectSummary {
         }
     }
 
-    pure fn may_mutate(self, name Text) Bool {
+    pure fn may_mutate(self, name Text) bool {
         list_has_text(self.writes, name) || list_has_text(self.call_arg_roots, name)
     }
 }
 
-pure fn method_is_known_container_mutator(name Text) Bool {
+pure fn method_is_known_container_mutator(name Text) bool {
     name.match(
         "push" | "pop" | "clear" | "remove" | "insert" | "truncate" | "resize" | "drain"
-        | "extend" | "append_range" | "push_text" | "push_u32_le" | "push_u32_be"
-        | "set" | "swap" | "reverse" | "sort" | "push_byte" | "push_u16_le" | "push_u16_be"
-        | "push_u64_le" | "push_u64_be"
+            | "extend" | "append_range" | "push_text" | "push_u32_le" | "push_u32_be"
+            | "set" | "swap" | "reverse" | "sort" | "push_byte" | "push_u16_le" | "push_u16_be"
+            | "push_u64_le" | "push_u64_be"
     )
 }
 
@@ -64,11 +64,11 @@ pure fn walk_stmts_effects(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
     shadowed List[Text],
-    loop_depth Int,
-    in_wrapping Bool,
+    loop_depth int,
+    in_wrapping bool,
     frames List[FnFrameSummary],
     inout acc AstEffectSummary,
-    depth Int
+    depth int
 ) {
     walk_stmts_effects_fast(
         arena,
@@ -88,13 +88,13 @@ pure fn walk_stmts_effects_fast(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
     shadowed List[Text],
-    loop_depth Int,
-    in_wrapping Bool,
+    loop_depth int,
+    in_wrapping bool,
     frames L0FrameIndex,
     non_inout List[Text],
     has_inout List[Text],
     inout acc AstEffectSummary,
-    depth Int
+    depth int
 ) {
     if depth > 64 {
         acc.has_unknown_node = true
@@ -326,11 +326,11 @@ pure fn walk_expr_effects(
     arena syntax.AstArena,
     eid syntax.ExprId,
     shadowed List[Text],
-    loop_depth Int,
-    in_wrapping Bool,
+    loop_depth int,
+    in_wrapping bool,
     frames List[FnFrameSummary],
     inout acc AstEffectSummary,
-    depth Int
+    depth int
 ) {
     walk_expr_effects_fast(
         arena,
@@ -350,13 +350,13 @@ pure fn walk_expr_effects_fast(
     arena syntax.AstArena,
     eid syntax.ExprId,
     shadowed List[Text],
-    loop_depth Int,
-    in_wrapping Bool,
+    loop_depth int,
+    in_wrapping bool,
     frames L0FrameIndex,
     non_inout List[Text],
     has_inout List[Text],
     inout acc AstEffectSummary,
-    depth Int
+    depth int
 ) {
     if depth > 64 {
         acc.has_unknown_node = true
@@ -842,7 +842,7 @@ pure fn walk_expr_effects_fast(
                 acc.has_call_effect = true
                 var found_m = false
                 var self_may_io = false
-                var matched_fidxs List[Int] = []
+                var matched_fidxs List[int] = []
                 if frames.indexed {
                     let mb = frames.method_idx.get(en.text)
                     if mb >= 0 && mb < frames.method_frames.len() && mb < frames.method_self_inout.len() {
@@ -1052,7 +1052,7 @@ pure fn summarize_defer_effects(
 
 /// Extracts a precise dotted place key (`"self.file_scopes"` for `self.file_scopes[i]`),
 /// falling back fail-closed to the root identifier on any non-place expression.
-pure fn scope_expr_place_key(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+pure fn scope_expr_place_key(arena syntax.AstArena, eid syntax.ExprId, depth int) Text {
     if depth > 12 || !eid.is_some() { return "" }
     match arena_get_expr(arena, eid) {
         Some(en) => {
@@ -1075,7 +1075,7 @@ pure fn collect_outer_write_paths_stmts(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
     shadowed List[Text],
-    depth Int
+    depth int
 ) List[Text] {
     var acc = AstEffectSummary.new("")
     walk_stmts_effects(arena, stmts, shadowed, 0, false, [], acc, depth)
@@ -1087,7 +1087,7 @@ pure fn collect_outer_writes_stmts(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
     shadowed List[Text],
-    depth Int
+    depth int
 ) List[Text] {
     var acc = AstEffectSummary.new("")
     walk_stmts_effects(arena, stmts, shadowed, 0, false, [], acc, depth)
@@ -1098,7 +1098,7 @@ pure fn collect_outer_writes_expr(
     arena syntax.AstArena,
     eid syntax.ExprId,
     shadowed List[Text],
-    depth Int
+    depth int
 ) List[Text] {
     var acc = AstEffectSummary.new("")
     walk_expr_effects(arena, eid, shadowed, 0, false, [], acc, depth)
@@ -1109,8 +1109,8 @@ pure fn collect_outer_writes_expr(
 /// (`v -= c` / `v = v - c` with `c >= 1`; if `exact_unit == true`, requires exact `c == 1`)
 /// and NEVER overwrites `v` via `else`, `match`, `wrapping`, `unsafe`, `defer`, or `inout` calls.
 pure fn stmts_only_dec_var_indexed(
-    arena syntax.AstArena, stmts List[syntax.StmtId], v Text, exact_unit Bool, in_wrapping Bool, fidx L0FrameIndex
-) Bool {
+    arena syntax.AstArena, stmts List[syntax.StmtId], v Text, exact_unit bool, in_wrapping bool, fidx L0FrameIndex
+) bool {
     var acc = AstEffectSummary.new(v)
     walk_stmts_effects_fast(arena, stmts, [], 0, in_wrapping, fidx, [], [], acc, 0)
     if acc.has_unknown_node || acc.target_non_dec { return false }
@@ -1119,13 +1119,13 @@ pure fn stmts_only_dec_var_indexed(
 }
 
 pure fn stmts_only_dec_var_checked(
-    arena syntax.AstArena, stmts List[syntax.StmtId], v Text, exact_unit Bool, in_wrapping Bool, frames List[FnFrameSummary]
-) Bool {
+    arena syntax.AstArena, stmts List[syntax.StmtId], v Text, exact_unit bool, in_wrapping bool, frames List[FnFrameSummary]
+) bool {
     stmts_only_dec_var_indexed(arena, stmts, v, exact_unit, in_wrapping, L0FrameIndex.from_raw(frames))
 }
 
 /// Sound outer-break check via shared exhaustive walker (handles nested loops & labeled breaks).
-pure fn stmt_list_has_outer_break(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+pure fn stmt_list_has_outer_break(arena syntax.AstArena, stmts List[syntax.StmtId], depth int) bool {
     var acc = AstEffectSummary.new("")
     walk_stmts_effects(arena, stmts, [], 0, false, [], acc, depth)
     acc.has_unlabeled_brk || acc.has_labeled_brk || acc.has_unknown_node
@@ -1153,7 +1153,7 @@ pure fn effect_subst_type_str(ty_str Text, tparams List[Text], targs List[Text])
     effect_subst_type_str_rec(ty_str, tparams, targs, 0)
 }
 
-pure fn effect_subst_type_str_rec(ty_str Text, tparams List[Text], targs List[Text], depth Int) Text {
+pure fn effect_subst_type_str_rec(ty_str Text, tparams List[Text], targs List[Text], depth int) Text {
     if ty_str.is_empty() || ty_str == effect_unknown_alias_sentinel() || ty_str.starts_with("dyn ") || ty_str == "fn" {
         return ty_str
     }
@@ -1193,7 +1193,7 @@ pure fn effect_expand_type_str(
     arena syntax.AstArena,
     tid syntax.TypeId,
     bound_params List[Text],
-    depth Int
+    depth int
 ) Text {
     if !tid.is_some() {
         return ""
@@ -1265,7 +1265,7 @@ pure fn effect_resolve_type_head(aliases List[TypeAliasInfo], arena syntax.AstAr
 // Exact 2-Valued Parity Lattice (`Even` / `Odd` / `Unknown`) & Cond Extraction
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum Parity {
     Unknown = 0
     Even = 1
@@ -1273,7 +1273,7 @@ pub enum Parity {
 }
 
 impl Parity {
-    pure fn from_const(c Int) Parity {
+    pure fn from_const(c int) Parity {
         if (c & 1) == 0 { Parity.Even } else { Parity.Odd }
     }
 
@@ -1367,7 +1367,7 @@ impl L0Env {
     }
 }
 
-pure fn match_mod2_target(arena syntax.AstArena, eid syntax.ExprId, target Text) Bool {
+pure fn match_mod2_target(arena syntax.AstArena, eid syntax.ExprId, target Text) bool {
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
     if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinRem.tag() {
         return false
@@ -1382,7 +1382,7 @@ pure fn match_mod2_target(arena syntax.AstArena, eid syntax.ExprId, target Text)
     }
 }
 
-pure fn extract_parity_from_where(arena syntax.AstArena, eid syntax.ExprId, target Text, depth Int) Parity {
+pure fn extract_parity_from_where(arena syntax.AstArena, eid syntax.ExprId, target Text, depth int) Parity {
     if depth > 8 || !eid.is_some() { return Parity.Unknown }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return Parity.Unknown } }
     if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
@@ -1403,7 +1403,7 @@ pure fn extract_parity_from_where(arena syntax.AstArena, eid syntax.ExprId, targ
     }
     let op = en.bin_op.tag()
     if op != syntax.BinOpKind.BinEq.tag() && op != syntax.BinOpKind.BinNe.tag() { return Parity.Unknown }
-    var c_opt Option[Int] = None
+    var c_opt Option[int] = None
     if match_mod2_target(arena, en.lhs, target) {
         c_opt = eval_const_int_in_env(arena, en.rhs, L0Env.new(), 0)
     } else if match_mod2_target(arena, en.rhs, target) {

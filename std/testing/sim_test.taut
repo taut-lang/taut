@@ -1,14 +1,14 @@
 // Tests for std/testing/sim.taut — Deterministic Simulation Testing (DST)
 
 record IdempotentInventory {
-    avail Int
-    reserved Int
-    total Int
-    last_seen_id Int
+    avail int
+    reserved int
+    total int
+    last_seen_id int
 } where avail >= 0 && reserved >= 0 && avail + reserved == total
 
 impl IdempotentInventory {
-    pub fn apply_reserve(inout self, req_id Int, qty Int)
+    pub fn apply_reserve(inout self, req_id int, qty int)
         requires qty > 0
     {
         if req_id <= self.last_seen_id {

@@ -3,7 +3,7 @@
 
 import std.text
 
-pure fn napi_ts_type_rec(ty AbiType, mod AbiModule, depth Int) Text {
+pure fn napi_ts_type_rec(ty AbiType, mod AbiModule, depth int) Text {
     if depth >= 32 { return "number" }
     match ty.kind {
         TyVoid => "void"
@@ -199,7 +199,7 @@ pure fn napi_emit_preamble(b text.TextBuilder) {
     b.push_line("")
 }
 
-pure fn napi_emit_unpack(b text.TextBuilder, p AbiParam, idx Int, mod AbiModule) {
+pure fn napi_emit_unpack(b text.TextBuilder, p AbiParam, idx int, mod AbiModule) {
     let pname = sanitize_ident(p.name)
     let arg_expr = "argv[" ++ idx.to_text() ++ "]"
     match p.ty.kind {
@@ -332,7 +332,7 @@ pure fn napi_emit_box(b text.TextBuilder, ret AbiType, res_var Text, mod AbiModu
     }
 }
 
-pure fn napi_param_is_rc_temp(kind AbiTypeKind) Bool {
+pure fn napi_param_is_rc_temp(kind AbiTypeKind) bool {
     match kind {
         TyText => true
         TyListFloat => true

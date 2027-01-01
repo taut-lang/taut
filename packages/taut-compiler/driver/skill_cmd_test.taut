@@ -286,69 +286,69 @@ fn test_skill_gold_gate_all_embedded_examples_pass_pure_verifier() {
 @test
 fn test_skill_ftdd_negative_controls_fail_closed() {
     // 1. Retired infix cast `x as Int` (E0454)
-    let bad_as = "# Bad\n```taut\npub pure fn f(x UInt8) Int {\n    x as Int\n}\n```\n"
+    let bad_as = "# Bad\n```taut\npub pure fn f(x u8) int {\n    x as Int\n}\n```\n"
     let r_as = SkillCmd.verify_examples_in_markdown("neg_as", bad_as)
     assert !r_as.ok && r_as.failed == 1 && r_as.failures[0].reason.contains("E0454")
 
     // 2. Retired infix try-cast `x as? UInt8` (E0454)
-    let bad_asq = "# Bad\n```taut\npub pure fn f(x Int) Option[UInt8] {\n    x as? UInt8\n}\n```\n"
+    let bad_asq = "# Bad\n```taut\npub pure fn f(x int) Option[u8] {\n    x as? UInt8\n}\n```\n"
     let r_asq = SkillCmd.verify_examples_in_markdown("neg_asq", bad_asq)
     assert !r_asq.ok && r_asq.failed == 1 && r_asq.failures[0].reason.contains("E0454")
 
     // 3. Retired `@distinct` attribute (E0452)
-    let bad_dist = "# Bad\n```taut\n@distinct\npub type OldId = Int\n```\n"
+    let bad_dist = "# Bad\n```taut\n@distinct\npub type OldId = int\n```\n"
     let r_dist = SkillCmd.verify_examples_in_markdown("neg_dist", bad_dist)
     assert !r_dist.ok && r_dist.failed == 1 && r_dist.failures[0].reason.contains("E0452")
 
     // 4. Retired prefix `await foo` (E0453)
-    let bad_await = "# Bad\n```taut\nasync fn foo() Int { 1 }\npub async fn bar() Int {\n    await foo()\n}\n```\n"
+    let bad_await = "# Bad\n```taut\nasync fn foo() int { 1 }\npub async fn bar() int {\n    await foo()\n}\n```\n"
     let r_await = SkillCmd.verify_examples_in_markdown("neg_await", bad_await)
     assert !r_await.ok && r_await.failed == 1 && r_await.failures[0].reason.contains("E0453")
 
     // 5. Out-of-bounds index violation (E0410 / bounds failure)
-    let bad_oob = "# Bad\n```taut\npub pure fn oob(xs List[Int], i Int) Int {\n    xs[i]\n}\n```\n"
+    let bad_oob = "# Bad\n```taut\npub pure fn oob(xs List[int], i int) int {\n    xs[i]\n}\n```\n"
     let r_oob = SkillCmd.verify_examples_in_markdown("neg_oob", bad_oob)
     assert !r_oob.ok && r_oob.failed == 1
 
     // 6. Deprecated procedural `size_of[Int]()` (W0455)
-    let bad_w0455 = "# Bad\n```taut\npub pure fn old_sz() Int {\n    size_of[Int]()\n}\n```\n"
+    let bad_w0455 = "# Bad\n```taut\npub pure fn old_sz() int {\n    size_of[int]()\n}\n```\n"
     let r_w0455 = SkillCmd.verify_examples_in_markdown("neg_w0455", bad_w0455)
     assert !r_w0455.ok && r_w0455.failed == 1 && r_w0455.failures[0].reason.contains("W0455")
 
     // 7. Deprecated lexical `wrapping { ... }` (W0460)
-    let bad_w0460 = "# Bad\n```taut\npub pure fn old_wrap(x UInt8) UInt8 {\n    wrapping { x + 1u8 }\n}\n```\n"
+    let bad_w0460 = "# Bad\n```taut\npub pure fn old_wrap(x u8) u8 {\n    wrapping { x + 1u8 }\n}\n```\n"
     let r_w0460 = SkillCmd.verify_examples_in_markdown("neg_w0460", bad_w0460)
     assert !r_w0460.ok && r_w0460.failed == 1 && r_w0460.failures[0].reason.contains("W0460")
 
     // 8. Retired `@verify.pin` (E0456), `@verify.strict_match` (E0457), `@verify.induct` (E0458)
-    let bad_pin = "# Bad\n```taut\n@verify.pin(\"proofs/X.lean#t\")\npub pure fn p(x Int) Int { x }\n```\n"
+    let bad_pin = "# Bad\n```taut\n@verify.pin(\"proofs/X.lean#t\")\npub pure fn p(x int) int { x }\n```\n"
     let r_pin = SkillCmd.verify_examples_in_markdown("neg_pin", bad_pin)
     assert !r_pin.ok && r_pin.failed == 1 && r_pin.failures[0].reason.contains("E0456")
 
-    let bad_sm = "# Bad\n```taut\n@verify.strict_match\npub pure fn sm(x Int) Int { x }\n```\n"
+    let bad_sm = "# Bad\n```taut\n@verify.strict_match\npub pure fn sm(x int) int { x }\n```\n"
     let r_sm = SkillCmd.verify_examples_in_markdown("neg_sm", bad_sm)
     assert !r_sm.ok && r_sm.failed == 1 && r_sm.failures[0].reason.contains("E0457")
 
-    let bad_ind = "# Bad\n```taut\n@verify.induct\npub pure fn ind(x Int) Int { x }\n```\n"
+    let bad_ind = "# Bad\n```taut\n@verify.induct\npub pure fn ind(x int) int { x }\n```\n"
     let r_ind = SkillCmd.verify_examples_in_markdown("neg_ind", bad_ind)
     assert !r_ind.ok && r_ind.failed == 1 && r_ind.failures[0].reason.contains("E0458")
 
     // 9. Retired D-85 colon quantifier & standalone `by { ... }` (E0459)
-    let bad_d85_q = "# Bad\n```taut\npub pure fn q() Bool\n    ensures forall x: Int: x == x\n{\n    true\n}\n```\n"
+    let bad_d85_q = "# Bad\n```taut\npub pure fn q() bool\n    ensures forall x: Int: x == x\n{\n    true\n}\n```\n"
     let r_d85_q = SkillCmd.verify_examples_in_markdown("neg_d85_q", bad_d85_q)
     assert !r_d85_q.ok && r_d85_q.failed == 1 && r_d85_q.failures[0].reason.contains("E0459")
 
-    let bad_d85_by = "# Bad\n```taut\npub pure fn b(x Int)\n    ensures x == x\n{\n    by {\n        refl\n    }\n}\n```\n"
+    let bad_d85_by = "# Bad\n```taut\npub pure fn b(x int)\n    ensures x == x\n{\n    by {\n        refl\n    }\n}\n```\n"
     let r_d85_by = SkillCmd.verify_examples_in_markdown("neg_d85_by", bad_d85_by)
     assert !r_d85_by.ok && r_d85_by.failed == 1 && r_d85_by.failures[0].reason.contains("E0459")
 
     // 10. Broken postcondition contract (refuted `ensures`)
-    let bad_ens = "# Bad\n```taut\npub pure fn wrong_contract(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x + 1\n{\n    x\n}\n```\n"
+    let bad_ens = "# Bad\n```taut\npub pure fn wrong_contract(x int) int\n    requires x >= 0 && x <= 10\n    ensures result == x + 1\n{\n    x\n}\n```\n"
     let r_ens = SkillCmd.verify_examples_in_markdown("neg_ens", bad_ens)
     assert !r_ens.ok && r_ens.failed == 1
 
     // 11. Unclosed ```taut fence & vacuous 0-example markdown MUST fail closed!
-    let unclosed = "# Bad\n```taut\npub pure fn ok(x Int) Int { x }\n"
+    let unclosed = "# Bad\n```taut\npub pure fn ok(x int) int { x }\n"
     let r_unc = SkillCmd.verify_examples_in_markdown("neg_unc", unclosed)
     assert !r_unc.ok && r_unc.failed == 1 && r_unc.failures[0].reason.contains("unclosed")
 

@@ -3,7 +3,7 @@
 
 import std.text
 
-pure fn ts_type_name_rec(ty AbiType, mod AbiModule, depth Int) Text {
+pure fn ts_type_name_rec(ty AbiType, mod AbiModule, depth int) Text {
     if depth >= 32 { return "bigint" }
     match ty.kind {
         TyVoid => "void"
@@ -64,7 +64,7 @@ pure fn ts_wasm_abi_type(ty AbiType) Text {
     }
 }
 
-pure fn ts_is_typed_array_kind(kind AbiTypeKind) Bool {
+pure fn ts_is_typed_array_kind(kind AbiTypeKind) bool {
     match kind {
         TyBytes => true
         TyListFloat32 => true

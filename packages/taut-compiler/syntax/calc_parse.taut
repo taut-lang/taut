@@ -211,17 +211,17 @@ impl Parser {
 
 impl SyntaxFmt {
     /// Returns true iff `s` is a `calc { ... }` equality-chain proof statement.
-    pub pure fn stmt_is_calc(s StmtNode) Bool {
+    pub pure fn stmt_is_calc(s StmtNode) bool {
         s.kind.tag() == StmtKind.StProof.tag() && s.label == "calc"
     }
 
     /// Returns true iff `s` is an individual edge inside `calc { ... }`.
-    pub pure fn stmt_is_calc_step(s StmtNode) Bool {
+    pub pure fn stmt_is_calc_step(s StmtNode) bool {
         s.kind.tag() == StmtKind.StProof.tag() && s.label == "calc_step"
     }
 
     /// Formats a `calc { ... }` statement canonically so it round-trips losslessly through `Parser`.
-    pure fn fmt_calc_stmt(arena AstArena, s StmtNode, b text.TextBuilder, depth Int) {
+    pure fn fmt_calc_stmt(arena AstArena, s StmtNode, b text.TextBuilder, depth int) {
         if depth > 64 { return }
         b.push("calc { ")
         if s.expr.is_some() {
@@ -287,7 +287,7 @@ impl Parser {
                 var depth = 1
                 var in_s = false
                 var j = expr_start
-                var expr_end Int = n
+                var expr_end int = n
                 while j < n && depth > 0
                     invariant j >= 0
                     invariant self.tokens.len() == old(self.tokens.len())
@@ -348,15 +348,15 @@ impl Parser {
 }
 
 /// Returns `true` iff `name` is an unambiguously proof-only tactic disallowed bare in ordinary `fn`s.
-pub pure fn d85_is_proof_only_tactic(name Text) Bool {
+pub pure fn d85_is_proof_only_tactic(name Text) bool {
     name.match(
         "intro" | "intros" | "induction" | "rewrite" | "rewrite_back" | "rw_rev"
-        | "refl" | "rfl" | "omega" | "simp" | "trivial" | "contradiction" | "assumption"
+            | "refl" | "rfl" | "omega" | "simp" | "trivial" | "contradiction" | "assumption"
     )
 }
 
 /// Returns `true` iff whole identifier `target` occurs anywhere in `raw` (free or bound).
-pub pure fn d85_contains_ident(raw Text, target Text) Bool
+pub pure fn d85_contains_ident(raw Text, target Text) bool
     ensures raw.len() == 0 => !result
 {
     if raw.len() == 0 || target.len() == 0 {
@@ -366,7 +366,7 @@ pub pure fn d85_contains_ident(raw Text, target Text) Bool
     }
 }
 
-pure fn d85_contains_ident_impl(raw Text, target Text) Bool {
+pure fn d85_contains_ident_impl(raw Text, target Text) bool {
     let n = raw.len()
     var i = 0
     while i < n
@@ -448,7 +448,7 @@ pub pure fn d85_split_forall(raw Text) Option[(Text, Text, Text)]
 }
 
 impl D85TacticPolicy {
-    pure fn decl_has_param_name(d DeclNode, nm Text) Bool {
+    pure fn decl_has_param_name(d DeclNode, nm Text) bool {
         var pi = 0
         while pi < d.params.len() {
             if d.params[pi].name == nm { return true }
@@ -461,7 +461,8 @@ impl D85TacticPolicy {
         if !self.strict_call_syntax || !d.is_proof { return }
         var i = 0
         while i < d.body.len() {
-            let sid = d.body[i]; let sidx = sid.raw() - 1
+            let sid = d.body[i]
+            let sidx = sid.raw() - 1
             if sid.is_some() && sidx >= 0 && sidx < arena.stmts.len() {
                 let st = arena.stmts[sidx]
                 if st.kind.tag() == StmtKind.StExpr.tag() && st.expr.is_some() {

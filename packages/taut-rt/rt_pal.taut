@@ -11,4 +11,4 @@
 // directly into target LLVM IR (`crates/taut-rt-src/ir/taut_rt_pal_{darwin,linux,windows}.ll`)
 // linked live into native LLVM AOT binaries (eliminating intermediate C11 glue).
 
-pub fn rt_pal_version() Int { 36 }
+pub fn rt_pal_version() int { 36 }

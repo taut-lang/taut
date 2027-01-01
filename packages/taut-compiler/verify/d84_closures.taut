@@ -10,7 +10,7 @@ import std.ffi
 import std.text
 import taut_compiler.syntax
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum ClosureTier {
     TierCaptureless = 0
@@ -33,15 +33,15 @@ pub record ClosureSiteSummary {
     pub expr_id              syntax.ExprId
     pub tier                 ClosureTier
     pub captures             List[Text]
-    pub borrows_inout_or_mut Bool
-    pub escapes              Bool
-    pub is_pure              Bool
+    pub borrows_inout_or_mut bool
+    pub escapes              bool
+    pub is_pure              bool
 }
 
 record ClosScopeVar {
     pub name     Text
-    pub is_mut   Bool
-    pub is_inout Bool
+    pub is_mut   bool
+    pub is_inout bool
 }
 
 /// Checks whether `eid` (a closure body) mutates any variable named in `targets`.
@@ -49,8 +49,8 @@ pure fn clos_body_mutates_any(
     arena syntax.AstArena,
     eid syntax.ExprId,
     targets List[Text],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 24 || !eid.is_some() || targets.len() == 0 {
         return false
     }
@@ -92,8 +92,8 @@ pure fn clos_stmt_mutates_any(
     arena syntax.AstArena,
     sid syntax.StmtId,
     targets List[Text],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 24 || !sid.is_some() { return false }
     let st = match arena_get_stmt(arena, sid) {
         Some(s) => s
@@ -140,7 +140,7 @@ pure fn clos_scan_expr(
     inout vars List[ClosScopeVar],
     inout out List[ClosureSiteSummary],
     inout diags List[Diag],
-    depth Int
+    depth int
 ) {
     if depth > 32 || !eid.is_some() { return }
     let en = match arena_get_expr(arena, eid) {
@@ -244,7 +244,7 @@ pure fn clos_scan_stmts(
     inout vars List[ClosScopeVar],
     inout out List[ClosureSiteSummary],
     inout diags List[Diag],
-    depth Int
+    depth int
 ) {
     if depth > 32 { return }
     var i = 0
@@ -393,7 +393,7 @@ pure fn extract_ident_or_raw_in_env_d(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    depth Int
+    depth int
 ) Option[Text] {
     if depth > 8 || !eid.is_some() { return None }
     let en = match arena_get_expr(arena, eid) {

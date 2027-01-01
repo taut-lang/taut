@@ -22,76 +22,76 @@ import taut_ai.gguf
 import taut_ai.hal
 
 pub record LayerWeights {
-    attn_norm Int
-    wq        Int
-    wq_ty     Int
-    wk        Int
-    wk_ty     Int
-    wv        Int
-    wv_ty     Int
-    wo        Int
-    wo_ty     Int
-    ffn_norm  Int
-    wgate     Int
-    wgate_ty  Int
-    wup       Int
-    wup_ty    Int
-    wdown     Int
-    wdown_ty  Int
+    attn_norm int
+    wq        int
+    wq_ty     int
+    wk        int
+    wk_ty     int
+    wv        int
+    wv_ty     int
+    wo        int
+    wo_ty     int
+    ffn_norm  int
+    wgate     int
+    wgate_ty  int
+    wup       int
+    wup_ty    int
+    wdown     int
+    wdown_ty  int
 }
 
 pub record GenerateResult {
     pub text          Text
-    pub tokens        List[Int]
-    pub prompt_tokens Int
-    pub ttft_ms       Float
-    pub decode_ms     Float
-    pub tok_per_sec   Float
+    pub tokens        List[int]
+    pub prompt_tokens int
+    pub ttft_ms       float
+    pub decode_ms     float
+    pub tok_per_sec   float
 }
 
 @derive(Default)
 pub record LLM {
-    pub ready       Bool
+    pub ready       bool
     pub err_msg     Text
-    pub mmap_buf    Int
+    pub mmap_buf    int
     pub pipes       hal.LlmPipelines
     pub meta        gguf.GgufModelMeta
-    pub embd_off    Int
-    pub embd_ty     Int
-    pub lm_off      Int
-    pub lm_ty       Int
-    pub all_q8_0    Bool
-    pub out_norm    Int
-    pub rope_freqs  Int = -1
+    pub embd_off    int
+    pub embd_ty     int
+    pub lm_off      int
+    pub lm_ty       int
+    pub all_q8_0    bool
+    pub out_norm    int
+    pub rope_freqs  int = -1
     pub layers      List[LayerWeights]
-    pub b_x         Int
-    pub b_xn        Int
-    pub b_q         Int
-    pub b_k         Int
-    pub b_v         Int
-    pub b_qkv       Int
-    pub b_attn      Int
-    pub b_gate      Int
-    pub b_up        Int
-    pub b_logits    Int
-    pub b_pv        Int
-    pub b_pi        Int
-    pub b_tok       Int
-    pub b_kcache    Int
-    pub b_vcache    Int
-    pub b_pids      Int
-    pub b_split     Int
-    pub b_act_f16   Int
-    pub b_rope_inv  Int
-    pub max_ctx     Int
+    pub b_x         int
+    pub b_xn        int
+    pub b_q         int
+    pub b_k         int
+    pub b_v         int
+    pub b_qkv       int
+    pub b_attn      int
+    pub b_gate      int
+    pub b_up        int
+    pub b_logits    int
+    pub b_pv        int
+    pub b_pi        int
+    pub b_tok       int
+    pub b_kcache    int
+    pub b_vcache    int
+    pub b_pids      int
+    pub b_split     int
+    pub b_act_f16   int
+    pub b_rope_inv  int
+    pub max_ctx     int
 }
 
 attr lean_model(pin Text)
 
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
-pub fn now_ms() Float { hal.ai_now_ms() }
+pub fn now_ms() float { hal.ai_now_ms() }
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
-pub fn write_file_bytes(path Text, data Bytes) Bool { hal.ai_write_file_bytes(path, data) }
+pub fn write_file_bytes(path Text, data Bytes) bool { hal.ai_write_file_bytes(path, data) }
 
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
 fn failed_llm(msg Text) LLM {
@@ -101,7 +101,7 @@ fn failed_llm(msg Text) LLM {
 }
 
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
-fn encode_quant_embed(p hal.LlmPipelines, wbuf Int, w_off Int, w_ty Int, tok_id Int, d Int, outbuf Int) {
+fn encode_quant_embed(p hal.LlmPipelines, wbuf int, w_off int, w_ty int, tok_id int, d int, outbuf int) {
     let pipe = if w_ty == 2 { p.embed_q4_0 } else if w_ty == 14 { p.embed_q6_k } else { p.embed_q8_0 }
     discard hal.ai_dispatch(pipe, b0=wbuf, o0=w_off, b1=outbuf, p0=tok_id, p1=d, gx=hal.ai_ceil_div(d, 256), tx=256)
 }
@@ -109,14 +109,14 @@ fn encode_quant_embed(p hal.LlmPipelines, wbuf Int, w_off Int, w_ty Int, tok_id 
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 fn encode_quant_gemv(
     p hal.LlmPipelines,
-    wbuf Int,
-    w_off Int,
-    w_ty Int,
-    xbuf Int,
-    outbuf Int,
-    n_rows Int,
-    k_dim Int,
-    add_out Int,
+    wbuf int,
+    w_off int,
+    w_ty int,
+    xbuf int,
+    outbuf int,
+    n_rows int,
+    k_dim int,
+    add_out int,
 ) {
     let pipe = if w_ty == 2 { p.q4_0_gemv } else if w_ty == 3 { p.q4_1_gemv } else if w_ty == 14 { p.q6_k_gemv } else { p.q8_0_gemv }
     let rows_per_tg = if w_ty == 14 { 4 } else { 8 }
@@ -131,16 +131,16 @@ fn encode_quant_gemv(
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_quant_gemv_contract")
 fn encode_quant_mma_sk(
     p hal.LlmPipelines,
-    wbuf Int,
-    w_off Int,
-    w_ty Int,
-    x_f16 Int,
-    out_f32 Int,
-    split_buf Int,
-    m_dim Int,
-    n_dim Int,
-    k_dim Int,
-    add_out Int,
+    wbuf int,
+    w_off int,
+    w_ty int,
+    x_f16 int,
+    out_f32 int,
+    split_buf int,
+    m_dim int,
+    n_dim int,
+    k_dim int,
+    add_out int,
 ) {
     // Small-batch memory-bandwidth-bound prefill (2 <= M <= 16): zero sb writes, 8x fewer barriers, zero split-K!
     if m_dim <= 16 && p.q4_0_gemm_small_b > 0 {
@@ -205,12 +205,12 @@ fn encode_quant_mma_sk(
 }
 
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
-fn encode_step_internal(m LLM, tok_id Int, pos Int, compute_logits Bool) {
+fn encode_step_internal(m LLM, tok_id int, pos int, compute_logits bool) {
     let p = m.pipes
     let d = m.meta.d_model
     let dff = m.meta.d_ff
-    let nh Int = m.meta.n_heads
-    let nkv Int = m.meta.n_kv
+    let nh int = m.meta.n_heads
+    let nkv int = m.meta.n_kv
     let hd = if nh > 0 { d / nh } else { 64 }
     let kv_dim = nkv * hd
     let kv_layer_bytes = m.max_ctx * kv_dim * 2
@@ -329,12 +329,12 @@ fn encode_step_internal(m LLM, tok_id Int, pos Int, compute_logits Bool) {
 }
 
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
-fn encode_prefill_mma(m LLM, n_prompt Int) {
+fn encode_prefill_mma(m LLM, n_prompt int) {
     let p = m.pipes
     let d = m.meta.d_model
     let dff = m.meta.d_ff
-    let nh Int = m.meta.n_heads
-    let nkv Int = m.meta.n_kv
+    let nh int = m.meta.n_heads
+    let nkv int = m.meta.n_kv
     let hd = if nh > 0 { d / nh } else { 64 }
     let kv_dim = nkv * hd
     let kv_layer_bytes = m.max_ctx * kv_dim * 2
@@ -435,14 +435,14 @@ fn encode_prefill_mma(m LLM, n_prompt Int) {
     discard hal.ai_dispatch(p.argmax_s2, b0=m.b_pv, b1=m.b_pi, b2=m.b_tok, p0=256, tx=256)
 }
 
-pure fn sample_exp_approx(x Float) Float {
+pure fn sample_exp_approx(x float) float {
     if x < -20.0 { return 0.0 }
     if x > 0.0 { return 1.0 }
     var term = 1.0
     var sum = 1.0
     var k = 1
     while k <= 12 {
-        term = term * x / (k.as(Float))
+        term = term * x / (k.as(float))
         sum = sum + term
         k += 1
     }
@@ -451,7 +451,7 @@ pure fn sample_exp_approx(x Float) Float {
 
 impl LLM {
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
-    pub fn load(path Text, max_ctx types.Positive[Int] = 2048) Result[LLM, Text] {
+    pub fn load(path Text, max_ctx types.Positive[int] = 2048) Result[LLM, Text] {
         let pipes = hal.ai_compile_llm_pipelines()?
         let mmap_buf = hal.ai_mmap_file(path)
         if mmap_buf == 0 {
@@ -584,34 +584,34 @@ impl LLM {
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
-    pub fn new(path Text, max_ctx types.Positive[Int] = 2048) LLM {
+    pub fn new(path Text, max_ctx types.Positive[int] = 2048) LLM {
         match LLM.load(path, max_ctx=max_ctx) {
             Ok(m) => m
             Err(e) => failed_llm(e)
         }
     }
 
-    pub pure fn is_ready(self) Bool { self.ready }
+    pub pure fn is_ready(self) bool { self.ready }
     pub pure fn error(self) Text { self.err_msg }
     pub pure fn arch(self) Text { self.meta.arch }
-    pub pure fn n_layers(self) Int { self.meta.n_layers }
-    pub pure fn d_model(self) Int { self.meta.d_model }
-    pub pure fn d_ff(self) Int { self.meta.d_ff }
-    pub pure fn n_heads(self) Int { self.meta.n_heads }
-    pub pure fn n_kv(self) Int { self.meta.n_kv }
-    pub pure fn vocab_size(self) Int { self.meta.vocab_size }
-    pub pure fn bos_id(self) Int { self.meta.bos_id }
-    pub pure fn eos_id(self) Int { self.meta.eos_id }
+    pub pure fn n_layers(self) int { self.meta.n_layers }
+    pub pure fn d_model(self) int { self.meta.d_model }
+    pub pure fn d_ff(self) int { self.meta.d_ff }
+    pub pure fn n_heads(self) int { self.meta.n_heads }
+    pub pure fn n_kv(self) int { self.meta.n_kv }
+    pub pure fn vocab_size(self) int { self.meta.vocab_size }
+    pub pure fn bos_id(self) int { self.meta.bos_id }
+    pub pure fn eos_id(self) int { self.meta.eos_id }
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
     pub fn device_name(self) Text { hal.ai_gpu_device_name() }
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
-    pub fn rss_mb(self) Int { hal.ai_rss_mb() }
+    pub fn rss_mb(self) int { hal.ai_rss_mb() }
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
-    pub fn vram_mb(self) Int { hal.ai_gpu_vram_mb() }
+    pub fn vram_mb(self) int { hal.ai_gpu_vram_mb() }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
-    pub fn tokenize(self, prompt Text, add_bos Bool = true) List[Int] {
-        var toks List[Int] = []
+    pub fn tokenize(self, prompt Text, add_bos bool = true) List[int] {
+        var toks List[int] = []
         if add_bos && self.meta.bos_id >= 0 {
             toks.push(self.meta.bos_id)
         }
@@ -627,22 +627,22 @@ impl LLM {
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
-    pub fn detokenize(self, tok_id Int) Text {
+    pub fn detokenize(self, tok_id int) Text {
         gguf.gguf_decode_token(self.meta, tok_id)
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
-    pub fn prefill(self, tokens List[Int]) Int {
+    pub fn prefill(self, tokens List[int]) int {
         if !self.ready || tokens.len() == 0 { return -1 }
         let n_p = tokens.len()
         if self.all_q8_0 && n_p >= 2
             && ((n_p <= 16 && self.pipes.q4_0_gemm_small_b > 0) || (self.pipes.q8_0_gemm_batch_mma > 0 && self.pipes.q4_0_gemm_batch_mma > 0)) {
-            var p32 List[Int32] = []
+            var p32 List[i32] = []
             var i = 0
             while i < n_p
                 invariant 0 <= i && i <= n_p
             {
-                p32.push(tokens[i].as!(Int32))
+                p32.push(tokens[i].as!(i32))
                 i += 1
             }
             hal.ai_buf_write_i32(self.b_pids, 0, p32)
@@ -650,7 +650,7 @@ impl LLM {
             encode_prefill_mma(self, n_p)
             hal.ai_cmd_commit_wait()
             let r = hal.ai_buf_read_i32(self.b_tok, 0, 1)
-            return if r.len() > 0 { r[0].as(Int) } else { -1 }
+            return if r.len() > 0 { r[0].as(int) } else { -1 }
         }
         hal.ai_cmd_begin()
         var i = 0
@@ -662,43 +662,43 @@ impl LLM {
         }
         hal.ai_cmd_commit_wait()
         let r = hal.ai_buf_read_i32(self.b_tok, 0, 1)
-        if r.len() > 0 { r[0].as(Int) } else { -1 }
+        if r.len() > 0 { r[0].as(int) } else { -1 }
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
-    pub fn step(self, tok_id Int, pos Int) Int {
+    pub fn step(self, tok_id int, pos int) int {
         if !self.ready { return -1 }
         hal.ai_cmd_begin()
         encode_step_internal(self, tok_id, pos, true)
         hal.ai_cmd_commit_wait()
         let r = hal.ai_buf_read_i32(self.b_tok, 0, 1)
-        if r.len() > 0 { r[0].as(Int) } else { -1 }
+        if r.len() > 0 { r[0].as(int) } else { -1 }
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_llm_server_contract")
     pub fn sample(
         self,
         temperature types.NonNegFloat = 0.0,
-        top_k types.NonNegative[Int] = 40,
+        top_k types.NonNegative[int] = 40,
         top_p types.UnitFloat = 0.9,
-        seed Int = 42,
-    ) Int {
+        seed int = 42,
+    ) int {
         if !self.ready { return -1 }
         if temperature <= 0.0001 {
             let r = hal.ai_buf_read_i32(self.b_tok, 0, 1)
-            return if r.len() > 0 { r[0].as(Int) } else { -1 }
+            return if r.len() > 0 { r[0].as(int) } else { -1 }
         }
         let v = self.meta.vocab_size
         let logits = hal.ai_buf_read_f32(self.b_logits, 0, v)
         let lim = if v < logits.len() { v } else { logits.len() }
         let k = if top_k > 0 && top_k < 64 { top_k } else { 40 }
-        var top_ids List[Int] = List.filled(k, 0)
-        var top_vals List[Float] = List.filled(k, -1000000000.0)
+        var top_ids List[int] = List.filled(k, 0)
+        var top_vals List[float] = List.filled(k, -1000000000.0)
         var i = 0
         while i < lim && i < logits.len()
             invariant 0 <= i && top_ids.len() == k && top_vals.len() == k
         {
-            let lv = logits[i].as(Float)
+            let lv = logits[i].as(float)
             if lv > top_vals[k - 1] {
                 var pos = k - 1
                 while pos > 0 && lv > top_vals[pos - 1]
@@ -714,7 +714,7 @@ impl LLM {
             i += 1
         }
         let mx = top_vals[0]
-        var probs List[Float] = List.filled(k, 0.0)
+        var probs List[float] = List.filled(k, 0.0)
         var psum = 0.0
         var j = 0
         while j < k
@@ -726,7 +726,7 @@ impl LLM {
             j += 1
         }
         if psum <= 0.0 { return top_ids[0] }
-        let h = ((wrapping { seed * 1103515245 + 12345 }) & 2147483647).as(Float)
+        let h = ((wrapping { seed * 1103515245 + 12345 }) & 2147483647).as(float)
         let u = (h / 2147483647.0) * psum * (if top_p > 0.0 && top_p <= 1.0 { top_p } else { 1.0 })
         var cdf = 0.0
         var c = 0
@@ -744,9 +744,9 @@ impl LLM {
     pub fn generate(
         self,
         prompt Text,
-        max_tokens types.Positive[Int] = 64,
+        max_tokens types.Positive[int] = 64,
         temperature types.NonNegFloat = 0.0,
-        top_k types.NonNegative[Int] = 40,
+        top_k types.NonNegative[int] = 40,
         top_p types.UnitFloat = 0.9,
     ) GenerateResult {
         if !self.ready {
@@ -763,7 +763,7 @@ impl LLM {
         }
         let t1 = hal.ai_now_ms()
 
-        var out_toks List[Int] = []
+        var out_toks List[int] = []
         var tb = builder.TextBuilder.new()
         var pos = n_p
         var g = 0
@@ -788,7 +788,7 @@ impl LLM {
         let t2 = hal.ai_now_ms()
         let dec_ms = t2 - t1
         let n_gen = out_toks.len()
-        let tps = if dec_ms > 0.0 && n_gen > 1 { ((n_gen - 1).as(Float)) * 1000.0 / dec_ms } else { 0.0 }
+        let tps = if dec_ms > 0.0 && n_gen > 1 { ((n_gen - 1).as(float)) * 1000.0 / dec_ms } else { 0.0 }
         GenerateResult {
             text          = tb.finish(),
             tokens        = out_toks,
@@ -830,23 +830,23 @@ impl LLM {
 // =========================================================================
 
 pub record MoECache {
-    pub n_slots         types.Positive[Int]
-    pub slot_bytes      types.Positive[Int]
-    pub expert_stride   types.Positive[Int]
-    pub gpu_slab        Int
-    pub ssd_fd          Int
-    pub slot_eids       List[Int]
-    pub slot_stamp      List[Int]
-    pub clock           types.NonNegative[Int]
-    pub hits            types.NonNegative[Int]
-    pub misses          types.NonNegative[Int]
-    pub evictions       types.NonNegative[Int]
-    pub ssd_bytes_read  types.NonNegative[Int]
+    pub n_slots         types.Positive[int]
+    pub slot_bytes      types.Positive[int]
+    pub expert_stride   types.Positive[int]
+    pub gpu_slab        int
+    pub ssd_fd          int
+    pub slot_eids       List[int]
+    pub slot_stamp      List[int]
+    pub clock           types.NonNegative[int]
+    pub hits            types.NonNegative[int]
+    pub misses          types.NonNegative[int]
+    pub evictions       types.NonNegative[int]
+    pub ssd_bytes_read  types.NonNegative[int]
 }
 
 impl MoECache {
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_common_moe_contract")
-    pub fn new(n_slots types.Positive[Int], expert_bytes types.Positive[Int], ssd_path Text) MoECache {
+    pub fn new(n_slots types.Positive[int], expert_bytes types.Positive[int], ssd_path Text) MoECache {
         let stride = (((expert_bytes - 1) / 256) + 1) * 256
         MoECache {
             n_slots,
@@ -865,7 +865,7 @@ impl MoECache {
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_ai_gpu_common_moe_contract")
-    pub fn acquire(inout self, eid types.NonNegative[Int]) types.NonNegative[Int]
+    pub fn acquire(inout self, eid types.NonNegative[int]) types.NonNegative[int]
         ensures result >= 0 && result < self.n_slots
     {
         let n = self.n_slots

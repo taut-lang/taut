@@ -27,7 +27,7 @@ pub pure fn get_openui_prompt() Text {
     openui.openui_generate_system_prompt(openui.openui_default_schemas())
 }
 
-pub fn main() Int {
+pub fn main() int {
     let src = "root = Card([hdr, row, chart, btn])\nhdr = Header(\"Taut OpenUI\", \"Wasm32 + VDOM\")\nrow = Row([m1, m2])\nm1 = Metric(\"Users\", $users, \"+14%\")\nm2 = Metric(\"Leaks\", \"0\", \"Perceus\")\nchart = BarChart([\"Q1\", \"Q2\", \"Q3\"], [90, 140, 210])\nbtn = Button(\"Refresh\", @refresh)\n"
     let html = render_openui_html(src, "12,480")
     let patch_json = diff_openui_patches(src, "12,480", "13,100")

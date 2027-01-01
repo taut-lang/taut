@@ -5,23 +5,23 @@
 import std.mem
 
 @mem.no_heap
-pub pure fn combine_fenced_scores(a Int, b Int) Int {
+pub pure fn combine_fenced_scores(a int, b int) int {
     a * 2 + b
 }
 
-pub async fn fetch_branch_step(seed Int) Int {
+pub async fn fetch_branch_step(seed int) int {
     let first = yield_val(seed + 10).await
     let second = yield_val(first + 5).await
     second
 }
 
-pub async fn run_async_pipeline(base Int) Int {
+pub async fn run_async_pipeline(base int) int {
     let x = fetch_branch_step(base).await
     let y = yield_val(base * 3).await
     combine_fenced_scores(x, y)
 }
 
-pub fn main() Int {
+pub fn main() int {
     let ans = block_on(run_async_pipeline(7))
     // base=7 -> first=17 -> second=22 (x=22), y=21 -> 22*2 + 21 = 65
     assert ans == 65

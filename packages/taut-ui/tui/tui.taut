@@ -11,15 +11,15 @@ import std.verify
 import taut_ui.vdom
 
 pub record TuiCell {
-    pub ch   Int   // ASCII / Unicode codepoint (32 = space)
-    pub fg   Int   // ANSI foreground color (30-37, 90-97, or 0 for default)
-    pub bg   Int   // ANSI background color (40-47, or 0 for default)
-    pub bold Bool
+    pub ch   int   // ASCII / Unicode codepoint (32 = space)
+    pub fg   int   // ANSI foreground color (30-37, 90-97, or 0 for default)
+    pub bg   int   // ANSI background color (40-47, or 0 for default)
+    pub bold bool
 }
 
 pub record TuiBuffer {
-    width  Int where self > 0
-    height Int where self > 0
+    width  int where self > 0
+    height int where self > 0
     cells  List[TuiCell]
 }
 
@@ -27,7 +27,7 @@ pub pure fn tui_blank_cell() TuiCell {
     TuiCell { ch = 32, fg = 0, bg = 0, bold = false }
 }
 
-pub pure fn tui_buffer_new(w Int where 1 <= self && self <= 512, h Int where 1 <= self && self <= 256) TuiBuffer
+pub pure fn tui_buffer_new(w int where 1 <= self && self <= 512, h int where 1 <= self && self <= 256) TuiBuffer
     ensures result.cells.len() == w * h
 {
     let total = w * h
@@ -35,7 +35,7 @@ pub pure fn tui_buffer_new(w Int where 1 <= self && self <= 512, h Int where 1 <
     TuiBuffer { width = w, height = h, cells = cells }
 }
 
-pub pure fn tui_set_cell(inout buf TuiBuffer, x Int, y Int, ch Int, fg Int, bg Int, bold Bool)
+pub pure fn tui_set_cell(inout buf TuiBuffer, x int, y int, ch int, fg int, bg int, bold bool)
     ensures buf.width == old(buf.width) && buf.height == old(buf.height)
 {
     if x < 0 || y < 0 || x >= buf.width || y >= buf.height {
@@ -47,7 +47,7 @@ pub pure fn tui_set_cell(inout buf TuiBuffer, x Int, y Int, ch Int, fg Int, bg I
     }
 }
 
-pub pure fn tui_draw_text(inout buf TuiBuffer, x Int, y Int, s Text, fg Int, bold Bool, max_w Int)
+pub pure fn tui_draw_text(inout buf TuiBuffer, x int, y int, s Text, fg int, bold bool, max_w int)
     ensures buf.width == old(buf.width) && buf.height == old(buf.height)
 {
     if y < 0 || y >= buf.height || max_w <= 0 {
@@ -71,7 +71,7 @@ pub pure fn tui_draw_text(inout buf TuiBuffer, x Int, y Int, s Text, fg Int, bol
     }
 }
 
-pub pure fn tui_draw_box(inout buf TuiBuffer, x Int, y Int, w Int, h Int, title Text, fg Int)
+pub pure fn tui_draw_box(inout buf TuiBuffer, x int, y int, w int, h int, title Text, fg int)
     ensures buf.width == old(buf.width) && buf.height == old(buf.height)
 {
     if w < 2 || h < 2 {
@@ -147,7 +147,7 @@ pub pure fn tui_draw_box(inout buf TuiBuffer, x Int, y Int, w Int, h Int, title 
     }
 }
 
-pure fn tui_cell_eq(a TuiCell, b TuiCell) Bool {
+pure fn tui_cell_eq(a TuiCell, b TuiCell) bool {
     a.ch == b.ch && a.fg == b.fg && a.bg == b.bg && a.bold == b.bold
 }
 
@@ -257,7 +257,7 @@ pure fn split_csv_simple(s Text) List[Text] {
     out
 }
 
-pure fn parse_positive_int_prefix(s Text) Int {
+pure fn parse_positive_int_prefix(s Text) int {
     var val = 0
     var i = 0
     while i < s.len() {
@@ -273,7 +273,7 @@ pure fn parse_positive_int_prefix(s Text) Int {
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_vdom_bounded_depth_contract")
-pure fn render_vnode_tui_rec(inout buf TuiBuffer, node vdom.VNode, x Int, y Int, w Int, h Int, depth Int) Int {
+pure fn render_vnode_tui_rec(inout buf TuiBuffer, node vdom.VNode, x int, y int, w int, h int, depth int) int {
     if depth <= 0 || w <= 0 || h <= 0 || y >= buf.height {
         return 0
     }
@@ -387,8 +387,8 @@ pure fn render_vnode_tui_rec(inout buf TuiBuffer, node vdom.VNode, x Int, y Int,
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_tui_diff_and_plain_contract")
 pub pure fn render_vdom_to_tui(
     node vdom.VNode,
-    w Int where 1 <= self && self <= 512,
-    h Int where 1 <= self && self <= 256
+    w int where 1 <= self && self <= 512,
+    h int where 1 <= self && self <= 256
 ) TuiBuffer {
     var buf = tui_buffer_new(w, h)
     render_vnode_tui_rec(buf, node, 0, 0, w, h, 32)

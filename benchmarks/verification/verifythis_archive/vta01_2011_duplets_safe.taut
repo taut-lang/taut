@@ -2,10 +2,10 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2011 Challenge 2 (`find_duplet`).
 // License: MIT
 
-pub pure fn find_duplet(xs List[Int]) (Int, Int)
+pub pure fn find_duplet(xs List[int]) (int, int)
     requires len(xs) >= 2 && len(xs) <= 10000
     ensures (result.0 == -1 && result.1 == -1)
-        || (0 <= result.0 && result.0 < result.1 && result.1 < len(xs) && xs[result.0] == xs[result.1])
+    || (0 <= result.0 && result.0 < result.1 && result.1 < len(xs) && xs[result.0] == xs[result.1])
 {
     var i = 0
     while i < len(xs)
@@ -27,7 +27,7 @@ pub pure fn find_duplet(xs List[Int]) (Int, Int)
     (-1, -1)
 }
 
-pub fn main() Int {
+pub fn main() int {
     let p = find_duplet([3, 7, 2, 9, 7, 1])
     assert p.0 == 1 && p.1 == 4
     0

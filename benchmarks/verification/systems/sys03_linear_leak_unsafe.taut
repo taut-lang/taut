@@ -3,16 +3,16 @@
 // License: MIT
 
 @linear pub record OpenHandle {
-    fd Int
+    fd int
 }
 
 impl OpenHandle {
-    pub fn close(self) Int {
+    pub fn close(self) int {
         self.fd
     }
 }
 
-pub fn leaky_session(flag Bool) Int {
+pub fn leaky_session(flag bool) int {
     let h = OpenHandle { fd = 3 }
     // BUG: early return leaks linear handle `h` without consuming `h.close()`!
     if flag {

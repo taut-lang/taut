@@ -4,7 +4,7 @@
 
 import std.ffi
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(FromRepr, Name)
 pub enum RvOp {
     Load = 3
@@ -12,17 +12,17 @@ pub enum RvOp {
     Op = 51
 }
 
-pub alias Reg5 = Int where 0 <= self && self <= 31
-pub alias Imm12 = Int where -2048 <= self && self <= 2047
+pub alias Reg5 = int where 0 <= self && self <= 31
+pub alias Imm12 = int where -2048 <= self && self <= 2047
 
-pub pure fn encode_rv_i(imm Imm12, rs1 Reg5, rd Reg5, flag Bool, op RvOp) UInt32
-    ensures (((result.as(Int)) >> 20) & 4095) == (imm & 4095)
-    ensures (((result.as(Int)) >> 15) & 31) == rs1
-    ensures (((result.as(Int)) >> 12) & 1) == (flag.as(Int))
-    ensures (((result.as(Int)) >> 7) & 31) == rd
-    ensures ((result.as(Int)) & 127) == (op.as(Int))
+pub pure fn encode_rv_i(imm Imm12, rs1 Reg5, rd Reg5, flag bool, op RvOp) u32
+    ensures (((result.as(int)) >> 20) & 4095) == (imm & 4095)
+    ensures (((result.as(int)) >> 15) & 31) == rs1
+    ensures (((result.as(int)) >> 12) & 1) == (flag.as(int))
+    ensures (((result.as(int)) >> 7) & 31) == rd
+    ensures ((result.as(int)) & 127) == (op.as(int))
 {
-    pack_bits[UInt32](
+    pack_bits[u32](
         31..20: imm,
         19..15: rs1,
         12: flag,
@@ -31,16 +31,16 @@ pub pure fn encode_rv_i(imm Imm12, rs1 Reg5, rd Reg5, flag Bool, op RvOp) UInt32
     )
 }
 
-pub fn main() Int {
+pub fn main() int {
     let Some(op) = RvOp.from_int(19) else {
         return 1
     }
     assert op.name() == "OpImm"
     let w = encode_rv_i(-12, 2, 3, true, op)
-    assert ((w.as(Int)) & 127) == 19
-    assert (((w.as(Int)) >> 7) & 31) == 3
-    assert (((w.as(Int)) >> 12) & 1) == 1
-    assert (((w.as(Int)) >> 15) & 31) == 2
-    assert (((w.as(Int)) >> 20) & 4095) == ((-12) & 4095)
+    assert ((w.as(int)) & 127) == 19
+    assert (((w.as(int)) >> 7) & 31) == 3
+    assert (((w.as(int)) >> 12) & 1) == 1
+    assert (((w.as(int)) >> 15) & 31) == 2
+    assert (((w.as(int)) >> 20) & 4095) == ((-12) & 4095)
     0
 }

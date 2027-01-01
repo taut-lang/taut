@@ -8,12 +8,12 @@ pub enum AluOp2 {
 }
 
 // BUG: row `Div` has latency 99 > upper bound 8 in `ensures`!
-const BAD_CYCLES List[(Text, Int)] = [
+const BAD_CYCLES List[(Text, int)] = [
     ("Add", 1),
     ("Div", 99),
 ]
 
-pub pure fn bad_alu_latency(op AluOp2) Int
+pub pure fn bad_alu_latency(op AluOp2) int
     ensures result >= 1 && result <= 8
 {
     match op {

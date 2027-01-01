@@ -97,7 +97,7 @@ pure fn msl_math_fn(name Text) Text {
     gpu_sanitize_ident(name)
 }
 
-pure fn msl_emit_expr(b text.TextBuilder, k GpuKernel, eidx ExprIdx, depth Int) {
+pure fn msl_emit_expr(b text.TextBuilder, k GpuKernel, eidx ExprIdx, depth int) {
     if depth > 64 {
         b.push("0")
         return
@@ -197,7 +197,7 @@ pure fn msl_emit_expr(b text.TextBuilder, k GpuKernel, eidx ExprIdx, depth Int) 
     }
 }
 
-pure fn msl_push_indent(b text.TextBuilder, level Int) {
+pure fn msl_push_indent(b text.TextBuilder, level int) {
     var i = 0
     let lim = if level > 16 { 16 } else if level < 0 { 0 } else { level }
     while i < lim {
@@ -206,7 +206,7 @@ pure fn msl_push_indent(b text.TextBuilder, level Int) {
     }
 }
 
-pure fn msl_emit_stmts(b text.TextBuilder, k GpuKernel, sids List[StmtIdx], indent Int, depth Int) {
+pure fn msl_emit_stmts(b text.TextBuilder, k GpuKernel, sids List[StmtIdx], indent int, depth int) {
     if depth < 0 || depth > 64 || indent < 0 || indent > 64 {
         return
     }

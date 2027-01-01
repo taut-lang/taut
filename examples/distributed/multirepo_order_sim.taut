@@ -9,14 +9,14 @@
 import std.testing as sim
 
 pub record ReserveCmd {
-    req_id Int where self > 0
-    qty    Int where self > 0
+    req_id int where self > 0
+    qty    int where self > 0
 }
 
 pub record ReserveAck {
-    req_id    Int where self > 0
-    accepted  Bool
-    remaining Int where self >= 0
+    req_id    int where self > 0
+    accepted  bool
+    remaining int where self >= 0
 }
 
 pub trait InventoryRole {
@@ -26,10 +26,10 @@ pub trait InventoryRole {
 }
 
 pub record InventoryService {
-    avail        Int
-    reserved     Int
-    total        Int
-    last_seen_id Int
+    avail        int
+    reserved     int
+    total        int
+    last_seen_id int
 } where avail >= 0 && reserved >= 0 && avail + reserved == total
 
 impl InventoryRole for InventoryService {

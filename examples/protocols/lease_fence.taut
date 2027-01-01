@@ -12,8 +12,8 @@ import std.collections as map
 import std.collections as set
 import std.verify
 
-const MAX_EPOCH Int = 3
-const RUN_ID Int = 1
+const MAX_EPOCH int = 3
+const RUN_ID int = 1
 
 pub enum LeaseTerminal {
     Running
@@ -24,9 +24,9 @@ pub enum LeaseTerminal {
 pub enum LeaseEvent {
     Expire
     Renew
-    Takeover(Int)
+    Takeover(int)
     Stop
-    Commit(Int)
+    Commit(int)
 }
 
 pub enum LeaseReject {
@@ -42,7 +42,7 @@ pub enum LeaseReject {
     TerminalRunFence
 }
 
-pub pure fn is_running(t LeaseTerminal) Bool {
+pub pure fn is_running(t LeaseTerminal) bool {
     match t {
         Running => true
         Stopped => false
@@ -50,7 +50,7 @@ pub pure fn is_running(t LeaseTerminal) Bool {
     }
 }
 
-pub pure fn is_done(t LeaseTerminal) Bool {
+pub pure fn is_done(t LeaseTerminal) bool {
     match t {
         Running => false
         Stopped => false
@@ -58,7 +58,7 @@ pub pure fn is_done(t LeaseTerminal) Bool {
     }
 }
 
-pub pure fn is_stopped(t LeaseTerminal) Bool {
+pub pure fn is_stopped(t LeaseTerminal) bool {
     match t {
         Running => false
         Stopped => true
@@ -67,24 +67,24 @@ pub pure fn is_stopped(t LeaseTerminal) Bool {
 }
 
 pub record LeaseFence {
-    check_epoch Bool
-    check_run Bool
-    epoch Int
-    owner Int
-    lease_expired Bool
-    cur_run Int
+    check_epoch bool
+    check_run bool
+    epoch int
+    owner int
+    lease_expired bool
+    cur_run int
     terminal LeaseTerminal
-    local_epoch map.Map[Int, Int]
-    finished set.Set[Int]
-    stale_write Bool
-    terminal_write Bool
-    where self.epoch >= 1 && self.epoch <= 3
-    where self.owner == 1 || self.owner == 2
-    where self.cur_run == 0 || self.cur_run == 1
+    local_epoch map.Map[int, int]
+    finished set.Set[int]
+    stale_write bool
+    terminal_write bool
+        where self.epoch >= 1 && self.epoch <= 3
+        where self.owner == 1 || self.owner == 2
+        where self.cur_run == 0 || self.cur_run == 1
 }
 
-pub pure fn make_lease_fence(check_epoch Bool, check_run Bool) LeaseFence {
-    var le = map.Map[Int, Int].new()
+pub pure fn make_lease_fence(check_epoch bool, check_run bool) LeaseFence {
+    var le = map.Map[int, int].new()
     le.set(1, 1)
     le.set(2, 0)
     LeaseFence {
@@ -96,7 +96,7 @@ pub pure fn make_lease_fence(check_epoch Bool, check_run Bool) LeaseFence {
         cur_run = RUN_ID,
         terminal = Running,
         local_epoch = le,
-        finished = set.Set[Int].new(),
+        finished = set.Set[int].new(),
         stale_write = false,
         terminal_write = false
     }
@@ -166,11 +166,11 @@ impl ops.StateMachine for LeaseFence {
                 var le = self.local_epoch
                 le.set(w, next_epoch)
                 Ok(LeaseFence {
-                    ..self,
-                    epoch = next_epoch,
-                    owner = w,
-                    lease_expired = false,
-                    local_epoch = le,
+                        ..self,
+                        epoch = next_epoch,
+                        owner = w,
+                        lease_expired = false,
+                        local_epoch = le,
                 })
             }
             Stop => {
@@ -178,9 +178,9 @@ impl ops.StateMachine for LeaseFence {
                     return Err(NotRunning)
                 }
                 Ok(LeaseFence {
-                    ..self,
-                    cur_run = 0,
-                    terminal = Stopped,
+                        ..self,
+                        cur_run = 0,
+                        terminal = Stopped,
                 })
             }
             Commit(w) => {
@@ -202,12 +202,12 @@ impl ops.StateMachine for LeaseFence {
                 let is_stale = w_epoch != self.epoch
                 let is_term = !is_running(self.terminal)
                 Ok(LeaseFence {
-                    ..self,
-                    cur_run = 0,
-                    terminal = Done,
-                    finished = fin,
-                    stale_write = self.stale_write || is_stale,
-                    terminal_write = self.terminal_write || is_term,
+                        ..self,
+                        cur_run = 0,
+                        terminal = Done,
+                        finished = fin,
+                        stale_write = self.stale_write || is_stale,
+                        terminal_write = self.terminal_write || is_term,
                 })
             }
         }
@@ -216,37 +216,37 @@ impl ops.StateMachine for LeaseFence {
 
 // --- Safety Invariants (Single-State & Two-State Action Properties) ---
 
-pub pure fn no_stale_commit(s LeaseFence) Bool {
+pub pure fn no_stale_commit(s LeaseFence) bool {
     !s.stale_write
 }
 
-pub pure fn no_terminal_resurrection(s LeaseFence) Bool {
+pub pure fn no_terminal_resurrection(s LeaseFence) bool {
     !s.terminal_write
 }
 
-pub pure fn epoch_monotonic(prev LeaseFence, _ev LeaseEvent, next LeaseFence) Bool {
+pub pure fn epoch_monotonic(prev LeaseFence, _ev LeaseEvent, next LeaseFence) bool {
     next.epoch >= prev.epoch
 }
 
-pub pure fn finished_within_workers(s LeaseFence) Bool {
+pub pure fn finished_within_workers(s LeaseFence) bool {
     s.finished.len() <= 2
 }
 
 // --- Non-Vacuous Reachability Witnesses ---
 
-pub pure fn witness_takeover_and_commit(s LeaseFence) Bool {
+pub pure fn witness_takeover_and_commit(s LeaseFence) bool {
     s.owner == 2 && s.epoch == 2 && is_done(s.terminal) && s.finished.contains(2)
 }
 
-pub pure fn witness_stopped_terminal(s LeaseFence) Bool {
+pub pure fn witness_stopped_terminal(s LeaseFence) bool {
     is_stopped(s.terminal) && s.cur_run == 0
 }
 
-pub pure fn witness_owner1_commit(s LeaseFence) Bool {
+pub pure fn witness_owner1_commit(s LeaseFence) bool {
     s.owner == 1 && is_done(s.terminal) && s.finished.contains(1)
 }
 
-pub pure fn eventual_terminal(s LeaseFence) Bool {
+pub pure fn eventual_terminal(s LeaseFence) bool {
     s.cur_run == 0
 }
 
@@ -261,7 +261,7 @@ pub pure fn eventual_terminal(s LeaseFence) Bool {
     weak_fair = [Commit],
     max_states = 5000
 )
-pub pure fn verify_lease_fence_safe() Bool { true }
+pub pure fn verify_lease_fence_safe() bool { true }
 
 @verify.model_check(
     init = init_safe,
@@ -271,7 +271,7 @@ pub pure fn verify_lease_fence_safe() Bool { true }
     expect_violation = "eventually::eventual_terminal",
     max_states = 5000
 )
-pub pure fn verify_lease_fence_unfair_liveness_fails() Bool { true }
+pub pure fn verify_lease_fence_unfair_liveness_fails() bool { true }
 
 @verify.model_check(
     baseline = verify_lease_fence_safe,
@@ -281,7 +281,7 @@ pub pure fn verify_lease_fence_unfair_liveness_fails() Bool { true }
     expect_violation = "no_stale_commit",
     max_states = 5000
 )
-pub pure fn verify_lease_fence_no_epoch_fence() Bool { true }
+pub pure fn verify_lease_fence_no_epoch_fence() bool { true }
 
 @verify.model_check(
     baseline = verify_lease_fence_safe,
@@ -291,9 +291,9 @@ pub pure fn verify_lease_fence_no_epoch_fence() Bool { true }
     expect_violation = "no_terminal_resurrection",
     max_states = 5000
 )
-pub pure fn verify_lease_fence_no_run_fence() Bool { true }
+pub pure fn verify_lease_fence_no_run_fence() bool { true }
 
-pub fn main() Int {
+pub fn main() int {
     // Demonstrate production execution via generic `std/core/ops.taut::replay`:
     // 1. Safe fence rejects stale Commit(1) after Takeover(2)
     let safe_res = ops.replay(init_safe(), [Expire, Takeover(2), Commit(1)])

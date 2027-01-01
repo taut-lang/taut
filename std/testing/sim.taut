@@ -6,18 +6,18 @@
 import std.random as rng
 
 pub record SimPacket {
-    id Int
-    src Int
-    dst Int
-    kind Int
-    payload Int
-    deliver_at Int
+    id int
+    src int
+    dst int
+    kind int
+    payload int
+    deliver_at int
 }
 
 pub record SimFaultConfig {
-    drop_pct Int where 0 <= self && self <= 100
-    dup_pct Int where 0 <= self && self <= 100
-    max_delay Int where self >= 0
+    drop_pct int where 0 <= self && self <= 100
+    dup_pct int where 0 <= self && self <= 100
+    max_delay int where self >= 0
 }
 
 impl SimFaultConfig {
@@ -26,9 +26,9 @@ impl SimFaultConfig {
     }
 
     pub pure fn custom(
-        drop_pct Int where 0 <= self && self <= 100,
-        dup_pct Int where 0 <= self && self <= 100,
-        max_delay Int where self >= 0,
+        drop_pct int where 0 <= self && self <= 100,
+        dup_pct int where 0 <= self && self <= 100,
+        max_delay int where self >= 0,
     ) SimFaultConfig {
         SimFaultConfig {
             drop_pct = drop_pct,
@@ -41,19 +41,19 @@ impl SimFaultConfig {
 pub record SimCluster {
     rng rng.Rng
     faults SimFaultConfig
-    clock Int
-    next_id Int
-    partition_a Int
-    partition_b Int
+    clock int
+    next_id int
+    partition_a int
+    partition_b int
     queue List[SimPacket]
-    dropped Int
-    duplicated Int
-    delivered Int
+    dropped int
+    duplicated int
+    delivered int
 }
 
 impl SimCluster {
     /// Creates a deterministic virtual network cluster from `seed` and fault configuration.
-    pub fn new(seed Int, faults SimFaultConfig) SimCluster
+    pub fn new(seed int, faults SimFaultConfig) SimCluster
         ensures result.clock == 0 && result.next_id == 1
         ensures result.partition_a == -1 && result.partition_b == -1
         ensures len(result.queue) == 0 && result.dropped == 0 && result.duplicated == 0 && result.delivered == 0
@@ -72,28 +72,28 @@ impl SimCluster {
         }
     }
 
-    pub pure fn now(self) Int {
+    pub pure fn now(self) int {
         self.clock
     }
 
-    pub pure fn pending_count(self) Int {
+    pub pure fn pending_count(self) int {
         self.queue.len()
     }
 
-    pub pure fn dropped_count(self) Int {
+    pub pure fn dropped_count(self) int {
         self.dropped
     }
 
-    pub pure fn duplicated_count(self) Int {
+    pub pure fn duplicated_count(self) int {
         self.duplicated
     }
 
-    pub pure fn delivered_count(self) Int {
+    pub pure fn delivered_count(self) int {
         self.delivered
     }
 
     /// Cuts bidirectional connectivity between `node_a` and `node_b` until `heal()` is called.
-    pub fn partition(inout self, node_a Int, node_b Int)
+    pub fn partition(inout self, node_a int, node_b int)
         ensures self.partition_a == node_a && self.partition_b == node_b
     {
         self.partition_a = node_a
@@ -108,13 +108,13 @@ impl SimCluster {
         self.partition_b = -1
     }
 
-    pure fn is_partitioned(self, src Int, dst Int) Bool {
+    pure fn is_partitioned(self, src int, dst int) bool {
         self.partition_a >= 0 &&
         ((src == self.partition_a && dst == self.partition_b) ||
             (src == self.partition_b && dst == self.partition_a))
     }
 
-    pure fn sat_add(a Int, b Int) Int
+    pure fn sat_add(a int, b int) int
         ensures b < 0 || result >= a
     {
         if b > 0 {
@@ -127,7 +127,7 @@ impl SimCluster {
     }
 
     /// Sends a message over the deterministic fault-injecting virtual network.
-    pub fn send(inout self, src Int, dst Int, kind Int, payload Int)
+    pub fn send(inout self, src int, dst int, kind int, payload int)
         ensures self.clock == old(self.clock)
         ensures self.dropped >= old(self.dropped) && self.delivered == old(self.delivered)
     {

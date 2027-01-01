@@ -20,7 +20,7 @@ import taut_verify_pure as tv
 
 pub const SIG_EMIT_FORMAT Text = "taut-sig-v1"
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum SigCompatKind {
     ScMissingSymbol        = 0
@@ -33,7 +33,7 @@ pub enum SigCompatKind {
     ScGenericParamChanged  = 7
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum SigCompatSeverity {
     SevBreaking         = 0
@@ -59,12 +59,12 @@ impl SigCompatIssue {
 }
 
 pub record SigCompatReport {
-    pub compatible Bool
+    pub compatible bool
     pub issues     List[SigCompatIssue]
 }
 
 impl SigCompatReport {
-    pure fn has_sev(self, want UInt8) Bool
+    pure fn has_sev(self, want u8) bool
         ensures self.issues.len() == 0 => !result
     {
         if self.issues.len() == 0 {
@@ -83,7 +83,7 @@ impl SigCompatReport {
         }
     }
 
-    pub pure fn has_kind(self, kind SigCompatKind) Bool
+    pub pure fn has_kind(self, kind SigCompatKind) bool
         ensures self.issues.len() == 0 => !result
     {
         if self.issues.len() == 0 {
@@ -102,30 +102,30 @@ impl SigCompatReport {
         }
     }
 
-    pub pure fn has_breaking(self) Bool
+    pub pure fn has_breaking(self) bool
         ensures self.issues.len() == 0 => !result
     {
         if self.issues.len() == 0 { false } else { self.has_sev(SigCompatSeverity.SevBreaking.tag()) }
     }
 
-    pub pure fn has_behavioral_change(self) Bool
+    pub pure fn has_behavioral_change(self) bool
         ensures self.issues.len() == 0 => !result
     {
         if self.issues.len() == 0 { false } else { self.has_sev(SigCompatSeverity.SevBehavioralChange.tag()) }
     }
 
-    pub pure fn is_source_compatible(self) Bool { !self.has_breaking() }
+    pub pure fn is_source_compatible(self) bool { !self.has_breaking() }
 }
 
 pub record SigEmitReport {
     pub target            Text
-    pub files_processed   Int
-    pub source_bytes      Int
-    pub sig_bytes         Int
-    pub approx_src_tokens Int
-    pub approx_sig_tokens Int
-    pub byte_ratio_x100   Int
-    pub token_ratio_x100  Int
+    pub files_processed   int
+    pub source_bytes      int
+    pub sig_bytes         int
+    pub approx_src_tokens int
+    pub approx_sig_tokens int
+    pub byte_ratio_x100   int
+    pub token_ratio_x100  int
     pub sig_text          Text
 }
 
@@ -134,7 +134,7 @@ pub record SigEmitter {}
 impl SigEmitter {
     /// Estimates LLM token count deterministically via word/punctuation tokenization
     /// (closely tracking BPE token counts on source code).
-    pub pure fn approx_tokens(s Text) Int
+    pub pure fn approx_tokens(s Text) int
         ensures result >= 0
     {
         let n = s.len()
@@ -171,7 +171,7 @@ impl SigEmitter {
         toks
     }
 
-    pure fn ratio_x100(num Int, den Int) Int {
+    pure fn ratio_x100(num int, den int) int {
         if den <= 0 {
             return 0
         }
@@ -182,7 +182,7 @@ impl SigEmitter {
         (capped * 100) / den
     }
 
-    pure fn has_test_attr(attrs List[syntax.AttrNode]) Bool {
+    pure fn has_test_attr(attrs List[syntax.AttrNode]) bool {
         var i = 0
         while i < attrs.len() {
             if attrs[i].path == "test" {
@@ -193,7 +193,7 @@ impl SigEmitter {
         false
     }
 
-    pure fn push_indent(b text.TextBuilder, level Int) {
+    pure fn push_indent(b text.TextBuilder, level int) {
         var i = 0
         while i < level {
             b.push("    ")
@@ -201,7 +201,7 @@ impl SigEmitter {
         }
     }
 
-    pure fn push_attrs(arena syntax.AstArena, attrs List[syntax.AttrNode], b text.TextBuilder, indent Int) {
+    pure fn push_attrs(arena syntax.AstArena, attrs List[syntax.AttrNode], b text.TextBuilder, indent int) {
         var i = 0
         while i < attrs.len() {
             let a = attrs[i]
@@ -326,7 +326,7 @@ impl SigEmitter {
         b.push("]")
     }
 
-    pure fn format_frame_comment(fr tv.FnFrameSummary, is_pure Bool) Text {
+    pure fn format_frame_comment(fr tv.FnFrameSummary, is_pure bool) Text {
         if fr.is_readnone {
             return "frame: readnone"
         }
@@ -418,8 +418,8 @@ impl SigEmitter {
         frame_key Text,
         frames List[tv.FnFrameSummary],
         b text.TextBuilder,
-        indent Int,
-        include_body_stub Bool
+        indent int,
+        include_body_stub bool
     ) {
         SigEmitter.push_attrs(arena, d.attrs, b, indent)
         match tv.FrameAnalyzer.find_summary(frames, frame_key) {
@@ -525,13 +525,13 @@ impl SigEmitter {
         }
     }
 
-    pure fn is_private_type_decl(arena syntax.AstArena, type_name Text) Bool {
+    pure fn is_private_type_decl(arena syntax.AstArena, type_name Text) bool {
         var i = 0
         while i < arena.decls.len() {
             let d = arena.decls[i]
             if d.name == type_name && d.kind.match(
                 syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum | syntax.DeclKind.DkUnion
-                | syntax.DeclKind.DkTypeAlias
+                    | syntax.DeclKind.DkTypeAlias
             ) {
                 return d.vis.tag() != syntax.VisKind.VisPub.tag()
             }
@@ -540,7 +540,7 @@ impl SigEmitter {
         false
     }
 
-    pure fn emit_law_body(arena syntax.AstArena, md syntax.DeclNode, b text.TextBuilder, indent Int) {
+    pure fn emit_law_body(arena syntax.AstArena, md syntax.DeclNode, b text.TextBuilder, indent int) {
         if md.body.len() == 1 {
             match tv.arena_get_stmt(arena, md.body[0]) {
                 Some(st) => {
@@ -567,7 +567,7 @@ impl SigEmitter {
         d syntax.DeclNode,
         frames List[tv.FnFrameSummary],
         b text.TextBuilder
-    ) Bool {
+    ) bool {
         match d.kind {
             syntax.DeclKind.DkImport => {
                 b.push("import ")

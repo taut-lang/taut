@@ -43,11 +43,11 @@ pub fn docs_handler(ctx router.Context) http.HttpResponse {
 @web.get("/health")
 pub fn health_handler(ctx router.Context) http.HttpResponse {
     ctx.json(200, forge.ForgeHealthResp {
-        status = "ok",
-        framework = "taut-forge",
-        engine = "kqueue/epoll",
-        sqlite = "enabled",
-        verified = true,
+            status = "ok",
+            framework = "taut-forge",
+            engine = "kqueue/epoll",
+            sqlite = "enabled",
+            verified = true,
     })
 }
 
@@ -59,22 +59,22 @@ pub fn h2_probe_handler(ctx router.Context) http.HttpResponse {
 @web.sse("/api/events")
 pub fn events_sse_handler(ctx router.Context) http.HttpResponse {
     forge.forge_sse_response("telemetry", [
-        json.to_json_string(forge.ForgeSseBootEvent {
-            kind = "boot",
-            framework = "taut-forge",
-            status = "ready",
-        }),
-        json.to_json_string(forge.ForgeSseSecurityEvent {
-            kind = "security",
-            jwt = "HS256",
-            rbac = "enabled",
-            rate_limit = "token-bucket",
-        }),
-        json.to_json_string(forge.ForgeSseStorageEvent {
-            kind = "storage",
-            engine = "sqlite3",
-            check_constraints = true,
-        }),
+            json.to_json_string(forge.ForgeSseBootEvent {
+                    kind = "boot",
+                    framework = "taut-forge",
+                    status = "ready",
+            }),
+            json.to_json_string(forge.ForgeSseSecurityEvent {
+                    kind = "security",
+                    jwt = "HS256",
+                    rbac = "enabled",
+                    rate_limit = "token-bucket",
+            }),
+            json.to_json_string(forge.ForgeSseStorageEvent {
+                    kind = "storage",
+                    engine = "sqlite3",
+                    check_constraints = true,
+            }),
     ])
 }
 
@@ -93,10 +93,10 @@ pub fn login_handler(ctx router.Context) http.HttpResponse {
                 let role = if req.username == "admin" { "admin" } else { "user" }
                 let tok = forge.forge_sign_jwt(req.username, role, FORGE_JWT_SECRET)
                 ctx.json(200, forge.LoginResp {
-                    token = tok,
-                    username = req.username,
-                    role,
-                    role_lvl = forge.role_level_from_name(role),
+                        token = tok,
+                        username = req.username,
+                        role,
+                        role_lvl = forge.role_level_from_name(role),
                 })
             }
         }
@@ -110,10 +110,10 @@ mount_annotated_routes!()
 pub fn build_forge_app(store forge.ForgeStore, metrics forge.ForgeMetrics, limiter forge.RateLimiter) web.WebApp {
     let base_spec = generated_openapi_json()
     let extra_paths = ",\"GET /metrics\":{\"operationId\":\"metrics_handler\",\"x-return-type\":\"HttpResponse\"}," ++
-        "\"GET /api/orders\":{\"operationId\":\"list_orders_handler\",\"x-return-type\":\"HttpResponse\"}," ++
-        "\"POST /api/orders\":{\"operationId\":\"create_order_handler\",\"x-return-type\":\"HttpResponse\"}," ++
-        "\"GET /api/orders/:id\":{\"operationId\":\"get_order_handler\",\"x-return-type\":\"HttpResponse\"}," ++
-        "\"DELETE /api/orders/:id\":{\"operationId\":\"delete_order_handler\",\"x-return-type\":\"HttpResponse\"}}}"
+    "\"GET /api/orders\":{\"operationId\":\"list_orders_handler\",\"x-return-type\":\"HttpResponse\"}," ++
+    "\"POST /api/orders\":{\"operationId\":\"create_order_handler\",\"x-return-type\":\"HttpResponse\"}," ++
+    "\"GET /api/orders/:id\":{\"operationId\":\"get_order_handler\",\"x-return-type\":\"HttpResponse\"}," ++
+    "\"DELETE /api/orders/:id\":{\"operationId\":\"delete_order_handler\",\"x-return-type\":\"HttpResponse\"}}}"
     let full_spec = if len(base_spec) > 2 {
         base_spec[..len(base_spec) - 2] ++ extra_paths
     } else {
@@ -121,14 +121,14 @@ pub fn build_forge_app(store forge.ForgeStore, metrics forge.ForgeMetrics, limit
     }
 
     mount_routes(web.WebApp.new())
-        .with_openapi(full_spec)
-        .get("/metrics", |ctx| {
+    .with_openapi(full_spec)
+    .get("/metrics", |ctx| {
             http.http_text(200, forge.render_prometheus_metrics(metrics, limiter))
-        })
-        .get("/api/orders", |ctx| {
+    })
+    .get("/api/orders", |ctx| {
             ctx.json_raw(200, store.list_orders_json())
-        })
-        .post("/api/orders", |ctx| {
+    })
+    .post("/api/orders", |ctx| {
             let claims = match forge.forge_require_role(ctx, FORGE_JWT_SECRET, 1) {
                 Ok(c) => c
                 Err(resp) => { return resp }
@@ -145,8 +145,8 @@ pub fn build_forge_app(store forge.ForgeStore, metrics forge.ForgeMetrics, limit
                 }
                 Err(e) => ctx.bad_request("refinement validation failed: " ++ e.message)
             }
-        })
-        .get("/api/orders/:id", |ctx| {
+    })
+    .get("/api/orders/:id", |ctx| {
             match ctx.param_int("id") {
                 Some(raw_id) => {
                     if raw_id <= 0 {
@@ -161,8 +161,8 @@ pub fn build_forge_app(store forge.ForgeStore, metrics forge.ForgeMetrics, limit
                 }
                 None => ctx.bad_request("invalid order id")
             }
-        })
-        .delete("/api/orders/:id", |ctx| {
+    })
+    .delete("/api/orders/:id", |ctx| {
             match forge.forge_require_role(ctx, FORGE_JWT_SECRET, 3) {
                 Ok(c) => c
                 Err(resp) => { return resp }
@@ -188,16 +188,16 @@ pub fn build_forge_app(store forge.ForgeStore, metrics forge.ForgeMetrics, limit
                 }
                 None => ctx.bad_request("invalid order id")
             }
-        })
-        .use_mw(middleware.cors_middleware("*"))
-        .use_mw(middleware.security_headers_middleware())
-        .use_mw(middleware.request_id_middleware())
-        .use_mw(middleware.timing_middleware())
-        .use_mw(forge.metrics_middleware(metrics))
-        .use_mw(forge.rate_limit_middleware(limiter))
+    })
+    .use_mw(middleware.cors_middleware("*"))
+    .use_mw(middleware.security_headers_middleware())
+    .use_mw(middleware.request_id_middleware())
+    .use_mw(middleware.timing_middleware())
+    .use_mw(forge.metrics_middleware(metrics))
+    .use_mw(forge.rate_limit_middleware(limiter))
 }
 
-fn run_self_benchmark(app web.WebApp) Int {
+fn run_self_benchmark(app web.WebApp) int {
     let port_box = AtomicInt.new(0)
     let stop_flag = AtomicInt.new(0)
     let srv = sync.thread_start(|| app.serve("127.0.0.1:0", 4, port_box, stop_flag))
@@ -217,24 +217,24 @@ fn run_self_benchmark(app web.WebApp) Int {
         let h_copy = host
         let cnt_copy = ok_cnt
         workers = push(workers, sync.thread_start(|| {
-            var conn = match http.http_connect(h_copy) {
-                Ok(c) => c
-                Err(_) => { return 0 }
-            }
-            var i = 0
-            while i < 500 {
-                match conn.get("/health") {
-                    Ok(r) => {
-                        if r.status == 200 {
-                            cnt_copy.fetch_add(1, sync.ORDER_RELAXED)
-                        }
+                    var conn = match http.http_connect(h_copy) {
+                        Ok(c) => c
+                        Err(_) => { return 0 }
                     }
-                    Err(_) => { break }
-                }
-                i += 1
-            }
-            net.raw_close(conn.fd)
-            1
+                    var i = 0
+                    while i < 500 {
+                        match conn.get("/health") {
+                            Ok(r) => {
+                                if r.status == 200 {
+                                    cnt_copy.fetch_add(1, sync.ORDER_RELAXED)
+                                }
+                            }
+                            Err(_) => { break }
+                        }
+                        i += 1
+                    }
+                    net.raw_close(conn.fd)
+                    1
         }))
         wi += 1
     }
@@ -244,7 +244,7 @@ fn run_self_benchmark(app web.WebApp) Int {
         ji += 1
     }
     let dt_ms = types.clamp_non_neg((time.monotonic_ns() - t0) / 1000000)
-    let safe_ms types.Positive[Int] = if dt_ms > 0 { dt_ms } else { 1 }
+    let safe_ms types.Positive[int] = if dt_ms > 0 { dt_ms } else { 1 }
     let total = ok_cnt.load(sync.ORDER_SEQ_CST)
     let rps = (total * 1000) / safe_ms
     io.println("[taut-forge bench] completed=" ++ text.from_int(total) ++ "/2000 reqs in " ++
@@ -254,7 +254,7 @@ fn run_self_benchmark(app web.WebApp) Int {
     if total == 2000 { 0 } else { 1 }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let db_path_env = env.Env.get("FORGE_DB").unwrap_or("")
     let db_path = if len(db_path_env) > 0 { db_path_env } else { ":memory:" }
     let store = match forge.forge_store_open(db_path) {

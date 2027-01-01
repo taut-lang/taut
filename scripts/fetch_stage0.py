@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Fail-closed, SHA-256-pinned downloader for the frozen Rust Stage-0 `taut` seed compiler.
+"""Fail-closed, SHA-256-pinned downloader for the rolling Pure-Taut bootstrap seed compiler.
 
-Fetches prebuilt archives from `taut-lang/taut-stage0` (`v0.6.1-stage0-frozen`, extracted from
-`taut-lang/taut@e4d0306245b435643fc1a76084fd9f38586ed241`) and strictly verifies every archive
-against its hardcoded 64-char SHA-256 digest before extracting a single byte (exit 1 on any
-mismatch, missing target, or archive path traversal).
+Fetches prebuilt archives from `taut-lang/taut` (`v0.9.0-seed`, commit `6a8cf832`, 100% Pure-Taut
+`bin/tautc[.exe]`) and strictly verifies every archive against its hardcoded 64-char SHA-256 digest
+before extracting a single byte (exit 1 on any mismatch, missing target, or archive path traversal).
+Installs the verified Pure-Taut `bin/tautc[.exe]` as both `bin/tautc[.exe]` and `bin/taut[.exe]`
+(and removes any legacy `tautc-stage0[.exe]`), permanently retiring the frozen Rust Stage-0 seed.
 """
 from __future__ import annotations
 
@@ -24,36 +25,36 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-STAGE0_REPO = "taut-lang/taut-stage0"
-STAGE0_TAG = "v0.6.1-stage0-frozen"
-STAGE0_VERSION = "0.6.1-stage0-frozen"
-STAGE0_SOURCE_SHA = "e4d0306245b435643fc1a76084fd9f38586ed241"
+STAGE0_REPO = "taut-lang/taut"
+STAGE0_TAG = "v0.9.0-seed"
+STAGE0_VERSION = "0.9.0-seed"
+STAGE0_SOURCE_SHA = "6a8cf832"
 
-# Exact pinned SHA-256 digests from https://github.com/taut-lang/taut-stage0/releases/tag/v0.6.1-stage0-frozen
+# Exact pinned SHA-256 digests from https://github.com/taut-lang/taut/releases/tag/v0.9.0-seed
 PINNED_TARGETS: dict[str, tuple[str, str]] = {
     "aarch64-apple-darwin": (
-        "taut-stage0-aarch64-apple-darwin.tar.gz",
-        "3ec45c44f2f1ed27833bee3da7443f9aadf19d99e9db1bd7c5ae3cfa61c4920f",
+        "taut-v0.9.0-seed-aarch64-apple-darwin.tar.gz",
+        "d820a609813bfa17d04131a42b83456997c536467eb7ae206d409edc0bc4a3a0",
     ),
     "x86_64-apple-darwin": (
-        "taut-stage0-x86_64-apple-darwin.tar.gz",
-        "1e0ed5f4d3dddb3ad0222892e8796b18527b7115777d9cbd2075265b58ffd8dd",
+        "taut-v0.9.0-seed-x86_64-apple-darwin.tar.gz",
+        "8842d928e5548e71cc86999439491fd613941b93cbe49d3fe904f49f89fcc72b",
     ),
     "aarch64-unknown-linux-gnu": (
-        "taut-stage0-aarch64-unknown-linux-gnu.tar.gz",
-        "7705655869d67a82c80f13729dc3d030e28febaa9cc51e6684ae43b5152ef587",
+        "taut-v0.9.0-seed-aarch64-unknown-linux-gnu.tar.gz",
+        "b45a9a5ee207927705650c445b9dac636c84ea1e3b068100700ea1f08daf257d",
     ),
     "x86_64-unknown-linux-gnu": (
-        "taut-stage0-x86_64-unknown-linux-gnu.tar.gz",
-        "a4b6ceb92ed8a9d673b97e5009f37bd03670b7157b957f18bc2aeeb13c1b0695",
+        "taut-v0.9.0-seed-x86_64-unknown-linux-gnu.tar.gz",
+        "0051b82d835bc463c76eb2d0ccbbf0a79559a116d201d1f14600fa732b60c11d",
     ),
     "aarch64-pc-windows-msvc": (
-        "taut-stage0-aarch64-pc-windows-msvc.zip",
-        "41e335aa51e76d3319738f75711193cdefd90cc9ef4e44a232e244ec8719609b",
+        "taut-v0.9.0-seed-aarch64-pc-windows-msvc.zip",
+        "4475fbc97373241af3f621a8e0d234a7b9cd54da62a96f81be4f05483b82847c",
     ),
     "x86_64-pc-windows-msvc": (
-        "taut-stage0-x86_64-pc-windows-msvc.zip",
-        "5b6851aac30779a11ba7dc73a8021d73a887efaac8c4223557c46065ffcf640e",
+        "taut-v0.9.0-seed-x86_64-pc-windows-msvc.zip",
+        "d5a3ebfe88fb7ee097649e741d269b424b3cd53bf237c1ccdab89d46dbf780be",
     ),
 }
 
@@ -137,15 +138,19 @@ def _validate_archive_member_path(member_name: str, dest_root: Path) -> Path:
 
 
 def extract_verified_archive(archive_path: Path, dest_dir: Path, target: str) -> Path:
-    prefix_name = f"taut-stage0-{target}"
-    with tempfile.TemporaryDirectory(prefix="taut_stage0_extract_") as td:
+    prefix_name = f"taut-{STAGE0_TAG}-{target}"
+    is_win = "windows" in target
+    tautc_name = "tautc.exe" if is_win else "tautc"
+    taut_name = "taut.exe" if is_win else "taut"
+    legacy_stage0_name = "tautc-stage0.exe" if is_win else "tautc-stage0"
+    with tempfile.TemporaryDirectory(prefix="taut_seed_extract_") as td:
         tmp_root = Path(td).resolve()
         if archive_path.name.endswith(".tar.gz"):
             with tarfile.open(archive_path, "r:gz") as tf:
                 members = tf.getmembers()
                 for m in members:
                     if m.issym() or m.islnk():
-                        raise RuntimeError(f"FAIL-CLOSED unexpected symlink/hardlink in Stage-0 archive: {m.name!r}")
+                        raise RuntimeError(f"FAIL-CLOSED unexpected symlink/hardlink in seed archive: {m.name!r}")
                     _validate_archive_member_path(m.name, tmp_root)
                 tf.extractall(path=tmp_root, members=members)
         elif archive_path.name.endswith(".zip"):
@@ -158,25 +163,33 @@ def extract_verified_archive(archive_path: Path, dest_dir: Path, target: str) ->
 
         extracted_prefix = tmp_root / prefix_name
         if not extracted_prefix.is_dir():
-            # Flat archive fallback if bin/ is directly at archive root
+            # Flat archive fallback if bin/ is directly at archive root (e.g. Windows .zip)
             if (tmp_root / "bin").is_dir():
                 extracted_prefix = tmp_root
             else:
                 raise RuntimeError(f"expected directory `{prefix_name}` inside {archive_path.name}")
 
-        bin_name = "taut.exe" if "windows" in target else "taut"
-        if not (extracted_prefix / "bin" / bin_name).is_file():
-            raise RuntimeError(f"extracted Stage-0 archive missing `bin/{bin_name}`")
+        if not (extracted_prefix / "bin" / tautc_name).is_file():
+            raise RuntimeError(f"extracted Pure-Taut seed archive missing `bin/{tautc_name}`")
 
         if dest_dir.exists():
             shutil.rmtree(dest_dir)
         dest_dir.parent.mkdir(parents=True, exist_ok=True)
         shutil.copytree(extracted_prefix, dest_dir)
 
-    installed_bin = dest_dir / "bin" / ("taut.exe" if "windows" in target else "taut")
-    if "windows" not in target:
-        installed_bin.chmod(installed_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-    return installed_bin
+    installed_tautc = dest_dir / "bin" / tautc_name
+    installed_taut = dest_dir / "bin" / taut_name
+    legacy_stage0 = dest_dir / "bin" / legacy_stage0_name
+    # Install Pure-Taut `bin/tautc(.exe)` as BOTH `bin/tautc(.exe)` and `bin/taut(.exe)` and
+    # remove any legacy `bin/tautc-stage0(.exe)` so the retired Rust binary is NEVER executed!
+    shutil.copy2(installed_tautc, installed_taut)
+    if legacy_stage0.exists():
+        legacy_stage0.unlink()
+    if not is_win:
+        mode = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+        installed_tautc.chmod(installed_tautc.stat().st_mode | mode)
+        installed_taut.chmod(installed_taut.stat().st_mode | mode)
+    return installed_taut
 
 
 def ensure_stage0(
@@ -256,9 +269,9 @@ def run_self_test() -> int:
     assert len(PINNED_TARGETS) == 6, f"expected 6 pinned targets, got {len(PINNED_TARGETS)}"
     for tgt, (name, digest) in PINNED_TARGETS.items():
         assert len(digest) == 64 and all(c in "0123456789abcdef" for c in digest), f"invalid sha256 for {tgt}"
-        assert name.startswith(f"taut-stage0-{tgt}."), f"mismatched archive name {name} for {tgt}"
+        assert name.startswith(f"taut-{STAGE0_TAG}-{tgt}."), f"mismatched archive name {name} for {tgt}"
 
-    with tempfile.TemporaryDirectory(prefix="taut_stage0_selftest_") as td:
+    with tempfile.TemporaryDirectory(prefix="taut_seed_selftest_") as td:
         tmp = Path(td)
         # 1. Fail-closed SHA-256 mismatch rejection
         bad_file = tmp / "bad.tar.gz"
@@ -284,31 +297,51 @@ def run_self_test() -> int:
         except RuntimeError as exc:
             assert "unknown/unpinned Stage-0 target" in str(exc)
 
-    print(f"fetch_stage0.py self-test PASS (6 pinned targets, tag={STAGE0_TAG}, fail-closed verified)")
+        # 4. Extraction promotes Pure-Taut `bin/tautc` -> `bin/taut` and removes legacy `bin/tautc-stage0`
+        syn_tgt = "aarch64-apple-darwin"
+        syn_root = tmp / f"taut-{STAGE0_TAG}-{syn_tgt}"
+        (syn_root / "bin").mkdir(parents=True)
+        (syn_root / "bin" / "tautc").write_bytes(b"PURE_TAUTC_BIN")
+        (syn_root / "bin" / "taut").write_bytes(b"OLD_RUST_BIN")
+        (syn_root / "bin" / "tautc-stage0").write_bytes(b"OLD_RUST_STAGE0")
+        syn_tgz = tmp / f"taut-{STAGE0_TAG}-{syn_tgt}.tar.gz"
+        with tarfile.open(syn_tgz, "w:gz") as tf:
+            tf.add(syn_root, arcname=syn_root.name)
+        out_dir = tmp / "extracted"
+        out_bin = extract_verified_archive(syn_tgz, out_dir, syn_tgt)
+        assert out_bin.read_bytes() == b"PURE_TAUTC_BIN", "expected bin/taut to be Pure-Taut tautc"
+        assert (out_dir / "bin" / "tautc").read_bytes() == b"PURE_TAUTC_BIN"
+        assert not (out_dir / "bin" / "tautc-stage0").exists(), "legacy tautc-stage0 must be removed"
+
+    print(f"fetch_stage0.py self-test PASS (6 pinned targets, tag={STAGE0_TAG}, Pure-Taut seed promotion + fail-closed verified)")
     return 0
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Download and SHA-256 verify frozen Rust Stage-0 `taut` seed.")
+    ap = argparse.ArgumentParser(description="Download and SHA-256 verify rolling Pure-Taut bootstrap seed (`tautc`).")
     ap.add_argument("--target", default="auto", help="Target triple or 'auto' for host detection.")
-    ap.add_argument("--dest", type=Path, default=None, help="Directory to extract the verified Stage-0 prefix.")
+    ap.add_argument("--dest", type=Path, default=None, help="Directory to extract the verified Pure-Taut seed prefix.")
     ap.add_argument(
         "--cache-dir",
         type=Path,
-        default=Path(os.environ.get("TAUT_STAGE0_CACHE_DIR", str(Path.home() / ".cache" / "taut-stage0"))),
-        help="Directory to cache verified Stage-0 archives.",
+        default=Path(os.environ.get("TAUT_STAGE0_CACHE_DIR", str(Path.home() / ".cache" / "taut-seed"))),
+        help="Directory to cache verified Pure-Taut seed archives.",
     )
-    ap.add_argument("--install-bin", type=Path, default=None, help="Copy the verified `taut(.exe)` binary to this path.")
+    ap.add_argument("--install-bin", type=Path, default=None, help="Copy the verified Pure-Taut `tautc(.exe)` binary to this path.")
     ap.add_argument("--archive-out", type=Path, default=None, help="Copy the verified archive file to this path.")
     ap.add_argument("--json", action="store_true", help="Print JSON metadata to stdout.")
     ap.add_argument("--print-bin", action="store_true", help="Print resolved binary path to stdout.")
-    ap.add_argument("--print-target", action="store_true", help="Print resolved Stage-0 target triple and exit.")
+    ap.add_argument("--print-tag", action="store_true", help="Print pinned Pure-Taut seed release tag and exit.")
+    ap.add_argument("--print-target", action="store_true", help="Print resolved target triple and exit.")
     ap.add_argument("--print-sha256", action="store_true", help="Print pinned SHA-256 for the target and exit.")
     ap.add_argument("--self-test", action="store_true", help="Run fail-closed unit self-test and exit.")
     args = ap.parse_args()
 
     if args.self_test:
         return run_self_test()
+    if args.print_tag:
+        print(STAGE0_TAG)
+        return 0
 
     target = detect_host_target() if args.target in ("auto", "") else args.target
     if args.print_target:

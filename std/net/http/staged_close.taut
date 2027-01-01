@@ -14,9 +14,9 @@
 
 import std.os.net as os_net
 
-const HTTP_STAGED_CLOSE_WAIT_MS      Int = 150
-const HTTP_STAGED_CLOSE_MUX_WAIT_MS  Int = 20
-const HTTP_STAGED_CLOSE_DRAIN_BYTES  Int = 262144
+const HTTP_STAGED_CLOSE_WAIT_MS      int = 150
+const HTTP_STAGED_CLOSE_MUX_WAIT_MS  int = 20
+const HTTP_STAGED_CLOSE_DRAIN_BYTES  int = 262144
 
 /// Compile-time must-consume (`@linear`, `E0821`) RFC 9112 §9.6 half-closed TCP socket typestate.
 /// Constructed exclusively by `StagedCloseHandle.begin(fd)` after issuing `shutdown_write` (`FIN`).
@@ -24,7 +24,7 @@ const HTTP_STAGED_CLOSE_DRAIN_BYTES  Int = 262144
 @linear
 pub record HalfClosedWrite {
     fd           os_net.SocketFd
-    write_fin_ok Bool
+    write_fin_ok bool
 }
 
 /// Entry-point typestate for RFC 9112 §9.6 staged TCP connection close:
@@ -59,7 +59,7 @@ impl StagedCloseHandle {
 
 impl HalfClosedWrite {
     /// Returns whether the initial `shutdown_write` (`SHUT_WR` / `SD_SEND`) succeeded.
-    pub pure fn write_fin_sent(inout self) Bool
+    pub pure fn write_fin_sent(inout self) bool
         ensures result == self.write_fin_ok
     {
         self.write_fin_ok
@@ -68,7 +68,7 @@ impl HalfClosedWrite {
     /// Consumes `self`, drains inbound bytes from the peer up to `max_wait_ms` milliseconds
     /// and `max_drain_bytes` bytes (stopping immediately on peer EOF or socket error),
     /// closes the underlying socket descriptor, and returns the total discarded byte count.
-    pub fn drain_and_close(self, max_wait_ms Int, max_drain_bytes Int) Int
+    pub fn drain_and_close(self, max_wait_ms int, max_drain_bytes int) int
         requires max_wait_ms >= 0 && max_drain_bytes >= 0
         ensures result >= 0 && result <= max_drain_bytes
     {
@@ -103,7 +103,7 @@ impl HalfClosedWrite {
                 let room = max_drain_bytes - drained
                 let want = if room > 16384 { 16384 } else { room }
                 let chunk = net_read(raw_fd, want)
-                let n Int = chunk.len()
+                let n int = chunk.len()
                 if n <= 0 {
                     if net_last_would_block() {
                         if eff_wait_ms == 0 {
@@ -131,7 +131,7 @@ impl HalfClosedWrite {
     }
 }
 
-fn http_staged_close_fd(fd Int, max_wait_ms Int, max_drain_bytes Int) Int
+fn http_staged_close_fd(fd int, max_wait_ms int, max_drain_bytes int) int
     ensures result >= 0
     ensures max_drain_bytes < 0 || result <= max_drain_bytes
 {

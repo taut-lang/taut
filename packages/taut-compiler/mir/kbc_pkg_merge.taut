@@ -12,55 +12,55 @@ import std.text
 
 record ParsedKbcFn {
     name       Text
-    is_extern  Bool
-    fn_start   Int
-    fn_end     Int
-    inst_start Int
-    inst_count Int
+    is_extern  bool
+    fn_start   int
+    fn_end     int
+    inst_start int
+    inst_count int
 }
 
 record ParsedKbcBlob {
     name       Text
-    align_val  Int
-    data_start Int
-    data_end   Int
+    align_val  int
+    data_start int
+    data_end   int
 }
 
 record ParsedKbcUnit {
-    flags      Int
+    flags      int
     fns        List[ParsedKbcFn]
     blobs      List[ParsedKbcBlob]
 }
 
 record UnifiedKbcFn {
     name       Text
-    unit_idx   Int
-    orig_idx   Int
-    is_extern  Bool
+    unit_idx   int
+    orig_idx   int
+    is_extern  bool
 }
 
 record UnifiedKbcBlob {
     out_name   Text
     orig_name  Text
-    unit_idx   Int
-    orig_idx   Int
-    align_val  Int
-    data_start Int
-    data_end   Int
+    unit_idx   int
+    orig_idx   int
+    align_val  int
+    data_start int
+    data_end   int
 }
 
 pub record KbcPkgMerger {}
 
 impl KbcPkgMerger {
-    pure fn read_u16_le(buf Bytes, off Int) Result[Int, Text] {
+    pure fn read_u16_le(buf Bytes, off int) Result[int, Text] {
         let p1 = off + 1
         if off < 0 || off >= buf.len() || p1 < 0 || p1 >= buf.len() {
             return Err("KBC merge fail-closed: truncated u16 at offset " ++ text.from_int(off))
         }
-        Ok((buf[off].as(Int)) | ((buf[p1].as(Int)) << 8))
+        Ok((buf[off].as(int)) | ((buf[p1].as(int)) << 8))
     }
 
-    pure fn read_u32_le(buf Bytes, off Int) Result[Int, Text] {
+    pure fn read_u32_le(buf Bytes, off int) Result[int, Text] {
         let p1 = off + 1
         let p2 = off + 2
         let p3 = off + 3
@@ -68,14 +68,14 @@ impl KbcPkgMerger {
             || p2 < 0 || p2 >= buf.len() || p3 < 0 || p3 >= buf.len() {
             return Err("KBC merge fail-closed: truncated u32 at offset " ++ text.from_int(off))
         }
-        let b0 = buf[off].as(Int)
-        let b1 = buf[p1].as(Int)
-        let b2 = buf[p2].as(Int)
-        let b3 = buf[p3].as(Int)
+        let b0 = buf[off].as(int)
+        let b1 = buf[p1].as(int)
+        let b2 = buf[p2].as(int)
+        let b3 = buf[p3].as(int)
         Ok(b0 | (b1 << 8) | (b2 << 16) | (b3 << 24))
     }
 
-    pure fn read_lp_text(buf Bytes, off Int) Result[(Text, Int), Text] {
+    pure fn read_lp_text(buf Bytes, off int) Result[(Text, int), Text] {
         let slen = KbcPkgMerger.read_u32_le(buf, off)?
         let start = off + 4
         if slen < 0 || start < 0 || start > buf.len() || slen > buf.len() - start {
@@ -94,7 +94,7 @@ impl KbcPkgMerger {
         Ok((raw.to_text(), start + slen))
     }
 
-    pure fn is_dedup_helper_fn(name Text) Bool {
+    pure fn is_dedup_helper_fn(name Text) bool {
         name.starts_with("__mir_")
             || name.starts_with("__taut_")
             || name.starts_with("taut_rt_")
@@ -114,11 +114,11 @@ impl KbcPkgMerger {
             || name.ends_with("__name")
     }
 
-    pure fn is_shared_rt_blob(name Text) Bool {
+    pure fn is_shared_rt_blob(name Text) bool {
         name == "__mir_unit_enums" || name == "__mir_cli_args" || name.starts_with("__mir_os_")
     }
 
-    pure fn bytes_slice_eq(a Bytes, a0 Int, a1 Int, b Bytes, b0 Int, b1 Int) Bool {
+    pure fn bytes_slice_eq(a Bytes, a0 int, a1 int, b Bytes, b0 int, b1 int) bool {
         let alen = a1 - a0
         let blen = b1 - b0
         if alen != blen || alen < 0 || a0 < 0 || b0 < 0 || a1 > a.len() || b1 > b.len() {
@@ -232,7 +232,7 @@ impl KbcPkgMerger {
         Ok(ParsedKbcUnit { flags = hdr.flags, fns = fns, blobs = blobs })
     }
 
-    pure fn find_unified_fn(ufns List[UnifiedKbcFn], name Text) Int {
+    pure fn find_unified_fn(ufns List[UnifiedKbcFn], name Text) int {
         var i = 0
         while i < ufns.len() {
             if ufns[i].name == name { return i }
@@ -241,7 +241,7 @@ impl KbcPkgMerger {
         -1
     }
 
-    pure fn find_unified_blob_by_name(ublobs List[UnifiedKbcBlob], orig_name Text) Int {
+    pure fn find_unified_blob_by_name(ublobs List[UnifiedKbcBlob], orig_name Text) int {
         var i = 0
         while i < ublobs.len() {
             if ublobs[i].orig_name == orig_name { return i }
@@ -254,9 +254,9 @@ impl KbcPkgMerger {
         units List[Bytes],
         ublobs List[UnifiedKbcBlob],
         src_buf Bytes,
-        d0 Int,
-        d1 Int
-    ) Int {
+        d0 int,
+        d1 int
+    ) int {
         var i = 0
         while i < ublobs.len() {
             let ub = ublobs[i]
@@ -337,11 +337,11 @@ impl KbcPkgMerger {
         }
 
         // 3. Build per-unit fn index remap tables
-        var fn_maps List[List[Int]] = []
+        var fn_maps List[List[int]] = []
         ui = 0
         while ui < parsed.len() {
             let pu = parsed[ui]
-            var fmap List[Int] = []
+            var fmap List[int] = []
             var fi = 0
             while fi < pu.fns.len() {
                 let target_idx = KbcPkgMerger.find_unified_fn(ufns, pu.fns[fi].name)
@@ -357,12 +357,12 @@ impl KbcPkgMerger {
 
         // 4. Build unified data blob table + per-unit blob remap tables
         var ublobs List[UnifiedKbcBlob] = []
-        var blob_maps List[List[Int]] = []
+        var blob_maps List[List[int]] = []
         var next_str_id = 0
         ui = 0
         while ui < parsed.len() && ui < units.len() {
             let pu = parsed[ui]
-            var bmap List[Int] = []
+            var bmap List[int] = []
             var bi = 0
             while bi < pu.blobs.len() {
                 let pb = pu.blobs[bi]
@@ -442,7 +442,10 @@ impl KbcPkgMerger {
         // 5. Emit merged `.kbc` v1 binary with patched `K_OP_CALL` / `K_OP_SYM_ADDR` indices
         var out = Bytes.with_capacity(1024)
         let magic = b"KBC"
-        out.push(magic[0]); out.push(magic[1]); out.push(magic[2]); out.push(0u8)
+        out.push(magic[0])
+        out.push(magic[1])
+        out.push(magic[2])
+        out.push(0u8)
         discard kbc_push_u32_le_checked(out, KBC_VERSION_VAL, "merged kbc version")?
         discard kbc_push_u32_le_checked(out, KBC_FLAG_EXT_META, "merged kbc flags")?
         discard kbc_push_u32_le_checked(out, ufns.len(), "merged kbc fn_count")?
@@ -557,7 +560,7 @@ impl KbcPkgMerger {
 // Zero closed-enum `_ =>` wildcards (`H22`), strict fail-closed validation.
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum KbcSimdOp {
     OpSelect = 31
     OpV128SplatI32 = 80
@@ -567,7 +570,7 @@ pub enum KbcSimdOp {
     OpV128ExtractI32 = 84
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum KbcIntrinId {
     Clz = 10
     Ctz = 11
@@ -637,24 +640,24 @@ pub enum KbcIntrinId {
 
 impl KbcFnBuf {
     /// Emits a Kova `OP_INTRIN` (`96`) with typed `KbcIntrinId` and uniform `MK_POOL` argument slice.
-    pure fn emit_intrin(inout self, intrin_id KbcIntrinId, rty Int, args List[Int]) Int {
+    pure fn emit_intrin(inout self, intrin_id KbcIntrinId, rty int, args List[int]) int {
         let st = self.push_pool(args)
-        self.emit(K_OP_INTRIN, K_FLAG_NONE, rty, intrin_id.tag().as(Int), st, args.len(), MK_POOL)
+        self.emit(K_OP_INTRIN, K_FLAG_NONE, rty, intrin_id.tag().as(int), st, args.len(), MK_POOL)
     }
 
     /// Emits a typed `KbcSimdOp` instruction (`OP_V128_*`).
-    pure fn emit_simd_op(inout self, op KbcSimdOp, ty Int, extra Int, a0 Int, a1 Int, mk Int) Int {
-        self.emit(op.tag().as(Int), K_FLAG_NONE, ty, extra, a0, a1, mk)
+    pure fn emit_simd_op(inout self, op KbcSimdOp, ty int, extra int, a0 int, a1 int, mk int) int {
+        self.emit(op.tag().as(int), K_FLAG_NONE, ty, extra, a0, a1, mk)
     }
 
     /// Emits a branchless Kova `OP_SELECT` (`31`) selecting `tv` when `cond_i1 != 0` else `fv`.
-    pure fn emit_select(inout self, rty Int, cond_i1 Int, tv Int, fv Int) Int {
+    pure fn emit_select(inout self, rty int, cond_i1 int, tv int, fv int) int {
         let st = self.push_pool([cond_i1, tv, fv])
-        self.emit(KbcSimdOp.OpSelect.tag().as(Int), K_FLAG_NONE, rty, 0, st, 3, MK_POOL)
+        self.emit(KbcSimdOp.OpSelect.tag().as(int), K_FLAG_NONE, rty, 0, st, 3, MK_POOL)
     }
 
     /// Overflow-proof `[off, off + span)` bounds check (`cur_len < span || off u> cur_len - span`).
-    pure fn emit_range_bounds_check(inout self, cur_len Int, off64 Int, span Int) {
+    pure fn emit_range_bounds_check(inout self, cur_len int, off64 int, span int) {
         let cspan = self.const_int(K_TY_I64, span)
         let too_short = self.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, cur_len, cspan, MK_A0_A1_VID)
         let lim = self.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, cur_len, cspan, MK_A0_A1_VID)
@@ -667,13 +670,13 @@ impl KbcFnBuf {
     /// Traps fail-closed on OOB unless `proved_safe` was verified statically (`MpfBounds`).
     pure fn emit_buf_ptr_checked_16(
         inout self,
-        buf_v Int,
-        buf_ty Int,
+        buf_v int,
+        buf_ty int,
         buf_mty MirType,
-        off64 Int,
-        proved_safe Bool,
+        off64 int,
+        proved_safe bool,
         rt KbcRtSyms
-    ) Result[Int, Text] {
+    ) Result[int, Text] {
         let bp = KbcEmitter.coerce_val_mir(self, buf_v, buf_ty, buf_mty, K_TY_PTR)
         if buf_mty.kind.tag() == MirTypeKind.MtText.tag() {
             if !proved_safe {
@@ -698,14 +701,14 @@ impl KbcFnBuf {
     /// Computes checked base element pointer `&lst[off]` for an `n_lanes`-element SIMD load on `List[T]`.
     pure fn emit_list_ptr_checked_n(
         inout self,
-        lst_v Int,
-        lst_ty Int,
+        lst_v int,
+        lst_ty int,
         lst_mty MirType,
-        off64 Int,
-        n_lanes Int,
-        proved_safe Bool,
-        cached_dat Int
-    ) Int {
+        off64 int,
+        n_lanes int,
+        proved_safe bool,
+        cached_dat int
+    ) int {
         let lp = KbcEmitter.coerce_val_mir(self, lst_v, lst_ty, lst_mty, K_TY_PTR)
         if !proved_safe {
             let cur_len = self.emit_buf_len_inline(lp)
@@ -715,8 +718,8 @@ impl KbcFnBuf {
     }
 
     /// Exact branchless 8-lane unsigned byte `<` bitmask (`bits 0..7`, zero inter-lane carries).
-    pure fn emit_swar_u8x8_lt_mask(inout self, x Int, y Int) Int {
-        let h_c = self.const_int(K_TY_I64, (0x8080808080808080u64).wrapping_as(Int))
+    pure fn emit_swar_u8x8_lt_mask(inout self, x int, y int) int {
+        let h_c = self.const_int(K_TY_I64, (0x8080808080808080u64).wrapping_as(int))
         let l_c = self.const_int(K_TY_I64, 0x7F7F7F7F7F7F7F7F)
         let m1 = self.const_int(K_TY_I64, -1)
         let xl = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, x, l_c, MK_A0_A1_VID)
@@ -743,7 +746,7 @@ impl KbcFnBuf {
     }
 
     /// Exact branchless 16-byte unsigned `<` (`is_gt == false`) or `>` (`is_gt == true`) bitmask.
-    pure fn emit_swar_u8x16_cmp_mask(inout self, w0 Int, w1 Int, bound64 Int, is_gt Bool) Int {
+    pure fn emit_swar_u8x16_cmp_mask(inout self, w0 int, w1 int, bound64 int, is_gt bool) int {
         let m255 = self.const_int(K_TY_I64, 255)
         let b_low = self.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, bound64, m255, MK_A0_A1_VID)
         let rep_c = self.const_int(K_TY_I64, 0x0101010101010101)
@@ -773,10 +776,10 @@ impl KbcFnBuf {
 
 pure fn kbc_intrin_const_arg(
     ins MirInst,
-    arg_idx Int,
-    const_has List[Bool],
-    const_vals List[Int]
-) (Bool, Int) {
+    arg_idx int,
+    const_has List[bool],
+    const_vals List[int]
+) (bool, int) {
     if arg_idx >= 0 && arg_idx < ins.args.len() {
         let vr = ins.args[arg_idx].raw()
         if vr >= 0 && vr < const_has.len() && vr < const_vals.len() && const_has[vr] {
@@ -790,16 +793,16 @@ pure fn kbc_intrin_const_arg(
 pure fn kbc_emit_mir_intrin(
     inout fb KbcFnBuf,
     ins MirInst,
-    m2k List[Int],
-    m2k_ty List[Int],
+    m2k List[int],
+    m2k_ty List[int],
     m2k_mty List[MirType],
-    const_has List[Bool],
-    const_vals List[Int],
-    list_dat_v List[Int],
+    const_has List[bool],
+    const_vals List[int],
+    list_dat_v List[int],
     addr_hints KbcListAddrHints,
     rt KbcRtSyms,
-    simd_ext_level Int
-) Result[Int, Text] {
+    simd_ext_level int
+) Result[int, Text] {
     let Some(kind) = MirIntrinKind.from_code(ins.imm_int) else {
         return Err("KBC emit fail-closed: unknown OpIntrin id " ++ text.from_int(ins.imm_int))
     }

@@ -195,10 +195,10 @@ fn test_jsonrpc_framing_positive_and_negative_controls() {
 @test
 fn test_full_lsp_session_replay_all_methods_and_cross_file_def() {
     let helper_uri = "file:///ws/helper.taut"
-    let helper_src = "pub type Weight = Int where self >= 0\n\n@verify.lean(\"proofs/Weight.lean#thm_double\")\npub pure fn double_weight(w Int) Int\n    requires w >= 0\n    ensures result == w + w\n{\n    w + w\n}\n"
+    let helper_src = "pub type Weight = int where self >= 0\n\n@verify.lean(\"proofs/Weight.lean#thm_double\")\npub pure fn double_weight(w int) int\n    requires w >= 0\n    ensures result == w + w\n{\n    w + w\n}\n"
 
     let main_uri = "file:///ws/main.taut"
-    let main_src = "import helper\n\npub record Box {\n    pub val Int\n}\n\nimpl Box {\n    pub pure fn get(self) Int {\n        self.val\n    }\n}\n\npub fn run() Int {\n    double_weight(21)\n}\n"
+    let main_src = "import helper\n\npub record Box {\n    pub val int\n}\n\nimpl Box {\n    pub pure fn get(self) int {\n        self.val\n    }\n}\n\npub fn run() int {\n    double_weight(21)\n}\n"
 
     var srv = LspServer.new()
 
@@ -304,7 +304,7 @@ fn test_codex_435_r2_item27_loader_fail_closed_controls() {
     let deep_pkg = base ++ "/deep_pkg"
     assert fs.mkdir_all(deep_pkg)
     assert fs.write(deep_pkg ++ "/taut.toml", "[package]\nname = \"deep_pkg\"\nversion = \"0.1.0\"\n").is_ok()
-    assert fs.write(deep_pkg ++ "/root.taut", "pub pure fn r() Int { 1 }\n").is_ok()
+    assert fs.write(deep_pkg ++ "/root.taut", "pub pure fn r() int { 1 }\n").is_ok()
     var deep_d = deep_pkg
     var di = 0
     while di < 18 {
@@ -312,7 +312,7 @@ fn test_codex_435_r2_item27_loader_fail_closed_controls() {
         di = loader.sat_inc(di)
     }
     assert fs.mkdir_all(deep_d)
-    assert fs.write(deep_d ++ "/leaf.taut", "pub pure fn l() Int { 2 }\n").is_ok()
+    assert fs.write(deep_d ++ "/leaf.taut", "pub pure fn l() int { 2 }\n").is_ok()
     let deep_proj = loader.ProjectLoader.load_project(deep_pkg, "", false)
     assert !deep_proj.is_ok()
 
@@ -331,8 +331,8 @@ fn test_codex_435_r2_item27_loader_fail_closed_controls() {
     assert fs.write(ws ++ "/taut.toml", "[workspace]\nmembers = [\"pkg_a\", \"pkg_b\"]\n").is_ok()
     assert fs.write(pa ++ "/taut.toml", "[package]\nname = \"pkg_a\"\nversion = \"0.1.0\"\n").is_ok()
     assert fs.write(pb ++ "/taut.toml", "[package]\nname = \"pkg_b\"\nversion = \"0.1.0\"\n").is_ok()
-    assert fs.write(pa ++ "/a.taut", "import \"../pkg_b\"\npub pure fn fa() Int { 1 }\n").is_ok()
-    assert fs.write(pb ++ "/b.taut", "pub pure fn fb() Int { 2 }\n").is_ok()
+    assert fs.write(pa ++ "/a.taut", "import \"../pkg_b\"\npub pure fn fa() int { 1 }\n").is_ok()
+    assert fs.write(pb ++ "/b.taut", "pub pure fn fb() int { 2 }\n").is_ok()
     let alias_proj = loader.ProjectLoader.load_project(ws, "", false)
     assert alias_proj.is_ok()
     // `pkg_a` MUST record canonical dep key `"pkg_b"` (NOT dangling `"../pkg_b"`!) and `pkg_b` must sort before `pkg_a`!
@@ -357,12 +357,12 @@ fn test_codex_435_r2_item27_loader_fail_closed_controls() {
     let fake_std = base ++ "/fake_std"
     assert fs.mkdir_all(fake_std ++ "/core")
     assert fs.mkdir_all(fake_std ++ "/text")
-    assert fs.write(fake_std ++ "/core/core.taut", "pub pure fn id(x Int) Int { x }\n").is_ok()
-    assert fs.write(fake_std ++ "/text/text.taut", "import std.missing_mod\npub pure fn t() Int { 0 }\n").is_ok()
+    assert fs.write(fake_std ++ "/core/core.taut", "pub pure fn id(x int) int { x }\n").is_ok()
+    assert fs.write(fake_std ++ "/text/text.taut", "import std.missing_mod\npub pure fn t() int { 0 }\n").is_ok()
     let std_user = base ++ "/std_user"
     assert fs.mkdir_all(std_user)
     assert fs.write(std_user ++ "/taut.toml", "[package]\nname = \"std_user\"\nversion = \"0.1.0\"\n").is_ok()
-    assert fs.write(std_user ++ "/main.taut", "import std.text\npub pure fn f() Int { 0 }\n").is_ok()
+    assert fs.write(std_user ++ "/main.taut", "import std.text\npub pure fn f() int { 0 }\n").is_ok()
     let p_bad_std = loader.ProjectLoader.load_project(std_user, fake_std, false)
     assert !p_bad_std.is_ok()
     let p_no_std = loader.ProjectLoader.load_project(std_user, base ++ "/missing_std_root", false)
@@ -375,12 +375,12 @@ fn test_codex_435_r2_item27_loader_fail_closed_controls() {
 fn test_v08_lsp_param_where_expr_signature_help_hover_and_d85_parity() {
     let uri = "file:///ws/d85_specs.taut"
     let src = """
-pub pure fn helper(n Int) Int { n + 1 }
+pub pure fn helper(n int) int { n + 1 }
 
 pub pure fn bounded_check(
-    x Int where 0 <= self && self <= 1024,
-    limit Int where self > 0 = 64
-) Bool
+    x int where 0 <= self && self <= 1024,
+    limit int where self > 0 = 64
+) bool
     requires x > 0 ==> limit >= 1
     ensures forall i in 0..limit { i < limit }
 {
@@ -394,7 +394,7 @@ pub pure fn bounded_check(
     true
 }
 
-pub pure fn caller() Bool {
+pub pure fn caller() bool {
     bounded_check(16, 32)
 }
 """
@@ -414,8 +414,8 @@ pub pure fn caller() Bool {
     // 1. Hover on `bounded_check` call site (line 20, col 6) MUST preserve ParamNode.where_expr & D-85 `==>` / `forall { ... }`
     let r_hov = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/d85_specs.taut\"},\"position\":{\"line\":20,\"character\":6}}}")
     assert r_hov.len() == 1
-    assert r_hov[0].contains("x Int where ((0 <= self) && (self <= 1024))")
-    assert r_hov[0].contains("limit Int where (self > 0) = 64")
+    assert r_hov[0].contains("x int where ((0 <= self) && (self <= 1024))")
+    assert r_hov[0].contains("limit int where (self > 0) = 64")
     assert r_hov[0].contains("requires (x > 0) ==> (limit >= 1)")
     assert r_hov[0].contains("ensures forall i in 0..limit { (i < limit) }")
     assert !r_hov[0].contains("ExImplies") && !r_hov[0].contains("ExForall")
@@ -423,8 +423,8 @@ pub pure fn caller() Bool {
     // 2. Signature help on 1st arg (line 20, col 19) & 2nd arg (line 20, col 23) preserves `where` constraints
     let r_sig0 = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/signatureHelp\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/d85_specs.taut\"},\"position\":{\"line\":20,\"character\":19}}}")
     assert r_sig0.len() == 1
-    assert r_sig0[0].contains("x Int where ((0 <= self) && (self <= 1024))")
-    assert r_sig0[0].contains("limit Int where (self > 0) = 64")
+    assert r_sig0[0].contains("x int where ((0 <= self) && (self <= 1024))")
+    assert r_sig0[0].contains("limit int where (self > 0) = 64")
     assert r_sig0[0].contains("\"activeParameter\":0")
 
     let r_sig1 = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/signatureHelp\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/d85_specs.taut\"},\"position\":{\"line\":20,\"character\":23}}}")
@@ -433,8 +433,8 @@ pub pure fn caller() Bool {
     // 3. Formatting preserves ParamNode.where_expr & D-85 syntax cleanly
     let r_fmt = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/d85_specs.taut\"}}}")
     assert r_fmt.len() == 1
-    assert r_fmt[0].contains("x Int where ((0 <= self) && (self <= 1024))")
-    assert r_fmt[0].contains("limit Int where (self > 0) = 64")
+    assert r_fmt[0].contains("x int where ((0 <= self) && (self <= 1024))")
+    assert r_fmt[0].contains("limit int where (self > 0) = 64")
 
     // 4. `taut/proofGoals` inside `bounded_check` (line 10, col 8) surfaces `param_where`, `requires` (`==>`),
     //    `ensures` (`forall { ... }`), `proof`, and `assert_by` goals!
@@ -462,15 +462,15 @@ fn test_v08_rc2_loader_ancestor_manifest_discovery_bounded_at_git_root() {
     discard fs.mkdir_all(nested)
     discard fs.mkdir_all(child_sub)
     assert fs.write(dep ++ "/taut.toml", "[package]\nname = \"dep_pkg\"\nversion = \"0.1.0\"\n").is_ok()
-    assert fs.write(dep ++ "/lib.taut", "pub pure fn dep_v() Int { 9 }\n").is_ok()
+    assert fs.write(dep ++ "/lib.taut", "pub pure fn dep_v() int { 9 }\n").is_ok()
     assert fs.write(repo ++ "/.git", "gitdir: /dev/null\n").is_ok()
     assert fs.write(
         repo ++ "/taut.toml",
         "[package]\nname = \"main_repo\"\nversion = \"0.1.0\"\n\n[dependencies]\ndep_pkg = { path = \"../dep_pkg\" }\n"
     ).is_ok()
-    assert fs.write(nested ++ "/leaf.taut", "import dep_pkg\npub pure fn f() Int { dep_pkg.dep_v() }\n").is_ok()
+    assert fs.write(nested ++ "/leaf.taut", "import dep_pkg\npub pure fn f() int { dep_pkg.dep_v() }\n").is_ok()
     assert fs.write(child_repo ++ "/.git", "gitdir: /dev/null\n").is_ok()
-    assert fs.write(child_sub ++ "/a.taut", "pub pure fn g() Int { 1 }\n").is_ok()
+    assert fs.write(child_sub ++ "/a.taut", "pub pure fn g() int { 1 }\n").is_ok()
 
     // Positive: nested subdir discovers enclosing `main_repo/taut.toml` and loads `dep_pkg`!
     let proj = loader.ProjectLoader.load_project(nested, "", false)
@@ -488,7 +488,7 @@ fn test_v08_rc2_loader_ancestor_manifest_discovery_bounded_at_git_root() {
 fn test_layer3_p1_cursor_proof_goals_match_arms_requires_as_and_sorry() {
     let uri = "file:///ws/layer3_p1_goals.taut"
     let src = "import std.proof\n"
-        ++ "pub enum IList { INil\n ICons(Int, IList) }\n"
+        ++ "pub enum IList { INil\n ICons(int, IList) }\n"
         ++ "pub pure fn irev_demo(xs IList)\n"
         ++ "    ensures xs == xs\n"
         ++ "{\n"
@@ -499,7 +499,7 @@ fn test_layer3_p1_cursor_proof_goals_match_arms_requires_as_and_sorry() {
         ++ "        }\n"
         ++ "    }\n"
         ++ "}\n"
-        ++ "pub pure fn req_as_demo(a Int, b Int) Int\n"
+        ++ "pub pure fn req_as_demo(a int, b int) int\n"
         ++ "    requires a > 0 && b > 0 as h\n"
         ++ "    ensures result > 0\n"
         ++ "{\n"

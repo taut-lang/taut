@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of BFS worklist queue & 2D adjacency-matrix bounds safety.
 // License: MIT
 
-pub pure fn bfs_reachable_count(adj List[Int], n Int, src Int) Int
+pub pure fn bfs_reachable_count(adj List[int], n int, src int) int
     requires 1 <= n && n <= 200
     requires len(adj) == n * n
     requires 0 <= src && src < n
@@ -43,7 +43,7 @@ pub pure fn bfs_reachable_count(adj List[Int], n Int, src Int) Int
     tail
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 4-node graph: 0 -> 1 -> 2, node 3 isolated
     let adj = [
         0, 1, 0, 0,

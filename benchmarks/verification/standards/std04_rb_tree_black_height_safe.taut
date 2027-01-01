@@ -4,13 +4,13 @@
 
 // Color encoding: 0 = Black, 1 = Red
 pub record RbSubtree {
-    color Int
-    left_color Int
-    right_color Int
-    left_bh Int
-    right_bh Int
-    bh Int
-    where (color == 0 || color == 1)
+    color int
+    left_color int
+    right_color int
+    left_bh int
+    right_bh int
+    bh int
+        where (color == 0 || color == 1)
         && (left_color == 0 || left_color == 1)
         && (right_color == 0 || right_color == 1)
         && 0 <= left_bh && left_bh <= 50
@@ -35,7 +35,7 @@ pub pure fn rb_make_black_root(t RbSubtree) RbSubtree
     }
 }
 
-pub pure fn rb_join_red(left_bh Int) RbSubtree
+pub pure fn rb_join_red(left_bh int) RbSubtree
     requires 1 <= left_bh && left_bh <= 40
     ensures result.color == 1 && result.bh == left_bh
 {
@@ -49,7 +49,7 @@ pub pure fn rb_join_red(left_bh Int) RbSubtree
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let r = rb_join_red(3)
     let b = rb_make_black_root(r)
     assert r.bh == 3 && b.color == 0 && b.bh == 4

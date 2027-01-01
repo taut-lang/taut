@@ -5,7 +5,7 @@ import std.os.io
 import std.text
 import taut_ai.llm as ai
 
-fn main() Int {
+fn main() int {
     let model_env = sys_env("TAUT_MODEL")
     let model_path = if len(model_env) > 0 {
         model_env
@@ -34,11 +34,11 @@ fn main() Int {
 
     let out = model.generate(prompt, max_tokens=max_toks, temperature=0.0)
     io.println("[taut-llm] Device: " ++ model.device_name() ++ " | Arch: " ++ model.arch()
-        ++ " | Layers: " ++ text.from_int(model.n_layers()) ++ " | Load: " ++ Text.from_float(load_ms) ++ " ms")
+            ++ " | Layers: " ++ text.from_int(model.n_layers()) ++ " | Load: " ++ Text.from_float(load_ms) ++ " ms")
     io.println(prompt ++ out.text)
     io.println("TTFT: " ++ Text.from_float(out.ttft_ms) ++ " ms | Decode: " ++ Text.from_float(out.tok_per_sec)
-        ++ " tok/s | Tokens: " ++ text.from_int(len(out.tokens))
-        ++ " | RSS: " ++ text.from_int(model.rss_mb()) ++ " MiB")
+            ++ " tok/s | Tokens: " ++ text.from_int(len(out.tokens))
+            ++ " | RSS: " ++ text.from_int(model.rss_mb()) ++ " MiB")
     model.free()
     0
 }

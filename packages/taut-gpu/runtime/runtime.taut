@@ -9,25 +9,25 @@ attr lean_model(pin Text)
 @ffi.link(framework = "Metal")
 @ffi.link(framework = "Foundation")
 extern "C" {
-    fn tn_linear_relu_last() Int
-    fn tn_linear_relu_record(value Int) Int
-    fn tn_linear_backend_status() Int
+    fn tn_linear_relu_last() int
+    fn tn_linear_relu_record(value int) int
+    fn tn_linear_backend_status() int
     fn tn_linear_graph_run(
-        a Ptr[UInt8],
-        w Ptr[UInt8],
-        b Ptr[UInt8],
-        w2 Ptr[UInt8],
-        b2 Ptr[UInt8],
-        out Ptr[UInt8],
-        geometry Ptr[UInt8]
-    ) Int
+        a Ptr[u8],
+        w Ptr[u8],
+        b Ptr[u8],
+        w2 Ptr[u8],
+        b2 Ptr[u8],
+        out Ptr[u8],
+        geometry Ptr[u8]
+    ) int
 }
 
 pub enum FallbackPolicy { AllowCpuFallback, RequireGpu, CpuOnly }
 pub enum GraphBackend { CpuBackend, MetalBackend, CudaBackend }
 pub record ExecTrace {
     pub actual_backend GraphBackend
-    pub fused_passes Int
+    pub fused_passes int
     pub fallback_reason Text
 }
 pub record GraphExecution {
@@ -35,7 +35,7 @@ pub record GraphExecution {
     pub trace ExecTrace
 }
 
-fn graph_trace(status Int) ExecTrace {
+fn graph_trace(status int) ExecTrace {
     let backend = if status == 1 || status == 3 { MetalBackend } else if status == 2
         || status == 4 { CudaBackend } else { CpuBackend }
     let passes = if status == 3 || status == 4 { 2 } else if status > 0 { 1 } else { 0 }
@@ -64,14 +64,14 @@ pub fn gpu_last_linear_relu_trace() Option[ExecTrace] {
     if status == -4 { None } else { Some(graph_trace(status)) }
 }
 
-pure fn graph_transport(xs List[Float32]) List[Float]
+pure fn graph_transport(xs List[f32]) List[float]
     ensures result.len() == xs.len()
 {
     let n = xs.len()
-    var data List[Float] = list_filled(n, 0.0)
+    var data List[float] = list_filled(n, 0.0)
     var i = 0
     while i < n invariant i >= 0 && data.len() == n {
-        data[i] = xs[i].as(Float)
+        data[i] = xs[i].as(float)
         i += 1
     }
     data
@@ -85,8 +85,8 @@ pure fn graph_add_relu_row(a tensor.Tensor2D, b tensor.Tensor2D) tensor.Tensor2D
 {
     let total = a.rows * a.cols
     let cols = b.cols
-    let zero Float32 = 0.0
-    var out List[Float32] = list_filled(total, zero)
+    let zero f32 = 0.0
+    var out List[f32] = list_filled(total, zero)
     var i = 0
     while i < total invariant i >= 0 && out.len() == total {
         let j = i % cols
@@ -104,8 +104,8 @@ pure fn graph_add_relu_dense(a tensor.Tensor2D, b tensor.Tensor2D) tensor.Tensor
     ensures result.rows == a.rows && result.cols == a.cols && result.data.len() == a.rows * a.cols
 {
     let total = a.rows * a.cols
-    let zero Float32 = 0.0
-    var out List[Float32] = list_filled(total, zero)
+    let zero f32 = 0.0
+    var out List[f32] = list_filled(total, zero)
     if b.data.len() == total {
         var i = 0
         while i < total invariant i >= 0 && out.len() == total {
@@ -123,9 +123,9 @@ fn graph_try(
     b tensor.Tensor2D,
     w2 tensor.Tensor2D,
     b2 tensor.Tensor2D,
-    second Bool,
+    second bool,
     policy FallbackPolicy
-) Result[GraphExecution, Int] {
+) Result[GraphExecution, int] {
     if a.rows < 1 || a.rows > 4096 || a.cols < 1 || a.cols > 4096 || w.cols < 1 || w.cols > 4096 ||
     w.rows != a.cols || (b.rows != 1 && b.rows != a.rows) || b.cols != w.cols { return Err(-7) }
     if a.data.len() != a.rows * a.cols || w.data.len() != w.rows * w.cols || b.data.len() != b.rows * b.cols {
@@ -140,13 +140,13 @@ fn graph_try(
     let aa = graph_transport(a.data)
     let ww = graph_transport(w.data)
     let bb = graph_transport(b.data)
-    let ww2 List[Float] = if second { graph_transport(w2.data) } else { [] }
-    let bb2 List[Float] = if second { graph_transport(b2.data) } else { [] }
+    let ww2 List[float] = if second { graph_transport(w2.data) } else { [] }
+    let bb2 List[float] = if second { graph_transport(b2.data) } else { [] }
     let cols = if second { w2.cols } else { w.cols }
     let n2 = if second { w2.cols } else { 0 }
-    let geometry List[Int] = [a.rows, a.cols, w.cols, b.rows, n2, b2.rows]
+    let geometry List[int] = [a.rows, a.cols, w.cols, b.rows, n2, b2.rows]
     let count = a.rows * cols
-    let host List[Float] = list_filled(count, 0.0)
+    let host List[float] = list_filled(count, 0.0)
     let status = unsafe {
         tn_linear_graph_run(
             list_data_ptr(aa),
@@ -159,10 +159,10 @@ fn graph_try(
         )
     }
     if status != 1 && status != 2 { return Err(status) }
-    var data List[Float32] = list_filled(count, 0.0)
+    var data List[f32] = list_filled(count, 0.0)
     var i = 0
     while i < count invariant i >= 0 && data.len() == count {
-        data[i] = host[i].as!(Float32)
+        data[i] = host[i].as!(f32)
         i += 1
     }
     let completed = if second { status + 2 } else { status }
@@ -171,12 +171,12 @@ fn graph_try(
     Ok(GraphExecution { output, trace = graph_trace(completed) })
 }
 
-fn graph_cpu_result(output tensor.Tensor2D, status Int) GraphExecution {
+fn graph_cpu_result(output tensor.Tensor2D, status int) GraphExecution {
     unsafe { tn_linear_relu_record(status) }
     GraphExecution { output, trace = graph_trace(status) }
 }
 
-fn graph_error(status Int) Text {
+fn graph_error(status int) Text {
     unsafe { tn_linear_relu_record(-4) }
     graph_trace(status).fallback_reason
 }

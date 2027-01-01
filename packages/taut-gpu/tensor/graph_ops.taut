@@ -16,7 +16,7 @@
 import std.math as sqrt
 import std.verify
 
-pure fn _tg_exp_f64(x Float) Float {
+pure fn _tg_exp_f64(x float) float {
     var c = x
     if c < -40.0 { c = -40.0 }
     if c > 40.0 { c = 40.0 }
@@ -25,7 +25,7 @@ pure fn _tg_exp_f64(x Float) Float {
     var sum = 1.0
     var k = 1
     while k <= 14 {
-        term = term * u / (k.as(Float))
+        term = term * u / (k.as(float))
         sum = sum + term
         k += 1
     }
@@ -35,12 +35,12 @@ pure fn _tg_exp_f64(x Float) Float {
     r * r
 }
 
-pure fn _tg_sin_f64(x Float) Float {
+pure fn _tg_sin_f64(x float) float {
     let two_pi = 6.283185307179586
     let pi = 3.141592653589793
     var t = x
-    let turns = (t / two_pi).as!(Int)
-    t = t - (turns.as(Float)) * two_pi
+    let turns = (t / two_pi).as!(int)
+    t = t - (turns.as(float)) * two_pi
     if t > pi { t = t - two_pi }
     if t < -pi { t = t + two_pi }
     let t2 = t * t
@@ -48,8 +48,8 @@ pure fn _tg_sin_f64(x Float) Float {
     var sum = t
     var k = 1
     while k <= 11 {
-        let d1 = (2 * k).as(Float)
-        let d2 = (2 * k + 1).as(Float)
+        let d1 = (2 * k).as(float)
+        let d2 = (2 * k + 1).as(float)
         term = -term * t2 / (d1 * d2)
         sum = sum + term
         k += 1
@@ -57,7 +57,7 @@ pure fn _tg_sin_f64(x Float) Float {
     sum
 }
 
-pure fn _tg_cos_f64(x Float) Float {
+pure fn _tg_cos_f64(x float) float {
     _tg_sin_f64(x + 1.5707963267948966)
 }
 
@@ -72,7 +72,7 @@ pure fn _tg_gqa_attention_impl[DType](q Tensor2D[DType], k Tensor2D[DType], v Te
     let dk = k.cols
     let count = s * dq
     var out List[DType] = list_filled(count, q.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         let width = if dk >= 64 && dk % 64 == 0 { 64 } else { dk }
         let group_size = dq / dk
         if k.data.len() != s * dk || v.data.len() != s * dk || width <= 0 || group_size <= 0 {
@@ -80,9 +80,9 @@ pure fn _tg_gqa_attention_impl[DType](q Tensor2D[DType], k Tensor2D[DType], v Te
             return q
         }
         let n_q_heads = dq / width
-        let inv_scale = 1.0 / sqrt.sqrt_nonnegative_float(width.as(Float))
-        var scores List[Float] = list_filled(s, 0.0)
-        var weights List[Float] = list_filled(s, 0.0)
+        let inv_scale = 1.0 / sqrt.sqrt_nonnegative_float(width.as(float))
+        var scores List[float] = list_filled(s, 0.0)
+        var weights List[float] = list_filled(s, 0.0)
         var row = 0
         while row < s invariant row >= 0 && out.len() == count && scores.len() == s && weights.len() == s {
             var head = 0
@@ -98,7 +98,7 @@ pure fn _tg_gqa_attention_impl[DType](q Tensor2D[DType], k Tensor2D[DType], v Te
                     var dot = 0.0
                     var j = 0
                     while j < width invariant j >= 0 {
-                        dot = dot + (q.data[qi + j].as(Float)) * (k.data[ki + j].as(Float))
+                        dot = dot + (q.data[qi + j].as(float)) * (k.data[ki + j].as(float))
                         j += 1
                     }
                     let sc = dot * inv_scale
@@ -120,7 +120,7 @@ pure fn _tg_gqa_attention_impl[DType](q Tensor2D[DType], k Tensor2D[DType], v Te
                     var t3 = 0
                     while t3 <= row invariant t3 >= 0 && weights.len() == s {
                         let vi = t3 * dk + kv_off + j2
-                        acc = acc + weights[t3] * (v.data[vi].as(Float))
+                        acc = acc + weights[t3] * (v.data[vi].as(float))
                         t3 += 1
                     }
                     out[qi + j2] = (acc / wsum).as(DType)
@@ -144,7 +144,7 @@ pub pure fn tg_rmsnorm[DType](x Tensor2D[DType], nw Tensor2D[DType]) Tensor2D[DT
 {
     let count = x.rows * x.cols
     var out List[DType] = list_filled(count, x.data[0])
-    comptime if (DType.type.name.match("Float" | "Float64" | "Float32" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("float" | "f64" | "f32" | "f16" | "bf16")) {
         if nw.data.len() != x.cols {
             tg_host_unsupported("tg_rmsnorm: invalid weight length")
             return x
@@ -153,33 +153,33 @@ pub pure fn tg_rmsnorm[DType](x Tensor2D[DType], nw Tensor2D[DType]) Tensor2D[DT
         while row < x.rows invariant row >= 0 && out.len() == count {
             let start = row * x.cols
             var c = 0
-            comptime if (DType.type.name.match("Float" | "Float64")) {
-                var sum Float = 0.0
+            comptime if (DType.type.name.match("float" | "f64")) {
+                var sum float = 0.0
                 while c < x.cols invariant c >= 0 {
-                    let v = x.data[start + c].as(Float)
+                    let v = x.data[start + c].as(float)
                     sum += v * v
                     c += 1
                 }
-                let mean_square = sum / (x.cols.as(Float)) + 0.00001
+                let mean_square = sum / (x.cols.as(float)) + 0.00001
                 let inv = 1.0 / sqrt.sqrt_nonnegative_float(mean_square)
                 c = 0
                 while c < x.cols invariant c >= 0 && out.len() == count {
-                    out[start + c] = ((x.data[start + c].as(Float)) * inv * (nw.data[c].as(Float))).as(DType)
+                    out[start + c] = ((x.data[start + c].as(float)) * inv * (nw.data[c].as(float))).as(DType)
                     c += 1
                 }
             } else {
-                var sum Float32 = 0.0
+                var sum f32 = 0.0
                 while c < x.cols invariant c >= 0 {
-                    let v = x.data[start + c].as(Float32)
+                    let v = x.data[start + c].as(f32)
                     sum += v * v
                     c += 1
                 }
-                let mean_square = sum / (x.cols.as(Float32)) + 0.00001
-                let root = sqrt.sqrt_nonnegative_float(mean_square.as(Float)).as!(Float32)
-                let inv_f32 Float32 = 1.0f32 / root
+                let mean_square = sum / (x.cols.as(f32)) + 0.00001
+                let root = sqrt.sqrt_nonnegative_float(mean_square.as(float)).as!(f32)
+                let inv_f32 f32 = 1.0f32 / root
                 c = 0
                 while c < x.cols invariant c >= 0 && out.len() == count {
-                    out[start + c] = ((x.data[start + c].as(Float32)) * inv_f32 * (nw.data[c].as(Float32))).as(DType)
+                    out[start + c] = ((x.data[start + c].as(f32)) * inv_f32 * (nw.data[c].as(f32))).as(DType)
                     c += 1
                 }
             }
@@ -202,16 +202,16 @@ pub pure fn tg_matmul[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DTyp
     let n = b.cols
     let total = m * n
     var out List[DType] = list_filled(total, a.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         var i = 0
         while i < m invariant i >= 0 && out.len() == total {
             var j = 0
             while j < n invariant j >= 0 && out.len() == total {
-                var acc Float = 0.0
+                var acc float = 0.0
                 var p = 0
                 while p < k invariant p >= 0 {
-                    let av Float = a.data[i * k + p].as(Float)
-                    let bv Float = b.data[p * n + j].as(Float)
+                    let av float = a.data[i * k + p].as(float)
+                    let bv float = b.data[p * n + j].as(float)
                     acc = acc + av * bv
                     p += 1
                 }
@@ -241,8 +241,8 @@ pub pure fn tg_qmatmul[ActDType, WeightDType](a Tensor2D[ActDType], b Tensor2D[W
     let total = m * n
     var out List[ActDType] = list_filled(total, a.data[0])
     comptime if (
-        ActDType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16") &&
-        WeightDType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16" | "Int8" | "Int")
+        ActDType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16") &&
+        WeightDType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16" | "i8" | "int")
     ) {
         var i = 0
         while i < m invariant i >= 0 && out.len() == total {
@@ -251,7 +251,7 @@ pub pure fn tg_qmatmul[ActDType, WeightDType](a Tensor2D[ActDType], b Tensor2D[W
                 var acc = 0.0
                 var p = 0
                 while p < k invariant p >= 0 {
-                    acc = acc + (a.data[i * k + p].as(Float)) * (b.data[p * n + j].as(Float))
+                    acc = acc + (a.data[i * k + p].as(float)) * (b.data[p * n + j].as(float))
                     p += 1
                 }
                 out[i * n + j] = acc.as(ActDType)
@@ -276,7 +276,7 @@ pub pure fn tg_rope[DType](x Tensor2D[DType]) Tensor2D[DType]
     let cols = x.cols
     let count = rows * cols
     var out List[DType] = list_filled(count, x.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         let width = if cols >= 64 && cols % 64 == 0 { 64 } else { cols }
         let ln_10000 = 9.210340371976184
         var row = 0
@@ -286,12 +286,12 @@ pub pure fn tg_rope[DType](x Tensor2D[DType]) Tensor2D[DType]
                 var j = 0
                 while j + 1 < width invariant j >= 0 && out.len() == count {
                     let i = row * cols + head + j
-                    let inv_freq = _tg_exp_f64(-ln_10000 * (j.as(Float)) / (width.as(Float)))
-                    let theta = (row.as(Float)) * inv_freq
+                    let inv_freq = _tg_exp_f64(-ln_10000 * (j.as(float)) / (width.as(float)))
+                    let theta = (row.as(float)) * inv_freq
                     let c = _tg_cos_f64(theta)
                     let s = _tg_sin_f64(theta)
-                    let a = x.data[i].as(Float)
-                    let b = x.data[i + 1].as(Float)
+                    let a = x.data[i].as(float)
+                    let b = x.data[i + 1].as(float)
                     out[i] = (a * c - b * s).as(DType)
                     out[i + 1] = (a * s + b * c).as(DType)
                     j += 2
@@ -328,16 +328,16 @@ pub pure fn tg_swiglu[DType](gate Tensor2D[DType], up Tensor2D[DType]) Tensor2D[
 {
     let count = gate.rows * gate.cols
     var out List[DType] = list_filled(count, gate.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         if up.data.len() != count {
             tg_host_unsupported("tg_swiglu: invalid input length")
             return gate
         }
         var i = 0
         while i < count invariant i >= 0 && out.len() == count {
-            let g = gate.data[i].as(Float)
+            let g = gate.data[i].as(float)
             let silu_g = g / (1.0 + _tg_exp_f64(-g))
-            out[i] = (silu_g * (up.data[i].as(Float))).as(DType)
+            out[i] = (silu_g * (up.data[i].as(float))).as(DType)
             i += 1
         }
     } else { tg_host_unsupported("tg_swiglu") }
@@ -353,7 +353,7 @@ pub pure fn tg_add[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
 {
     let count = a.rows * a.cols
     var data List[DType] = list_filled(count, a.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         if b.data.len() != b.rows * b.cols {
             tg_host_unsupported("tg_add: invalid input length")
             return a
@@ -363,13 +363,13 @@ pub pure fn tg_add[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
             var i = 0
             while i < count invariant i >= 0 && data.len() == count {
                 let j = i % cols
-                data[i] = ((a.data[i].as(Float)) + (b.data[j].as(Float))).as(DType)
+                data[i] = ((a.data[i].as(float)) + (b.data[j].as(float))).as(DType)
                 i += 1
             }
         } else {
             var i = 0
             while i < count invariant i >= 0 && data.len() == count {
-                data[i] = ((a.data[i].as(Float)) + (b.data[i].as(Float))).as(DType)
+                data[i] = ((a.data[i].as(float)) + (b.data[i].as(float))).as(DType)
                 i += 1
             }
         }
@@ -386,14 +386,14 @@ pub pure fn tg_mul[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
 {
     let count = a.rows * a.cols
     var data List[DType] = list_filled(count, a.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         if b.data.len() != count {
             tg_host_unsupported("tg_mul: invalid input length")
             return a
         }
         var i = 0
         while i < count invariant i >= 0 && data.len() == count {
-            data[i] = ((a.data[i].as(Float)) * (b.data[i].as(Float))).as(DType)
+            data[i] = ((a.data[i].as(float)) * (b.data[i].as(float))).as(DType)
             i += 1
         }
     } else { tg_host_unsupported("tg_mul") }
@@ -409,10 +409,10 @@ pub pure fn tg_silu[DType](x Tensor2D[DType]) Tensor2D[DType]
 {
     let count = x.rows * x.cols
     var data List[DType] = list_filled(count, x.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         var i = 0
         while i < count invariant i >= 0 && data.len() == count {
-            let v = x.data[i].as(Float)
+            let v = x.data[i].as(float)
             data[i] = (v / (1.0 + _tg_exp_f64(-v))).as(DType)
             i += 1
         }
@@ -429,10 +429,10 @@ pub pure fn tg_relu[DType](x Tensor2D[DType]) Tensor2D[DType]
 {
     let count = x.rows * x.cols
     var data List[DType] = list_filled(count, x.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         var i = 0
         while i < count invariant i >= 0 && data.len() == count {
-            let v = x.data[i].as(Float)
+            let v = x.data[i].as(float)
             data[i] = (if v > 0.0 { v } else { 0.0 }).as(DType)
             i += 1
         }
@@ -449,10 +449,10 @@ pub pure fn tg_gelu[DType](x Tensor2D[DType]) Tensor2D[DType]
 {
     let count = x.rows * x.cols
     var data List[DType] = list_filled(count, x.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         var i = 0
         while i < count invariant i >= 0 && data.len() == count {
-            let v = x.data[i].as(Float)
+            let v = x.data[i].as(float)
             let inner = 0.7978845608028654 * (v + 0.044715 * v * v * v)
             let e2 = _tg_exp_f64(2.0 * inner)
             let th = (e2 - 1.0) / (e2 + 1.0)
@@ -472,14 +472,14 @@ pub pure fn tg_sub[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
 {
     let count = a.rows * a.cols
     var data List[DType] = list_filled(count, a.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         if b.data.len() != count {
             tg_host_unsupported("tg_sub: invalid input length")
             return a
         }
         var i = 0
         while i < count invariant i >= 0 && data.len() == count {
-            data[i] = ((a.data[i].as(Float)) - (b.data[i].as(Float))).as(DType)
+            data[i] = ((a.data[i].as(float)) - (b.data[i].as(float))).as(DType)
             i += 1
         }
     } else { tg_host_unsupported("tg_sub") }
@@ -490,24 +490,24 @@ pub pure fn tg_sub[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
 /// For narrower tensors, the factor uses the Float32 representation carried by Tile-IR.
 @verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_scale_contract")
 // @allow(procedural_api)
-pub pure fn tg_scale[DType](x Tensor2D[DType], factor Float) Tensor2D[DType]
+pub pure fn tg_scale[DType](x Tensor2D[DType], factor float) Tensor2D[DType]
     requires x.data.len() == x.rows * x.cols
     ensures result.rows == x.rows && result.cols == x.cols && result.data.len() == x.rows * x.cols
 {
     let count = x.rows * x.cols
     var data List[DType] = list_filled(count, x.data[0])
-    comptime if (DType.type.name.match("Float" | "Float64")) {
+    comptime if (DType.type.name.match("float" | "f64")) {
         var i = 0
         while i < count invariant i >= 0 && data.len() == count {
-            data[i] = ((x.data[i].as(Float)) * factor).as(DType)
+            data[i] = ((x.data[i].as(float)) * factor).as(DType)
             i += 1
         }
     } else {
-        comptime if (DType.type.name.match("Float32" | "Float16" | "BFloat16")) {
-            let scale = factor.as!(Float32)
+        comptime if (DType.type.name.match("f32" | "f16" | "bf16")) {
+            let scale = factor.as!(f32)
             var i = 0
             while i < count invariant i >= 0 && data.len() == count {
-                data[i] = ((x.data[i].as(Float32)) * scale).as(DType)
+                data[i] = ((x.data[i].as(f32)) * scale).as(DType)
                 i += 1
             }
         } else { tg_host_unsupported("tg_scale") }
@@ -524,7 +524,7 @@ pub pure fn tg_layernorm[DType](x Tensor2D[DType], nw Tensor2D[DType]) Tensor2D[
 {
     let count = x.rows * x.cols
     var out List[DType] = list_filled(count, x.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         if nw.data.len() != x.cols {
             tg_host_unsupported("tg_layernorm: invalid weight length")
             return x
@@ -535,22 +535,22 @@ pub pure fn tg_layernorm[DType](x Tensor2D[DType], nw Tensor2D[DType]) Tensor2D[
             var c = 0
             var mean = 0.0
             while c < x.cols invariant c >= 0 {
-                mean = mean + (x.data[start + c].as(Float))
+                mean = mean + (x.data[start + c].as(float))
                 c += 1
             }
-            mean = mean / (x.cols.as(Float))
+            mean = mean / (x.cols.as(float))
             c = 0
             var var_sum = 0.0
             while c < x.cols invariant c >= 0 {
-                let d = (x.data[start + c].as(Float)) - mean
+                let d = (x.data[start + c].as(float)) - mean
                 var_sum = var_sum + d * d
                 c += 1
             }
-            let inv = 1.0 / sqrt.sqrt_nonnegative_float(var_sum / (x.cols.as(Float)) + 0.00001)
+            let inv = 1.0 / sqrt.sqrt_nonnegative_float(var_sum / (x.cols.as(float)) + 0.00001)
             c = 0
             while c < x.cols invariant c >= 0 && out.len() == count {
-                let d = (x.data[start + c].as(Float)) - mean
-                out[start + c] = (d * inv * (nw.data[c].as(Float))).as(DType)
+                let d = (x.data[start + c].as(float)) - mean
+                out[start + c] = (d * inv * (nw.data[c].as(float))).as(DType)
                 c += 1
             }
             row += 1
@@ -568,28 +568,28 @@ pub pure fn tg_softmax[DType](x Tensor2D[DType]) Tensor2D[DType]
 {
     let count = x.rows * x.cols
     var out List[DType] = list_filled(count, x.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         var row = 0
         while row < x.rows invariant row >= 0 && out.len() == count {
             let start = row * x.cols
-            var max_v = x.data[start].as(Float)
+            var max_v = x.data[start].as(float)
             var c = 1
             while c < x.cols invariant c >= 1 {
-                let v = x.data[start + c].as(Float)
+                let v = x.data[start + c].as(float)
                 if v > max_v { max_v = v }
                 c += 1
             }
             var sum_e = 0.0
             c = 0
             while c < x.cols invariant c >= 0 && out.len() == count {
-                let e = _tg_exp_f64((x.data[start + c].as(Float)) - max_v)
+                let e = _tg_exp_f64((x.data[start + c].as(float)) - max_v)
                 out[start + c] = e.as(DType)
                 sum_e = sum_e + e
                 c += 1
             }
             c = 0
             while c < x.cols invariant c >= 0 && out.len() == count {
-                out[start + c] = ((out[start + c].as(Float)) / sum_e).as(DType)
+                out[start + c] = ((out[start + c].as(float)) / sum_e).as(DType)
                 c += 1
             }
             row += 1
@@ -632,7 +632,7 @@ pub pure fn tg_conv2d[DType](x Tensor2D[DType], w Tensor2D[DType]) Tensor2D[DTyp
 /// Dense floating-point CPU reference for Ragged-Batch MatMul (`valid_pct` packed tokens).
 @verify.lean("proofs/lean4/TautGpuTensor100Soundness.lean#thm_tg_ragged_matmul_contract")
 // @allow(procedural_api)
-pub pure fn tg_ragged_matmul[DType](a Tensor2D[DType], b Tensor2D[DType], valid_pct Int) Tensor2D[DType]
+pub pure fn tg_ragged_matmul[DType](a Tensor2D[DType], b Tensor2D[DType], valid_pct int) Tensor2D[DType]
     requires a.cols == b.rows && a.data.len() == a.rows * a.cols && b.data.len() == b.rows * b.cols
     ensures result.rows == a.rows && result.cols == b.cols && result.data.len() == a.rows * b.cols
 {
@@ -646,8 +646,8 @@ pub pure fn tg_ragged_matmul[DType](a Tensor2D[DType], b Tensor2D[DType], valid_
 pub pure fn tg_block_sparse_matmul[DType](
     a Tensor2D[DType],
     b Tensor2D[DType],
-    density_pct Int,
-    block_size Int
+    density_pct int,
+    block_size int
 ) Tensor2D[DType]
     requires a.cols == b.rows && a.data.len() == a.rows * a.cols && b.data.len() == b.rows * b.cols
     ensures result.rows == a.rows && result.cols == b.cols && result.data.len() == a.rows * b.cols
@@ -688,7 +688,7 @@ pub pure fn tg_qkv_proj[DType](
     let out_cols = d * 3
     let total = m * out_cols
     var out List[DType] = list_filled(total, x.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         if wq.data.len() != k * d || wk.data.len() != k * d || wv.data.len() != k * d {
             tg_host_unsupported("tg_qkv_proj: invalid weight length")
             return Tensor2D { rows = m, cols = out_cols, data = out }
@@ -702,10 +702,10 @@ pub pure fn tg_qkv_proj[DType](
                 var av = 0.0
                 var p = 0
                 while p < k invariant p >= 0 {
-                    let xv = x.data[r * k + p].as(Float)
-                    aq = aq + xv * (wq.data[p * d + c].as(Float))
-                    ak = ak + xv * (wk.data[p * d + c].as(Float))
-                    av = av + xv * (wv.data[p * d + c].as(Float))
+                    let xv = x.data[r * k + p].as(float)
+                    aq = aq + xv * (wq.data[p * d + c].as(float))
+                    ak = ak + xv * (wk.data[p * d + c].as(float))
+                    av = av + xv * (wv.data[p * d + c].as(float))
                     p += 1
                 }
                 out[r * out_cols + c] = aq.as(DType)
@@ -736,17 +736,17 @@ pub pure fn tg_adamw_step[DType](
 {
     let count = param.rows * param.cols
     var out List[DType] = list_filled(count, param.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         if grad.data.len() != count || m.data.len() != count || v.data.len() != count {
             tg_host_unsupported("tg_adamw_step: invalid input length")
             return param
         }
         var i = 0
         while i < count invariant i >= 0 && out.len() == count {
-            let p_i = param.data[i].as(Float)
-            let g_i = grad.data[i].as(Float)
-            let m_i = 0.9 * (m.data[i].as(Float)) + 0.1 * g_i
-            let v_i = 0.999 * (v.data[i].as(Float)) + 0.001 * g_i * g_i
+            let p_i = param.data[i].as(float)
+            let g_i = grad.data[i].as(float)
+            let m_i = 0.9 * (m.data[i].as(float)) + 0.1 * g_i
+            let v_i = 0.999 * (v.data[i].as(float)) + 0.001 * g_i * g_i
             let v_safe = if v_i >= 0.0 { v_i } else { 0.0 }
             let upd = p_i * 0.99999 - 0.001 * m_i / (sqrt.sqrt_nonnegative_float(v_safe) + 0.00000001)
             out[i] = upd.as(DType)
@@ -769,23 +769,23 @@ pub pure fn tg_cross_entropy[DType](
     let probs = tg_softmax(logits)
     let count = logits.rows * logits.cols
     var out List[DType] = list_filled(count, probs.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         if targets.data.len() != logits.rows {
             tg_host_unsupported("tg_cross_entropy: invalid target length")
             return logits
         }
         var r = 0
         while r < logits.rows invariant r >= 0 && out.len() == count {
-            let tf = targets.data[r].as(Float)
-            let tgt = if is_finite(tf) && tf >= 0.0 && tf < (logits.cols.as(Float)) {
-                tf.as!(Int)
+            let tf = targets.data[r].as(float)
+            let tgt = if is_finite(tf) && tf >= 0.0 && tf < (logits.cols.as(float)) {
+                tf.as!(int)
             } else {
                 -1
             }
             var c = 0
             while c < logits.cols invariant c >= 0 && out.len() == count {
                 let idx = r * logits.cols + c
-                let p = probs.data[idx].as(Float)
+                let p = probs.data[idx].as(float)
                 let d = if c == tgt { p - 1.0 } else { p }
                 out[idx] = d.as(DType)
                 c += 1
@@ -829,8 +829,8 @@ pub pure fn tg_dyn_matmul[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[
 pub pure fn tg_conv2d_3x3[DType](
     x Tensor2D[DType],
     w Tensor2D[DType],
-    in_h Int,
-    in_w Int,
+    in_h int,
+    in_w int,
 ) Tensor2D[DType]
     requires x.rows == in_h * in_w && w.rows == x.cols * 9 && x.data.len() == x.rows * x.cols
     ensures result.rows == x.rows && result.cols == w.cols && result.data.len() == x.rows * w.cols
@@ -839,7 +839,7 @@ pub pure fn tg_conv2d_3x3[DType](
     let cout = w.cols
     let total = x.rows * cout
     var out List[DType] = list_filled(total, x.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         if w.data.len() != w.rows * cout || in_h <= 0 || in_w <= 0 {
             tg_host_unsupported("tg_conv2d_3x3: invalid dimensions")
             return Tensor2D { rows = x.rows, cols = cout, data = out }
@@ -865,7 +865,7 @@ pub pure fn tg_conv2d_3x3[DType](
                                     let w_base = kslot * cin
                                     var ic = 0
                                     while ic < cin invariant ic >= 0 {
-                                        acc = acc + (x.data[x_base + ic].as(Float)) * (w.data[(w_base + ic) * cout + oc].as(Float))
+                                        acc = acc + (x.data[x_base + ic].as(float)) * (w.data[(w_base + ic) * cout + oc].as(float))
                                         ic += 1
                                     }
                                 }
@@ -894,7 +894,7 @@ pub pure fn tg_scan[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
 {
     let count = a.rows * a.cols
     var out List[DType] = list_filled(count, a.data[0])
-    comptime if (DType.type.name.match("Float32" | "Float" | "Float64" | "Float16" | "BFloat16")) {
+    comptime if (DType.type.name.match("f32" | "float" | "f64" | "f16" | "bf16")) {
         if b.data.len() != count {
             tg_host_unsupported("tg_scan: invalid input length")
             return a
@@ -905,7 +905,7 @@ pub pure fn tg_scan[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
             var c = 0
             while c < a.cols invariant c >= 0 && out.len() == count {
                 let idx = r * a.cols + c
-                h = (a.data[idx].as(Float)) * h + (b.data[idx].as(Float))
+                h = (a.data[idx].as(float)) * h + (b.data[idx].as(float))
                 out[idx] = h.as(DType)
                 c += 1
             }

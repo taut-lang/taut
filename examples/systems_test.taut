@@ -10,87 +10,87 @@ import std.text
 import std.ffi
 import std.mem as std_mem
 
-pub const MAGIC_HEADER UInt32 = 0xDEADBEEF
-pub const FLAG_BITS    UInt8  = 0b1010_0101
-pub const OCTAL_PERM   UInt16 = 0o755
-pub const CACHE_LINE   USize  = 64
+pub const MAGIC_HEADER u32 = 0xDEADBEEF
+pub const FLAG_BITS    u8  = 0b1010_0101
+pub const OCTAL_PERM   u16 = 0o755
+pub const CACHE_LINE   usize  = 64
 
-pub alias UnitFloat = Float where 0.0 <= self && self <= 1.0
+pub alias UnitFloat = float where 0.0 <= self && self <= 1.0
 
 // Exact C memory layout: @ffi.repr(C), @ffi.packed, @ffi.align(N)
 @ffi.repr(C)
 pub record CPoint {
-    tag UInt8
-    x   Int32
-    y   Float32
+    tag u8
+    x   i32
+    y   f32
 }
 
 @ffi.packed
 pub record PackedHdr {
-    ver  UInt8
-    port UInt16
-    seq  UInt32
+    ver  u8
+    port u16
+    seq  u32
 }
 
 @ffi.repr(C)
 @ffi.align(64)
 pub record CacheAligned {
-    value Int64
+    value i64
 }
 
 // First-class zero-alloc bitfield (lives in a UInt16 register!)
-@ffi.repr(UInt16)
+@ffi.repr(u16)
 pub record TcpFlags {
-    fin      UInt16 : 1
-    syn      UInt16 : 1
-    rst      UInt16 : 1
-    psh      UInt16 : 1
-    ack      UInt16 : 1
-    urg      UInt16 : 1
-    reserved UInt16 : 6
-    data_off UInt16 : 4
+    fin      u16 : 1
+    syn      u16 : 1
+    rst      u16 : 1
+    psh      u16 : 1
+    ack      u16 : 1
+    urg      u16 : 1
+    reserved u16 : 6
+    data_off u16 : 4
 }
 
 // Untagged C union for IEEE-754 bit reinterpretation
 pub union FloatBits32 {
-    f Float32
-    u UInt32
-    i Int32
+    f f32
+    u u32
+    i i32
 }
 
 // Real C FFI to libc / libm
 extern "C" {
-    fn strlen(s CStr) USize
-    fn sin(x Float64) Float64
+    fn strlen(s CStr) usize
+    fn sin(x f64) f64
 }
 
 @cfg(target_arch = "aarch64")
-pub pure fn detected_arch_code() Int {
+pub pure fn detected_arch_code() int {
     64
 }
 
 @cfg(target_arch = "x86_64")
-pub pure fn detected_arch_code() Int {
+pub pure fn detected_arch_code() int {
     86
 }
 
 @inline(always)
-pub pure fn fast_mix(a UInt32, b UInt32) UInt32 {
+pub pure fn fast_mix(a u32, b u32) u32 {
     a.wrapping_add(b) ^ 0x5A5A5A5A
 }
 
 @inline(never)
-pub pure fn clamp_unit(u UnitFloat) Float {
+pub pure fn clamp_unit(u UnitFloat) float {
     u
 }
 
 @cold
-pub pure fn slow_fallback() Int {
+pub pure fn slow_fallback() int {
     -1
 }
 
 // Defer LIFO execution order test (both normal exit and early return!)
-fn test_defer_order(early Bool) Int {
+fn test_defer_order(early bool) int {
     var log = 0
     {
         defer { log = log * 10 + 1 }
@@ -104,7 +104,7 @@ fn test_defer_order(early Bool) Int {
     log
 }
 
-fn test_defer_early_via_atomic() Int {
+fn test_defer_early_via_atomic() int {
     let a = AtomicInt.new(0)
     {
         defer { a.store(a.load(sync.ORDER_SEQ_CST) * 10 + 1, sync.ORDER_SEQ_CST) }
@@ -114,45 +114,45 @@ fn test_defer_early_via_atomic() Int {
     a.load(sync.ORDER_SEQ_CST)
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. S1: Exact-width integers, unsigned division/comparison, hex/bin/oct, ~, Float32, casts
-    let u8_a UInt8 = 200
-    let u8_b UInt8 = 100
+    let u8_a u8 = 200
+    let u8_b u8 = 100
     assert u8_a.wrapping_add(u8_b) == 44
     assert u8_a.saturating_add(u8_b) == 255
     assert u8_b.saturating_sub(u8_a) == 0
-    let i8_a Int8 = -100
-    let i8_b Int8 = -50
+    let i8_a i8 = -100
+    let i8_b i8 = -50
     assert i8_a.saturating_add(i8_b) == -128
-    assert (~(0.as(UInt8))) == 255
+    assert (~(0.as(u8))) == 255
     assert FLAG_BITS == 165
     assert OCTAL_PERM == 493
     assert MAGIC_HEADER == 3735928559
     assert fast_mix(10, 20) == (30 ^ 0x5A5A5A5A)
 
-    let big_u64 UInt64 = 0xFFFF_FFFF_FFFF_FFFE
-    assert big_u64 > (10.as(UInt64))
-    assert big_u64 / (2.as(UInt64)) == 0x7FFF_FFFF_FFFF_FFFF
+    let big_u64 u64 = 0xFFFF_FFFF_FFFF_FFFE
+    assert big_u64 > (10.as(u64))
+    assert big_u64 / (2.as(u64)) == 0x7FFF_FFFF_FFFF_FFFF
 
     // Bit intrinsics
     assert (1).clz() == 63
     assert (8).ctz() == 3
     assert (0xFF).popcnt() == 8
-    assert (0x1234.as(UInt16)).bswap() == 0x3412
-    assert (0x12345678.as(UInt32)).bswap() == 0x78563412
+    assert (0x1234.as(u16)).bswap() == 0x3412
+    assert (0x12345678.as(u32)).bswap() == 0x78563412
     assert (1).rotl(4) == 16
     assert (16).rotr(4) == 1
 
     // Float32 + L0 float refinement
-    let f1 Float32 = 1.5
-    let f2 Float32 = 2.25
-    let f3 Float32 = f1 + f2
+    let f1 f32 = 1.5
+    let f2 f32 = 2.25
+    let f3 f32 = f1 + f2
     assert f3 == 3.75
-    assert (f3.as!(Int32)) == 3
-    assert ((f3.as(Float64)) > 3.7 && (f3.as(Float64)) < 3.8)
+    assert (f3.as!(i32)) == 3
+    assert ((f3.as(f64)) > 3.7 && (f3.as(f64)) < 3.8)
     let f32_str = Text.from_f32(f3)
     assert f32_str == "3.75"
-    assert Float32.parse_lossy("1.25") == 1.25
+    assert f32.parse_lossy("1.25") == 1.25
     assert clamp_unit(0.5) == 0.5
 
     // 2. S1: Defer LIFO
@@ -160,12 +160,12 @@ pub fn main() Int {
     assert test_defer_early_via_atomic() == 21
 
     // 3. S1: Fixed-size arrays `[T; N]` + `[val; N]` + `for` iteration
-    var fixed [Int32; 4] = [10; 4]
+    var fixed [i32; 4] = [10; 4]
     assert len(fixed) == 4
     fixed[1] = 20
     fixed[2] = 30
     fixed[3] = 40
-    var arr_sum Int32 = 0
+    var arr_sum i32 = 0
     for x in fixed {
         arr_sum += x
     }
@@ -193,7 +193,7 @@ pub fn main() Int {
     assert hello_bytes.to_text() == "hello"
 
     // 5. S1: Generational `Store[T]` + `Handle`
-    var store = kvstore.Store[Int].new()
+    var store = kvstore.Store[int].new()
     let h1 = store.insert(100)
     let h2 = store.insert(200)
     assert store.len() == 2
@@ -247,18 +247,18 @@ pub fn main() Int {
     assert fl.data_off == 5
     fl.fin = 1
     assert fl.fin == 1
-    let raw_fl UInt16 = fl.raw()
+    let raw_fl u16 = fl.raw()
     let fl2 = TcpFlags.from_raw(raw_fl)
     assert fl2.data_off == 5
     assert fl2.fin == 1
 
     // 8. S2: Untagged C union (IEEE-754 float32 -> uint32 bits = 0x3FC00000 for 1.5f)
     let fb = FloatBits32 { f = 1.5 }
-    let fb_bits UInt32 = unsafe { fb.u }
+    let fb_bits u32 = unsafe { fb.u }
     assert fb_bits == 0x3FC00000
 
     // 9. S2: Raw pointers, volatile ops, raw_alloc/free/memcpy/memset, extern "C" libc/libm
-    let p_null = MutPtr[Int32].null()
+    let p_null = MutPtr[i32].null()
     assert p_null.is_null()
 
     let c_res = unsafe {
@@ -273,10 +273,10 @@ pub fn main() Int {
         assert pt_copy.x == 99
 
         // Volatile read/write into fixed array buffer
-        var vbuf [Int32; 2] = [11; 2]
+        var vbuf [i32; 2] = [11; 2]
         let vp = MutPtr.of(vbuf)
         let vp1 = vp.add(1)
-        vp1.write_volatile(77.as(Int32))
+        vp1.write_volatile(77.as(i32))
         let read_back = vp1.read_volatile()
         assert read_back == 77
 
@@ -287,7 +287,7 @@ pub fn main() Int {
         assert s0 == 0.0
 
         std_mem.free(mem, 16)
-        (slen.as(Int)) + (read_back.as(Int))
+        (slen.as(int)) + (read_back.as(int))
     }
     assert c_res == 88
 
@@ -316,24 +316,24 @@ pub fn main() Int {
     // 11. S3: Real OS Multi-Threading (4 threads + AtomicInt + Mutex + Channel!)
     let counter = AtomicInt.new(0)
     let shared_mu = Mutex.new(0)
-    let ch Channel[Int] = Channel.new()
+    let ch Channel[int] = Channel.new()
 
     var workers List[sync.Thread] = []
     var tid = 0
     while tid < 4 {
         let my_id = tid
         let t = sync.thread_start(|| {
-            var k = 0
-            while k < 250 {
-                counter.fetch_add(1, sync.ORDER_SEQ_CST)
-                k += 1
-            }
-            shared_mu.lock()
-            let cur = shared_mu.get()
-            shared_mu.set(cur + my_id + 1)
-            shared_mu.unlock()
-            ch.send((my_id + 1) * 10)
-            my_id + 1
+                var k = 0
+                while k < 250 {
+                    counter.fetch_add(1, sync.ORDER_SEQ_CST)
+                    k += 1
+                }
+                shared_mu.lock()
+                let cur = shared_mu.get()
+                shared_mu.set(cur + my_id + 1)
+                shared_mu.unlock()
+                ch.send((my_id + 1) * 10)
+                my_id + 1
         })
         workers = push(workers, t)
         tid += 1
@@ -372,15 +372,15 @@ pub fn main() Int {
     let addr = f"127.0.0.1:{text.from_int(port)}"
 
     let srv_thread = sync.thread_start(|| {
-        match listener.accept() {
-            Ok(conn) => {
-                let req = conn.read(64)
-                conn.write(req)
-                conn.close()
-                req.len()
+            match listener.accept() {
+                Ok(conn) => {
+                    let req = conn.read(64)
+                    conn.write(req)
+                    conn.close()
+                    req.len()
+                }
+                Err(_) => -1
             }
-            Err(_) => -1
-        }
     })
 
     let client = match net.tcp_connect(addr) {

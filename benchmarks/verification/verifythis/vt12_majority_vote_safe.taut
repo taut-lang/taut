@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut port of Boyer-Moore majority-vote algorithm specification.
 // License: MIT
 
-pub pure fn boyer_moore_candidate(xs List[Int]) (Int, Int)
+pub pure fn boyer_moore_candidate(xs List[int]) (int, int)
     requires len(xs) >= 1 && len(xs) <= 100000
     ensures 0 <= result.1 && result.1 <= len(xs)
 {
@@ -29,7 +29,7 @@ pub pure fn boyer_moore_candidate(xs List[Int]) (Int, Int)
     (cand, count)
 }
 
-pub fn main() Int {
+pub fn main() int {
     let (cand, cnt) = boyer_moore_candidate([2, 2, 1, 1, 1, 2, 2])
     assert cand == 2 && cnt >= 1
     0

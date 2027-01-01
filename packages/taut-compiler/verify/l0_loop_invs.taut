@@ -11,7 +11,7 @@ import taut_compiler.syntax
 /// to compute `p0 + 1` for every `0 <= p0 < VERIFY_MAX_CONTAINER_LEN` (0 function-name trust!).
 pure fn precompute_verified_unit_inc_fns(arena syntax.AstArena) List[Text] {
     var name_cnt = StrIndex.with_capacity(arena.decls.len())
-    var cand_idxs List[Int] = []
+    var cand_idxs List[int] = []
     var di = 0
     while di < arena.decls.len() {
         let d = arena.decls[di]
@@ -44,7 +44,7 @@ pure fn precompute_verified_unit_inc_fns(arena syntax.AstArena) List[Text] {
     out
 }
 
-pure fn decl_is_verified_unit_inc(arena syntax.AstArena, pd syntax.DeclNode) Bool {
+pure fn decl_is_verified_unit_inc(arena syntax.AstArena, pd syntax.DeclNode) bool {
     if !pd.is_pure || pd.is_unsafe || attrs_has(pd.attrs, "verify.opaque")
         || pd.params.len() != 1 || pd.body.len() != 1 {
         return false
@@ -117,7 +117,7 @@ pure fn match_verified_unit_inc_call(
     target_var Text,
     active_vars List[Text],
     unit_inc_fns List[Text]
-) Bool {
+) bool {
     let en = match arena_get_expr(arena, call_eid) {
         Some(n) => n
         None => { return false }
@@ -164,8 +164,8 @@ pure fn match_guarded_unit_inc_expr(
     target_var Text,
     active_vars List[Text],
     unit_inc_fns List[Text],
-    allow_wrap Bool
-) Bool {
+    allow_wrap bool
+) bool {
     if match_verified_unit_inc_call(arena, call_eid, target_var, active_vars, unit_inc_fns) {
         return true
     }
@@ -185,7 +185,7 @@ pure fn match_guarded_unit_inc_expr(
 }
 
 /// Evaluates an integer literal or top-level `const` identifier (or qualified `mod.CONST`) from `arena`.
-pure fn resolve_const_int_from_arena(arena syntax.AstArena, eid syntax.ExprId) Option[Int] {
+pure fn resolve_const_int_from_arena(arena syntax.AstArena, eid syntax.ExprId) Option[int] {
     match eval_const_int_expr(arena, eid, 0) {
         Some(v) => { return Some(v) }
         None => {}
@@ -224,7 +224,7 @@ pure fn analyze_counting_loop_body(
     frames L0FrameIndex,
     non_inout List[Text],
     has_inout List[Text]
-) (Bool, Int, Int) {
+) (bool, int, int) {
     var push_cnt = 0
     var inc_cnt = 0
     var i = 0
@@ -346,7 +346,7 @@ pure fn expr_has_loop_hazard(
     frames L0FrameIndex,
     non_inout List[Text],
     has_inout List[Text]
-) Bool {
+) bool {
     let eff = summarize_expr_effects_indexed(arena, eid, frames, non_inout, has_inout)
     eff.has_unknown_node || eff.has_unlabeled_brk || eff.has_labeled_brk
         || eff.has_unlabeled_cnt || eff.has_labeled_cnt
@@ -361,7 +361,7 @@ pure fn stmts_has_loop_hazard(
     frames L0FrameIndex,
     non_inout List[Text],
     has_inout List[Text]
-) Bool {
+) bool {
     let eff = summarize_stmts_effects_indexed(arena, stmts, frames, non_inout, has_inout)
     eff.has_unknown_node || eff.has_unlabeled_brk || eff.has_labeled_brk
         || eff.has_unlabeled_cnt || eff.has_labeled_cnt
@@ -381,7 +381,7 @@ impl L0Verifier {
         body_locals List[Text],
         body_writes List[Text],
         types TypeTable,
-        depth Int
+        depth int
     ) List[(Text, Text)] {
         let body_eff = summarize_stmts_effects_indexed(
             arena, st.body, self.frame_index, self.non_inout_fns, self.has_inout_fns
@@ -582,8 +582,8 @@ impl L0Verifier {
         owner_tn Text,
         method_name Text,
         types TypeTable
-    ) List[(Text, Bool)] {
-        var out List[(Text, Bool)] = []
+    ) List[(Text, bool)] {
+        var out List[(Text, bool)] = []
         let qname = owner_tn ++ "." ++ method_name
         if !self.has_verified_ensures(qname) || self.has_failed_ensures(qname) {
             return out
@@ -657,7 +657,7 @@ impl L0Verifier {
         method_name Text,
         recv_eid syntax.ExprId,
         pf ParamFrame,
-        is_public Bool,
+        is_public bool,
         types TypeTable,
         inout env L0Env
     ) {
@@ -689,7 +689,7 @@ impl L0Verifier {
                 var saved_le List[SymLenBound] = []
                 var saved_sc_paths List[Text] = []
                 var saved_sc_ivs List[Interval] = []
-                var saved_sc_mut List[Bool] = []
+                var saved_sc_mut List[bool] = []
                 var sci = 0
                 while sci < pres_scalars.len() {
                     let sp = base_key ++ "." ++ pres_scalars[sci]
@@ -700,8 +700,8 @@ impl L0Verifier {
                 }
                 var inc_paths List[Text] = []
                 var inc_ivs List[Interval] = []
-                var inc_old_eq List[Bool] = []
-                var inc_ret_old List[Bool] = []
+                var inc_old_eq List[bool] = []
+                var inc_ret_old List[bool] = []
                 var ii = 0
                 while ii < incs.len() {
                     let ipath = base_key ++ "." ++ incs[ii].0
@@ -814,7 +814,7 @@ impl L0Verifier {
     }
 
     /// Applies proved counting-loop & bounded-filter-push length facts at normal (break-free) loop exit.
-    pure fn apply_counting_exit_eqs(inout post_env L0Env, count_eqs List[(Text, Text)], has_ast_brk Bool) {
+    pure fn apply_counting_exit_eqs(inout post_env L0Env, count_eqs List[(Text, Text)], has_ast_brk bool) {
         if has_ast_brk {
             return
         }
@@ -860,7 +860,7 @@ impl L0Verifier {
         method_name Text,
         args List[syntax.ExprId],
         arg_names List[Text],
-        m_off Int,
+        m_off int,
         types TypeTable,
         inout env L0Env
     ) {
@@ -972,7 +972,7 @@ impl L0Verifier {
         name Text,
         eid syntax.ExprId,
         inout env L0Env,
-        depth Int
+        depth int
     ) {
         if depth > 6 || !eid.is_some() {
             return
@@ -1144,7 +1144,7 @@ impl L0Verifier {
         idx_eid syntax.ExprId,
         arr_name Text,
         env L0Env
-    ) Bool {
+    ) bool {
         match env.get_sym_len_lin(arr_name) {
             Some(len_lin) => {
                 let local_lin_opt = match extract_ident_or_raw_in_env(arena, idx_eid, env) {
@@ -1221,7 +1221,7 @@ pure fn idx_untouched_by_self_frame(
     base_key Text,
     fpath Text,
     saved_paths List[Text]
-) Bool {
+) bool {
     if idx_var == "#old_len:" ++ fpath {
         return true
     }
@@ -1243,13 +1243,13 @@ pure fn idx_untouched_by_self_frame(
 // ============================================================================
 
 pub record AgTypeOblig {
-    pub has_bounds     Bool
+    pub has_bounds     bool
     pub bounds         Interval
-    pub need_nonzero   Bool
+    pub need_nonzero   bool
     pub where_expr     syntax.ExprId
     pub display_name   Text
-    pub is_distinct    Bool
-    pub is_narrow_only Bool
+    pub is_distinct    bool
+    pub is_narrow_only bool
 }
 
 impl AgTypeOblig {
@@ -1260,10 +1260,10 @@ impl AgTypeOblig {
         }
     }
 
-    pub pure fn has_any(self) Bool { self.has_bounds || self.need_nonzero || self.where_expr.is_some() }
+    pub pure fn has_any(self) bool { self.has_bounds || self.need_nonzero || self.where_expr.is_some() }
 }
 
-pure fn ag_scalar_bounds_for_head(head Text, ptr_bits Int) Option[Interval] {
+pure fn ag_scalar_bounds_for_head(head Text, ptr_bits int) Option[Interval] {
     d90_ag_scalar_bounds_for_head(head, ptr_bits)
 }
 
@@ -1288,8 +1288,8 @@ pure fn ag_oblig_for_ast_type(
     arena syntax.AstArena,
     tid syntax.TypeId,
     types TypeTable,
-    ptr_bits Int,
-    depth Int
+    ptr_bits int,
+    depth int
 ) AgTypeOblig {
     if depth > 8 || !tid.is_some() { return AgTypeOblig.none() }
     let idx = tid.raw() - 1
@@ -1309,8 +1309,8 @@ pure fn ag_oblig_for_name_elem(
     head Text,
     elem Text,
     types TypeTable,
-    ptr_bits Int,
-    depth Int
+    ptr_bits int,
+    depth int
 ) AgTypeOblig {
     if depth > 8 || head.is_empty() || head == "Finite" || head == "UnitInterval" { return AgTypeOblig.none() }
     if head.match("NonNegative" | "Positive" | "NonZero") {
@@ -1353,7 +1353,7 @@ pure fn ag_oblig_for_name_elem(
     AgTypeOblig.none()
 }
 
-pure fn expr_is_nonneg_u64_lit(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn expr_is_nonneg_u64_lit(arena syntax.AstArena, eid syntax.ExprId) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => en.kind.tag() == syntax.ExprKind.ExInt.tag() && !en.text.starts_with("-")
             && (en.text.ends_with("u64") || en.text.ends_with("usize"))
@@ -1361,7 +1361,7 @@ pure fn expr_is_nonneg_u64_lit(arena syntax.AstArena, eid syntax.ExprId) Bool {
     }
 }
 
-pure fn ag_expr_collect_callees(arena syntax.AstArena, eid syntax.ExprId, inout out List[Text], depth Int) {
+pure fn ag_expr_collect_callees(arena syntax.AstArena, eid syntax.ExprId, inout out List[Text], depth int) {
     if depth > 14 || !eid.is_some() { return }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
     if en.kind.tag() == syntax.ExprKind.ExCall.tag() {

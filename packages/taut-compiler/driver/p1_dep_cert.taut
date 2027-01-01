@@ -32,8 +32,8 @@ impl DepCertCliHelper {
     pure fn apply_p1_receipt_fields(
         raw_doc json.JsonValue,
         rep tv.VerifyReport,
-        skip_verify Bool,
-        has_sorry Bool
+        skip_verify bool,
+        has_sorry bool
     ) json.JsonValue {
         var doc = raw_doc
         if has_sorry {
@@ -111,8 +111,8 @@ impl DepCertCliHelper {
     pub fn write_dep_cert_out(
         out_path Text,
         rep tv.VerifyReport,
-        has_sorry Bool
-    ) Result[Int, Text]
+        has_sorry bool
+    ) Result[int, Text]
         ensures match result { Ok(n) => n >= 1 && !has_sorry && rep.ok, Err(_) => true }
     {
         if has_sorry || rep.sorry_taint.has_any_taint() {

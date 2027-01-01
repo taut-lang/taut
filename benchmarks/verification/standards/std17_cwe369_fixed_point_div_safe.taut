@@ -2,11 +2,11 @@
 // Provenance: Clean-room MIT Taut port of SEI CERT INT33-C / CWE-369 fixed-point division safety.
 // License: MIT
 
-pub alias Q16 = Int where -1000000000 <= self && self <= 1000000000
-pub alias NonZeroQ16 = Int where -1000000000 <= self && self <= 1000000000 && self != 0
+pub alias Q16 = int where -1000000000 <= self && self <= 1000000000
+pub alias NonZeroQ16 = int where -1000000000 <= self && self <= 1000000000 && self != 0
 
 // Q16.16 fixed-point division: `(a * 65536) / b`, proving zero overflow and non-zero divisor.
-pub pure fn q16_div_safe(a Q16, b NonZeroQ16) Int
+pub pure fn q16_div_safe(a Q16, b NonZeroQ16) int
     ensures -65536000000000 <= result && result <= 65536000000000
 {
     let scaled = a * 65536
@@ -14,7 +14,7 @@ pub pure fn q16_div_safe(a Q16, b NonZeroQ16) Int
 }
 
 // Guarded wrapper returning Option for arbitrary Q16 denominator.
-pub pure fn q16_try_div(a Q16, b Q16) Option[Int] {
+pub pure fn q16_try_div(a Q16, b Q16) Option[int] {
     if b == 0 {
         None
     } else {
@@ -22,7 +22,7 @@ pub pure fn q16_try_div(a Q16, b Q16) Option[Int] {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1.5 (98304) / 0.5 (32768) == 3.0 (196608) in Q16.16
     assert q16_div_safe(98304, 32768) == 196608
     assert match q16_try_div(98304, 0) { None => true, Some(_) => false }

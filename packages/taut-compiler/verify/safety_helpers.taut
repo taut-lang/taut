@@ -12,14 +12,14 @@ impl SafetyChecker {
         en syntax.ExprNode,
         hir VerifiedHir,
         inout env SafetyEnv,
-        is_gate_fn Bool,
-        is_test_fn Bool,
-        has_prereq_linear Bool,
-        in_ghost Bool,
-        loop_depth Int,
-        is_return_pos Bool,
-        depth Int
-    ) Bool {
+        is_gate_fn bool,
+        is_test_fn bool,
+        has_prereq_linear bool,
+        in_ghost bool,
+        loop_depth int,
+        is_return_pos bool,
+        depth int
+    ) bool {
         let cond_g = self.check_expr(
             arena,
             en.cond,
@@ -94,14 +94,14 @@ impl SafetyChecker {
         en syntax.ExprNode,
         hir VerifiedHir,
         inout env SafetyEnv,
-        is_gate_fn Bool,
-        is_test_fn Bool,
-        has_prereq_linear Bool,
-        in_ghost Bool,
-        loop_depth Int,
-        is_return_pos Bool,
-        depth Int
-    ) Bool {
+        is_gate_fn bool,
+        is_test_fn bool,
+        has_prereq_linear bool,
+        in_ghost bool,
+        loop_depth int,
+        is_return_pos bool,
+        depth int
+    ) bool {
         let sg = self.check_expr(
             arena,
             en.lhs,
@@ -169,7 +169,7 @@ impl SafetyChecker {
         inout out_env SafetyEnv,
         a SafetyEnv,
         b SafetyEnv,
-        base_lin_count Int,
+        base_lin_count int,
         sp syntax.Span
     ) {
         if a.diverged && b.diverged {
@@ -187,8 +187,8 @@ impl SafetyChecker {
         // Check linear consistency on every shared outer binding
         var i = 0
         while i < base_lin_count && i < len(a.linears) && i < len(b.linears) {
-            let sa = a.linears[i].state.tag().as(Int)
-            let sb = b.linears[i].state.tag().as(Int)
+            let sa = a.linears[i].state.tag().as(int)
+            let sb = b.linears[i].state.tag().as(int)
             if !lin_branch_consistent(sa, sb) {
                 self.add_diag(
                     DiagCode.E0821,
@@ -218,8 +218,8 @@ impl SafetyChecker {
         var gi = 0
         while gi < len(a.gates) {
             let gname = a.gates[gi].gate_name
-            let pa = a.gates[gi].pol.tag().as(Int)
-            let pb = b.get_gate(gname).tag().as(Int)
+            let pa = a.gates[gi].pol.tag().as(int)
+            let pb = b.get_gate(gname).tag().as(int)
             if gate_allows_sink(pa) && gate_allows_sink(pb) {
                 merged_gates.push(GateFact { gate_name = gname, pol = GatePolarity.GatePositive })
             }
@@ -240,7 +240,7 @@ impl SafetyChecker {
         base_env SafetyEnv,
         inout then_env SafetyEnv,
         inout else_env SafetyEnv,
-        depth Int
+        depth int
     ) {
         if depth > 16 || !cond.is_some() { return }
         match arena_get_expr(arena, cond) {
@@ -253,7 +253,7 @@ impl SafetyChecker {
                             Some(gm) => {
                                 if gm.valid_ret {
                                     let pos = if gm.ok_bool { GatePolarity.GatePositive } else { GatePolarity.GateNegative }
-                                    let neg = self.polarity_from_tag(gate_negate_polarity(pos.tag().as(Int)))
+                                    let neg = self.polarity_from_tag(gate_negate_polarity(pos.tag().as(int)))
                                     then_env.set_gate(gname, neg)
                                     else_env.set_gate(gname, pos)
                                 }
@@ -270,7 +270,7 @@ impl SafetyChecker {
                         Some(gm) => {
                             if gm.valid_ret {
                                 let pos = if gm.ok_bool { GatePolarity.GatePositive } else { GatePolarity.GateNegative }
-                                let neg = self.polarity_from_tag(gate_negate_polarity(pos.tag().as(Int)))
+                                let neg = self.polarity_from_tag(gate_negate_polarity(pos.tag().as(int)))
                                 then_env.set_gate(direct_g, pos)
                                 else_env.set_gate(direct_g, neg)
                             }
@@ -296,7 +296,7 @@ impl SafetyChecker {
                                         let rhs_matches = self.expr_matches_gate_ok(arena, ce.rhs, gm)
                                         let then_pos = if ce.bin_op.tag() == syntax.BinOpKind.BinEq.tag() { rhs_matches } else { !rhs_matches }
                                         let p_then = if then_pos { GatePolarity.GatePositive } else { GatePolarity.GateNegative }
-                                        let p_else = self.polarity_from_tag(gate_negate_polarity(p_then.tag().as(Int)))
+                                        let p_else = self.polarity_from_tag(gate_negate_polarity(p_then.tag().as(int)))
                                         then_env.set_gate(lg, p_then)
                                         else_env.set_gate(lg, p_else)
                                     }
@@ -337,7 +337,7 @@ impl SafetyChecker {
         }
     }
 
-    pure fn expr_matches_gate_ok(self, arena syntax.AstArena, eid syntax.ExprId, gm GateDeclMeta) Bool {
+    pure fn expr_matches_gate_ok(self, arena syntax.AstArena, eid syntax.ExprId, gm GateDeclMeta) bool {
         match arena_get_expr(arena, eid) {
             Some(en) => {
                 if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
@@ -359,7 +359,7 @@ impl SafetyChecker {
         }
     }
 
-    pure fn polarity_from_tag(self, t Int) GatePolarity {
+    pure fn polarity_from_tag(self, t int) GatePolarity {
         if t == 1 {
             GatePolarity.GatePositive
         } else if t == 2 {
@@ -381,7 +381,7 @@ impl SafetyChecker {
         ""
     }
 
-    pure fn expr_direct_gate_name(self, arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+    pure fn expr_direct_gate_name(self, arena syntax.AstArena, eid syntax.ExprId, depth int) Text {
         if depth > 16 || !eid.is_some() { return "" }
         match arena_get_expr(arena, eid) {
             Some(en) => {
@@ -415,7 +415,7 @@ impl SafetyChecker {
         }
     }
 
-    pure fn expr_is_linear_lit(self, arena syntax.AstArena, eid syntax.ExprId, lin_ty Text) Bool {
+    pure fn expr_is_linear_lit(self, arena syntax.AstArena, eid syntax.ExprId, lin_ty Text) bool {
         match arena_get_expr(arena, eid) {
             Some(en) => en.kind.tag() == syntax.ExprKind.ExRecordLit.tag() && en.text == lin_ty
             None => false
@@ -486,7 +486,7 @@ impl SafetyChecker {
         }
     }
 
-    pure fn expr_root_ident(self, arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+    pure fn expr_root_ident(self, arena syntax.AstArena, eid syntax.ExprId, depth int) Text {
         if depth > 16 || !eid.is_some() { return "" }
         match arena_get_expr(arena, eid) {
             Some(en) => {
@@ -502,7 +502,7 @@ impl SafetyChecker {
         }
     }
 
-    pure fn lookup_ast_ty(self, arena syntax.AstArena, tid syntax.TypeId, types TypeTable, depth Int) SemTypeId {
+    pure fn lookup_ast_ty(self, arena syntax.AstArena, tid syntax.TypeId, types TypeTable, depth int) SemTypeId {
         if depth > 16 || !tid.is_some() {
             return SemTypeId.from(0)
         }
@@ -536,10 +536,10 @@ impl SafetyChecker {
 /// Per-function L0 proof count and L1/Z3 escalation budget telemetry (`Gate P3`).
 pub record FnVerifyMetric {
     pub fn_name         Text
-    pub l0_proved       Int
-    pub l1_z3_queries   Int
-    pub max_z3_per_fn   Int
-    pub budget_exceeded Bool
+    pub l0_proved       int
+    pub l1_z3_queries   int
+    pub max_z3_per_fn   int
+    pub budget_exceeded bool
 }
 
 // `EmbedLenEntry`, `VerifyOptions`, & `L0Verifier` option/embed helpers live in `main_return.taut`.
@@ -566,7 +566,7 @@ impl VerifyReport {
         None
     }
 
-    pub pure fn total_z3_queries(self) Int
+    pub pure fn total_z3_queries(self) int
         ensures result >= 0
     {
         var sum = 0
@@ -583,7 +583,7 @@ impl VerifyReport {
         sum
     }
 
-    pub pure fn max_fn_z3_queries(self) Int
+    pub pure fn max_fn_z3_queries(self) int
         ensures result >= 0
     {
         var mx = 0
@@ -600,7 +600,7 @@ impl VerifyReport {
         mx
     }
 
-    pub pure fn has_budget_exceeded(self) Bool
+    pub pure fn has_budget_exceeded(self) bool
         ensures len(self.hir.fn_metrics) == 0 => !result
     {
         if len(self.hir.fn_metrics) == 0 {
@@ -622,7 +622,7 @@ impl VerifyReport {
 
 /// Counts L1/Z3 escalations for a single function: unproved contract clauses (`clauses_unsupported`)
 /// plus non-clause safety obligations (`E0410`/`E0412`/`E0413`) emitted since `diag_start`.
-pure fn count_fn_z3_escalations(unsup_clauses Int, diags List[Diag], diag_start Int) Int {
+pure fn count_fn_z3_escalations(unsup_clauses int, diags List[Diag], diag_start int) int {
     var total = if unsup_clauses > 0 { unsup_clauses } else { 0 }
     var i = if diag_start < 0 { 0 } else { diag_start }
     while i < len(diags) {
@@ -640,9 +640,9 @@ impl L0Verifier {
     pure fn record_fn_verify_metric(
         inout self,
         qualified_fn Text,
-        fn_proof_start Int,
-        fn_diag_start Int,
-        fn_unsup_start Int,
+        fn_proof_start int,
+        fn_diag_start int,
+        fn_unsup_start int,
         sp syntax.Span
     ) {
         let fn_l0 = if len(self.proofs) >= fn_proof_start { len(self.proofs) - fn_proof_start } else { 0 }
@@ -664,8 +664,8 @@ impl L0Verifier {
             self.add_diag(
                 DiagCode.E0796,
                 "VerifiabilityBudgetExceeded: function `" ++ qualified_fn ++ "` required "
-                ++ text.from_int(fn_z3) ++ " L1/Z3 query(ies), exceeding budget max_z3_per_fn="
-                ++ text.from_int(self.max_z3_per_fn),
+                    ++ text.from_int(fn_z3) ++ " L1/Z3 query(ies), exceeding budget max_z3_per_fn="
+                    ++ text.from_int(self.max_z3_per_fn),
                 "strengthen local contracts/invariants for L0 discharge or raise `max_z3_per_fn`",
                 sp
             )
@@ -677,7 +677,7 @@ impl L0Verifier {
 // 8. Gate P1: Compile-Time `@mem.no_cow` Static Zero-CoW Hot-Path Gate (`E0860`)
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum CowUniqState {
     CowScalar      = 0
@@ -688,14 +688,14 @@ pub enum CowUniqState {
 }
 
 impl CowUniqState {
-    pub pure fn is_unique(self) Bool {
+    pub pure fn is_unique(self) bool {
         match self {
             CowUniqueOwned | CowUniqueInout => true
             CowScalar | CowSharedParam | CowSharedAlias => false
         }
     }
 
-    pub pure fn is_shared(self) Bool {
+    pub pure fn is_shared(self) bool {
         match self {
             CowSharedParam | CowSharedAlias => true
             CowScalar | CowUniqueOwned | CowUniqueInout => false
@@ -721,24 +721,24 @@ impl CowUniqState {
 pub record CowBinding {
     pub name   Text
     pub state  CowUniqState
-    pub is_cow Bool
+    pub is_cow bool
 }
 
 pub record CowCalleeInfo {
     pub fn_name       Text
     pub owner_type    Text
     pub short_name    Text
-    pub is_no_cow     Bool
+    pub is_no_cow     bool
     pub param_names   List[Text]
-    pub inout_flags   List[Bool]
-    pub cow_flags     List[Bool]
-    pub self_is_inout Bool
-    pub ret_is_cow    Bool
+    pub inout_flags   List[bool]
+    pub cow_flags     List[bool]
+    pub self_is_inout bool
+    pub ret_is_cow    bool
 }
 
 pub record CowEnv {
     pub vars     List[CowBinding]
-    pub diverged Bool
+    pub diverged bool
 }
 
 impl CowEnv {
@@ -756,7 +756,7 @@ impl CowEnv {
         CowEnv { vars = vs, diverged = self.diverged }
     }
 
-    pure fn find_idx(self, name Text) Int {
+    pure fn find_idx(self, name Text) int {
         var i = len(self.vars)
         while i > 0 {
             let idx = v_dec(i)
@@ -773,17 +773,17 @@ impl CowEnv {
         if idx >= 0 && idx < len(self.vars) { self.vars[idx].state } else { CowUniqState.CowScalar }
     }
 
-    pure fn is_cow_var(self, name Text) Bool {
+    pure fn is_cow_var(self, name Text) bool {
         let idx = self.find_idx(name)
         idx >= 0 && idx < len(self.vars) && self.vars[idx].is_cow
     }
 
-    pure fn bind_var(inout self, name Text, state CowUniqState, is_cow Bool) {
+    pure fn bind_var(inout self, name Text, state CowUniqState, is_cow bool) {
         if name.is_empty() { return }
         self.vars.push(CowBinding { name = name, state = state, is_cow = is_cow })
     }
 
-    pure fn set_var(inout self, name Text, state CowUniqState, is_cow Bool) {
+    pure fn set_var(inout self, name Text, state CowUniqState, is_cow bool) {
         if name.is_empty() { return }
         let idx = self.find_idx(name)
         if idx >= 0 && idx < len(self.vars) {
@@ -801,7 +801,7 @@ impl CowEnv {
         }
     }
 
-    pure fn join(self, other CowEnv, base_count Int) CowEnv {
+    pure fn join(self, other CowEnv, base_count int) CowEnv {
         if self.diverged && other.diverged {
             var d = self.clone_env()
             d.diverged = true
@@ -907,8 +907,8 @@ impl NoCowChecker {
         let qn = if owner.is_empty() { d.name } else { owner ++ "." ++ d.name }
         let is_nc = attrs_has(d.attrs, "mem.no_cow")
         var pnames List[Text] = []
-        var inouts List[Bool] = []
-        var cows List[Bool] = []
+        var inouts List[bool] = []
+        var cows List[bool] = []
         var self_io = false
         var pi = 0
         while pi < len(d.params) {
@@ -997,9 +997,9 @@ impl NoCowChecker {
         stmts List[syntax.StmtId],
         hir VerifiedHir,
         inout env CowEnv,
-        in_no_cow Bool,
-        emit Bool,
-        depth Int
+        in_no_cow bool,
+        emit bool,
+        depth int
     ) {
         if depth > VERIFY_MAX_DEPTH { return }
         var i = 0
@@ -1019,9 +1019,9 @@ impl NoCowChecker {
         sn syntax.StmtNode,
         hir VerifiedHir,
         inout env CowEnv,
-        in_no_cow Bool,
-        emit Bool,
-        depth Int
+        in_no_cow bool,
+        emit bool,
+        depth int
     ) {
         if depth > VERIFY_MAX_DEPTH { return }
         match sn.kind {
@@ -1104,9 +1104,9 @@ impl NoCowChecker {
         sn syntax.StmtNode,
         hir VerifiedHir,
         inout env CowEnv,
-        in_no_cow Bool,
-        emit Bool,
-        depth Int
+        in_no_cow bool,
+        emit bool,
+        depth int
     ) {
         if sn.expr.is_some() {
             self.check_expr(arena, sn.expr, hir, env, in_no_cow, emit, v_inc(depth))
@@ -1159,9 +1159,9 @@ impl NoCowChecker {
         eid syntax.ExprId,
         hir VerifiedHir,
         inout env CowEnv,
-        in_no_cow Bool,
-        emit Bool,
-        depth Int
+        in_no_cow bool,
+        emit bool,
+        depth int
     ) {
         if depth > VERIFY_MAX_DEPTH { return }
         match arena_get_expr(arena, eid) {
@@ -1195,11 +1195,11 @@ impl NoCowChecker {
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        ann_cow Bool,
+        ann_cow bool,
         hir VerifiedHir,
         inout env CowEnv,
-        depth Int
-    ) (CowUniqState, Bool) {
+        depth int
+    ) (CowUniqState, bool) {
         if depth > 24 || !eid.is_some() {
             return if ann_cow { (CowUniqState.CowSharedAlias, true) } else { (CowUniqState.CowScalar, false) }
         }

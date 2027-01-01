@@ -3,9 +3,9 @@
 // License: MIT
 
 pub record KeyCert {
-    revoked Bool
-    sig_mask Int
-    where sig_mask >= 0 && sig_mask <= 65535
+    revoked bool
+    sig_mask int
+        where sig_mask >= 0 && sig_mask <= 65535
 }
 
 // Monotonic join lattice: revocations are sticky and signature bitmask is non-decreasing.
@@ -20,7 +20,7 @@ pub pure fn merge_certs(a KeyCert, b KeyCert) KeyCert
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let k1 = KeyCert { revoked = false, sig_mask = 5 }
     let k2 = KeyCert { revoked = true, sig_mask = 12 }
     let m = merge_certs(k1, k2)

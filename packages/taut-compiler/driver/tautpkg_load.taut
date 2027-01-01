@@ -15,16 +15,16 @@ import taut_compiler_driver.spec
 pub record TautPkgStripOutcome {
     pub kbc       Bytes
     pub obj_paths List[Text]
-    pub stripped  Bool
+    pub stripped  bool
 }
 
 record TpkgPrecompileCliArgs {
-    want_help Bool
+    want_help bool
     std_ov    Text
     out_dir   Text
     opts      CompileOptions
-    jobs      Int
-    as_json   Bool
+    jobs      int
+    as_json   bool
 }
 
 impl TautPkgStdManager {
@@ -160,7 +160,7 @@ impl TautPkgStdManager {
         mod_key Text,
         dep_key Text,
         target_key Text,
-        is_target_dep Bool,
+        is_target_dep bool,
         rewritten_src_sha Text,
         upstream_sha Text,
         std_override Text,
@@ -296,7 +296,7 @@ impl TautPkgStdManager {
             Some(u) => u
             None => { return TautPkgStripOutcome { kbc = raw_kbc, obj_paths = tpkg.std_obj_paths, stripped = false } }
         }
-        var ext_mask List[Bool] = []
+        var ext_mask List[bool] = []
         var stripped_any = false
         var fi = 0
         while fi < pu.fns.len()
@@ -358,8 +358,9 @@ impl TautPkgStdManager {
             }
             ri = d_inc(ri)
         }
-        // `std.encoding.json` depends on `std.text` (`Text.contains`)
-        if ws_text_list_has(wanted, "std.encoding.json") && !ws_text_list_has(wanted, "std.text") {
+        // All non-`std.text` precompiled `.tautpkg` units externalize `Text__*`, `Bytes__filled`/`zeroed`/`write_u32_le`,
+        // and `join_text` into `std.text.o`, so always link `std.text` alongside any other precompiled std `.tautpkg`.
+        if wanted.len() > 0 && !ws_text_list_has(wanted, "std.text") {
             wanted.push("std.text")
         }
 
@@ -522,7 +523,7 @@ impl TautPkgStdManager {
     }
 
     /// Fail-closed `tautc cache doctor` validator for `.tautpkg` and `std_index.tpkgidx` files.
-    pub fn verify_tautpkg_for_doctor(path Text) Result[Bool, Text]
+    pub fn verify_tautpkg_for_doctor(path Text) Result[bool, Text]
         ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
     {
         if path.len() == 0 { return Err("empty .tautpkg path") }
@@ -544,7 +545,7 @@ impl TautPkgStdManager {
     }
 
     /// Inspects and cryptographically verifies a `.tautpkg` v1 file (`tautc pkg inspect <file>`).
-    pub fn inspect_file(path Text, as_json Bool) Int
+    pub fn inspect_file(path Text, as_json bool) int
         ensures result >= 0 && result <= 2
     {
         let raw = match fs.read_bytes(path) {
@@ -598,14 +599,14 @@ impl TautPkgStdManager {
                 } else {
                     io.println(
                         "TAUTPKG v" ++ text.from_int(h.policy.abi_ver.raw())
-                        ++ " OK: " ++ h.pkg_name
-                        ++ " (target=" ++ h.policy.target_triple
-                        ++ ", opt=" ++ h.policy.opt_level.cli_name()
-                        ++ ", proof=" ++ h.proof_status.label()
-                        ++ ", syms=" ++ text.from_int(b.pub_sigs.symbol_table.len())
-                        ++ ", kbc=" ++ text.from_int(b.kbc_obj.kbc_bytes.len()) ++ "B"
-                        ++ ", obj=" ++ text.from_int(b.kbc_obj.obj_bytes.len()) ++ "B"
-                        ++ ", deps=" ++ text.from_int(b.dep_manifest.deps.len()) ++ ")"
+                            ++ " OK: " ++ h.pkg_name
+                            ++ " (target=" ++ h.policy.target_triple
+                            ++ ", opt=" ++ h.policy.opt_level.cli_name()
+                            ++ ", proof=" ++ h.proof_status.label()
+                            ++ ", syms=" ++ text.from_int(b.pub_sigs.symbol_table.len())
+                            ++ ", kbc=" ++ text.from_int(b.kbc_obj.kbc_bytes.len()) ++ "B"
+                            ++ ", obj=" ++ text.from_int(b.kbc_obj.obj_bytes.len()) ++ "B"
+                            ++ ", deps=" ++ text.from_int(b.dep_manifest.deps.len()) ++ ")"
                     )
                 }
                 0
@@ -617,11 +618,29 @@ impl TautPkgStdManager {
     pub fn load_project_with_tautpkg(
         pkg_dir Text,
         opts CompileOptions,
-        include_tests Bool
+        include_tests bool
+    ) loader.LoadedProject
+        ensures result.modules.len() >= 0
+    {
+        TautPkgStdManager.load_project_for_entry_with_tautpkg(pkg_dir, "", opts, include_tests)
+    }
+
+    /// Loads a `taut.toml` project for an explicit entry file (isolating single-file `*_test.taut`
+    /// runs from unrelated sibling `*_test.taut` files) with preloaded `.tautpkg` `std/*` metadata.
+    pub fn load_project_for_entry_with_tautpkg(
+        pkg_dir Text,
+        entry_file Text,
+        opts CompileOptions,
+        include_tests bool
     ) loader.LoadedProject
         ensures result.modules.len() >= 0
     {
         let preloaded = TautPkgStdManager.try_preload_std_for_loader(pkg_dir, opts.std_override, opts)
+        if !entry_file.is_empty() {
+            return loader.ProjectLoader.load_project_for_entry_with_preloaded_std(
+                pkg_dir, entry_file, opts.std_override, include_tests, preloaded
+            )
+        }
         if preloaded.len() > 0 {
             loader.ProjectLoader.load_project_with_preloaded_std(pkg_dir, opts.std_override, include_tests, preloaded)
         } else {
@@ -660,15 +679,18 @@ impl TautPkgStdManager {
             } else if a == "--std" {
                 let ni = d_inc(i)
                 if ni >= args.len() { return Err("error: `--std` requires <dir>") }
-                i = ni; std_ov = args[ni]
+                i = ni
+                std_ov = args[ni]
             } else if a.match("--out-dir" | "--tautpkg-dir" | "-o") {
                 let ni = d_inc(i)
                 if ni >= args.len() { return Err("error: `" ++ a ++ "` requires <dir>") }
-                i = ni; out_dir = args[ni]
+                i = ni
+                out_dir = args[ni]
             } else if a == "--cache-dir" {
                 let ni = d_inc(i)
                 if ni >= args.len() { return Err("error: `--cache-dir` requires <dir>") }
-                i = ni; opts.cache_dir = args[ni]
+                i = ni
+                opts.cache_dir = args[ni]
             } else if a == "--opt" {
                 let ni = d_inc(i)
                 if ni >= args.len() { return Err("error: `--opt` requires <level>") }
@@ -680,7 +702,8 @@ impl TautPkgStdManager {
             } else if a == "--target" {
                 let ni = d_inc(i)
                 if ni >= args.len() { return Err("error: `--target` requires <triple>") }
-                i = ni; opts.target_override = args[ni]
+                i = ni
+                opts.target_override = args[ni]
             } else if a == "--jobs" || a == "-j" {
                 let ni = d_inc(i)
                 if ni >= args.len() { return Err("error: `" ++ a ++ "` requires <N>") }
@@ -703,7 +726,7 @@ impl TautPkgStdManager {
     }
 
     /// CLI handler for `tautc pkg <precompile-std|inspect|help>` AND `tautc cache warmup-std`.
-    pub fn run_precompile_std_args(args List[Text]) Int
+    pub fn run_precompile_std_args(args List[Text]) int
         ensures result >= 0 && result <= 2
     {
         let cfg = match TautPkgStdManager.parse_precompile_std_args(args) {
@@ -729,7 +752,7 @@ impl TautPkgStdManager {
         }
     }
 
-    pure fn parse_inspect_args(rest List[Text]) Result[(Text, Bool, Bool), Text]
+    pure fn parse_inspect_args(rest List[Text]) Result[(Text, bool, bool), Text]
         ensures match result { Ok(_) => rest.len() >= 0, Err(_) => true }
     {
         var target_p = ""
@@ -755,7 +778,7 @@ impl TautPkgStdManager {
         Ok((target_p, as_json, false))
     }
 
-    pub fn run_pkg_argv(tail List[Text]) Int
+    pub fn run_pkg_argv(tail List[Text]) int
         ensures result >= 0 && result <= 2
     {
         if tail.len() == 0 || tail[0] == "--help" || tail[0] == "-h" || tail[0] == "help" {
@@ -804,17 +827,17 @@ impl TautPkgStdManager {
         out_dir Text,
         out_objs_dir Text,
         work_dir Text
-    ) Result[(TautPkgIndexEntry, Int), Text]
+    ) Result[(TautPkgIndexEntry, int), Text]
         ensures match result { Ok(_) => policy.target_triple.len() > 0, Err(_) => true }
     {
         if policy.target_triple.len() == 0 || policy.no_runtime || policy.target_triple.contains("wasm") {
             return Err("rt_abi skipped for target/policy")
         }
         let anchor_src = "extern \"C\" {\n"
-            ++ "    fn __mir_os_argc() Int\n"
-            ++ "    fn __mir_os_argv_at(idx Int) Text\n"
+            ++ "    fn __mir_os_argc() int\n"
+            ++ "    fn __mir_os_argv_at(idx int) Text\n"
             ++ "}\n"
-            ++ "pub fn __tautpkg_rt_abi_anchor() Int {\n"
+            ++ "pub fn __tautpkg_rt_abi_anchor() int {\n"
             ++ "    if __mir_os_argc() > 0 { __mir_os_argv_at(0).len() } else { 0 }\n"
             ++ "}\n"
         let parsed = match syntax.Parser.parse_source(anchor_src) {
@@ -847,7 +870,7 @@ impl TautPkgStdManager {
             Err(e) => { return Err("rt_abi KBC emit failed: " ++ e) }
         }
         let pu = pobj_parse_kbc_unit(raw_kbc) ?? return Err("rt_abi KBC parse failed")
-        var ext_mask List[Bool] = []
+        var ext_mask List[bool] = []
         var rt_defs List[Text] = []
         var fi = 0
         while fi < pu.fns.len()
@@ -871,7 +894,7 @@ impl TautPkgStdManager {
         let ukbc_p = loader.PathUtil.join(work_dir, "std_rt_abi.kbc")
         let uobj_p = loader.PathUtil.join(work_dir, "std_rt_abi.o")
         if !fs.write_bytes(ukbc_p, clean_kbc).is_ok() { return Err("rt_abi write failed") }
-        var kargs List[Text] = ["compile", ukbc_p, policy.target_triple, uobj_p]
+        var kargs List[Text] = ["compile", ukbc_p, LibArtifactLinker.kova_compile_target(policy.target_triple), uobj_p]
         let oflag = policy.opt_level.kova_flag()
         if !oflag.is_empty() { kargs.push(oflag) }
         let kres = process.Process.spawn_capture(kova_bin, kargs)

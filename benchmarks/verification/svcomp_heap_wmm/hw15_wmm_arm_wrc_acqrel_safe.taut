@@ -18,15 +18,15 @@ pub enum WrcSafeRej {
 
 // T0: x=1(rel); T1: if x==1(acq) y=1(rel); T2: r1=y(acq); r2=x -> forbids r1==1 && r2==0!
 pub record WrcSafeState {
-    x_vis1 Int
-    x_vis2 Int
-    y_vis2 Int
-    pc0 Int
-    pc1 Int
-    pc2 Int
-    r1 Int
-    r2 Int
-    where 0 <= x_vis1 && x_vis1 <= 1 && 0 <= x_vis2 && x_vis2 <= 1 && 0 <= y_vis2 && y_vis2 <= 1
+    x_vis1 int
+    x_vis2 int
+    y_vis2 int
+    pc0 int
+    pc1 int
+    pc2 int
+    r1 int
+    r2 int
+        where 0 <= x_vis1 && x_vis1 <= 1 && 0 <= x_vis2 && x_vis2 <= 1 && 0 <= y_vis2 && y_vis2 <= 1
         && 0 <= pc0 && pc0 <= 1 && 0 <= pc1 && pc1 <= 2 && 0 <= pc2 && pc2 <= 2
         && -1 <= r1 && r1 <= 1 && -1 <= r2 && r2 <= 1
 }
@@ -39,7 +39,7 @@ pub pure fn wrc_safe_evs(_s WrcSafeState) List[WrcSafeEv] {
     [T0StoreRelX, T1LoadAcqX, T1StoreRelY, T2LoadAcqY, T2LoadX]
 }
 
-pub pure fn inv_wrc_causal(s WrcSafeState) Bool {
+pub pure fn inv_wrc_causal(s WrcSafeState) bool {
     !(s.pc2 == 2 && s.r1 == 1 && s.r2 == 0)
 }
 
@@ -76,4 +76,4 @@ impl StateMachine for WrcSafeState {
     }
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

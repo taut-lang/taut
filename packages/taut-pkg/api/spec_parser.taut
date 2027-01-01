@@ -6,7 +6,7 @@ import std.text
 import std.verify
 
 pub record ApiSpecParser {
-    pub next_id Int
+    pub next_id int
 }
 
 impl ApiSpecParser {
@@ -14,7 +14,7 @@ impl ApiSpecParser {
         ApiSpecParser { next_id = 1 }
     }
 
-    pure fn alloc_id(inout self) Int {
+    pure fn alloc_id(inout self) int {
         let id = self.next_id
         self.next_id = api_step_inc(self.next_id)
         id
@@ -484,8 +484,8 @@ impl ApiSpecParser {
                                         params = ps
                                         ret_ty = rt
                                         guarantees = g
-                                        requires = reqs
-                                        ensures = enss
+                                            requires = reqs
+                                            ensures = enss
                                         has_default = hdef
                                 })
                             }

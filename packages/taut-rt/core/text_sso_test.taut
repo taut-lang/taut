@@ -8,7 +8,7 @@ import std.collections
 import std.testing
 import std.text
 
-fn assert_pack_boundary(s Text, exp Int) {
+fn assert_pack_boundary(s Text, exp int) {
     let p = SsoWordPack.sso_pack_inline(s)
     testing.assert_true(p.sso_is_inline(), "sample must pack inline")
     testing.assert_true(p.sso_is_canonical(), "packed sample must be canonical")
@@ -17,7 +17,7 @@ fn assert_pack_boundary(s Text, exp Int) {
     while bi < exp {
         match p.sso_byte_at(bi) {
             Some(bv) => {
-                testing.assert_eq_int(bv.as(Int), s.byte_at(bi), "byte roundtrip mismatch")
+                testing.assert_eq_int(bv.as(int), s.byte_at(bi), "byte roundtrip mismatch")
             }
             None => { testing.assert_true(false, "expected Some byte") }
         }
@@ -46,8 +46,8 @@ fn test_sso_layout_size_align_and_tags() {
 
     testing.assert_true(SsoTag.Inline.is_inline(), "Inline tag is_inline")
     testing.assert_true(!SsoTag.Heap.is_inline(), "Heap tag is not inline")
-    testing.assert_eq_int(SsoTag.Inline.code().as(Int), 0, "Inline code == 0")
-    testing.assert_eq_int(SsoTag.Heap.code().as(Int), 1, "Heap code == 1")
+    testing.assert_eq_int(SsoTag.Inline.code().as(int), 0, "Inline code == 0")
+    testing.assert_eq_int(SsoTag.Heap.code().as(int), 1, "Heap code == 1")
 
     let emp = SsoWordPack.empty()
     testing.assert_true(emp.sso_is_inline(), "empty pack is inline")

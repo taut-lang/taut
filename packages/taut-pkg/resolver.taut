@@ -36,7 +36,7 @@ impl ResolvedNode {
 }
 
 pub record ResolveReport {
-    pub ok                Bool
+    pub ok                bool
     pub topo_order        List[Text]
     pub nodes             List[ResolvedNode]
     pub workspace_members List[Text]
@@ -117,14 +117,14 @@ impl ResolveReport {
 }
 
 pub record PkgResolver {
-    pub strict_constraints Bool
+    pub strict_constraints bool
 }
 
 // =========================================================================
 // 1. Pure 3-Color DFS Topological Sort with Explicit `E0111` Cycle Path
 // =========================================================================
 
-pure fn res_find_manifest_idx(ms List[Manifest], name Text) Option[Int] {
+pure fn res_find_manifest_idx(ms List[Manifest], name Text) Option[int] {
     let n = ms.len()
     var i = 0
     while i < n {
@@ -136,7 +136,7 @@ pure fn res_find_manifest_idx(ms List[Manifest], name Text) Option[Int] {
     None
 }
 
-pure fn res_find_in_stack(stack List[Int], target Int) Int {
+pure fn res_find_in_stack(stack List[int], target int) int {
     let n = stack.len()
     var i = 0
     while i < n {
@@ -148,7 +148,7 @@ pure fn res_find_in_stack(stack List[Int], target Int) Int {
     0
 }
 
-pure fn res_format_cycle(ms List[Manifest], stack List[Int], start Int, target Int) Text {
+pure fn res_format_cycle(ms List[Manifest], stack List[int], start int, target int) Text {
     let b = text.TextBuilder.new()
     b.push("error[E0111]: circular package dependency: ")
     let sn = stack.len()
@@ -174,13 +174,13 @@ pure fn res_format_cycle(ms List[Manifest], stack List[Int], start Int, target I
 }
 
 pure fn res_dfs_visit(
-    u Int,
+    u int,
     ms List[Manifest],
-    inout colors List[Int],
-    inout stack List[Int],
-    inout topo List[Int],
-    depth Int
-) Result[Bool, Text] {
+    inout colors List[int],
+    inout stack List[int],
+    inout topo List[int],
+    depth int
+) Result[bool, Text] {
     if depth > 256 {
         return Err("error[E0111]: dependency graph depth exceeds safety limit (256)")
     }
@@ -221,7 +221,7 @@ pure fn res_dfs_visit(
     Ok(true)
 }
 
-pure fn pkg_push_norm_seg(seg Text, is_abs Bool, inout segs List[Text]) {
+pure fn pkg_push_norm_seg(seg Text, is_abs bool, inout segs List[Text]) {
     if seg.is_empty() || seg == "." {
         return
     }
@@ -313,12 +313,12 @@ impl PkgResolver {
                             if self.strict_constraints && d.path.is_empty() && d.git.is_empty() {
                                 return Err(
                                     "unresolved registry dependency `"
-                                    ++ d.name
-                                    ++ "` ("
-                                    ++ d.version_req
-                                    ++ ") required by `"
-                                    ++ m.name
-                                    ++ "`"
+                                        ++ d.name
+                                        ++ "` ("
+                                        ++ d.version_req
+                                        ++ ") required by `"
+                                        ++ m.name
+                                        ++ "`"
                                 )
                             }
                         }
@@ -328,14 +328,14 @@ impl PkgResolver {
                                 if !req.matches(target_ver) {
                                     return Err(
                                         "version conflict: `"
-                                        ++ m.name
-                                        ++ "` requires `"
-                                        ++ d.name
-                                        ++ " "
-                                        ++ d.version_req
-                                        ++ "`, but resolved version is `"
-                                        ++ manifests[di].version
-                                        ++ "`"
+                                            ++ m.name
+                                            ++ "` requires `"
+                                            ++ d.name
+                                            ++ " "
+                                            ++ d.version_req
+                                            ++ "`, but resolved version is `"
+                                            ++ manifests[di].version
+                                            ++ "`"
                                     )
                                 }
                             }
@@ -351,14 +351,14 @@ impl PkgResolver {
             all_names.push(m.name)
         }
         let sorted_names = pkg_sort_text_list(all_names)
-        var colors List[Int] = []
+        var colors List[int] = []
         var ci = 0
         while ci < n {
             colors.push(0)
             ci += 1
         }
-        var stack List[Int] = []
-        var topo List[Int] = []
+        var stack List[int] = []
+        var topo List[int] = []
         for nm in sorted_names {
             match res_find_manifest_idx(manifests, nm) {
                 None => {}
@@ -410,10 +410,10 @@ impl PkgResolver {
     fn collect_dir_manifests(
         self,
         raw_dir Text,
-        depth Int,
+        depth int,
         inout seen_dirs List[Text],
         inout out List[Manifest]
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         if depth > 32 {
             return Err("local path dependency nesting exceeds safety limit (32)")
         }
@@ -503,7 +503,7 @@ impl PkgResolver {
 
     /// Verifies `<root_dir>/taut.lock` against live disk SHA-256 package trees fail-closed.
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_verify_lockfile_dir_contract")
-    pub fn verify_lockfile_dir(self, root_dir Text) Result[Int, Text] {
+    pub fn verify_lockfile_dir(self, root_dir Text) Result[int, Text] {
         let lock_path = path.Path.join(root_dir, "taut.lock")
         let raw = match fs.read(lock_path) {
             Ok(s) => s

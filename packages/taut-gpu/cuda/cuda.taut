@@ -9,38 +9,38 @@ import std.ffi
 
 @ffi.c_src("cuda_hal.c")
 extern "C" {
-    fn tn_cuda_init() Int
-    fn tn_cuda_device_name_cstr() Ptr[UInt8]
-    fn tn_cuda_compute_cap() Int
-    fn tn_cuda_sm_count() Int
-    fn tn_cuda_vram_mb() Int
-    fn tn_cuda_peak_gbs() Float
-    fn tn_cuda_buf_uninit(byte_len Int) Int
-    fn tn_cuda_buf_create(data_ptr Ptr[UInt8], byte_len Int) Int
-    fn tn_cuda_buf_upload(handle Int, src_ptr Ptr[UInt8], byte_len Int) Int
-    fn tn_cuda_buf_read(handle Int, dst_ptr Ptr[UInt8], byte_len Int) Int
-    fn tn_cuda_buf_free(handle Int) Int
-    fn tn_cuda_compile_kernel(cu_cstr Ptr[UInt8], fn_cstr Ptr[UInt8]) Int
-    fn tn_cuda_kernel_free(k_h Int) Int
+    fn tn_cuda_init() int
+    fn tn_cuda_device_name_cstr() Ptr[u8]
+    fn tn_cuda_compute_cap() int
+    fn tn_cuda_sm_count() int
+    fn tn_cuda_vram_mb() int
+    fn tn_cuda_peak_gbs() float
+    fn tn_cuda_buf_uninit(byte_len int) int
+    fn tn_cuda_buf_create(data_ptr Ptr[u8], byte_len int) int
+    fn tn_cuda_buf_upload(handle int, src_ptr Ptr[u8], byte_len int) int
+    fn tn_cuda_buf_read(handle int, dst_ptr Ptr[u8], byte_len int) int
+    fn tn_cuda_buf_free(handle int) int
+    fn tn_cuda_compile_kernel(cu_cstr Ptr[u8], fn_cstr Ptr[u8]) int
+    fn tn_cuda_kernel_free(k_h int) int
     fn tn_cuda_launch_3buf_u32(
-        k_h Int, b0 Int, b1 Int, b2 Int, n_arg Int,
-        gx Int, gy Int, gz Int, bx Int, by Int, bz Int,
-    ) Int
-    fn tn_cuda_sync() Int
+        k_h int, b0 int, b1 int, b2 int, n_arg int,
+        gx int, gy int, gz int, bx int, by int, bz int,
+    ) int
+    fn tn_cuda_sync() int
 }
 
 @linear
 pub record CudaBuffer {
-    handle   Int
-    byte_len Int
+    handle   int
+    byte_len int
 }
 
 @linear
 pub record CudaKernel {
-    handle Int
+    handle int
 }
 
-pub fn cuda_init() Bool {
+pub fn cuda_init() bool {
     unsafe { tn_cuda_init() != 0 }
 }
 
@@ -48,59 +48,59 @@ pub fn cuda_device_name() Text {
     unsafe { cstr_to_text(tn_cuda_device_name_cstr()) }
 }
 
-pub fn cuda_compute_cap() Int {
+pub fn cuda_compute_cap() int {
     unsafe { tn_cuda_compute_cap() }
 }
 
-pub fn cuda_sm_count() Int {
+pub fn cuda_sm_count() int {
     unsafe { tn_cuda_sm_count() }
 }
 
-pub fn cuda_vram_mb() Int {
+pub fn cuda_vram_mb() int {
     unsafe { tn_cuda_vram_mb() }
 }
 
-pub fn cuda_peak_gbs() Float {
+pub fn cuda_peak_gbs() float {
     unsafe { tn_cuda_peak_gbs() }
 }
 
-pub fn cuda_sync() Bool {
+pub fn cuda_sync() bool {
     unsafe { tn_cuda_sync() != 0 }
 }
 
 impl CudaBuffer {
-    pub fn uninit(byte_len Int) CudaBuffer {
+    pub fn uninit(byte_len int) CudaBuffer {
         let h = unsafe { tn_cuda_buf_uninit(byte_len) }
         CudaBuffer { handle = h, byte_len }
     }
 
-    pub fn from_f32_list(xs List[Float32]) CudaBuffer {
+    pub fn from_f32_list(xs List[f32]) CudaBuffer {
         let nbytes = len(xs) * 4
         let h = unsafe { tn_cuda_buf_create(list_data_ptr(xs), nbytes) }
         CudaBuffer { handle = h, byte_len = nbytes }
     }
 
-    pub fn from_f16_list(xs List[Float16]) CudaBuffer {
+    pub fn from_f16_list(xs List[f16]) CudaBuffer {
         let nbytes = len(xs) * 2
         let h = unsafe { tn_cuda_buf_create(list_data_ptr(xs), nbytes) }
         CudaBuffer { handle = h, byte_len = nbytes }
     }
 
-    pub fn from_u32_list(xs List[UInt32]) CudaBuffer {
+    pub fn from_u32_list(xs List[u32]) CudaBuffer {
         let nbytes = len(xs) * 4
         let h = unsafe { tn_cuda_buf_create(list_data_ptr(xs), nbytes) }
         CudaBuffer { handle = h, byte_len = nbytes }
     }
 
-    pub fn read_f32(inout self, inout dst List[Float32]) Int {
+    pub fn read_f32(inout self, inout dst List[f32]) int {
         unsafe { tn_cuda_buf_read(self.handle, list_data_ptr(dst), len(dst) * 4) }
     }
 
-    pub fn read_f16(inout self, inout dst List[Float16]) Int {
+    pub fn read_f16(inout self, inout dst List[f16]) int {
         unsafe { tn_cuda_buf_read(self.handle, list_data_ptr(dst), len(dst) * 2) }
     }
 
-    pub fn free(self) Int {
+    pub fn free(self) int {
         unsafe { tn_cuda_buf_free(self.handle) }
     }
 }
@@ -113,13 +113,13 @@ impl CudaKernel {
 
     pub fn launch_3buf_u32(
         inout self,
-        b0 Int, b1 Int, b2 Int, n_arg Int,
-        gx Int, gy Int, gz Int, bx Int, by Int, bz Int,
-    ) Bool {
+        b0 int, b1 int, b2 int, n_arg int,
+        gx int, gy int, gz int, bx int, by int, bz int,
+    ) bool {
         unsafe { tn_cuda_launch_3buf_u32(self.handle, b0, b1, b2, n_arg, gx, gy, gz, bx, by, bz) != 0 }
     }
 
-    pub fn free(self) Int {
+    pub fn free(self) int {
         unsafe { tn_cuda_kernel_free(self.handle) }
     }
 }

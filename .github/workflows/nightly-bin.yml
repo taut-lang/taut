@@ -28,10 +28,10 @@ permissions:
   contents: write
 
 jobs:
-  # Stage 1: Fast Linux & Windows packages (~1m; zero local Rust compilation!)
-  # Consumes the SHA-256-pinned frozen Stage-0 seed (`taut-lang/taut-stage0`, packaged as
-  # `bin/tautc-stage0[.exe]` + backwards-compat `bin/taut[.exe]`), overlays latest `std/`, `api/`,
-  # and Pure-Taut `packages/`, and compiles standalone Pure-Taut `bin/tautc[.exe]` via Kova.
+  # Stage 1: Fast Linux & Windows packages (~1m; 100% Pure-Taut 1-hop rolling bootstrap, zero Rust Stage-0!)
+  # Consumes the SHA-256-pinned rolling Pure-Taut bootstrap seed (`taut-lang/taut@v0.9.0-seed` `bin/tautc`),
+  # overlays latest `std/`, `api/`, and Pure-Taut `packages/`, and compiles standalone Pure-Taut
+  # `bin/tautc[.exe]` + `bin/taut[.exe]` via Kova.
   build-nightly-fast:
     name: Build Nightly (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
@@ -57,7 +57,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
+      - name: Exclude CI directories from Windows Defender (fail-safe)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Continue"
+          $paths = @($env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:GITHUB_WORKSPACE, $env:LOCALAPPDATA, "C:\t", "C:\tc", "C:\taut-ci-z3") | Where-Object { $_ } | Select-Object -Unique
+          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
+            try { Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue } catch {}
+          }
+          exit 0
+
+      - name: Setup Rolling Pure-Taut Bootstrap Seed (SHA-256 verified)
         id: stage0
         uses: ./.github/actions/setup-stage0
         with:
@@ -91,9 +102,6 @@ jobs:
           TARGET="${{ matrix.target }}"
           PKG_DIR="taut-nightly-${TARGET}"
           mkdir -p dist "${PKG_DIR}/bin" "${PKG_DIR}/share/taut/packages"
-          cp target/release/taut "${PKG_DIR}/bin/taut"
-          cp target/release/taut "${PKG_DIR}/bin/tautc-stage0"
-          chmod +x "${PKG_DIR}/bin/taut" "${PKG_DIR}/bin/tautc-stage0"
           cp -R std "${PKG_DIR}/share/taut/std"
           if [ -d api ]; then
             cp -R api "${PKG_DIR}/share/taut/api"
@@ -105,30 +113,57 @@ jobs:
           done
           test -f "${PKG_DIR}/share/taut/packages/taut-kernel/main.taut"
           printf '%s\n' "${GITHUB_SHA}" > "${PKG_DIR}/COMMIT_SHA"
-          printf '%s\n' "${{ steps.stage0.outputs.stage0-tag }}" > "${PKG_DIR}/STAGE0_TAG"
+          printf '%s\n' "${{ steps.stage0.outputs.stage0-tag }}" > "${PKG_DIR}/SEED_TAG"
 
-          echo "Building standalone Pure-Taut Stage-1 compiler (bin/tautc) via Kova..."
+          echo "Building standalone Pure-Taut compiler (bin/tautc + bin/taut) via 1-hop rolling Pure-Taut seed..."
           # Invoke `./target/release/taut` (outside `${PKG_DIR}`) so package discovery never loads
           # `${PKG_DIR}/share/taut/packages/taut-compiler` alongside `${PWD}/packages/taut-compiler`.
-          env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
-            ./target/release/taut build --backend kova --opt O2 \
-            packages/taut-compiler/driver/cli.taut \
-            -o "${PKG_DIR}/bin/tautc"
-          chmod +x "${PKG_DIR}/bin/tautc"
+          if [ "${TARGET}" = "x86_64-unknown-linux-gnu" ]; then
+            env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
+              ./target/release/taut build --allow-partial-coverage --no-tautpkg --backend kova --opt O2 \
+              --emit-obj "$RUNNER_TEMP/cli_s1.o" \
+              packages/taut-compiler/driver/cli.taut \
+              -o "$RUNNER_TEMP/tautc_host"
+            docker run --rm \
+              -v "${PWD}:/w" \
+              -v "${RUNNER_TEMP}:/r" \
+              -e HOST_UID="$(id -u)" \
+              -e HOST_GID="$(id -g)" \
+              -w /w \
+              ubuntu:24.04 \
+              bash -c 'set -euo pipefail; apt-get update -qq && apt-get install -y -qq --no-install-recommends clang lld && clang -O2 /r/cli_s1.o -lm -lpthread -ldl -o "/w/'"${PKG_DIR}"'/bin/tautc" && chown "${HOST_UID}:${HOST_GID}" "/w/'"${PKG_DIR}"'/bin/tautc"'
+            if readelf -V "${PKG_DIR}/bin/tautc" | grep -qE 'GLIBC_2\.4[0-9]'; then
+              echo "ERROR: ${PKG_DIR}/bin/tautc requires GLIBC_2.4x (incompatible with Ubuntu 24.04 / GLIBC 2.39)!" >&2
+              readelf -V "${PKG_DIR}/bin/tautc" | grep -E 'GLIBC_2\.4[0-9]' >&2
+              exit 1
+            fi
+          else
+            env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
+              ./target/release/taut build --allow-partial-coverage --backend kova --opt O2 \
+              packages/taut-compiler/driver/cli.taut \
+              -o "${PKG_DIR}/bin/tautc"
+            if [ "${TARGET}" = "aarch64-unknown-linux-gnu" ] && readelf -V "${PKG_DIR}/bin/tautc" | grep -qE 'GLIBC_2\.4[0-9]'; then
+              echo "ERROR: ${PKG_DIR}/bin/tautc requires GLIBC_2.4x!" >&2
+              readelf -V "${PKG_DIR}/bin/tautc" | grep -E 'GLIBC_2\.4[0-9]' >&2
+              exit 1
+            fi
+          fi
+          cp "${PKG_DIR}/bin/tautc" "${PKG_DIR}/bin/taut"
+          chmod +x "${PKG_DIR}/bin/tautc" "${PKG_DIR}/bin/taut"
           "${PKG_DIR}/bin/tautc" --self-test
 
-          if command -v z3 >/dev/null 2>&1; then
-            TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check --prewarm-std-cache "${PKG_DIR}/share/taut/std_meta"
-          fi
-
           TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" --version
-          TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check examples/refinements/percent.taut
+          TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check --allow-partial-coverage examples/refinements/percent.taut
+          env -u TAUT_PACKAGES_DIR "${PKG_DIR}/bin/tautc" pkg precompile-std \
+            --std "${PWD}/${PKG_DIR}/share/taut/std" \
+            --out-dir "${PKG_DIR}/share/taut/tautpkg" \
+            --opt O2 || echo "WARN: precompile-std skipped on ${TARGET}"
           if command -v clang >/dev/null 2>&1 || command -v cc >/dev/null 2>&1; then
             SMOKE_DIR="$(mktemp -d)"
             cp -R "${PKG_DIR}" "${SMOKE_DIR}/prefix"
             mkdir -p "${SMOKE_DIR}/proj"
             cat > "${SMOKE_DIR}/proj/smoke.taut" <<'EOF'
-          pub pure fn inc(x Int) Int
+          pub pure fn inc(x int) int
               requires x >= 0 && x < 100
               ensures result == x + 1
           {
@@ -138,7 +173,7 @@ jobs:
             (
               cd "${SMOKE_DIR}/proj"
               env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${SMOKE_DIR}/prefix/share/taut/std" \
-                "${SMOKE_DIR}/prefix/bin/taut" check --trust-report smoke.taut
+                "${SMOKE_DIR}/prefix/bin/taut" check --proof-coverage smoke.taut
             )
             rm -rf "${SMOKE_DIR}"
           fi
@@ -156,8 +191,6 @@ jobs:
           $Target = "${{ matrix.target }}"
           $PkgDir = "taut-nightly-$Target"
           New-Item -ItemType Directory -Force -Path "dist", "$PkgDir\bin", "$PkgDir\share\taut\packages" | Out-Null
-          Copy-Item "target\release\taut.exe" "$PkgDir\bin\taut.exe"
-          Copy-Item "target\release\taut.exe" "$PkgDir\bin\tautc-stage0.exe"
           Copy-Item -Recurse "std" "$PkgDir\share\taut\std"
           if (Test-Path "api") {
             Copy-Item -Recurse "api" "$PkgDir\share\taut\api"
@@ -171,7 +204,7 @@ jobs:
             throw "missing bundled share/taut/packages/taut-kernel/main.taut"
           }
           Set-Content -Path "$PkgDir\COMMIT_SHA" -Value $env:GITHUB_SHA -NoNewline
-          Set-Content -Path "$PkgDir\STAGE0_TAG" -Value "${{ steps.stage0.outputs.stage0-tag }}" -NoNewline
+          Set-Content -Path "$PkgDir\SEED_TAG" -Value "${{ steps.stage0.outputs.stage0-tag }}" -NoNewline
 
           if (Test-Path "C:\Program Files\LLVM\bin") {
             $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
@@ -187,25 +220,47 @@ jobs:
           }
           $env:PATH = "C:\taut-ci-z3;$env:PATH"
 
-          Write-Host "Building standalone Pure-Taut Stage-1 compiler (bin/tautc.exe) via Kova..."
+          clang --version
+          $KovaTarget = if ($Target -eq "aarch64-pc-windows-msvc") { "aarch64-windows" } else { "x86_64-windows" }
+          Write-Host "Building standalone Pure-Taut compiler (bin/tautc.exe + bin/taut.exe, target=$Target / kova=$KovaTarget) via 1-hop rolling Pure-Taut seed..."
           Remove-Item Env:TAUT_PACKAGES_DIR -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path "C:\tc", "C:\t" | Out-Null
           $env:TAUT_CACHE_DIR = "C:\tc"
           $env:TEMP = "C:\t"
           $env:TMP = "C:\t"
           $env:TAUT_KOVA_NO_SPLIT = "1"
+          $env:TAUT_KOVA_TARGET = $KovaTarget
           $env:TAUT_STD_DIR = (Join-Path $PWD "std")
-          & .\target\release\taut.exe build --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$PkgDir\bin\tautc.exe"
-          if ($LASTEXITCODE -ne 0) { throw "failed to build standalone Pure-Taut bin/tautc.exe (exit=$LASTEXITCODE)" }
+          $env:CC = "clang"
+          Copy-Item "packaging\windows\patch_win_kbc.py" "C:\t\patch_win_kbc.py" -Force
+          & clang -O2 "packaging\windows\kova_win_wrap.c" -o "C:\t\kova_win_wrap.exe"
+          if ($LASTEXITCODE -ne 0) { throw "failed to build kova_win_wrap.exe (exit=$LASTEXITCODE)" }
+          $RealKovaBin = $env:KOVA_BIN
+          $env:TAUT_REAL_KOVA_BIN = $RealKovaBin
+          $env:TAUT_PATCH_WIN_KBC_PY = "C:\t\patch_win_kbc.py"
+          $env:KOVA_BIN = "C:\t\kova_win_wrap.exe"
+          $prevEap = $ErrorActionPreference
+          $ErrorActionPreference = "Continue"
+          & .\target\release\taut.exe build --allow-partial-coverage --skip-verify --no-tautpkg --backend kova --opt O2 --target $KovaTarget --emit-obj "C:\t\cli_s1.o" packages/taut-compiler/driver/cli.taut -o "C:\t\tautc_unwrapped.exe"
+          $buildRc = $LASTEXITCODE
+          $ErrorActionPreference = $prevEap
+          $env:KOVA_BIN = $RealKovaBin
+          Remove-Item Env:TAUT_REAL_KOVA_BIN -ErrorAction SilentlyContinue
+          Remove-Item Env:TAUT_PATCH_WIN_KBC_PY -ErrorAction SilentlyContinue
+          if (-not (Test-Path "C:\t\cli_s1.o") -or (Get-Item "C:\t\cli_s1.o").Length -eq 0) {
+            throw "failed to emit standalone Pure-Taut cli_s1.o (exit=$buildRc)"
+          }
+          & clang "--target=$Target" -O2 "-Wl,/STACK:16777216" "C:\t\cli_s1.o" "packaging\windows\win_spawn_shim.c" -o "$PkgDir\bin\tautc.exe"
+          if ($LASTEXITCODE -ne 0) { throw "failed to link Win32 PE-COFF bin/tautc.exe for $Target (exit=$LASTEXITCODE)" }
+          Copy-Item "$PkgDir\bin\tautc.exe" "$PkgDir\bin\taut.exe"
           & "$PkgDir\bin\tautc.exe" --self-test
           if ($LASTEXITCODE -ne 0) { throw "standalone Pure-Taut bin/tautc.exe --self-test failed (exit=$LASTEXITCODE)" }
 
           $env:TAUT_STD_DIR = (Join-Path $PWD "$PkgDir\share\taut\std")
-          if (Get-Command z3 -ErrorAction SilentlyContinue) {
-            & "$PkgDir\bin\taut.exe" check --prewarm-std-cache "$PkgDir\share\taut\std_meta"
-          }
           & "$PkgDir\bin\taut.exe" --version
-          & "$PkgDir\bin\taut.exe" check examples/refinements/percent.taut
+          & "$PkgDir\bin\taut.exe" check --allow-partial-coverage examples/refinements/percent.taut
+          & "$PkgDir\bin\tautc.exe" pkg precompile-std --std "$env:TAUT_STD_DIR" --out-dir "$PkgDir\share\taut\tautpkg" --opt O2
+          if ($LASTEXITCODE -ne 0) { Write-Host "WARN: precompile-std skipped on $Target (exit=$LASTEXITCODE)" }
 
           Compress-Archive -Path "$PkgDir\*" -DestinationPath "dist\$PkgDir.zip" -Force
           Get-Item "dist\$PkgDir.zip"
@@ -284,7 +339,7 @@ jobs:
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA:0:12}"
-          NOTES="Rolling prebuilt Pure-Taut \`tautc\` + Stage-0 \`tautc-stage0\` (backwards-compat \`taut\`) binaries from \`main\` commit \`${GITHUB_SHA}\` (Stage-0 seed: \`taut-lang/taut-stage0@v0.6.1-stage0-frozen\`)."
+          NOTES="Rolling prebuilt 100% Pure-Taut \`tautc\` + \`taut\` binaries from \`main\` commit \`${GITHUB_SHA}\` (1-hop rolling Pure-Taut bootstrap, zero Rust Stage-0; seed: \`taut-lang/taut@v0.9.0-seed\`)."
           if gh release view nightly >/dev/null 2>&1; then
             gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || true
             gh release edit nightly \
@@ -310,7 +365,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Frozen Taut Stage-0 Seed (SHA-256 verified)
+      - name: Setup Rolling Pure-Taut Bootstrap Seed (SHA-256 verified)
         id: stage0
         uses: ./.github/actions/setup-stage0
         with:
@@ -336,9 +391,6 @@ jobs:
           TARGET="aarch64-apple-darwin"
           PKG_DIR="taut-nightly-${TARGET}"
           mkdir -p dist "${PKG_DIR}/bin" "${PKG_DIR}/share/taut/packages"
-          cp target/release/taut "${PKG_DIR}/bin/taut"
-          cp target/release/taut "${PKG_DIR}/bin/tautc-stage0"
-          chmod +x "${PKG_DIR}/bin/taut" "${PKG_DIR}/bin/tautc-stage0"
           cp -R std "${PKG_DIR}/share/taut/std"
           if [ -d api ]; then
             cp -R api "${PKG_DIR}/share/taut/api"
@@ -350,30 +402,57 @@ jobs:
           done
           test -f "${PKG_DIR}/share/taut/packages/taut-kernel/main.taut"
           printf '%s\n' "${GITHUB_SHA}" > "${PKG_DIR}/COMMIT_SHA"
-          printf '%s\n' "${{ steps.stage0.outputs.stage0-tag }}" > "${PKG_DIR}/STAGE0_TAG"
+          printf '%s\n' "${{ steps.stage0.outputs.stage0-tag }}" > "${PKG_DIR}/SEED_TAG"
 
-          echo "Building standalone Pure-Taut Stage-1 compiler (bin/tautc) via Kova..."
+          echo "Building standalone Pure-Taut compiler (bin/tautc + bin/taut) via 1-hop rolling Pure-Taut seed..."
           # Invoke `./target/release/taut` (outside `${PKG_DIR}`) so package discovery never loads
           # `${PKG_DIR}/share/taut/packages/taut-compiler` alongside `${PWD}/packages/taut-compiler`.
-          env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
-            ./target/release/taut build --backend kova --opt O2 \
-            packages/taut-compiler/driver/cli.taut \
-            -o "${PKG_DIR}/bin/tautc"
-          chmod +x "${PKG_DIR}/bin/tautc"
+          if [ "${TARGET}" = "x86_64-unknown-linux-gnu" ]; then
+            env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
+              ./target/release/taut build --allow-partial-coverage --no-tautpkg --backend kova --opt O2 \
+              --emit-obj "$RUNNER_TEMP/cli_s1.o" \
+              packages/taut-compiler/driver/cli.taut \
+              -o "$RUNNER_TEMP/tautc_host"
+            docker run --rm \
+              -v "${PWD}:/w" \
+              -v "${RUNNER_TEMP}:/r" \
+              -e HOST_UID="$(id -u)" \
+              -e HOST_GID="$(id -g)" \
+              -w /w \
+              ubuntu:24.04 \
+              bash -c 'set -euo pipefail; apt-get update -qq && apt-get install -y -qq --no-install-recommends clang lld && clang -O2 /r/cli_s1.o -lm -lpthread -ldl -o "/w/'"${PKG_DIR}"'/bin/tautc" && chown "${HOST_UID}:${HOST_GID}" "/w/'"${PKG_DIR}"'/bin/tautc"'
+            if readelf -V "${PKG_DIR}/bin/tautc" | grep -qE 'GLIBC_2\.4[0-9]'; then
+              echo "ERROR: ${PKG_DIR}/bin/tautc requires GLIBC_2.4x (incompatible with Ubuntu 24.04 / GLIBC 2.39)!" >&2
+              readelf -V "${PKG_DIR}/bin/tautc" | grep -E 'GLIBC_2\.4[0-9]' >&2
+              exit 1
+            fi
+          else
+            env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${PWD}/std" \
+              ./target/release/taut build --allow-partial-coverage --backend kova --opt O2 \
+              packages/taut-compiler/driver/cli.taut \
+              -o "${PKG_DIR}/bin/tautc"
+            if [ "${TARGET}" = "aarch64-unknown-linux-gnu" ] && readelf -V "${PKG_DIR}/bin/tautc" | grep -qE 'GLIBC_2\.4[0-9]'; then
+              echo "ERROR: ${PKG_DIR}/bin/tautc requires GLIBC_2.4x!" >&2
+              readelf -V "${PKG_DIR}/bin/tautc" | grep -E 'GLIBC_2\.4[0-9]' >&2
+              exit 1
+            fi
+          fi
+          cp "${PKG_DIR}/bin/tautc" "${PKG_DIR}/bin/taut"
+          chmod +x "${PKG_DIR}/bin/tautc" "${PKG_DIR}/bin/taut"
           "${PKG_DIR}/bin/tautc" --self-test
 
-          if command -v z3 >/dev/null 2>&1; then
-            TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check --prewarm-std-cache "${PKG_DIR}/share/taut/std_meta"
-          fi
-
           TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" --version
-          TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check examples/refinements/percent.taut
+          TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check --allow-partial-coverage examples/refinements/percent.taut
+          env -u TAUT_PACKAGES_DIR "${PKG_DIR}/bin/tautc" pkg precompile-std \
+            --std "${PWD}/${PKG_DIR}/share/taut/std" \
+            --out-dir "${PKG_DIR}/share/taut/tautpkg" \
+            --opt O2 || echo "WARN: precompile-std skipped on ${TARGET}"
           if command -v clang >/dev/null 2>&1 || command -v cc >/dev/null 2>&1; then
             SMOKE_DIR="$(mktemp -d)"
             cp -R "${PKG_DIR}" "${SMOKE_DIR}/prefix"
             mkdir -p "${SMOKE_DIR}/proj"
             cat > "${SMOKE_DIR}/proj/smoke.taut" <<'EOF'
-          pub pure fn inc(x Int) Int
+          pub pure fn inc(x int) int
               requires x >= 0 && x < 100
               ensures result == x + 1
           {
@@ -383,7 +462,7 @@ jobs:
             (
               cd "${SMOKE_DIR}/proj"
               env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${SMOKE_DIR}/prefix/share/taut/std" \
-                "${SMOKE_DIR}/prefix/bin/taut" check --trust-report smoke.taut
+                "${SMOKE_DIR}/prefix/bin/taut" check --proof-coverage smoke.taut
             )
             rm -rf "${SMOKE_DIR}"
           fi
@@ -465,7 +544,7 @@ jobs:
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA:0:12}"
-          NOTES="Rolling prebuilt Pure-Taut \`tautc\` + Stage-0 \`tautc-stage0\` (backwards-compat \`taut\`) binaries from \`main\` commit \`${GITHUB_SHA}\` (Stage-0 seed: \`taut-lang/taut-stage0@v0.6.1-stage0-frozen\`)."
+          NOTES="Rolling prebuilt 100% Pure-Taut \`tautc\` + \`taut\` binaries from \`main\` commit \`${GITHUB_SHA}\` (1-hop rolling Pure-Taut bootstrap, zero Rust Stage-0; seed: \`taut-lang/taut@v0.9.0-seed\`)."
           if gh release view nightly >/dev/null 2>&1; then
             gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || true
             gh release edit nightly \

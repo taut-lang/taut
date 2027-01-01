@@ -5,11 +5,11 @@ import std.os.fs
 import std.os.path
 
 pub record RuntimeGates {
-    pub unit Int
+    pub unit int
 }
 
 impl RuntimeGates {
-    pure fn find_fn_brace_start(src Text, fn_name Text) Option[Int] {
+    pure fn find_fn_brace_start(src Text, fn_name Text) Option[int] {
         let n = src.len()
         let fn_len = fn_name.len()
         var pos = 0
@@ -90,7 +90,7 @@ impl RuntimeGates {
             if body.contains(bad) {
                 errors.push(
                     "[H19:waitfree-drop-hotpath] " ++ rel
-                    ++ ": `rt_rc_lookup_drop_abi` must stay wait-free and zero-alloc (found `" ++ bad ++ "`)"
+                        ++ ": `rt_rc_lookup_drop_abi` must stay wait-free and zero-alloc (found `" ++ bad ++ "`)"
                 )
             }
             i += 1
@@ -271,7 +271,7 @@ impl RuntimeGates {
                                             let ln = SourceScanner.line_number_at(txt, idx)
                                             errors.push(
                                                 "[H21:no-ghost-attrs] " ++ rel ++ ":" ++ ln.to_text()
-                                                ++ ": stdlib queries undeclared ghost attribute `@" ++ aname ++ "`"
+                                                    ++ ": stdlib queries undeclared ghost attribute `@" ++ aname ++ "`"
                                             )
                                         }
                                     }

@@ -4,11 +4,11 @@ import std.collections
 import std.os.fs
 
 pub record SyntaxGates {
-    pub unit Int
+    pub unit int
 }
 
 impl SyntaxGates {
-    pure fn has_stale_kw_count(lower Text) Bool {
+    pure fn has_stale_kw_count(lower Text) bool {
         let nums = ["36", "40", "41"]
         let n = lower.len()
         var ni = 0
@@ -49,7 +49,7 @@ impl SyntaxGates {
         false
     }
 
-    pure fn has_legacy_tenon_url(lower Text) Bool {
+    pure fn has_legacy_tenon_url(lower Text) bool {
         let needle = "github.com/"
         let n = lower.len()
         var pos = 0
@@ -78,7 +78,7 @@ impl SyntaxGates {
         false
     }
 
-    pure fn contains_at_token(txt Text, token Text) Bool {
+    pure fn contains_at_token(txt Text, token Text) bool {
         let n = txt.len()
         let tlen = token.len()
         if tlen == 0 || tlen > n {
@@ -181,7 +181,7 @@ impl SyntaxGates {
         }
     }
 
-    pure fn match_retired_discard_at(txt Text, start Int) Bool {
+    pure fn match_retired_discard_at(txt Text, start int) bool {
         let n = txt.len()
         if start < 0 || start >= n {
             return false
@@ -216,7 +216,7 @@ impl SyntaxGates {
         false
     }
 
-    pure fn has_retired_discard(txt Text) Bool {
+    pure fn has_retired_discard(txt Text) bool {
         if !txt.contains("_") {
             return false
         }
@@ -273,7 +273,7 @@ impl SyntaxGates {
                     if SyntaxGates.has_retired_discard(txt) {
                         errors.push(
                             "[H9:retired-syntax] " ++ f.rel_path
-                            ++ ": retired standalone `let _ =` / `_ =`; use `discard`"
+                                ++ ": retired standalone `let _ =` / `_ =`; use `discard`"
                         )
                     }
                 }
@@ -316,7 +316,7 @@ impl SyntaxGates {
         s
     }
 
-    pure fn is_lower_alnum_tail(s Text, start Int) Bool {
+    pure fn is_lower_alnum_tail(s Text, start int) bool {
         let n = s.len()
         if start < 0 || start > n {
             return false
@@ -333,7 +333,7 @@ impl SyntaxGates {
         true
     }
 
-    pure fn is_firewalled_ident(name Text, exact_set collections.Set[Text]) Bool {
+    pure fn is_firewalled_ident(name Text, exact_set collections.Set[Text]) bool {
         if exact_set.contains(name) {
             return true
         }
@@ -398,7 +398,7 @@ impl SyntaxGates {
     pure fn find_first_firewalled_call(
         txt Text,
         exact_set collections.Set[Text],
-        skip_web_buf Bool
+        skip_web_buf bool
     ) Option[Text] {
         let n = txt.len()
         var i = 0
@@ -437,7 +437,7 @@ impl SyntaxGates {
         None
     }
 
-    pure fn has_any_word_call(txt Text, names List[Text]) Bool {
+    pure fn has_any_word_call(txt Text, names List[Text]) bool {
         let n = names.len()
         var i = 0
         while i < n
@@ -486,7 +486,7 @@ impl SyntaxGates {
                     {
                         errors.push(
                             "[H10:oop-builtins] " ++ f.rel_path
-                            ++ ": legacy int/float/f32/byte_to_text call; use Text.from_* / text.from_* / .to_text()"
+                                ++ ": legacy int/float/f32/byte_to_text call; use Text.from_* / text.from_* / .to_text()"
                         )
                     }
                     if (txt_ns.contains("mask16") || txt_ns.contains("x4_") || txt_ns.contains("x8_") || txt_ns.contains("x16_"))
@@ -494,7 +494,7 @@ impl SyntaxGates {
                     {
                         errors.push(
                             "[H10:oop-builtins] " ++ f.rel_path
-                            ++ ": retired free SIMD helper; use Float32x4/Float32x8/Float64x4/UInt8x16/Bytes/Text OOP methods"
+                                ++ ": retired free SIMD helper; use Float32x4/Float32x8/Float64x4/UInt8x16/Bytes/Text OOP methods"
                         )
                     }
                     if !RepoWalker.has_any_prefix(f.rel_path, exempt_prefixes) {
@@ -503,7 +503,7 @@ impl SyntaxGates {
                             Some(found) => {
                                 errors.push(
                                     "[H10:oop-builtins] " ++ f.rel_path ++ ": raw StdIntrinsic `"
-                                    ++ found.trim() ++ "` outside std/; use OOP / std.* API"
+                                        ++ found.trim() ++ "` outside std/; use OOP / std.* API"
                                 )
                             }
                             None => {}
@@ -582,7 +582,7 @@ impl SyntaxGates {
         None
     }
 
-    pure fn is_trait_header_prefix(s Text) Bool {
+    pure fn is_trait_header_prefix(s Text) bool {
         let n = s.len()
         if n == 0 {
             return false
@@ -756,8 +756,8 @@ impl SyntaxGates {
                             let lineno = li + 1
                             errors.push(
                                 "[H13:stdlib-oop-api] " ++ rel ++ ":" ++ lineno.to_text()
-                                ++ ": top-level `pub fn " ++ prefix
-                                ++ "_new` duplicates `impl` type; define `pub fn new(...)` inside `impl` (AGENTS.md §3)"
+                                    ++ ": top-level `pub fn " ++ prefix
+                                    ++ "_new` duplicates `impl` type; define `pub fn new(...)` inside `impl` (AGENTS.md §3)"
                             )
                         }
                     }
@@ -791,7 +791,7 @@ impl SyntaxGates {
                         Some(name) => {
                             errors.push(
                                 "[H13:stdlib-oop-api] " ++ f.rel_path ++ ": retired procedural API `" ++ name
-                                ++ "`; use canonical OOP `Type.new()` / `JsonValue.*` methods (see AGENTS.md §3)"
+                                    ++ "`; use canonical OOP `Type.new()` / `JsonValue.*` methods (see AGENTS.md §3)"
                             )
                         }
                         None => {}

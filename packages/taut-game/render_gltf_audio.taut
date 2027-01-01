@@ -11,27 +11,27 @@ import std.verify
 /// `@ffi.repr(C)` std140 PBR Metallic-Roughness Material Uniform Block (exact 32 bytes).
 @ffi.repr(C)
 pub record PbrMaterialUbo {
-    albedo_r  Float32
-    albedo_g  Float32
-    albedo_b  Float32
-    albedo_a  Float32
-    metallic  Float32
-    roughness Float32
-    ao        Float32
-    emissive  Float32
+    albedo_r  f32
+    albedo_g  f32
+    albedo_b  f32
+    albedo_a  f32
+    metallic  f32
+    roughness f32
+    ao        f32
+    emissive  f32
 }
 
 /// `@ffi.repr(C)` std140 Directional Sun Light Uniform Block (exact 32 bytes).
 @ffi.repr(C)
 pub record DirLightUbo {
-    dir_x     Float32
-    dir_y     Float32
-    dir_z     Float32
-    intensity Float32
-    color_r   Float32
-    color_g   Float32
-    color_b   Float32
-    shadow_id Int32
+    dir_x     f32
+    dir_y     f32
+    dir_z     f32
+    intensity f32
+    color_r   f32
+    color_g   f32
+    color_b   f32
+    shadow_id i32
 }
 
 comptime {
@@ -48,7 +48,7 @@ pub record RenderGraphNode {
 
 /// Validates that a declarative GPU Render Graph has no read-before-write undefined resource
 /// dependencies and no duplicate pass outputs (fail-closed static pass order check).
-pub pure fn validate_render_graph(passes List[RenderGraphNode]) Result[Int, Text]
+pub pure fn validate_render_graph(passes List[RenderGraphNode]) Result[int, Text]
     ensures match result { Ok(n) => n >= 0, Err(_) => true }
 {
     var produced List[Text] = []
@@ -103,9 +103,9 @@ pub pure fn validate_render_graph(passes List[RenderGraphNode]) Result[Int, Text
 
 pub record GltfSummary {
     version        Text
-    mesh_count     types.NonNegative[Int]
-    node_count     types.NonNegative[Int]
-    accessor_count types.NonNegative[Int]
+    mesh_count     types.NonNegative[int]
+    node_count     types.NonNegative[int]
+    accessor_count types.NonNegative[int]
 }
 
 /// Parses a glTF 2.0 JSON asset header & structural scene inventory.
@@ -149,7 +149,7 @@ pub pure fn parse_gltf_summary(src Text) Result[GltfSummary, Text]
 /// `@mem.no_heap` stereo audio sample mixer with soft clipping to `[-1.0, 1.0]`.
 @mem.no_heap
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_mix_audio_sample_contract")
-pub pure fn mix_audio_sample(a Float, gain_a Float, b Float, gain_b Float) Float {
+pub pure fn mix_audio_sample(a float, gain_a float, b float, gain_b float) float {
     let s = a * gain_a + b * gain_b
     if s > 1.0 { 1.0 } else if !(s >= -1.0) { -1.0 } else { s }
 }
@@ -157,20 +157,20 @@ pub pure fn mix_audio_sample(a Float, gain_a Float, b Float, gain_b Float) Float
 /// Zero-allocation per-frame keyboard/gamepad input snapshot (`@ffi.repr(C)` FFI-safe).
 @ffi.repr(C)
 pub record InputFrame {
-    move_x     Float32
-    move_y     Float32
-    look_x     Float32
-    look_y     Float32
-    buttons    UInt32
-    frame_seq  UInt32
+    move_x     f32
+    move_y     f32
+    look_x     f32
+    look_y     f32
+    buttons    u32
+    frame_seq  u32
 }
 
 @mem.no_heap
-pub pure fn input_button_down(inp InputFrame, bit Int where self >= 0 && self < 32) Bool
+pub pure fn input_button_down(inp InputFrame, bit int where self >= 0 && self < 32) bool
     ensures inp.buttons == 0u32 => !result
 {
     if inp.buttons == 0u32 {
         return false
     }
-    (((inp.buttons.as(Int)) >> bit) & 1) != 0
+    (((inp.buttons.as(int)) >> bit) & 1) != 0
 }

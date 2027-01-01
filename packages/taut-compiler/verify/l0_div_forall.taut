@@ -98,7 +98,7 @@ pure fn expr_to_lin_or_len(arena syntax.AstArena, eid syntax.ExprId, env L0Env) 
 
 impl LinExpr {
     /// Checks if `self <= b_lin` holds under `env` (using constant difference, interval evaluation, or `rel_le`).
-    pure fn le_in_env(self, b_lin LinExpr, env L0Env) Bool {
+    pure fn le_in_env(self, b_lin LinExpr, env L0Env) bool {
         match self.sub(b_lin) {
             Some(diff) => {
                 if diff.is_const() {
@@ -120,7 +120,7 @@ impl LinExpr {
                 // Sound bipartite `rel_le` pairing: `sum_k c_k*(x_k - y_k) + const <= 0`
                 // (proves `i + j + 1 <= la + lb` from `i < la` and `j < lb`)!
                 if diff.terms.len() >= 4 && diff.terms.len() <= 8 {
-                    var used List[Bool] = []
+                    var used List[bool] = []
                     var ui = 0
                     while ui < diff.terms.len() {
                         used.push(false)
@@ -189,7 +189,7 @@ impl LinExpr {
 
     /// Checks multi-variable `LinLeFact`s and star-sum difference bounds (`sum_i c_i*(x_i - y) + k <= 0`)!
     /// Proves `off + width <= blen` from `off <= blen - width` AND `(start + k - n) < n` from `start < n && k < n`.
-    pure fn verify_le_sum_or_fact(self, op_tag UInt8, env L0Env) Option[AtomicCheckRes] {
+    pure fn verify_le_sum_or_fact(self, op_tag u8, env L0Env) Option[AtomicCheckRes] {
         let norm_opt = if op_tag == syntax.BinOpKind.BinLe.tag() {
             Some(self)
         } else if op_tag == syntax.BinOpKind.BinLt.tag() {
@@ -282,8 +282,8 @@ impl LinExpr {
 }
 
 /// Precomputes indices of all unique, non-opaque, single-expression pure `Bool` functions in `arena.decls`.
-pure fn precompute_pure_bool_helper_decls(arena syntax.AstArena) List[Int] {
-    var cand_idxs List[Int] = []
+pure fn precompute_pure_bool_helper_decls(arena syntax.AstArena) List[int] {
+    var cand_idxs List[int] = []
     var name_cnt = StrIndex.with_capacity(arena.decls.len())
     var di = 0
     while di < arena.decls.len() {
@@ -297,7 +297,7 @@ pure fn precompute_pure_bool_helper_decls(arena syntax.AstArena) List[Int] {
                 if d.is_pure && !d.is_unsafe && !attrs_has(d.attrs, "verify.opaque") && d.body.len() == 1
                     && d.ret_ty.is_some() {
                     let ridx = d.ret_ty.raw() - 1
-                    if ridx >= 0 && ridx < arena.types.len() && is_canon_bool_ty(arena.types[ridx].name) {
+                    if ridx >= 0 && ridx < arena.types.len() && canonical_prim_type_name(arena.types[ridx].name) == "Bool" {
                         match arena_get_stmt(arena, d.body[0]) {
                             Some(bs) => {
                                 if bs.kind.tag() == syntax.StmtKind.StExpr.tag() && bs.expr.is_some() {
@@ -312,7 +312,7 @@ pure fn precompute_pure_bool_helper_decls(arena syntax.AstArena) List[Int] {
         }
         di = v_inc(di)
     }
-    var out List[Int] = []
+    var out List[int] = []
     var ci = 0
     while ci < cand_idxs.len() {
         let idx = cand_idxs[ci]
@@ -397,10 +397,10 @@ impl L0Verifier {
         arena syntax.AstArena,
         lhs_eid syntax.ExprId,
         rhs_eid syntax.ExprId,
-        op_tag UInt8,
+        op_tag u8,
         env L0Env,
         ret_eid syntax.ExprId,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable
     ) Option[AtomicCheckRes] {
         match self.verify_const_mod_and_parity_pred(
@@ -625,7 +625,7 @@ impl L0Verifier {
         // Case 5: Local return variable `rel_le` / `lt_len` (`min_needed <= target <= c`, `ClassId.from(cur) < len(parent)`)!
         if allow_result && ret_eid.is_some()
             && (op_tag == syntax.BinOpKind.BinLe.tag() || op_tag == syntax.BinOpKind.BinLt.tag()
-            || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag()) {
+                || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag()) {
             match check_ret_var_len_bound(arena, ret_eid, lhs_eid, rhs_eid, op_tag, env) {
                 Some(lr) => { return Some(lr) }
                 None => {}
@@ -682,9 +682,9 @@ impl L0Verifier {
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        mod_d Int,
+        mod_d int,
         env L0Env
-    ) Bool {
+    ) bool {
         if mod_d <= 0 || !eid.is_some() {
             return false
         }
@@ -699,8 +699,8 @@ impl L0Verifier {
                     // (or power-of-2 modulus dividing `2^64` on 64-bit `Int` operands!).
                     let exact_mul = !self.in_wrapping
                         || (mod_d > 0 && (mod_d & (mod_d - 1)) == 0
-                        && expr_is_proven_i64_in_env(arena, en.lhs, env, 0)
-                        && expr_is_proven_i64_in_env(arena, en.rhs, env, 0))
+                            && expr_is_proven_i64_in_env(arena, en.lhs, env, 0)
+                            && expr_is_proven_i64_in_env(arena, en.rhs, env, 0))
                     if exact_mul {
                         match eval_const_int_in_env(arena, en.rhs, env, 0) {
                             Some(c) => { if c > 0 && (c % mod_d) == 0 { return true } }
@@ -722,7 +722,7 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        d Int,
+        d int,
         env L0Env,
         types TypeTable
     ) Option[LinExpr] {
@@ -764,13 +764,13 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) Option[AtomicCheckRes] {
         if depth > 12 {
             return None
@@ -1091,7 +1091,7 @@ impl L0Verifier {
     // IR-1D: O(1) Monotonic Fail-Closed Proved-Site Bitmask Lattice for VerifiedHir -> MIR
     // ========================================================================
 
-    pure fn proved_kind_bit(kind ProvedSiteKind) Int {
+    pure fn proved_kind_bit(kind ProvedSiteKind) int {
         match kind {
             ProvedSiteKind.PsNone => 0
             ProvedSiteKind.PsNoSignedWrap => 1
@@ -1162,19 +1162,19 @@ impl L0Verifier {
         out
     }
 
-    pure fn exact_int_bits_for_proof(head Text) Int {
+    pure fn exact_int_bits_for_proof(head Text) int {
         d90_exact_int_bits_for_proof(head)
     }
 
-    pure fn exact_int_is_unsigned_for_proof(head Text) Bool {
+    pure fn exact_int_is_unsigned_for_proof(head Text) bool {
         canonical_prim_type_name(head).match("UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "Char")
     }
 
-    pure fn exact_int_is_signed_for_proof(head Text) Bool {
+    pure fn exact_int_is_signed_for_proof(head Text) bool {
         canonical_prim_type_name(head).match("Int" | "Int64" | "Int8" | "Int16" | "Int32")
     }
 
-    pure fn record_or_taint(inout self, eid syntax.ExprId, k ProvedSiteKind, ok Bool) {
+    pure fn record_or_taint(inout self, eid syntax.ExprId, k ProvedSiteKind, ok bool) {
         if ok { self.record_proved_site(eid, k) } else { self.taint_proved_site(eid, k) }
     }
 
@@ -1185,12 +1185,12 @@ impl L0Verifier {
         let tid = self.hir_expr_tys[r]
         if tid.raw() == 0 { return "" }
         let t = types.get(tid)
-        if t.name == "ISize" || t.name == "USize" { return "" }
+        if canonical_prim_type_name(t.name).match("ISize" | "USize") { return "" }
         if t.kind.tag() == TyKind.TyDistinct.tag() {
             match types.find_distinct(t.name) {
                 Some(di) => {
                     let bt = types.get(di.base_ty)
-                    if bt.name == "ISize" || bt.name == "USize" { return "" }
+                    if canonical_prim_type_name(bt.name).match("ISize" | "USize") { return "" }
                     return ty_kind_exact_int_head(bt.kind)
                 }
                 None => { return "" }
@@ -1207,14 +1207,14 @@ impl L0Verifier {
         a Interval,
         b Interval,
         res_iv Interval,
-        div_nz Bool,
+        div_nz bool,
         types TypeTable
     ) {
         if !eid.is_some() || self.in_wrapping { return }
         if !op.match(
             syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
-            | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
-            | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
         ) {
             return
         }
@@ -1326,7 +1326,7 @@ impl L0Verifier {
         }
     }
 
-    pure fn record_index_bounds_proof(inout self, eid syntax.ExprId, proved Bool) {
+    pure fn record_index_bounds_proof(inout self, eid syntax.ExprId, proved bool) {
         if eid.is_some() { self.record_or_taint(eid, ProvedSiteKind.PsBoundsSafe, proved) }
     }
 
@@ -1339,7 +1339,7 @@ impl L0Verifier {
         env L0Env,
         types TypeTable,
         priv_ret_iv Interval,
-        has_priv_ret_iv Bool
+        has_priv_ret_iv bool
     ) Interval {
         var ret_iv = self.initial_interval_for_ty(types.get(fs.ret_ty), types)
         if has_priv_ret_iv {
@@ -1365,8 +1365,8 @@ impl L0Verifier {
         let is_self_rec = !self.active_fn_name.is_empty() && callee_name == self.active_fn_name
         let is_cycle = is_self_rec
             || (!self.has_verified_ensures(callee_name)
-            && !self.active_fn_name.is_empty()
-            && self.fn_can_reach_target(arena, callee_name, self.active_fn_name))
+                && !self.active_fn_name.is_empty()
+                && self.fn_can_reach_target(arena, callee_name, self.active_fn_name))
         if is_cycle {
             return ret_iv
         }

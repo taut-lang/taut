@@ -21,13 +21,13 @@ import taut_verify_pure
 
 record KbcCompileOutput {
     kbc          Bytes
-    fn_count     Int
-    rc_plans     Int
+    fn_count     int
+    rc_plans     int
     gate         spec.GateVerdict
     summary      CheckSummary
     expanded_src Text
     parsed       syntax.ParseOutput
-    has_report   Bool
+    has_report   bool
     report       taut_verify_pure.VerifyReport
 }
 
@@ -36,13 +36,13 @@ record KbcPreparedStage {
     kbc_path       Text
     kbc_bytes      ArtifactBytes
     kbc_sha        Text
-    fn_count       Int
-    rc_plans       Int
+    fn_count       int
+    rc_plans       int
     gate           spec.GateVerdict
     check_stats    CheckSummary
     cov_mode_label Text
-    pkg_kbc_hits      Int
-    pkg_kbc_misses    Int, unit_kbcs List[Bytes]
+    pkg_kbc_hits      int
+    pkg_kbc_misses    int, unit_kbcs List[Bytes]
     tautpkg_obj_paths List[Text]
     exported_syms     List[Text]
     hdr_src        Text
@@ -93,7 +93,33 @@ impl CompilerPipeline {
 
     pure fn normalize_kova_target(raw Text) Text { LibArtifactLinker.normalize_kova_target(raw) }
 
-    /// Detects host Kova target triple (`aarch64-macos`, `x86_64-macos`, `aarch64-linux`, `x86_64-linux`).
+    /// Pure host-OS/arch classifier mapping normalized OS/arch flags onto canonical Kova targets.
+    pub pure fn classify_host_kova_target(
+        is_win bool,
+        is_darwin bool,
+        is_arm64 bool,
+        is_x86_64 bool,
+        fallback Text
+    ) Text
+        ensures is_win && is_arm64 => result == "aarch64-windows"
+        ensures is_win && !is_arm64 => result == "x86_64-windows"
+        ensures !is_win && is_darwin && is_x86_64 => result == "x86_64-macos"
+        ensures !is_win && is_darwin && !is_x86_64 => result == "aarch64-macos"
+        ensures !is_win && !is_darwin && is_arm64 => result == "aarch64-linux"
+        ensures fallback.len() >= 1 => result.len() >= 1
+    {
+        if is_win {
+            if is_arm64 { "aarch64-windows" } else { "x86_64-windows" }
+        } else if is_darwin {
+            if is_x86_64 { "x86_64-macos" } else { "aarch64-macos" }
+        } else if is_arm64 {
+            "aarch64-linux"
+        } else {
+            fallback
+        }
+    }
+
+    /// Detects host Kova target triple (`aarch64-macos`, `x86_64-macos`, `aarch64-linux`, `x86_64-linux`, `x86_64-windows`, `aarch64-windows`).
     pub fn detect_kova_target(override_target Text, fallback Text = "x86_64-linux") Text
         ensures fallback.len() >= 1 => result.len() >= 1
     {
@@ -104,16 +130,23 @@ impl CompilerPipeline {
             if !env_t.is_empty() {
                 CompilerPipeline.normalize_kova_target(env_t)
             } else {
-                let u_os = process.Process.spawn_capture("uname", ["-s"])
-                let u_arch = process.Process.spawn_capture("uname", ["-m"])
-                let os_s = u_os.stdout.trim()
-                let arch_s = u_arch.stdout.trim()
-                if os_s == "Darwin" {
-                    if arch_s == "x86_64" { "x86_64-macos" } else { "aarch64-macos" }
-                } else if arch_s == "aarch64" || arch_s == "arm64" {
-                    "aarch64-linux"
+                let win_os_raw = (env.Env.get("OS") ?? "").trim()
+                let windir = (env.Env.get("WINDIR") ?? "").trim()
+                let proc_arch = (env.Env.get("PROCESSOR_ARCHITECTURE") ?? "").trim()
+                let env_is_win = win_os_raw == "Windows_NT" || !windir.is_empty()
+                if env_is_win {
+                    let arm64 = proc_arch == "ARM64" || proc_arch == "aarch64" || proc_arch == "arm64"
+                    CompilerPipeline.classify_host_kova_target(true, false, arm64, !arm64, fallback)
                 } else {
-                    fallback
+                    let u_os = process.Process.spawn_capture("uname", ["-s"])
+                    let u_arch = process.Process.spawn_capture("uname", ["-m"])
+                    let os_s = u_os.stdout.trim()
+                    let arch_s = u_arch.stdout.trim()
+                    let is_win = os_s.starts_with("MINGW") || os_s.starts_with("MSYS") || os_s.starts_with("CYGWIN")
+                    let is_darwin = os_s == "Darwin"
+                    let is_arm64 = arch_s == "aarch64" || arch_s == "arm64" || proc_arch == "ARM64" || proc_arch == "aarch64"
+                    let is_x86_64 = arch_s == "x86_64"
+                    CompilerPipeline.classify_host_kova_target(is_win, is_darwin, is_arm64, is_x86_64, fallback)
                 }
             }
         }
@@ -205,11 +238,41 @@ impl CompilerPipeline {
         src Text,
         target_triple Text
     ) Result[(Text, syntax.ParseOutput), Text] {
-        let (did_expand, out_src, kept_parsed) = ct.expand_or_keep_parsed_for_target(
-            mod_name, src, target_triple, ct.ExpandFormatOptions.clean()
-        )?
-        if !did_expand {
-            return Ok((out_src, kept_parsed))
+        if src.len() == 0 {
+            return Ok((
+                    "",
+                    syntax.ParseOutput {
+                        arena = syntax.AstArena.new()
+                        program = syntax.ProgramNode { id = syntax.NodeId.dummy(), decls = [], span = syntax.Span.zero() }
+                        errors = []
+                    }
+            ))
+        }
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(pe) => {
+                let pcode = if pe.code.starts_with("E045") { pe.code } else { "E0100" }
+                return Err(mod_name ++ ": error[" ++ pcode ++ "]: parse error: " ++ pe.message)
+            }
+        }
+        if !ct.arena_needs_comptime_expansion(parsed.arena) {
+            return Ok((src, parsed))
+        }
+        // D-90 zero-legacy fail-closed gate BEFORE comptime folds `.type.size` / `comptime { ... }`!
+        let is_std_proof = mod_name == "std.proof" || mod_name.starts_with("std.proof.")
+            || mod_name == "std/proof" || mod_name.starts_with("std/proof/")
+            || mod_name.contains("/std/proof/") || mod_name.ends_with("/std/proof")
+        var zdiags List[taut_verify_pure.Diag] = []
+        taut_verify_pure.ZeroLegacyPrimGuard.check_program(parsed.arena, parsed.program, is_std_proof, zdiags)
+        if zdiags.len() > 0 {
+            return Err(mod_name ++ ": error[E0460]: " ++ zdiags[0].message)
+        }
+        let prog_decls = parsed.program.decls
+        let out_src = match ct.expand_arena_to_source_for_target(
+            parsed.arena, prog_decls, target_triple, ct.ExpandFormatOptions.clean()
+        ) {
+            Ok(s) => s
+            Err(ce) => { return Err(ce.format(mod_name)) }
         }
         match syntax.Parser.parse_source(out_src) {
             Ok(ep) => Ok((out_src, ep))
@@ -340,8 +403,9 @@ impl CompilerPipeline {
 
     /// Same as `bundle_source_with_local_imports`, also resolving any `@embed("<rel_path>")` assets
     /// against each visited file's own directory before flattening.
-    pub fn bundle_source_with_local_imports_and_embeds(
-        entry_path Text
+    pub fn bundle_source_with_local_imports_and_embeds_ext(
+        entry_path Text,
+        skip_embeds bool
     ) Result[(Text, List[mir.MirEmbedBlob]), Text]
         ensures match result { Ok(_) => entry_path.len() > 0, Err(_) => true }
     {
@@ -385,8 +449,10 @@ impl CompilerPipeline {
                 Err(e) => { return Err("error[E0101]: failed to read `" ++ cur ++ "`: " ++ e.message()) }
             }
             let parsed = syntax.Parser.parse_source_with_recovery(src)
-            let fembeds = EmbedAssetResolver.collect_from_file(cur, parsed.arena, parsed.program)?
-            discard EmbedAssetResolver.merge_unique(all_embeds, fembeds)?
+            if !skip_embeds {
+                let fembeds = EmbedAssetResolver.collect_from_file(cur, parsed.arena, parsed.program)?
+                discard EmbedAssetResolver.merge_unique(all_embeds, fembeds)?
+            }
             let imps = loader.ImportNormalizer.extract_imports(parsed.arena, parsed.program)
             var deps List[Text] = []
             let cur_dir = loader.PathUtil.parent_dir(cur)
@@ -511,17 +577,18 @@ impl CompilerPipeline {
     pure fn mir_type_from_sem_ty(
         types taut_verify_pure.TypeTable,
         tid taut_verify_pure.SemTypeId,
-        ptr_bits Int,
-        depth Int
+        ptr_bits int,
+        depth int
     ) mir.MirType {
         if depth > 8 || tid.raw() == 0 {
             return mir.MirType.unit()
         }
         let t = types.get(tid)
-        if t.name == "ISize" {
+        let ct_name = taut_verify_pure.canonical_prim_type_name(t.name)
+        if ct_name == "ISize" {
             return mir.MirType.isize_ty(ptr_bits)
         }
-        if t.name == "USize" {
+        if ct_name == "USize" {
             return mir.MirType.usize_ty(ptr_bits)
         }
         if t.name == "Float32x4" { return mir.MirType.f32x4() }
@@ -591,7 +658,7 @@ impl CompilerPipeline {
         }
     }
 
-    pure fn mir_proved_bit_from_kind(k taut_verify_pure.ProvedSiteKind) Int {
+    pure fn mir_proved_bit_from_kind(k taut_verify_pure.ProvedSiteKind) int {
         match k {
             taut_verify_pure.ProvedSiteKind.PsNoSignedWrap => mir.MirProvedFlag.MpfNsw.bit()
             taut_verify_pure.ProvedSiteKind.PsNoUnsignedWrap => mir.MirProvedFlag.MpfNuw.bit()
@@ -604,7 +671,7 @@ impl CompilerPipeline {
         }
     }
 
-    pure fn mir_call_kind_from_hir(k taut_verify_pure.ResolvedCallKind) Int {
+    pure fn mir_call_kind_from_hir(k taut_verify_pure.ResolvedCallKind) int {
         match k {
             taut_verify_pure.ResolvedCallKind.RcDirectFn => mir.MirCallHintKind.MchDirect.code()
             taut_verify_pure.ResolvedCallKind.RcStaticMethod => mir.MirCallHintKind.MchStatic.code()
@@ -621,7 +688,7 @@ impl CompilerPipeline {
         mod_name Text,
         parsed syntax.ParseOutput,
         hir taut_verify_pure.VerifiedHir,
-        ptr_bits Int,
+        ptr_bits int,
         embeds List[mir.MirEmbedBlob],
         prune_roots List[Text]
     ) Result[mir.MirModule, Text]
@@ -665,9 +732,9 @@ impl CompilerPipeline {
     pub pure fn compile_source_to_kbc(
         mod_name Text,
         src Text,
-        strict_overflow Bool,
-        skip_verify Bool
-    ) Result[(Bytes, Int, Int, spec.GateVerdict, CheckSummary), Text]
+        strict_overflow bool,
+        skip_verify bool
+    ) Result[(Bytes, int, int, spec.GateVerdict, CheckSummary), Text]
         ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
     {
         if mod_name.len() == 0 { return Err("FAIL-CLOSED: empty module name") }
@@ -678,10 +745,10 @@ impl CompilerPipeline {
     pub pure fn compile_source_to_kbc_for_target(
         mod_name Text,
         src Text,
-        strict_overflow Bool,
-        skip_verify Bool,
+        strict_overflow bool,
+        skip_verify bool,
         target_triple Text
-    ) Result[(Bytes, Int, Int, spec.GateVerdict, CheckSummary), Text]
+    ) Result[(Bytes, int, int, spec.GateVerdict, CheckSummary), Text]
         ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
     {
         if mod_name.len() == 0 { return Err("FAIL-CLOSED: empty module name") }
@@ -697,8 +764,8 @@ impl CompilerPipeline {
     pure fn compile_source_to_kbc_full(
         mod_name Text,
         src Text,
-        strict_overflow Bool,
-        skip_verify Bool,
+        strict_overflow bool,
+        skip_verify bool,
         target_triple Text
     ) Result[KbcCompileOutput, Text]
         ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
@@ -713,12 +780,12 @@ impl CompilerPipeline {
     pure fn compile_source_to_kbc_full_with_embeds(
         mod_name Text,
         src Text,
-        strict_overflow Bool,
-        max_z3_per_fn Int,
-        skip_verify Bool,
+        strict_overflow bool,
+        max_z3_per_fn int,
+        skip_verify bool,
         target_triple Text,
-        is_lib_mode Bool,
-        no_runtime Bool,
+        is_lib_mode bool,
+        no_runtime bool,
         embeds List[mir.MirEmbedBlob]
     ) Result[KbcCompileOutput, Text]
         ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
@@ -733,14 +800,14 @@ impl CompilerPipeline {
     pure fn compile_source_to_kbc_full_with_embeds_opt(
         mod_name Text,
         src Text,
-        strict_overflow Bool,
-        max_z3_per_fn Int,
-        skip_verify Bool,
+        strict_overflow bool,
+        max_z3_per_fn int,
+        skip_verify bool,
         target_triple Text,
-        is_lib_mode Bool,
-        no_runtime Bool,
+        is_lib_mode bool,
+        no_runtime bool,
         embeds List[mir.MirEmbedBlob],
-        enable_mir_opt Bool
+        enable_mir_opt bool
     ) Result[KbcCompileOutput, Text]
         ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
     {
@@ -755,15 +822,15 @@ impl CompilerPipeline {
     pure fn compile_source_to_kbc_full_with_embeds_opt_ext(
         mod_name Text,
         src Text,
-        strict_overflow Bool,
-        max_z3_per_fn Int,
-        skip_verify Bool,
+        strict_overflow bool,
+        max_z3_per_fn int,
+        skip_verify bool,
         target_triple Text,
-        is_lib_mode Bool,
-        no_runtime Bool,
+        is_lib_mode bool,
+        no_runtime bool,
         embeds List[mir.MirEmbedBlob],
-        enable_mir_opt Bool,
-        simd_ext Int
+        enable_mir_opt bool,
+        simd_ext int
     ) Result[KbcCompileOutput, Text]
         ensures match result { Ok(_) => mod_name.len() > 0, Err(_) => true }
     {
@@ -887,7 +954,7 @@ impl CompilerPipeline {
     fn prepare_kbc_stage(
         in_path Text,
         target Text,
-        is_lib_mode Bool,
+        is_lib_mode bool,
         opts CompileOptions,
         work_dir Text,
         inout prof PhaseProfiler
@@ -897,10 +964,14 @@ impl CompilerPipeline {
         if in_path.len() == 0 {
             return Err("empty input path")
         }
-        var pkg_kbc_hits = 0; var pkg_kbc_misses = 0; var stage_unit_kbcs List[Bytes] = []
+        var pkg_kbc_hits = 0
+        var pkg_kbc_misses = 0
+        var stage_unit_kbcs List[Bytes] = []
         var stage_tpkg = TautPkgBuildPreload.empty()
         var stage_tpkg_objs List[Text] = []
-        var stage_ffi = FfiBuildAttrs.empty(); var stage_dep_end = 0; var mod_name = CompilerPipeline.module_name_from_path(in_path)
+        var stage_ffi = FfiBuildAttrs.empty()
+        var stage_dep_end = 0
+        var mod_name = CompilerPipeline.module_name_from_path(in_path)
         let kova_bin = CompilerPipeline.find_kova_bin()
         let simd_ext = CompilerPipeline.detect_kova_simd_ext(kova_bin)
         // Memory-bounded fast path for hosted `--skip-verify --no-cache` builds without header/receipt/size-prune:
@@ -919,7 +990,9 @@ impl CompilerPipeline {
         let compiled = match inc_opt {
             Some(inc) => {
                 prof.mark("pkg_kbc_incremental")
-                pkg_kbc_hits = inc.cache_stats.pkg_kbc_hits; pkg_kbc_misses = inc.cache_stats.pkg_kbc_misses; stage_unit_kbcs = inc.unit_kbcs
+                pkg_kbc_hits = inc.cache_stats.pkg_kbc_hits
+                pkg_kbc_misses = inc.cache_stats.pkg_kbc_misses
+                stage_unit_kbcs = inc.unit_kbcs
                 KbcCompileOutput {
                     kbc = inc.kbc, fn_count = inc.fn_count, rc_plans = inc.rc_plans, gate = inc.gate
                     summary = inc.summary, expanded_src = inc.expanded_src, parsed = inc.parsed
@@ -928,7 +1001,8 @@ impl CompilerPipeline {
             }
             None => {
                 let bp = fallback_bp ?? CompilerPipeline.bundle_entry_path_with_opts(in_path, opts, false)?
-                stage_ffi = bp.ffi_attrs(); prof.mark("bundle_load")
+                stage_ffi = bp.ffi_attrs()
+                prof.mark("bundle_load")
                 if !bp.pkg_name.is_empty() { mod_name = bp.pkg_name.replace_all("-", "_") }
                 let tpkg = TautPkgStdManager.try_load_std_tautpkgs_for_build(
                     bp.source, in_path, target, kova_bin, opts, work_dir
@@ -975,9 +1049,9 @@ impl CompilerPipeline {
             if opts.strict_coverage && !rec.strict_gate_passed {
                 return Err(
                     "FAIL-CLOSED `--strict-coverage` rejected `" ++ mod_name
-                    ++ "` (safety=" ++ rec.safety_lowering_verdict.label()
-                    ++ ", functional=" ++ rec.functional_spec_verdict.label()
-                    ++ ", unspec_pub_fns=" ++ text.from_int(rec.unspec_pub_fns.len()) ++ ")"
+                        ++ "` (safety=" ++ rec.safety_lowering_verdict.label()
+                        ++ ", functional=" ++ rec.functional_spec_verdict.label()
+                        ++ ", unspec_pub_fns=" ++ text.from_int(rec.unspec_pub_fns.len()) ++ ")"
                 )
             }
         }
@@ -1060,7 +1134,8 @@ impl CompilerPipeline {
                 return Err(e)
             }
         }
-        let eff_opts = opts.with_ffi_attrs(stage.ffi_attrs); let mod_name = stage.mod_name
+        let eff_opts = opts.with_ffi_attrs(stage.ffi_attrs)
+        let mod_name = stage.mod_name
         let kbc_path = stage.kbc_path
         let obj_path = if !opts.emit_obj_path.is_empty() { opts.emit_obj_path } else { loader.PathUtil.join(work_dir, mod_name ++ ".o") }
         let kova_bin = CompilerPipeline.find_kova_bin()
@@ -1080,7 +1155,8 @@ impl CompilerPipeline {
                 Ok(_) => {}
                 Err(e) => {
                     if opts.emit_kbc_path.is_empty() { discard fs.remove_file(kbc_path) }
-                    remove_temp_dir_best_effort(work_dir); return Err(e)
+                    remove_temp_dir_best_effort(work_dir)
+                    return Err(e)
                 }
             }
         }
@@ -1097,7 +1173,7 @@ impl CompilerPipeline {
                 cow_mode_lbl = cm.label()
             }
             None => {
-                let kova_target = if target == "wasm32-wasi" { "wasm32" } else { target }
+                let kova_target = LibArtifactLinker.kova_compile_target(target)
                 var kova_args List[Text] = ["compile", kbc_path, kova_target, obj_path]
                 let oflag = opts.opt_level.kova_flag()
                 if !oflag.is_empty() { kova_args.push(oflag) }
@@ -1255,7 +1331,7 @@ impl CompilerPipeline {
     }
 
     /// Formats a `.taut` source file losslessly and idempotently via `SourceFormatter.format_source`.
-    pub fn format_file(in_path Text, check_only Bool) Result[(Bool, Text), Text]
+    pub fn format_file(in_path Text, check_only bool) Result[(bool, Text), Text]
         ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
     {
         if in_path.len() == 0 { return Err("empty format path") }

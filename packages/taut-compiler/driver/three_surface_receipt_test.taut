@@ -49,9 +49,9 @@ fn find_repo_root_for_3s_tests() Text {
 fn test_three_surface_scenario_1_weak_sort_proof_green_missing_element_preservation() {
     let weak_sort_src = """
 pub record Arr2 {
-    pub a0     Int
-    pub a1     Int
-    pub length Int
+    pub a0     int
+    pub a1     int
+    pub length int
 }
 
 pub fn sort_weak(inout a Arr2)
@@ -223,7 +223,7 @@ pub fn sort_weak(inout a Arr2)
 
     // --- Scenario 1c: `List[Int]` sorting variant (`len(xs) == old(len(xs))`, no ordering/permutation) ---
     let list_weak_src = """
-pub fn sort_list_weak(inout xs List[Int])
+pub fn sort_list_weak(inout xs List[int])
     requires len(xs) >= 2
     ensures len(xs) == old(len(xs))
 {
@@ -262,9 +262,9 @@ pub fn sort_list_weak(inout xs List[Int])
 fn test_three_surface_scenario_2_strengthened_sort_flips_to_proven_and_kills_bypass() {
     let strong_sort_src = """
 pub record Arr2 {
-    pub a0     Int
-    pub a1     Int
-    pub length Int
+    pub a0     int
+    pub a1     int
+    pub length int
 }
 
 pub fn sort_strong(inout a Arr2)
@@ -327,9 +327,24 @@ pub fn sort_strong(inout a Arr2)
     assert len(tgt.positive_witnesses) >= 1
     assert len(tgt.unknown_gaps) == 0
 
-    let req_ord = match tgt.find_requirement("sorted_order") { Some(r) => r, None => { assert false; return } }
-    let req_len = match tgt.find_requirement("length_preserved") { Some(r) => r, None => { assert false; return } }
-    let req_ms = match tgt.find_requirement("element_multiset_preservation") { Some(r) => r, None => { assert false; return } }
+    let req_ord = match tgt.find_requirement("sorted_order") {
+        Some(r) => r, None => {
+            assert false
+            return
+        }
+    }
+    let req_len = match tgt.find_requirement("length_preserved") {
+        Some(r) => r, None => {
+            assert false
+            return
+        }
+    }
+    let req_ms = match tgt.find_requirement("element_multiset_preservation") {
+        Some(r) => r, None => {
+            assert false
+            return
+        }
+    }
     assert req_ord.status == taut_kernel.RequirementStatus.ProvenBySpec
     assert req_len.status == taut_kernel.RequirementStatus.ProvenBySpec
     assert req_ms.status == taut_kernel.RequirementStatus.ProvenBySpec
@@ -384,7 +399,7 @@ pub fn sort_strong(inout a Arr2)
 fn test_three_surface_scenario_3_tautology_and_unit_return_negative_control() {
     // 3a: Pure Unit-return tautological law (`eq_refl`) MUST NOT be falsely rejected as `SpecIncomplete`!
     let eq_refl_unit_src = """
-pub pure fn eq_refl(x Int)
+pub pure fn eq_refl(x int)
     ensures x == x
 {
     assert x == x
@@ -417,7 +432,7 @@ pub pure fn eq_refl(x Int)
 
     // 3b: Pure reflexive Boolean tautology (`eq_refl_bool`) -> `TautologyExempt`, NOT falsely rejected!
     let eq_refl_bool_src = """
-pub pure fn eq_refl_bool(x Int) Bool
+pub pure fn eq_refl_bool(x int) bool
     ensures result == (x == x)
 {
     x == x
@@ -467,13 +482,13 @@ fn test_three_surface_scenario_5_list_sort3_peer_review_headline_and_controls() 
     // 5a: Headline §3.17 Sorting Acceptance Case (`is_sorted(result) && result.len() == xs.len()`,
     //     missing element/multiset preservation -> `[3, 1, 2] -> [0, 0, 0]` allowed counterexample!)
     let sort3_weak_src = """
-pub ghost pure fn is_sorted(xs List[Int]) Bool
+pub ghost pure fn is_sorted(xs List[Int]) bool
     requires xs.len() == 3
 {
     xs[0] <= xs[1] && xs[1] <= xs[2]
 }
 
-pub pure fn sort3_weak(xs List[Int]) List[Int]
+pub pure fn sort3_weak(xs List[int]) List[int]
     requires xs.len() == 3
     ensures is_sorted(result) && result.len() == xs.len()
 {
@@ -601,13 +616,13 @@ pub pure fn sort3_weak(xs List[Int]) List[Int]
 
     // 5b: Contrast Test (`sort3_strong` adding `ensures multiset_eq(result, xs)` -> CLEARS `missing_properties`!)
     let sort3_strong_src = """
-pub ghost pure fn is_sorted(xs List[Int]) Bool
+pub ghost pure fn is_sorted(xs List[Int]) bool
     requires xs.len() == 3
 {
     xs[0] <= xs[1] && xs[1] <= xs[2]
 }
 
-pub ghost pure fn multiset_eq(a List[Int], b List[Int]) Bool
+pub ghost pure fn multiset_eq(a List[Int], b List[Int]) bool
     requires a.len() == 3 && b.len() == 3
 {
     a[0] + a[1] + a[2] == b[0] + b[1] + b[2]
@@ -619,7 +634,7 @@ pub ghost pure fn multiset_eq(a List[Int], b List[Int]) Bool
         || (a[0] == b[2] && a[1] == b[1] && a[2] == b[0]))
 }
 
-pub pure fn sort3_strong(xs List[Int]) List[Int]
+pub pure fn sort3_strong(xs List[int]) List[int]
     requires xs.len() == 3
     ensures is_sorted(result) && result.len() == xs.len()
     ensures multiset_eq(result, xs)
@@ -674,7 +689,7 @@ pub pure fn sort3_strong(xs List[Int]) List[Int]
     // 5c: `@verify.law` Reflexivity & Valid Unit-Return Control -> ZERO false alarms!
     let law_src = """
 @verify.law
-pub pure fn eq_refl_law(x Int) Bool
+pub pure fn eq_refl_law(x int) bool
     ensures result == true
 {
     x == x
@@ -711,7 +726,7 @@ pub pure fn eq_refl_law(x Int) Bool
     // 5d: Vacuous `requires` Negative Control (`x > 10 && x < 5`) -> caught upfront at Surface A by
     //     D-90 Default-ON `E0415` AND flagged by Surface C `requires_non_vacuous` (`SpecIncomplete`)!
     let vac_src = """
-pub pure fn vacuous_fn(x Int) Int
+pub pure fn vacuous_fn(x int) int
     requires x > 10 && x < 5
     ensures result == 42
 {
@@ -759,9 +774,9 @@ pub pure fn vacuous_fn(x Int) Int
 fn test_three_surface_scenario_4_tampered_surface_b_and_cli_and_kernel_coverage() {
     let weak_sort_src = """
 pub record Arr2 {
-    pub a0     Int
-    pub a1     Int
-    pub length Int
+    pub a0     int
+    pub a1     int
+    pub length int
 }
 
 pub fn sort_weak(inout a Arr2)

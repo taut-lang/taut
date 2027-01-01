@@ -5,7 +5,7 @@ import std.encoding.json
 import std.ffi
 import std.text
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum BenchMode {
     JitRun = 0
@@ -30,19 +30,19 @@ impl BenchMode {
 
 pub record BenchResult {
     pub name           Text
-    pub cold_median_ns Int
-    pub warm_median_ns Int
-    pub edit_median_ns Int
-    pub trials         Int
+    pub cold_median_ns int
+    pub warm_median_ns int
+    pub edit_median_ns int
+    pub trials         int
 }
 
 impl BenchResult {
     pub pure fn new(
         name Text,
-        cold_median_ns Int,
-        warm_median_ns Int,
-        edit_median_ns Int,
-        trials Int
+        cold_median_ns int,
+        warm_median_ns int,
+        edit_median_ns int,
+        trials int
     ) BenchResult {
         BenchResult {
             name,
@@ -53,42 +53,42 @@ impl BenchResult {
         }
     }
 
-    pub pure fn cold_ms_hundredths(self) Int {
+    pub pure fn cold_ms_hundredths(self) int {
         BenchStats.ns_to_ms_hundredths(self.cold_median_ns)
     }
 
-    pub pure fn warm_ms_hundredths(self) Int {
+    pub pure fn warm_ms_hundredths(self) int {
         BenchStats.ns_to_ms_hundredths(self.warm_median_ns)
     }
 
-    pub pure fn edit_ms_hundredths(self) Int {
+    pub pure fn edit_ms_hundredths(self) int {
         BenchStats.ns_to_ms_hundredths(self.edit_median_ns)
     }
 }
 
 pub record WasmArtifactSize {
     pub label      Text
-    pub raw_bytes  Int
-    pub gzip_bytes Int
+    pub raw_bytes  int
+    pub gzip_bytes int
 }
 
 impl WasmArtifactSize {
-    pub pure fn new(label Text, raw_bytes Int, gzip_bytes Int) WasmArtifactSize {
+    pub pure fn new(label Text, raw_bytes int, gzip_bytes int) WasmArtifactSize {
         WasmArtifactSize { label, raw_bytes, gzip_bytes }
     }
 }
 
 pub record BenchStats {
-    pub unit Int
+    pub unit int
 }
 
 impl BenchStats {
-    pub pure fn median_ns(samples List[Int]) Int {
+    pub pure fn median_ns(samples List[int]) int {
         let n = samples.len()
         if n == 0 {
             return 0
         }
-        var sorted List[Int] = []
+        var sorted List[int] = []
         var i = 0
         while i < n
             invariant 0 <= i && i <= n
@@ -107,14 +107,14 @@ impl BenchStats {
         }
     }
 
-    pub pure fn ns_to_ms_hundredths(ns Int) Int {
+    pub pure fn ns_to_ms_hundredths(ns int) int {
         if ns <= 0 {
             return 0
         }
         wrapping { (ns + 5000) / 10000 }
     }
 
-    pub pure fn format_fixed_2(hundredths Int) Text {
+    pub pure fn format_fixed_2(hundredths int) Text {
         let h = if hundredths < 0 { 0 } else { hundredths }
         let whole = h / 100
         let frac = h % 100
@@ -122,7 +122,7 @@ impl BenchStats {
         whole.to_text() ++ "." ++ f_str
     }
 
-    pub pure fn format_json_ms(hundredths Int) Text {
+    pub pure fn format_json_ms(hundredths int) Text {
         let h = if hundredths < 0 { 0 } else { hundredths }
         let whole = h / 100
         let frac = h % 100
@@ -137,7 +137,7 @@ impl BenchStats {
         whole.to_text() ++ "." ++ f_str
     }
 
-    pub pure fn format_kib_1(byte_count Int) Text {
+    pub pure fn format_kib_1(byte_count int) Text {
         if byte_count <= 0 {
             return "0.0"
         }
@@ -148,7 +148,7 @@ impl BenchStats {
         whole.to_text() ++ "." ++ f_ok.to_text()
     }
 
-    pub pure fn format_commas(n Int) Text {
+    pub pure fn format_commas(n int) Text {
         if n < 0 {
             return "-" ++ BenchStats.format_commas(wrapping { -n })
         }
@@ -177,7 +177,7 @@ pub record BenchReport {
     pub commit         Text
     pub compiler       Text
     pub host           Text
-    pub trials         Int
+    pub trials         int
     pub benchmarks     List[BenchResult]
     pub wasm_artifacts List[WasmArtifactSize]
 }
@@ -187,7 +187,7 @@ impl BenchReport {
         commit Text,
         compiler Text,
         host Text,
-        trials Int,
+        trials int,
         benchmarks List[BenchResult],
         wasm_artifacts List[WasmArtifactSize]
     ) BenchReport {
@@ -205,11 +205,11 @@ impl BenchReport {
         let b = text.TextBuilder.new()
         b.push_line(
             "Taut Dev-Loop Baseline (" ++ self.compiler ++ " @ " ++ self.commit ++ ", "
-            ++ self.host ++ ", " ++ self.trials.to_text() ++ " trials median):"
+                ++ self.host ++ ", " ++ self.trials.to_text() ++ " trials median):"
         )
         b.push_line(
             "Path".pad_right(30, 32) ++ " " ++ "Cold (ms)".pad_left(10, 32) ++ " "
-            ++ "Warm (ms)".pad_left(10, 32) ++ " " ++ "Edit-1L (ms)".pad_left(13, 32)
+                ++ "Warm (ms)".pad_left(10, 32) ++ " " ++ "Edit-1L (ms)".pad_left(13, 32)
         )
         b.push_line("-".repeat(66))
         var i = 0
@@ -222,7 +222,7 @@ impl BenchReport {
             let e_str = BenchStats.format_fixed_2(r.edit_ms_hundredths())
             b.push_line(
                 r.name.pad_right(30, 32) ++ " " ++ c_str.pad_left(10, 32) ++ " "
-                ++ w_str.pad_left(10, 32) ++ " " ++ e_str.pad_left(13, 32)
+                    ++ w_str.pad_left(10, 32) ++ " " ++ e_str.pad_left(13, 32)
             )
             i += 1
         }
@@ -236,9 +236,9 @@ impl BenchReport {
                 let a = self.wasm_artifacts[j]
                 b.push_line(
                     "  " ++ a.label ++ ": " ++ BenchStats.format_commas(a.raw_bytes)
-                    ++ " B raw (" ++ BenchStats.format_kib_1(a.raw_bytes) ++ " KiB) | "
-                    ++ BenchStats.format_commas(a.gzip_bytes) ++ " B gzip ("
-                    ++ BenchStats.format_kib_1(a.gzip_bytes) ++ " KiB)"
+                        ++ " B raw (" ++ BenchStats.format_kib_1(a.raw_bytes) ++ " KiB) | "
+                        ++ BenchStats.format_commas(a.gzip_bytes) ++ " B gzip ("
+                        ++ BenchStats.format_kib_1(a.gzip_bytes) ++ " KiB)"
                 )
                 j += 1
             }
@@ -265,15 +265,15 @@ impl BenchReport {
                 b.push_line("    \"" ++ json.escape_string(r.name) ++ "\": {")
                 b.push_line(
                     "      \"cold_median_ms\": "
-                    ++ BenchStats.format_json_ms(r.cold_ms_hundredths()) ++ ","
+                        ++ BenchStats.format_json_ms(r.cold_ms_hundredths()) ++ ","
                 )
                 b.push_line(
                     "      \"warm_median_ms\": "
-                    ++ BenchStats.format_json_ms(r.warm_ms_hundredths()) ++ ","
+                        ++ BenchStats.format_json_ms(r.warm_ms_hundredths()) ++ ","
                 )
                 b.push_line(
                     "      \"edit_median_ms\": "
-                    ++ BenchStats.format_json_ms(r.edit_ms_hundredths()) ++ ","
+                        ++ BenchStats.format_json_ms(r.edit_ms_hundredths()) ++ ","
                 )
                 b.push_line("      \"trials\": " ++ r.trials.to_text())
                 if i + 1 < self.benchmarks.len() {

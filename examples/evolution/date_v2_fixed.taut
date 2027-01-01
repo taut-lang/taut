@@ -4,11 +4,11 @@
 
 import taut_evolve.evolve
 
-pub pure fn is_leap_year(y Int) Bool {
+pub pure fn is_leap_year(y int) bool {
     (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
 }
 
-pub pure fn days_in_month(y Int, m Int) Int {
+pub pure fn days_in_month(y int, m int) int {
     match m {
         2 => if is_leap_year(y) { 29 } else { 28 }
         4 | 6 | 9 | 11 => 30
@@ -18,7 +18,7 @@ pub pure fn days_in_month(y Int, m Int) Int {
 
 @evolve.schema("calendar.Date")
 pub record Date {
-    @evolve.field(1) year  Int where 1 <= self && self <= 9999
-    @evolve.field(2) month Int where 1 <= self && self <= 12
-    @evolve.field(3) day   Int where 1 <= self && self <= days_in_month(year, month)
+    @evolve.field(1) year  int where 1 <= self && self <= 9999
+    @evolve.field(2) month int where 1 <= self && self <= 12
+    @evolve.field(3) day   int where 1 <= self && self <= days_in_month(year, month)
 }

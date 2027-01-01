@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2017 Challenge 3 (`odd_even_sort`).
 // License: MIT
 
-pub pure fn odd_even_sort(xs List[Int]) List[Int]
+pub pure fn odd_even_sort(xs List[int]) List[int]
     requires len(xs) <= 500
     ensures len(result) == len(xs)
 {
@@ -32,7 +32,7 @@ pub pure fn odd_even_sort(xs List[Int]) List[Int]
     a
 }
 
-pub fn main() Int {
+pub fn main() int {
     let r = odd_even_sort([5, 1, 4, 2, 8, 0])
     assert len(r) == 6 && r[0] == 0 && r[5] == 8
     0

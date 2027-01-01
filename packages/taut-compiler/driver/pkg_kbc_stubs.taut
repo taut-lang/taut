@@ -102,7 +102,7 @@ impl PkgKbcCache {
         b.finish()
     }
 
-    pure fn attrs_has_any_path(attrs List[syntax.AttrNode], p Text) Bool {
+    pure fn attrs_has_any_path(attrs List[syntax.AttrNode], p Text) bool {
         var i = 0
         while i < attrs.len() {
             if attrs[i].path == p { return true }
@@ -111,7 +111,7 @@ impl PkgKbcCache {
         false
     }
 
-    pure fn enum_has_name_derive(arena syntax.AstArena, attrs List[syntax.AttrNode]) Bool {
+    pure fn enum_has_name_derive(arena syntax.AstArena, attrs List[syntax.AttrNode]) bool {
         var i = 0
         while i < attrs.len() {
             if attrs[i].path == "derive" {

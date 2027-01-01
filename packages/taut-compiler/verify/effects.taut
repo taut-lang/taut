@@ -27,9 +27,9 @@ pub record EffectAnalyzer {
     pub rec_tparam_idx   StrIndex
     pub l0_trap_idx      StrIndex
     pub method_sfx_idx   StrIndex
-    pub method_sfx_buks  List[List[Int]]
+    pub method_sfx_buks  List[List[int]]
     pub trait_sfx_idx    StrPairIndex
-    pub trait_sfx_buks   List[List[Int]]
+    pub trait_sfx_buks   List[List[int]]
 }
 
 impl EffectAnalyzer {
@@ -81,7 +81,7 @@ impl EffectAnalyzer {
         None
     }
 
-    pure fn find_idx(self, fn_name Text) Int {
+    pure fn find_idx(self, fn_name Text) int {
         let hit = self.summary_idx.get(fn_name)
         if hit >= 0 && hit < self.summaries.len() { return hit }
         if self.summary_idx.indexed_len == self.summaries.len() { return -1 }
@@ -94,7 +94,7 @@ impl EffectAnalyzer {
     }
 
     /// Returns `true` iff `fn_name` is proved trap-free (`is_nounwind == true`).
-    pub pure fn fn_is_nounwind(summaries List[FnEffectSummary], fn_name Text) Bool
+    pub pure fn fn_is_nounwind(summaries List[FnEffectSummary], fn_name Text) bool
         ensures summaries.len() == 0 => !result
     {
         if summaries.len() == 0 { return false }
@@ -104,7 +104,7 @@ impl EffectAnalyzer {
         }
     }
 
-    pure fn lookup_l0_may_trap(trap_infos List[FnTrapInfo], fn_name Text) Option[Bool] {
+    pure fn lookup_l0_may_trap(trap_infos List[FnTrapInfo], fn_name Text) Option[bool] {
         var i = 0
         while i < trap_infos.len() {
             if trap_infos[i].fn_name == fn_name {
@@ -119,7 +119,7 @@ impl EffectAnalyzer {
         self.diagnostics.push(Diag.new(code, msg, hint, sp))
     }
 
-    pure fn has_callable_field(self, recv_ty Text, field_name Text) Bool {
+    pure fn has_callable_field(self, recv_ty Text, field_name Text) bool {
         var i = 0
         while i < self.callable_fields.len() {
             let cf = self.callable_fields[i]
@@ -133,7 +133,7 @@ impl EffectAnalyzer {
         false
     }
 
-    pure fn fn_tparams(self, fn_idx Int) List[Text] {
+    pure fn fn_tparams(self, fn_idx int) List[Text] {
         if fn_idx >= 0 && fn_idx < self.summaries.len() {
             self.summaries[fn_idx].fn_type_params
         } else {
@@ -215,7 +215,7 @@ impl EffectAnalyzer {
                                 self.ffi_repr_enums.push(d.name)
                             }
                             if (attr_has_arg_ident(arena, d.attrs, "derive", "EnumName")
-                                || attr_has_arg_ident(arena, d.attrs, "derive", "Name"))
+                                    || attr_has_arg_ident(arena, d.attrs, "derive", "Name"))
                                 && !d.name.is_empty() && !list_has_text(self.enum_name_types, d.name) {
                                 self.enum_name_types.push(d.name)
                             }
@@ -284,7 +284,7 @@ impl EffectAnalyzer {
                             match arena_get_decl(arena, mdid) {
                                 Some(md) => {
                                     var pnames List[Text] = []
-                                    var inouts List[Int] = []
+                                    var inouts List[int] = []
                                     var tpi = 0
                                     while tpi < md.params.len() {
                                         pnames.push(md.params[tpi].name)
@@ -451,10 +451,12 @@ impl EffectAnalyzer {
         self.build_lookup_indexes()
         // Pass 1d: Link split `impl X { fn get(...) }; impl Run for X {}` inherent methods ONLY when
         // `impl Run for X` omitted that method (declaration-order independent per `D-76`!)
-        var tpi2 = 0; let n_tpi2 = self.trait_impl_pairs.len()
+        var tpi2 = 0
+        let n_tpi2 = self.trait_impl_pairs.len()
         while tpi2 < n_tpi2 && tpi2 < self.trait_impl_pairs.len() {
             let pair = self.trait_impl_pairs[tpi2]
-            var tmi2 = 0; let n_tmi2 = self.trait_methods.len()
+            var tmi2 = 0
+            let n_tmi2 = self.trait_methods.len()
             while tmi2 < n_tmi2 && tmi2 < self.trait_methods.len() {
                 let tm = self.trait_methods[tmi2]
                 if tm.trait_name == pair.trait_name && !list_has_text(pair.explicit_methods, tm.method_name) {
@@ -633,7 +635,7 @@ impl EffectAnalyzer {
     }
 
     /// Seeds initial `EffectEnv` with all parameters of `self.summaries[fn_idx]`.
-    pure fn seed_fn_env(self, fn_idx Int) EffectEnv {
+    pure fn seed_fn_env(self, fn_idx int) EffectEnv {
         var env = EffectEnv.new()
         if fn_idx < 0 || fn_idx >= self.summaries.len() {
             return env
@@ -690,11 +692,11 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         env EffectEnv,
-        depth Int
+        depth int
     ) LocalFnAlias {
         if depth > EFFECT_MAX_DEPTH || !eid.is_some() {
             return LocalFnAlias.unknown("")
@@ -823,11 +825,11 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         stmts List[syntax.StmtId],
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         env EffectEnv,
-        depth Int
+        depth int
     ) LocalFnAlias {
         let n = stmts.len()
         if n == 0 || depth > EFFECT_MAX_DEPTH {
@@ -865,12 +867,12 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         stmts List[syntax.StmtId],
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         inout env EffectEnv,
         outer_decls List[Text],
-        depth Int
+        depth int
     ) ExprEffectRes {
         if stmts.len() == 0 {
             return ExprEffectRes.empty()
@@ -885,14 +887,16 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         stmts List[syntax.StmtId],
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         inout env EffectEnv,
-        depth Int
+        depth int
     ) ExprEffectRes {
         if depth > EFFECT_MAX_DEPTH {
-            var ov = ExprEffectRes.empty(); discard ov.mask.union_with(EffectMask.all()); return ov
+            var ov = ExprEffectRes.empty()
+            discard ov.mask.union_with(EffectMask.all())
+            return ov
         }
         var res = ExprEffectRes.empty()
         var local_decls List[Text] = []
@@ -988,7 +992,7 @@ impl EffectAnalyzer {
                                 match EffectAnalyzer.lookup_alias(env.aliases, ln.text) {
                                     Some(prev_al) => {
                                         let same_known = (prev_al.kind.tag() == AliasKind.AliasFn.tag()
-                                            || prev_al.kind.tag() == AliasKind.AliasParam.tag())
+                                                || prev_al.kind.tag() == AliasKind.AliasParam.tag())
                                             && rhs_al.kind.tag() == prev_al.kind.tag()
                                             && rhs_al.target_fn == prev_al.target_fn
                                             && rhs_al.param_idx == prev_al.param_idx
@@ -1112,8 +1116,8 @@ impl EffectAnalyzer {
     pure fn record_stmt_mutations_to_defers(
         self,
         inout defers List[DeferredEntry],
-        prev_id_len Int,
-        prev_cap_len Int,
+        prev_id_len int,
+        prev_cap_len int,
         prev_al_snap List[LocalFnAlias],
         env EffectEnv
     ) {
@@ -1152,19 +1156,19 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         defers List[DeferredEntry],
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         inout env EffectEnv,
         local_decls List[Text],
-        depth Int
+        depth int
     ) ExprEffectRes {
         var res = ExprEffectRes.empty()
         var work List[DeferredEntry] = []
         var wi = 0
         while wi < defers.len() {
             let d = defers[wi]
-            var mb List[Int] = []
+            var mb List[int] = []
             var mbi = 0
             while mbi < d.mutated_bindings.len() {
                 mb.push(d.mutated_bindings[mbi])
@@ -1302,18 +1306,20 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         inout env EffectEnv,
         outer_decls List[Text],
-        depth Int
+        depth int
     ) ExprEffectRes {
         if !eid.is_some() {
             return ExprEffectRes.empty()
         }
         if depth > EFFECT_MAX_DEPTH {
-            var ov = ExprEffectRes.empty(); discard ov.mask.union_with(EffectMask.all()); return ov
+            var ov = ExprEffectRes.empty()
+            discard ov.mask.union_with(EffectMask.all())
+            return ov
         }
         var res = ExprEffectRes.empty()
         let en = match arena_get_expr(arena, eid) {

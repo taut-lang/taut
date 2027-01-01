@@ -6,7 +6,7 @@
 import std.text
 import taut_compiler.syntax
 
-pure fn sat_add_pos(cur Int, delta Int) Int {
+pure fn sat_add_pos(cur int, delta int) int {
     if delta > 0 && cur <= VERIFY_I64_MAX - delta {
         cur + delta
     } else {
@@ -17,23 +17,23 @@ pure fn sat_add_pos(cur Int, delta Int) Int {
 /// Restorable per-function verification proof summary for sound fine-grained cache hits.
 pub record CachedFnProofSeed {
     pub fn_name                 Text
-    pub l0_proved               Int
-    pub farkas_certified        Int
-    pub bv_certified            Int
-    pub clauses_proved          Int
-    pub l1_z3_queries           Int
-    pub may_trap                Bool
-    pub ensures_verified        Bool
-    pub has_safety_proof        Bool
-    pub best_tier_tag           Int
-    pub auto_loop_rel_lines     List[Int]
-    pub auto_rec_proved         Bool
-    pub proved_clause_rel_lines List[Int]
-    pub proved_site_rel_pairs   List[Int]
-    pub float_site_rel_pairs    List[Int]
+    pub l0_proved               int
+    pub farkas_certified        int
+    pub bv_certified            int
+    pub clauses_proved          int
+    pub l1_z3_queries           int
+    pub may_trap                bool
+    pub ensures_verified        bool
+    pub has_safety_proof        bool
+    pub best_tier_tag           int
+    pub auto_loop_rel_lines     List[int]
+    pub auto_rec_proved         bool
+    pub proved_clause_rel_lines List[int]
+    pub proved_site_rel_pairs   List[int]
+    pub float_site_rel_pairs    List[int]
 }
 
-pure fn collect_decl_expr_id_bounds(arena syntax.AstArena, d syntax.DeclNode) (Int, Int) {
+pure fn collect_decl_expr_id_bounds(arena syntax.AstArena, d syntax.DeclNode) (int, int) {
     var s_stk List[syntax.StmtId] = []
     var e_stk List[syntax.ExprId] = []
     var bi = 0
@@ -125,12 +125,12 @@ pure fn collect_decl_expr_id_bounds(arena syntax.AstArena, d syntax.DeclNode) (I
 }
 
 impl CachedFnProofSeed {
-    pure fn tier_from_tag(tag Int) ProofTier {
-        if tag == ProofTier.TierDepKernel.tag().as(Int) {
+    pure fn tier_from_tag(tag int) ProofTier {
+        if tag == ProofTier.TierDepKernel.tag().as(int) {
             ProofTier.TierDepKernel
-        } else if tag == ProofTier.TierKernelFarkas.tag().as(Int) {
+        } else if tag == ProofTier.TierKernelFarkas.tag().as(int) {
             ProofTier.TierKernelFarkas
-        } else if tag == ProofTier.TierKernelBvBounds.tag().as(Int) {
+        } else if tag == ProofTier.TierKernelBvBounds.tag().as(int) {
             ProofTier.TierKernelBvBounds
         } else {
             ProofTier.TierL0Interval
@@ -275,7 +275,7 @@ impl L0Verifier {
         self_ty Text,
         d syntax.DeclNode,
         types_idx TypeTable,
-        has_ensures Bool
+        has_ensures bool
     ) Option[CachedFnProofSeed]
         ensures match result {
         Some(s) => s.l0_proved >= 0
@@ -323,18 +323,18 @@ impl L0Verifier {
             }
         }
         var has_sp = false
-        var best_t = ProofTier.TierL0Interval.tag().as(Int)
+        var best_t = ProofTier.TierL0Interval.tag().as(int)
         if self.fn_safety_summaries.len() > 0 {
             let s_idx = v_dec(self.fn_safety_summaries.len())
             if s_idx >= 0 && s_idx < self.fn_safety_summaries.len() {
                 let last_s = self.fn_safety_summaries[s_idx]
                 if last_s.fn_name == qn {
                     has_sp = last_s.has_safety_proof
-                    best_t = last_s.best_tier.tag().as(Int)
+                    best_t = last_s.best_tier.tag().as(int)
                 }
             }
         }
-        var loop_rels List[Int] = []
+        var loop_rels List[int] = []
         var auto_rec = false
         var pi = p_start
         while pi < self.proofs.len() {
@@ -347,7 +347,7 @@ impl L0Verifier {
             }
             pi = v_inc(pi)
         }
-        var cl_rels List[Int] = []
+        var cl_rels List[int] = []
         var ci = c_start
         while ci < self.clause_outcomes.len() {
             if self.clause_outcomes[ci].status.tag() == ClauseStatus.Proved.tag() {
@@ -357,8 +357,8 @@ impl L0Verifier {
         }
         let ens_ok = has_ensures && self.has_verified_ensures(qn)
         let (min_eid, max_eid) = collect_decl_expr_id_bounds(arena, d)
-        var ps_pairs List[Int] = []
-        var fs_pairs List[Int] = []
+        var ps_pairs List[int] = []
+        var fs_pairs List[int] = []
         if min_eid > 0 && max_eid >= min_eid {
             var r = min_eid
             while r <= max_eid && r < self.proved_bits.len() && r < self.tainted_bits.len() {
@@ -461,8 +461,8 @@ impl L0Verifier {
                 Diag.new(
                     DiagCode.E0796,
                     "VerifiabilityBudgetExceeded: function `" ++ qn ++ "` required "
-                    ++ text.from_int(seed.l1_z3_queries) ++ " L1/Z3 query(ies), exceeding budget max_z3_per_fn="
-                    ++ text.from_int(self.max_z3_per_fn),
+                        ++ text.from_int(seed.l1_z3_queries) ++ " L1/Z3 query(ies), exceeding budget max_z3_per_fn="
+                        ++ text.from_int(self.max_z3_per_fn),
                     "strengthen local contracts/invariants for L0 discharge or raise `max_z3_per_fn`",
                     d.span
                 )
@@ -545,7 +545,7 @@ impl L0Verifier {
         st syntax.StmtNode,
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) {
         let iv = self.eval_expr(arena, st.expr, env, types, v_inc(depth))
         let pre_bind_env = env.clone_env()
@@ -701,17 +701,17 @@ impl L0Verifier {
             let b_is_int = is_scalar_int_type_head(b_under, types)
                 || is_repr_unit_enum_name(bound_ty_name, types)
                 || (b_unknown && st.expr.is_some()
-                && expr_is_proven_int_in_env(arena, st.expr, pre_bind_env, 0))
+                    && expr_is_proven_int_in_env(arena, st.expr, pre_bind_env, 0))
             let b_is_i64 = b_under == "Int" || b_under == "Int64"
                 || (b_unknown && st.expr.is_some()
-                && expr_is_proven_i64_in_env(arena, st.expr, pre_bind_env, 0))
+                    && expr_is_proven_i64_in_env(arena, st.expr, pre_bind_env, 0))
             let b_el = if !ann_elem.is_empty() { ann_elem } else { self.lookup_active_var_elem(st.name) }
             let b_is_int_arr = bound_ty_name == "Bytes"
                 || (bound_ty_name == "List" && is_scalar_int_type_head(b_el, types))
             let rhs_non_refl = !b_is_int && ((st.expr.is_some()
-                    && self.expr_may_be_non_reflexive(arena, st.expr, pre_bind_env, 0))
-                || (list_has_text(self.active_tparam_names, bound_ty_name)
-                    && !self.trait_state.registry.bounds_have_law_kind(
+                        && self.expr_may_be_non_reflexive(arena, st.expr, pre_bind_env, 0))
+                    || (list_has_text(self.active_tparam_names, bound_ty_name)
+                        && !self.trait_state.registry.bounds_have_law_kind(
                         self.lookup_active_tparam_bounds(bound_ty_name), TraitLawKind.TlEqRefl
             )))
             if rhs_non_refl {
@@ -919,10 +919,10 @@ impl L0Verifier {
     }
 }
 
-pure fn refine_env_parity_from_cond(arena syntax.AstArena, cn syntax.ExprNode, op_tag UInt8, inout env L0Env) {
+pure fn refine_env_parity_from_cond(arena syntax.AstArena, cn syntax.ExprNode, op_tag u8, inout env L0Env) {
     if op_tag != syntax.BinOpKind.BinEq.tag() && op_tag != syntax.BinOpKind.BinNe.tag() { return }
     var mod_eid = syntax.ExprId.none()
-    var c_opt Option[Int] = None
+    var c_opt Option[int] = None
     match arena_get_expr(arena, cn.lhs) {
         Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExBinary.tag()
             && ln.bin_op.tag() == syntax.BinOpKind.BinRem.tag() {

@@ -9,15 +9,15 @@
 
 import std.core.{Add, Sub, Mul, Div, Rem, Neg, Eq, Ord, Display, Zero, Default}
 
-const BIGINT_BASE Int = 1000000000
+const BIGINT_BASE int = 1000000000
 
 /// Arbitrary-precision signed integer stored in little-endian base-10^9 limbs.
 pub record BigInt {
-    neg   Bool
-    limbs List[Int]
+    neg   bool
+    limbs List[int]
 }
 
-pure fn bigint_norm_limbs(xs List[Int]) List[Int] {
+pure fn bigint_norm_limbs(xs List[int]) List[int] {
     var out = xs
     while len(out) > 0 && out[len(out) - 1] == 0 {
         discard out.pop()
@@ -25,7 +25,7 @@ pure fn bigint_norm_limbs(xs List[Int]) List[Int] {
     out
 }
 
-pure fn bigint_make(neg Bool, limbs List[Int]) BigInt
+pure fn bigint_make(neg bool, limbs List[int]) BigInt
     ensures len(result.limbs) > 0 || !result.neg
 {
     let norm = bigint_norm_limbs(limbs)
@@ -36,7 +36,7 @@ pure fn bigint_make(neg Bool, limbs List[Int]) BigInt
     }
 }
 
-pure fn bigint_mag_cmp(a List[Int], b List[Int]) Int
+pure fn bigint_mag_cmp(a List[int], b List[int]) int
     ensures result >= -1 && result <= 1
     ensures (result == 0) == (len(a) == len(b) && forall k in 0..len(a) { a[k] == b[k] })
 {
@@ -66,7 +66,7 @@ pure fn bigint_mag_cmp(a List[Int], b List[Int]) Int
     0
 }
 
-pure fn bigint_cmp_raw(a_neg Bool, a_limbs List[Int], b_neg Bool, b_limbs List[Int]) Int
+pure fn bigint_cmp_raw(a_neg bool, a_limbs List[int], b_neg bool, b_limbs List[int]) int
     ensures result >= -1 && result <= 1
     ensures (result == 0) == ((len(a_limbs) == 0 && len(b_limbs) == 0) || (a_neg == b_neg && len(a_limbs) == len(b_limbs) && forall k in 0..len(a_limbs) { a_limbs[k] == b_limbs[k] }))
     ensures (result < 0) == (!(len(a_limbs) == 0 && len(b_limbs) == 0) && ((a_neg && !b_neg) || (a_neg == b_neg && ((!a_neg && (len(a_limbs) < len(b_limbs) || (len(a_limbs) == len(b_limbs) && exists k in 0..len(a_limbs) { a_limbs[k] < b_limbs[k] && forall j in (k + 1)..len(a_limbs) { a_limbs[j] == b_limbs[j] } }))) || (a_neg && (len(a_limbs) > len(b_limbs) || (len(a_limbs) == len(b_limbs) && exists k in 0..len(a_limbs) { a_limbs[k] > b_limbs[k] && forall j in (k + 1)..len(a_limbs) { a_limbs[j] == b_limbs[j] } })))))))
@@ -103,11 +103,11 @@ pure fn bigint_cmp_raw(a_neg Bool, a_limbs List[Int], b_neg Bool, b_limbs List[I
     0
 }
 
-pure fn bigint_mag_add(a List[Int], b List[Int]) List[Int] {
+pure fn bigint_mag_add(a List[int], b List[int]) List[int] {
     let la = len(a)
     let lb = len(b)
     let n = if la > lb { la } else { lb }
-    var out List[Int] = []
+    var out List[int] = []
     var carry = 0
     var i = 0
     while i < n {
@@ -130,10 +130,10 @@ pure fn bigint_mag_add(a List[Int], b List[Int]) List[Int] {
 }
 
 // Requires magnitude `a >= b`.
-pure fn bigint_mag_sub(a List[Int], b List[Int]) List[Int] {
+pure fn bigint_mag_sub(a List[int], b List[int]) List[int] {
     let la = len(a)
     let lb = len(b)
-    var out List[Int] = []
+    var out List[int] = []
     var borrow = 0
     var i = 0
     while i < la {
@@ -152,13 +152,13 @@ pure fn bigint_mag_sub(a List[Int], b List[Int]) List[Int] {
     bigint_norm_limbs(out)
 }
 
-pure fn bigint_mag_mul_small(a List[Int], m Int) List[Int] {
+pure fn bigint_mag_mul_small(a List[int], m int) List[int] {
     if m <= 0 || len(a) == 0 {
-        let empty List[Int] = []
+        let empty List[int] = []
         return empty
     }
     let la = len(a)
-    var out List[Int] = []
+    var out List[int] = []
     var carry = 0
     var i = 0
     while i < la {
@@ -173,14 +173,14 @@ pure fn bigint_mag_mul_small(a List[Int], m Int) List[Int] {
     bigint_norm_limbs(out)
 }
 
-pure fn bigint_mag_mul(a List[Int], b List[Int]) List[Int] {
+pure fn bigint_mag_mul(a List[int], b List[int]) List[int] {
     let la = len(a)
     let lb = len(b)
     if la == 0 || lb == 0 {
-        let empty List[Int] = []
+        let empty List[int] = []
         return empty
     }
-    var res List[Int] = list_filled(wrapping { la + lb }, 0)
+    var res List[int] = list_filled(wrapping { la + lb }, 0)
     var i = 0
     while i < la {
         let ai = a[i]
@@ -205,13 +205,13 @@ pure fn bigint_mag_mul(a List[Int], b List[Int]) List[Int] {
     bigint_norm_limbs(res)
 }
 
-pure fn bigint_mag_prepend_limb(xs List[Int], limb Int) List[Int] {
+pure fn bigint_mag_prepend_limb(xs List[int], limb int) List[int] {
     let n = len(xs)
     if n == 0 && limb == 0 {
-        let empty List[Int] = []
+        let empty List[int] = []
         return empty
     }
-    var out List[Int] = [limb]
+    var out List[int] = [limb]
     var i = 0
     while i < n {
         out = push(out, xs[i])
@@ -221,15 +221,15 @@ pure fn bigint_mag_prepend_limb(xs List[Int], limb Int) List[Int] {
 }
 
 // Requires `len(b) > 0`. Returns `(quotient_limbs, remainder_limbs)`.
-pure fn bigint_mag_div_rem(a List[Int], b List[Int]) (List[Int], List[Int]) {
+pure fn bigint_mag_div_rem(a List[int], b List[int]) (List[int], List[int]) {
     let cmp0 = bigint_mag_cmp(a, b)
     if cmp0 < 0 {
-        let empty List[Int] = []
+        let empty List[int] = []
         return (empty, a)
     }
     if cmp0 == 0 {
-        let one List[Int] = [1]
-        let empty List[Int] = []
+        let one List[int] = [1]
+        let empty List[int] = []
         return (one, empty)
     }
     let la = len(a)
@@ -237,10 +237,10 @@ pure fn bigint_mag_div_rem(a List[Int], b List[Int]) (List[Int], List[Int]) {
     if lb == 1 {
         let d = b[0]
         if d <= 0 {
-            let empty List[Int] = []
+            let empty List[int] = []
             return (empty, empty)
         }
-        var q List[Int] = list_filled(la, 0)
+        var q List[int] = list_filled(la, 0)
         var rem = 0
         var i = la - 1
         while i >= 0 {
@@ -250,15 +250,15 @@ pure fn bigint_mag_div_rem(a List[Int], b List[Int]) (List[Int], List[Int]) {
             i -= 1
         }
         let r_limbs = if rem == 0 {
-            let empty List[Int] = []
+            let empty List[int] = []
             empty
         } else {
             [rem]
         }
         return (bigint_norm_limbs(q), r_limbs)
     }
-    var q List[Int] = list_filled(la, 0)
-    var rem List[Int] = []
+    var q List[int] = list_filled(la, 0)
+    var rem List[int] = []
     var i = la - 1
     while i >= 0 {
         rem = bigint_mag_prepend_limb(rem, a[i])
@@ -295,7 +295,7 @@ impl BigInt {
     pub pure fn zero() BigInt
         ensures !result.neg && len(result.limbs) == 0
     {
-        let empty List[Int] = []
+        let empty List[int] = []
         BigInt { neg = false, limbs = empty }
     }
 
@@ -307,7 +307,7 @@ impl BigInt {
     }
 
     /// Converts any signed 64-bit `Int` (including `Int64::MIN`) into an exact `BigInt`.
-    pub pure fn from(n Int) BigInt
+    pub pure fn from(n int) BigInt
         ensures n != 0 || (!result.neg && len(result.limbs) == 0)
         ensures n >= 0 || result.neg
         ensures n <= 0 || !result.neg
@@ -320,7 +320,7 @@ impl BigInt {
             return BigInt { neg = true, limbs = [854775808, 223372036, 9] }
         }
         var mag = if n < 0 { 0 - n } else { n }
-        var limbs List[Int] = []
+        var limbs List[int] = []
         while mag > 0
             invariant mag >= 0
         {
@@ -378,7 +378,7 @@ impl BigInt {
             }
             idx += 1
         }
-        var limbs List[Int] = []
+        var limbs List[int] = []
         var chunk_end = end
         while chunk_end > start
             invariant start <= chunk_end && chunk_end <= end
@@ -404,15 +404,15 @@ impl BigInt {
         }
     }
 
-    pub pure fn is_zero(self) Bool {
+    pub pure fn is_zero(self) bool {
         len(self.limbs) == 0
     }
 
-    pub pure fn is_negative(self) Bool {
+    pub pure fn is_negative(self) bool {
         self.neg && len(self.limbs) > 0
     }
 
-    pub pure fn is_positive(self) Bool {
+    pub pure fn is_positive(self) bool {
         !self.neg && len(self.limbs) > 0
     }
 
@@ -434,11 +434,11 @@ impl BigInt {
         }
     }
 
-    pub pure fn cmp(self, other BigInt) Int {
+    pub pure fn cmp(self, other BigInt) int {
         bigint_cmp_raw(self.neg, self.limbs, other.neg, other.limbs)
     }
 
-    pub pure fn eq(self, other BigInt) Bool {
+    pub pure fn eq(self, other BigInt) bool {
         self.cmp(other) == 0
     }
 
@@ -531,7 +531,7 @@ impl BigInt {
     }
 
     /// Binary exponentiation (`self^exp` for non-negative `exp`).
-    pub pure fn pow(self, exp Int) BigInt
+    pub pure fn pow(self, exp int) BigInt
         requires exp >= 0
         ensures len(result.limbs) > 0 || !result.neg
     {
@@ -557,7 +557,7 @@ impl BigInt {
     }
 
     /// Converts to signed 64-bit `Int` if value fits in `[Int64::MIN, Int64::MAX]`.
-    pub pure fn to_int(self) Option[Int]
+    pub pure fn to_int(self) Option[int]
         ensures match result { Some(v) => len(self.limbs) != 0 || v == 0, None => len(self.limbs) > 0 }
     {
         if len(self.limbs) == 0 {
@@ -677,7 +677,7 @@ impl Neg for BigInt {
 }
 
 impl PartialEq for BigInt {
-    pub pure fn eq(self, other BigInt) Bool {
+    pub pure fn eq(self, other BigInt) bool {
         self.cmp(other) == 0
     }
 }
@@ -685,13 +685,13 @@ impl PartialEq for BigInt {
 impl Eq for BigInt {}
 
 impl PartialOrd for BigInt {
-    pub pure fn partial_cmp(self, other BigInt) Option[Int] {
+    pub pure fn partial_cmp(self, other BigInt) Option[int] {
         Some(bigint_cmp_raw(self.neg, self.limbs, other.neg, other.limbs))
     }
 }
 
 impl Ord for BigInt {
-    pub pure fn cmp(self, other BigInt) Int {
+    pub pure fn cmp(self, other BigInt) int {
         bigint_cmp_raw(self.neg, self.limbs, other.neg, other.limbs)
     }
 }

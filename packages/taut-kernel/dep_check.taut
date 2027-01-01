@@ -12,7 +12,7 @@ import std.text
 // 1. Environment Declaration & Local Context Types
 // =========================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum DepDeclKind {
     DeclAxiom = 0
@@ -24,9 +24,9 @@ pub enum DepDeclKind {
 
 pub record DepRecRule {
     pub ctor_name           Text
-    pub num_fields          Int
-    pub rec_field_positions List[Int]
-    where num_fields >= 0
+    pub num_fields          int
+    pub rec_field_positions List[int]
+        where num_fields >= 0
 }
 
 pub record DepCtorInput {
@@ -43,17 +43,17 @@ impl DepCtorInput {
 pub record DepIndInput {
     pub name         Text
     pub level_params List[Text]
-    pub num_params   Int
+    pub num_params   int
     pub ty           TermId
     pub ctors        List[DepCtorInput]
-    where num_params >= 0
+        where num_params >= 0
 }
 
 impl DepIndInput {
     pub pure fn new(
         name Text,
         level_params List[Text],
-        num_params Int,
+        num_params int,
         ty TermId,
         ctors List[DepCtorInput]
     ) DepIndInput
@@ -68,7 +68,7 @@ pub record DepDefInput {
     pub level_params List[Text]
     pub ty           TermId
     pub val          TermId
-    pub is_theorem   Bool
+    pub is_theorem   bool
 }
 
 impl DepDefInput {
@@ -77,7 +77,7 @@ impl DepDefInput {
         level_params List[Text],
         ty TermId,
         val TermId,
-        is_theorem Bool
+        is_theorem bool
     ) DepDefInput {
         DepDefInput { name, level_params, ty, val, is_theorem }
     }
@@ -89,16 +89,16 @@ pub record DepEnvEntry {
     pub level_params         List[Text]
     pub ty                   TermId
     pub val                  Option[TermId]
-    pub is_theorem           Bool
+    pub is_theorem           bool
     pub ind_name             Text
-    pub num_params           Int
-    pub num_indices          Int
-    pub num_minors           Int
-    pub num_fields           Int
+    pub num_params           int
+    pub num_indices          int
+    pub num_minors           int
+    pub num_fields           int
     pub sort_level           LevelId
-    pub is_subsingleton_prop Bool
+    pub is_subsingleton_prop bool
     pub rules                List[DepRecRule]
-    where num_params >= 0 && num_indices >= 0 && num_minors >= 0 && num_fields >= 0
+        where num_params >= 0 && num_indices >= 0 && num_minors >= 0 && num_fields >= 0
 }
 
 pub record LocalEntry {
@@ -165,7 +165,7 @@ pure fn filter_dep_entries(xs List[DepEnvEntry], name Text) List[DepEnvEntry] {
     kept
 }
 
-pure fn list_contains_int(xs List[Int], target Int) Bool {
+pure fn list_contains_int(xs List[int], target int) bool {
     let n = xs.len()
     var i = 0
     while i < n {
@@ -177,7 +177,7 @@ pure fn list_contains_int(xs List[Int], target Int) Bool {
     false
 }
 
-pure fn slice_term_ids(xs List[TermId], start Int, end Int) List[TermId] {
+pure fn slice_term_ids(xs List[TermId], start int, end int) List[TermId] {
     var out List[TermId] = []
     if start < 0 || end <= start {
         return out
@@ -195,14 +195,14 @@ pure fn slice_term_ids(xs List[TermId], start Int, end Int) List[TermId] {
 // 2. Dependent Type Kernel (`DepKernel`)
 // =========================================================================
 
-pub const DEP_DEFAULT_FUEL Int = 8192
+pub const DEP_DEFAULT_FUEL int = 8192
 
 pub record DepKernel {
     pub levels   LevelArena
     pub terms    TermArena
     pub entries  List[DepEnvEntry]
-    pub next_fv  Int
-    pub max_fuel Int
+    pub next_fv  int
+    pub max_fuel int
 }
 
 impl DepKernel {
@@ -246,7 +246,7 @@ impl DepKernel {
         None
     }
 
-    pub pure fn has_entry(self, name Text) Bool
+    pub pure fn has_entry(self, name Text) bool
         ensures self.entries.len() == 0 => !result
     {
         if self.entries.len() == 0 {
@@ -264,7 +264,7 @@ impl DepKernel {
         self.entries = filter_dep_entries(self.entries, name)
     }
 
-    pub pure fn set_entry_subsingleton(inout self, name Text, flag Bool)
+    pub pure fn set_entry_subsingleton(inout self, name Text, flag bool)
         ensures self.entries.len() == old(self.entries.len())
     {
         let n = self.entries.len()
@@ -312,7 +312,7 @@ impl DepKernel {
     // Fuel-Bounded WHNF (`beta` / `delta` / `iota` / `zeta` / guarded `Fix`)
     // ---------------------------------------------------------------------
 
-    pub pure fn whnf(inout self, ctx LocalCtx, tid TermId, fuel Int) Result[TermId, KernelErr]
+    pub pure fn whnf(inout self, ctx LocalCtx, tid TermId, fuel int) Result[TermId, KernelErr]
         requires fuel >= 0
         ensures match result {
         Ok(_) => fuel > 0
@@ -610,7 +610,7 @@ impl DepKernel {
     // Definitional Conversion (`is_def_eq`: WHNF + Proof Irrelevance + Eta)
     // ---------------------------------------------------------------------
 
-    pub pure fn is_def_eq(inout self, ctx LocalCtx, a TermId, b TermId, fuel Int) Result[Bool, KernelErr]
+    pub pure fn is_def_eq(inout self, ctx LocalCtx, a TermId, b TermId, fuel int) Result[bool, KernelErr]
         requires fuel >= 0
         ensures match result {
         Ok(_) => fuel > 0
@@ -793,7 +793,7 @@ impl DepKernel {
     // Bidirectional Type Inference & Type Checking
     // ---------------------------------------------------------------------
 
-    pub pure fn infer_sort(inout self, ctx LocalCtx, tid TermId, fuel Int) Result[LevelId, KernelErr]
+    pub pure fn infer_sort(inout self, ctx LocalCtx, tid TermId, fuel int) Result[LevelId, KernelErr]
         requires fuel >= 0
         ensures match result {
         Ok(_) => fuel > 0
@@ -820,7 +820,7 @@ impl DepKernel {
         }
     }
 
-    pub pure fn infer_type(inout self, ctx LocalCtx, tid TermId, fuel Int) Result[TermId, KernelErr]
+    pub pure fn infer_type(inout self, ctx LocalCtx, tid TermId, fuel int) Result[TermId, KernelErr]
         requires fuel >= 0
         ensures match result {
         Ok(_) => fuel > 0
@@ -994,8 +994,8 @@ impl DepKernel {
         ctx LocalCtx,
         term TermId,
         expected TermId,
-        fuel Int
-    ) Result[Bool, KernelErr]
+        fuel int
+    ) Result[bool, KernelErr]
         requires fuel >= 0
         ensures match result {
         Ok(_) => fuel > 0
@@ -1029,7 +1029,7 @@ impl DepKernel {
         name Text,
         level_params List[Text],
         ty TermId
-    ) Result[Bool, KernelErr]
+    ) Result[bool, KernelErr]
         ensures match result {
         Ok(_) => self.entries.len() >= 1
         Err(_) => true
@@ -1079,7 +1079,7 @@ impl DepKernel {
         level_params List[Text],
         ty TermId,
         policy DepAxiomPolicy
-    ) Result[Bool, KernelErr]
+    ) Result[bool, KernelErr]
         ensures match result {
         Ok(_) => self.entries.len() >= 1
         Err(_) => true
@@ -1098,7 +1098,7 @@ impl DepKernel {
         Ok(true)
     }
 
-    pub pure fn add_def(inout self, decl DepDefInput) Result[Bool, KernelErr]
+    pub pure fn add_def(inout self, decl DepDefInput) Result[bool, KernelErr]
         ensures match result {
         Ok(_) => self.entries.len() >= 1
         Err(_) => true
@@ -1150,10 +1150,10 @@ impl DepKernel {
 
 /// Fail-closed Boolean policy law for `K5` (strict no-sorry + explicit allowlist).
 pub pure fn dep_axiom_policy_permits(
-    strict_no_sorry Bool,
-    is_forbidden Bool,
-    in_allowlist Bool
-) Bool
+    strict_no_sorry bool,
+    is_forbidden bool,
+    in_allowlist bool
+) bool
     ensures (strict_no_sorry && is_forbidden) => !result
     ensures !in_allowlist => !result
     ensures result == (!(strict_no_sorry && is_forbidden) && in_allowlist)
@@ -1162,16 +1162,16 @@ pub pure fn dep_axiom_policy_permits(
 }
 
 /// Fail-closed predicate matching proof-escape / sorry axioms (`K5`).
-pub pure fn is_forbidden_dep_axiom(name Text) Bool {
+pub pure fn is_forbidden_dep_axiom(name Text) bool {
     name.match(
         "sorry" | "sorryAx" | "admit" | "Lean.ofReduceBool" | "Lean.trustCompiler"
-        | "Taut.CertifiedOmega" | "unsafe" | "implemented_by" | "native_decide"
+            | "Taut.CertifiedOmega" | "unsafe" | "implemented_by" | "native_decide"
     )
 }
 
 /// Explicit fail-closed axiom verification policy for `DepKernel` / `DepBundleCodec` (`K5`).
 pub record DepAxiomPolicy {
-    pub strict_no_sorry Bool
+    pub strict_no_sorry bool
     pub allow_axioms    List[Text]
 }
 
@@ -1185,7 +1185,7 @@ impl DepAxiomPolicy {
         DepAxiomPolicy { strict_no_sorry = self.strict_no_sorry, allow_axioms }
     }
 
-    pub pure fn is_permitted(self, name Text) Bool
+    pub pure fn is_permitted(self, name Text) bool
         ensures self.allow_axioms.len() == 0 => !result
     {
         if self.allow_axioms.len() == 0 {

@@ -13,9 +13,9 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        fn_idx Int,
+        fn_idx int,
         env EffectEnv,
-        depth Int
+        depth int
     ) Text {
         if !eid.is_some() || depth > 24 {
             return ""
@@ -258,9 +258,9 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         stmts List[syntax.StmtId],
-        fn_idx Int,
+        fn_idx int,
         env EffectEnv,
-        depth Int
+        depth int
     ) Text {
         let n = stmts.len()
         if n == 0 || depth > 24 {
@@ -274,7 +274,7 @@ impl EffectAnalyzer {
                 match arena_get_stmt(arena, stmts[i]) {
                     Some(st) => {
                         if (st.kind.tag() == syntax.StmtKind.StLet.tag()
-                            || st.kind.tag() == syntax.StmtKind.StVar.tag())
+                                || st.kind.tag() == syntax.StmtKind.StVar.tag())
                             && !st.name.is_empty() && st.name != "_" {
                             let explicit = effect_resolve_type_with_params(
                                 self.type_aliases,
@@ -318,12 +318,12 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         args List[syntax.ExprId],
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         env EffectEnv,
         inout res ExprEffectRes,
-        depth Int
+        depth int
     ) {
         var ai = 0
         while ai < args.len() {
@@ -360,12 +360,12 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         args List[syntax.ExprId],
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         inout env EffectEnv,
         inout res ExprEffectRes,
-        depth Int
+        depth int
     ) {
         var ai = 0
         while ai < args.len() {
@@ -403,12 +403,12 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         en syntax.ExprNode,
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         inout env EffectEnv,
         outer_decls List[Text],
-        depth Int
+        depth int
     ) ExprEffectRes {
         var res = ExprEffectRes.empty()
         let mname = en.text
@@ -416,29 +416,40 @@ impl EffectAnalyzer {
             Some(recv) => {
                 if recv.kind.tag() == syntax.ExprKind.ExField.tag() {
                     if recv.text == "BigInt" && effect_is_bigint_method(mname) {
-                        res.mask.heap_alloc = true; res.mask.may_trap = true; return res
+                        res.mask.heap_alloc = true
+                        res.mask.may_trap = true
+                        return res
                     }
                     if recv.text == "JsonValue" && effect_is_json_method(mname) {
-                        res.mask.heap_alloc = true; res.mask.may_trap = true; return res
+                        res.mask.heap_alloc = true
+                        res.mask.may_trap = true
+                        return res
                     }
                     if effect_is_builder_or_wire_static_call(recv.text, mname) {
-                        res.mask.heap_alloc = true; return res
+                        res.mask.heap_alloc = true
+                        return res
                     }
                 }
                 if recv.kind.tag() == syntax.ExprKind.ExIdent.tag()
                     && EffectAnalyzer.lookup_alias(env.aliases, recv.text).is_none() {
                     if recv.text == "BigInt" && effect_is_bigint_method(mname) {
-                        res.mask.heap_alloc = true; res.mask.may_trap = true; return res
+                        res.mask.heap_alloc = true
+                        res.mask.may_trap = true
+                        return res
                     }
                     if recv.text == "JsonValue" && effect_is_json_method(mname) {
-                        res.mask.heap_alloc = true; res.mask.may_trap = true; return res
+                        res.mask.heap_alloc = true
+                        res.mask.may_trap = true
+                        return res
                     }
                     if effect_is_builder_or_wire_static_call(recv.text, mname) {
-                        res.mask.heap_alloc = true; return res
+                        res.mask.heap_alloc = true
+                        return res
                     }
                     if effect_is_pure_crypto_mod_call(recv.text, mname)
                         || effect_is_pure_cross_pkg_mod_call(recv.text, mname) {
-                        res.mask.heap_alloc = true; return res
+                        res.mask.heap_alloc = true
+                        return res
                     }
                     if effect_is_pure_math_mod_call(recv.text, mname) {
                         return res
@@ -454,7 +465,9 @@ impl EffectAnalyzer {
                             res,
                             depth
                         )
-                        res.mask.io = true; res.mask.heap_alloc = true; return res
+                        res.mask.io = true
+                        res.mask.heap_alloc = true
+                        return res
                     }
                     if effect_is_pure_scalar_static_call(recv.text, mname) {
                         self.propagate_arg_closure_mutations(
@@ -496,7 +509,8 @@ impl EffectAnalyzer {
                             res,
                             depth
                         )
-                        res.mask.heap_alloc = true; return res
+                        res.mask.heap_alloc = true
+                        return res
                     }
                     if !list_has_text(env.scope_vars, recv.text)
                         && env.lookup_var_ty(recv.text).is_empty()
@@ -510,7 +524,8 @@ impl EffectAnalyzer {
                     }
                     if !mname.is_empty() && effect_is_upper_ascii(mname.byte_at(0)) {
                         self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
-                        res.mask.heap_alloc = true; return res
+                        res.mask.heap_alloc = true
+                        return res
                     }
                     let cidx = self.find_idx(recv.text ++ "." ++ mname)
                     if cidx >= 0 && cidx < self.summaries.len() {
@@ -532,7 +547,7 @@ impl EffectAnalyzer {
                         && env.lookup_var_ty(recv.text).is_empty()
                         && self.find_idx(recv.text) < 0
                         && (effect_is_pure_syntax_parser_call("syntax", recv.text, mname)
-                        || (recv.text == "AtomicInt" && mname == "new")) {
+                            || (recv.text == "AtomicInt" && mname == "new")) {
                         self.propagate_arg_closure_mutations(
                             arena,
                             en.args,
@@ -543,7 +558,8 @@ impl EffectAnalyzer {
                             res,
                             depth
                         )
-                        res.mask.heap_alloc = true; return res
+                        res.mask.heap_alloc = true
+                        return res
                     }
                     let recv_is_unshadowed = !list_has_text(env.scope_vars, recv.text)
                         && !list_has_text(outer_decls, recv.text)
@@ -551,11 +567,11 @@ impl EffectAnalyzer {
                         && self.find_idx(recv.text) < 0
                     if recv_is_unshadowed
                         && ((((mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text))
-                            || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text)))
-                        || (recv.text.match("Wrapping" | "Saturating" | "ModInt") && mname.match("new" | "from_bits" | "try_from"))
-                        || (recv.text.match("Ptr" | "MutPtr") && mname.match("of" | "null" | "from_int"))
-                        || (recv.text.match("types" | "core")
-                            && effect_is_pure_std_zero_heap_intrinsic(mname))) {
+                                || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text)))
+                            || (recv.text.match("Wrapping" | "Saturating" | "ModInt") && mname.match("new" | "from_bits" | "try_from"))
+                            || (recv.text.match("Ptr" | "MutPtr") && mname.match("of" | "null" | "from_int"))
+                            || (recv.text.match("types" | "core")
+                                && effect_is_pure_std_zero_heap_intrinsic(mname))) {
                         self.propagate_arg_closure_mutations(
                             arena,
                             en.args,
@@ -611,7 +627,7 @@ impl EffectAnalyzer {
                             return res
                         }
                         if (recv.text.match("List" | "Bytes" | "Map" | "Set" | "TextBuilder" | "Text" | "text")
-                            && (effect_is_allocating_static_call(mname) || effect_is_extra_alloc_static_call(mname)))
+                                && (effect_is_allocating_static_call(mname) || effect_is_extra_alloc_static_call(mname)))
                             || effect_is_pure_syntax_parser_call(qmod, recv.text, mname) {
                             self.propagate_arg_closure_mutations(
                                 arena,
@@ -623,11 +639,13 @@ impl EffectAnalyzer {
                                 res,
                                 depth
                             )
-                            res.mask.heap_alloc = true; return res
+                            res.mask.heap_alloc = true
+                            return res
                         }
                         if !mname.is_empty() && effect_is_upper_ascii(mname.byte_at(0)) {
                             self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
-                            res.mask.heap_alloc = true; return res
+                            res.mask.heap_alloc = true
+                            return res
                         }
                         let qcidx = self.find_idx(recv.text ++ "." ++ mname)
                         if qcidx >= 0 && qcidx < self.summaries.len() {
@@ -638,9 +656,9 @@ impl EffectAnalyzer {
                         }
                         if effect_is_pure_syntax_static_ctor(qmod, recv.text, mname)
                             || (((mname == "from" || mname == "try_from") && list_has_text(self.nominal_types, recv.text))
-                            || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text)))
+                                || (mname == "from_tag" && list_has_text(self.ffi_repr_enums, recv.text)))
                             || (recv.text.match("Wrapping" | "Saturating" | "ModInt")
-                            && mname.match("new" | "from_bits" | "try_from")) {
+                                && mname.match("new" | "from_bits" | "try_from")) {
                             self.propagate_arg_closure_mutations(
                                 arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth
                             )
@@ -856,13 +874,18 @@ impl EffectAnalyzer {
                 return res
             }
             if effect_is_bigint_ty(recv_head) && effect_is_bigint_method(mname) {
-                res.mask.heap_alloc = true; res.mask.may_trap = true; return res
+                res.mask.heap_alloc = true
+                res.mask.may_trap = true
+                return res
             }
             if effect_is_json_ty(recv_head) && effect_is_json_method(mname) {
-                res.mask.heap_alloc = true; res.mask.may_trap = true; return res
+                res.mask.heap_alloc = true
+                res.mask.may_trap = true
+                return res
             }
             if effect_is_builder_or_wire_inst_call(recv_head, mname) {
-                res.mask.heap_alloc = true; return res
+                res.mask.heap_alloc = true
+                return res
             }
             let (is_simd_i, simd_i_trap) = effect_classify_simd_instance_call(short_head, mname)
             if is_simd_i {
@@ -872,7 +895,7 @@ impl EffectAnalyzer {
             if mname.match("as" | "as?" | "wrapping_as" | "match" | "tag" | "raw")
                 || effect_is_atomic_instance_method(short_head, mname)
                 || (recv_head.match("Wrapping" | "Saturating" | "ModInt")
-                && mname.match("new" | "from_bits" | "try_from" | "rotate_left" | "rotate_right" | "pow" | "inv"))
+                    && mname.match("new" | "from_bits" | "try_from" | "rotate_left" | "rotate_right" | "pow" | "inv"))
                 || (mname == "name" && en.args.len() == 0 && list_has_text(self.enum_name_types, short_head))
                 || (recv_head.starts_with("syntax.") && mname.match("is_some" | "is_none" | "is_valid" | "is_dummy")) {
                 return res
@@ -934,11 +957,11 @@ impl EffectAnalyzer {
         en syntax.ExprNode,
         recv_ty Text,
         mname Text,
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         env EffectEnv,
-        depth Int
+        depth int
     ) ExprEffectRes {
         var res = ExprEffectRes.empty()
         if effect_is_allocating_method(mname) {
@@ -978,23 +1001,29 @@ impl EffectAnalyzer {
         }
         if (!recv_ty.is_empty() && effect_is_alloc_known_builtin_method(mname))
             || mname.match("trim_start" | "trim_end" | "strip_prefix" | "strip_suffix" | "to_lower" | "to_upper"
-            | "replace" | "extend" | "append_range" | "keys" | "values" | "join"
-            | "push_u32_le" | "push_u32_be" | "push_u64_le" | "push_bytes" | "push_slice" | "push_str" | "push_bytes_range") {
-            res.mask.heap_alloc = true; return res
+                | "replace" | "extend" | "append_range" | "keys" | "values" | "join"
+                | "push_u32_le" | "push_u32_be" | "push_u64_le" | "push_bytes" | "push_slice" | "push_str" | "push_bytes_range") {
+            res.mask.heap_alloc = true
+            return res
         }
         if effect_is_bigint_method(mname) {
-            res.mask.heap_alloc = true; res.mask.may_trap = true; return res
+            res.mask.heap_alloc = true
+            res.mask.may_trap = true
+            return res
         }
         if effect_is_json_method(mname) {
-            res.mask.heap_alloc = true; res.mask.may_trap = true; return res
+            res.mask.heap_alloc = true
+            res.mask.may_trap = true
+            return res
         }
         if effect_is_text_builder_method(mname) {
-            res.mask.heap_alloc = true; return res
+            res.mask.heap_alloc = true
+            return res
         }
         if effect_is_ptr_instance_extra(recv_ty, mname)
             || (mname.match("clz" | "ctz" | "popcnt" | "bswap" | "rotl" | "rotr")
-            && canonical_prim_type_name(recv_ty).match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-                | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize")) {
+                && canonical_prim_type_name(recv_ty).match("Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+                    | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize")) {
             return res
         }
         discard res.mask.union_with(EffectMask.all())
@@ -1005,12 +1034,12 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         args List[syntax.ExprId],
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         inout env EffectEnv,
         outer_decls List[Text],
-        depth Int
+        depth int
     ) ExprEffectRes {
         var res = ExprEffectRes.empty()
         let nd = v_inc(depth)
@@ -1026,12 +1055,12 @@ impl EffectAnalyzer {
         self,
         arena syntax.AstArena,
         en syntax.ExprNode,
-        fn_idx Int,
-        has_l0 Bool,
-        in_wrapping Bool,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
         inout env EffectEnv,
         outer_decls List[Text],
-        depth Int
+        depth int
     ) ExprEffectRes {
         var res = ExprEffectRes.empty()
         let cal = match arena_get_expr(arena, en.lhs) {
@@ -1060,7 +1089,9 @@ impl EffectAnalyzer {
                                 res,
                                 depth
                             )
-                            res.mask.io = true; res.mask.heap_alloc = true; return res
+                            res.mask.io = true
+                            res.mask.heap_alloc = true
+                            return res
                         }
                         if effect_is_pure_scalar_static_call(base.text, cal.text) {
                             self.propagate_arg_closure_mutations(
@@ -1087,7 +1118,8 @@ impl EffectAnalyzer {
                                 res,
                                 depth
                             )
-                            res.mask.heap_alloc = true; return res
+                            res.mask.heap_alloc = true
+                            return res
                         }
                         if effect_is_pure_crypto_mod_call(base.text, cal.text)
                             || effect_is_pure_cross_pkg_mod_call(base.text, cal.text) {
@@ -1097,7 +1129,8 @@ impl EffectAnalyzer {
                         if effect_is_pure_math_mod_call(base.text, cal.text) { return res }
                         if !cal.text.is_empty() && effect_is_upper_ascii(cal.text.byte_at(0)) {
                             self.mark_args_escaped(arena, en.args, fn_idx, has_l0, in_wrapping, env, res, depth)
-                            res.mask.heap_alloc = true; return res
+                            res.mask.heap_alloc = true
+                            return res
                         }
                         let cidx0 = self.find_idx(base.text ++ "." ++ cal.text)
                         let cidx = if cidx0 >= 0 {
@@ -1126,7 +1159,8 @@ impl EffectAnalyzer {
                                 res,
                                 depth
                             )
-                            res.mask.heap_alloc = true; return res
+                            res.mask.heap_alloc = true
+                            return res
                         }
                         self.propagate_arg_closure_mutations(
                             arena,
@@ -1161,7 +1195,8 @@ impl EffectAnalyzer {
                                     res,
                                     depth
                                 )
-                                res.mask.heap_alloc = true; return res
+                                res.mask.heap_alloc = true
+                                return res
                             }
                             if effect_is_pure_syntax_static_ctor(qmod, base.text, cal.text) {
                                 self.propagate_arg_closure_mutations(

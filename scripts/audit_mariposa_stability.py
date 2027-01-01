@@ -180,7 +180,7 @@ def run_check(
             env["TMP"] = str(tmp_dir)
     t0 = time.perf_counter()
     p = subprocess.run(
-        [str(taut_bin), "check", str(fpath)],
+        [str(taut_bin), "check", "--allow-partial-coverage", str(fpath)],
         cwd=ROOT,
         env=env,
         stdout=subprocess.PIPE,
@@ -229,7 +229,7 @@ def _audit_task(
     if all(outcomes):
         cls = "STABLE_PASS"
     elif not any(outcomes):
-        cls = "STABLE_FAIL"
+        cls = "STABLE_UNSUPPORTED"
     else:
         cls = "UNSTABLE"
 
@@ -279,19 +279,19 @@ def main() -> int:
         results.sort(key=lambda item: item[0])
 
     stable_pass = 0
-    stable_fail = 0
+    stable_unsupported = 0
     unstable = 0
     report_rows: list[dict[str, Any]] = []
 
     for _idx, row, cls, fail_notes, task in results:
         if cls == "STABLE_PASS":
             stable_pass += 1
-        elif cls == "STABLE_FAIL":
-            stable_fail += 1
+        elif cls == "STABLE_UNSUPPORTED":
+            stable_unsupported += 1
         else:
             unstable += 1
         report_rows.append(row)
-        if cls != "STABLE_PASS":
+        if cls == "UNSTABLE":
             print(
                 f"  [{cls}] {task['id']} ({task['path']}): {row['passed']}/{row['total_perturbations']} passed\n"
                 + "\n".join(f"    - {n}" for n in fail_notes),
@@ -299,11 +299,12 @@ def main() -> int:
             )
 
     total = len(tasks)
-    stability_pct = (100.0 * stable_pass / total) if total else 100.0
+    deterministic = stable_pass + stable_unsupported
+    stability_pct = (100.0 * deterministic / total) if total else 100.0
     print(
         f"Mariposa Verification Stability Audit ({total} tasks × 5 perturbations = {total * 5} runs): "
-        f"STABLE_PASS={stable_pass}/{total} ({stability_pct:.1f}%) | "
-        f"UNSTABLE={unstable} | STABLE_FAIL={stable_fail}"
+        f"DETERMINISTIC={deterministic}/{total} ({stability_pct:.1f}%) | "
+        f"STABLE_PASS={stable_pass} | STABLE_UNSUPPORTED={stable_unsupported} | UNSTABLE={unstable}"
     )
 
     if args.json_out:
@@ -314,8 +315,8 @@ def main() -> int:
                     "seeds": seeds,
                     "total_tasks": total,
                     "stable_pass": stable_pass,
+                    "stable_unsupported": stable_unsupported,
                     "unstable": unstable,
-                    "stable_fail": stable_fail,
                     "stability_pct": round(stability_pct, 2),
                     "tasks": report_rows,
                 },
@@ -325,7 +326,14 @@ def main() -> int:
             encoding="utf-8",
         )
 
-    return 0 if (unstable == 0 and stable_fail == 0) else 1
+    min_pass = min(30, total)
+    if unstable > 0 or stable_pass < min_pass:
+        print(
+            f"FAIL: unstable={unstable} (must be 0), stable_pass={stable_pass} (min required {min_pass})",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

@@ -6,47 +6,47 @@
 import std.text
 
 // NFA state opcodes
-const OP_CHAR   Int = 1  // matches single byte `arg`
-const OP_ANY    Int = 2  // matches any byte except `\n`
-const OP_CLASS  Int = 3  // matches character class at `classes[arg]`
-const OP_SPLIT  Int = 4  // epsilon split to `out1` and `out2`
-const OP_JMP    Int = 5  // epsilon jump to `out1`
-const OP_MATCH  Int = 6  // accepting state
+const OP_CHAR   int = 1  // matches single byte `arg`
+const OP_ANY    int = 2  // matches any byte except `\n`
+const OP_CLASS  int = 3  // matches character class at `classes[arg]`
+const OP_SPLIT  int = 4  // epsilon split to `out1` and `out2`
+const OP_JMP    int = 5  // epsilon jump to `out1`
+const OP_MATCH  int = 6  // accepting state
 
 pub record CharClass {
-    negated Bool
-    ranges  List[Int]  // flat pairs [lo0, hi0, lo1, hi1, ...]
+    negated bool
+    ranges  List[int]  // flat pairs [lo0, hi0, lo1, hi1, ...]
 }
 
 pub record NfaState {
-    op   Int
-    arg  Int
-    out1 Int
-    out2 Int
+    op   int
+    arg  int
+    out1 int
+    out2 int
 }
 
 pub record Regex {
     states       List[NfaState]
     classes      List[CharClass]
-    start        Int
-    anchor_start Bool
-    anchor_end   Bool
+    start        int
+    anchor_start bool
+    anchor_end   bool
 }
 
 record Frag {
-    start Int
-    outs  List[Int]  // encoded patch targets: `state_idx * 2` for out1, `state_idx * 2 + 1` for out2
+    start int
+    outs  List[int]  // encoded patch targets: `state_idx * 2` for out1, `state_idx * 2 + 1` for out2
 }
 
 record Compiler {
     pat     Text
-    pos     Int
+    pos     int
     states  List[NfaState]
     classes List[CharClass]
     err     Text
 }
 
-pure fn add_state(inout c Compiler, op Int, arg Int, out1 Int, out2 Int) Int
+pure fn add_state(inout c Compiler, op int, arg int, out1 int, out2 int) int
     ensures result >= 0 && result < 1073741824
 {
     let id = len(c.states)
@@ -58,7 +58,7 @@ pure fn add_state(inout c Compiler, op Int, arg Int, out1 Int, out2 Int) Int
     id
 }
 
-pure fn patch_outs(inout c Compiler, outs List[Int], target Int) {
+pure fn patch_outs(inout c Compiler, outs List[int], target int) {
     var i = 0
     while i < len(outs)
         invariant 0 <= i && i <= len(outs)
@@ -78,7 +78,7 @@ pure fn patch_outs(inout c Compiler, outs List[Int], target Int) {
     }
 }
 
-pure fn append_ints(a List[Int], b List[Int]) List[Int] {
+pure fn append_ints(a List[int], b List[int]) List[int] {
     var out = a
     var i = 0
     while i < len(b)
@@ -90,8 +90,8 @@ pure fn append_ints(a List[Int], b List[Int]) List[Int] {
     out
 }
 
-pure fn add_builtin_class(inout c Compiler, kind Int) Int {
-    var rs List[Int] = []
+pure fn add_builtin_class(inout c Compiler, kind int) int {
+    var rs List[int] = []
     if kind == 100 { // \d
         rs = [48, 57]
     } else if kind == 119 { // \w
@@ -117,7 +117,7 @@ pure fn parse_char_class(inout c Compiler) Frag {
         neg = true
         pos += 1
     }
-    var rs List[Int] = []
+    var rs List[int] = []
     var closed = false
     while pos < n
         invariant pos >= 0
@@ -165,7 +165,7 @@ pure fn parse_char_class(inout c Compiler) Frag {
     Frag { start = sid, outs = [sid * 2] }
 }
 
-pure fn parse_atom(inout c Compiler, depth Int) Frag {
+pure fn parse_atom(inout c Compiler, depth int) Frag {
     if depth > 256 {
         c.err = "regex nesting depth exceeded"
         let s = add_state(c, OP_JMP, 0, -1, -1)
@@ -212,7 +212,7 @@ pure fn parse_atom(inout c Compiler, depth Int) Frag {
     Frag { start = sid, outs = [sid * 2] }
 }
 
-pure fn parse_repeat(inout c Compiler, depth Int) Frag {
+pure fn parse_repeat(inout c Compiler, depth int) Frag {
     if depth > 256 {
         c.err = "regex nesting depth exceeded"
         let s = add_state(c, OP_JMP, 0, -1, -1)
@@ -248,7 +248,7 @@ pure fn parse_repeat(inout c Compiler, depth Int) Frag {
     f
 }
 
-pure fn parse_concat(inout c Compiler, depth Int) Frag {
+pure fn parse_concat(inout c Compiler, depth int) Frag {
     if depth > 256 {
         c.err = "regex nesting depth exceeded"
         let s = add_state(c, OP_JMP, 0, -1, -1)
@@ -284,7 +284,7 @@ pure fn parse_concat(inout c Compiler, depth Int) Frag {
     acc
 }
 
-pure fn parse_alt(inout c Compiler, depth Int) Frag {
+pure fn parse_alt(inout c Compiler, depth int) Frag {
     if depth > 256 {
         c.err = "regex nesting depth exceeded"
         let s = add_state(c, OP_JMP, 0, -1, -1)
@@ -344,7 +344,7 @@ pub pure fn regex_compile(pattern Text) Result[Regex, Text]
     })
 }
 
-pure fn class_matches(cc CharClass, b Int) Bool {
+pure fn class_matches(cc CharClass, b int) bool {
     let nr = len(cc.ranges)
     var found = false
     var i = 0
@@ -360,7 +360,7 @@ pure fn class_matches(cc CharClass, b Int) Bool {
     if cc.negated { !found } else { found }
 }
 
-pure fn add_epsilon(re Regex, sid Int, gen Int, inout seen List[Int], inout dst List[Int], depth Int) {
+pure fn add_epsilon(re Regex, sid int, gen int, inout seen List[int], inout dst List[int], depth int) {
     if depth > 65536 || sid < 0 || sid >= len(re.states) || sid >= len(seen) {
         return
     }
@@ -379,7 +379,7 @@ pure fn add_epsilon(re Regex, sid Int, gen Int, inout seen List[Int], inout dst 
     }
 }
 
-pure fn states_has_match(re Regex, cur List[Int]) Bool {
+pure fn states_has_match(re Regex, cur List[int]) bool {
     var i = 0
     while i < len(cur)
         invariant 0 <= i && i <= len(cur)
@@ -395,7 +395,7 @@ pure fn states_has_match(re Regex, cur List[Int]) Bool {
 
 /// Runs Thompson NFA lock-step simulation from byte offset `start_pos`.
 /// Returns longest matching end offset (`>= start_pos`), or `-1` if no match.
-pure fn nfa_match_at(re Regex, text Text, start_pos Int, require_end Bool) Int
+pure fn nfa_match_at(re Regex, text Text, start_pos int, require_end bool) int
     ensures result >= -1 && result <= len(text)
 {
     let tlen = len(text)
@@ -403,9 +403,9 @@ pure fn nfa_match_at(re Regex, text Text, start_pos Int, require_end Bool) Int
         return -1
     }
     let nstates = len(re.states)
-    var seen List[Int] = list_filled(nstates, 0)
+    var seen List[int] = list_filled(nstates, 0)
     var gen = 1
-    var cur List[Int] = []
+    var cur List[int] = []
     add_epsilon(re, re.start, gen, seen, cur, 0)
 
     var best = -1
@@ -432,7 +432,7 @@ pure fn nfa_match_at(re Regex, text Text, start_pos Int, require_end Bool) Int
         } else {
             gen += 1
         }
-        var next List[Int] = []
+        var next List[int] = []
         var i = 0
         while i < len(cur)
             invariant 0 <= i && i <= len(cur) && pos >= 0 && pos < tlen && gen >= 1
@@ -473,7 +473,7 @@ pure fn nfa_match_at(re Regex, text Text, start_pos Int, require_end Bool) Int
 }
 
 /// Finds the first matching byte span `(start, end)` in `text` respecting `^` / `$` anchors.
-pub pure fn regex_find(re Regex, text Text) Option[(Int, Int)]
+pub pure fn regex_find(re Regex, text Text) Option[(int, int)]
     ensures match result {
     Some(_) => len(re.states) > 0
     None => true
@@ -507,7 +507,7 @@ pub pure fn regex_find(re Regex, text Text) Option[(Int, Int)]
 }
 
 /// Returns `true` if `re` matches anywhere in `text` (or anchored if `^` / `$` specified).
-pub pure fn regex_is_match(re Regex, text Text) Bool
+pub pure fn regex_is_match(re Regex, text Text) bool
     ensures len(re.states) > 0 || !result
 {
     if len(re.states) == 0 {
@@ -520,6 +520,6 @@ pub pure fn regex_is_match(re Regex, text Text) Bool
 }
 
 /// Returns `true` if `re` matches the ENTIRE string `text`.
-pub pure fn regex_full_match(re Regex, text Text) Bool {
+pub pure fn regex_full_match(re Regex, text Text) bool {
     nfa_match_at(re, text, 0, true) == len(text)
 }

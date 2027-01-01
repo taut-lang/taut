@@ -6,7 +6,7 @@
 import std.encoding.json
 
 impl WasmMirFnEmitter {
-    pub pure fn emit_inst_json(inout self, inst json.JsonValue) Result[Int, Text]
+    pub pure fn emit_inst_json(inout self, inst json.JsonValue) Result[int, Text]
         ensures match result { Ok(v) => v == 0, Err(_) => true }
     {
         let op = match inst.get_str("op") {

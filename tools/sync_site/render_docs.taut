@@ -15,14 +15,14 @@ impl StdlibRendered {
 }
 
 pub record AiDemoMeta {
-    pub wasm_bytes   Int
-    pub wgsl_bytes   Int
-    pub kernel_count Int
-    pub total_proofs Int
+    pub wasm_bytes   int
+    pub wgsl_bytes   int
+    pub kernel_count int
+    pub total_proofs int
 }
 
 impl AiDemoMeta {
-    pub pure fn new(wasm_bytes Int, wgsl_bytes Int, kernel_count Int, total_proofs Int) AiDemoMeta {
+    pub pure fn new(wasm_bytes int, wgsl_bytes int, kernel_count int, total_proofs int) AiDemoMeta {
         AiDemoMeta { wasm_bytes, wgsl_bytes, kernel_count, total_proofs }
     }
 }
@@ -37,11 +37,11 @@ pub record AiDemoBlocks {
 }
 
 pub record DocsRenderer {
-    pub unit Int
+    pub unit int
 }
 
 impl DocsRenderer {
-    pub pure fn total_std_modules(std_ns List[StdNamespaceEntry]) Int {
+    pub pure fn total_std_modules(std_ns List[StdNamespaceEntry]) int {
         var total = 0
         var i = 0
         while i < std_ns.len()
@@ -109,7 +109,7 @@ impl DocsRenderer {
         let total_mods = DocsRenderer.total_std_modules(std_ns)
         let counts_inline = total_ns.to_text() ++ " namespaces &middot; " ++ total_mods.to_text() ++ " modules"
 
-        var cat_counts = collections.Map[Text, Int].new()
+        var cat_counts = collections.Map[Text, int].new()
         var ci = 0
         while ci < total_ns
             invariant 0 <= ci && ci <= total_ns
@@ -153,14 +153,14 @@ impl DocsRenderer {
             let all_syms = DocsRenderer.collect_ns_symbols(item)
             b.push_line(
                 "          <article id=\"ns-" ++ SiteFmt.esc(item.ns)
-                ++ "\" class=\"stdlib-card\" data-filter-item data-category=\""
-                ++ item.category ++ "\" data-search=\"" ++ SiteFmt.esc(item.search) ++ "\">"
+                    ++ "\" class=\"stdlib-card\" data-filter-item data-category=\""
+                    ++ item.category ++ "\" data-search=\"" ++ SiteFmt.esc(item.search) ++ "\">"
             )
             b.push_line("            <div class=\"stdlib-head\">")
             b.push_line("              <span class=\"language-token\">std/" ++ SiteFmt.esc(item.ns) ++ "</span>")
             b.push_line(
                 "              <span class=\"badge badge-neutral\">"
-                ++ nmods.to_text() ++ " " ++ mod_word ++ "</span>"
+                    ++ nmods.to_text() ++ " " ++ mod_word ++ "</span>"
             )
             b.push_line("            </div>")
             b.push_line("            <h3>" ++ SiteFmt.esc(item.title) ++ "</h3>")
@@ -181,8 +181,8 @@ impl DocsRenderer {
                 b.push_line("              <summary>Public API symbols (" ++ all_syms.len().to_text() ++ ")</summary>")
                 b.push_line("              <div class=\"sym-list\">")
                 var si = 0
-                while si < shown_cap
-                    invariant 0 <= si && si <= shown_cap
+                while si < shown_cap && si < all_syms.len()
+                    invariant 0 <= si && si <= shown_cap && si <= all_syms.len()
                 {
                     b.push_line("                <code>" ++ SiteFmt.esc(all_syms[si]) ++ "</code>")
                     si += 1
@@ -198,11 +198,11 @@ impl DocsRenderer {
             b.push_line("            <div class=\"stdlib-foot\">")
             b.push_line(
                 "              <a class=\"primary-guide\" href=\"" ++ DocsRenderer.stdlib_guide_href(item.ns)
-                ++ "\">" ++ DocsRenderer.stdlib_guide_label(item.ns) ++ " &rarr;</a>"
+                    ++ "\">" ++ DocsRenderer.stdlib_guide_label(item.ns) ++ " &rarr;</a>"
             )
             b.push_line(
                 "              <a class=\"secondary-src\" href=\"" ++ REPO_URL ++ "/tree/main/std/"
-                ++ SiteFmt.esc(item.ns) ++ "\">Browse source</a>"
+                    ++ SiteFmt.esc(item.ns) ++ "\">Browse source</a>"
             )
             b.push_line("            </div>")
             b.push_line("          </article>")
@@ -212,11 +212,11 @@ impl DocsRenderer {
         StdlibRendered.new(counts_inline, b.finish())
     }
 
-    pure fn push_chip(b text.TextBuilder, key Text, label Text, pressed Bool) {
+    pure fn push_chip(b text.TextBuilder, key Text, label Text, pressed bool) {
         let pstr = if pressed { "true" } else { "false" }
         b.push_line(
             "            <button type=\"button\" class=\"chip\" aria-pressed=\""
-            ++ pstr ++ "\" data-filter-chip=\"" ++ key ++ "\">" ++ label ++ "</button>"
+                ++ pstr ++ "\" data-filter-chip=\"" ++ key ++ "\">" ++ label ++ "</button>"
         )
     }
 
@@ -242,21 +242,21 @@ impl DocsRenderer {
         let b = text.TextBuilder.new()
         b.push_line(
             "          <p><strong>Core reserved keywords (" ++ lex.keywords.len().to_text()
-            ++ ", extracted from <code>packages/taut-compiler/syntax/lexer.taut</code>):</strong><br>"
-            ++ DocsRenderer.join_code_spans(lex.keywords) ++ "</p>"
+                ++ ", extracted from <code>packages/taut-compiler/syntax/lexer.taut</code>):</strong><br>"
+                ++ DocsRenderer.join_code_spans(lex.keywords) ++ "</p>"
         )
         b.push_line(
             "          <p><strong>Contextual contract, effect &amp; metaprogramming keywords ("
-            ++ ctx_kw.len().to_text() ++ "):</strong><br>" ++ DocsRenderer.join_code_spans(ctx_kw) ++ "</p>"
+                ++ ctx_kw.len().to_text() ++ "):</strong><br>" ++ DocsRenderer.join_code_spans(ctx_kw) ++ "</p>"
         )
         b.push_line(
             "          <p><strong>Multi-character operators (" ++ lex.multi_ops.len().to_text()
-            ++ "):</strong> " ++ DocsRenderer.join_code_spans(lex.multi_ops) ++ "</p>"
+                ++ "):</strong> " ++ DocsRenderer.join_code_spans(lex.multi_ops) ++ "</p>"
         )
         b.push(
             "          <p><strong>Single-character punctuation &amp; operators ("
-            ++ lex.single_ops.len().to_text() ++ "):</strong> "
-            ++ DocsRenderer.join_code_spans(lex.single_ops) ++ "</p>"
+                ++ lex.single_ops.len().to_text() ++ "):</strong> "
+                ++ DocsRenderer.join_code_spans(lex.single_ops) ++ "</p>"
         )
         b.finish()
     }
@@ -289,8 +289,8 @@ impl DocsRenderer {
         let b = text.TextBuilder.new()
         b.push_line(
             "          <p>All <strong>" ++ total_attrs.to_text()
-            ++ " importable domain attributes</strong> across <strong>" ++ attr_groups.len().to_text()
-            ++ " standard-library modules</strong> (auto-extracted from <code>pub attr</code> declarations in <code>std/</code>):</p>"
+                ++ " importable domain attributes</strong> across <strong>" ++ attr_groups.len().to_text()
+                ++ " standard-library modules</strong> (auto-extracted from <code>pub attr</code> declarations in <code>std/</code>):</p>"
         )
         b.push_line("          <div class=\"table-wrapper\" tabindex=\"0\" role=\"region\" aria-label=\"Auto-generated importable domain attributes\">")
         b.push_line("            <table class=\"data-table stack-mobile\">")
@@ -324,7 +324,7 @@ impl DocsRenderer {
             }
             b.push_line(
                 "              <tr><td><code>" ++ SiteFmt.esc(g.import_stmt) ++ "</code></td><td>"
-                ++ ab.finish() ++ "</td><td>" ++ DocsRenderer.attr_guide_link(g.prefix) ++ "</td></tr>"
+                    ++ ab.finish() ++ "</td><td>" ++ DocsRenderer.attr_guide_link(g.prefix) ++ "</td></tr>"
             )
             gi += 1
         }
@@ -334,7 +334,7 @@ impl DocsRenderer {
         b.finish()
     }
 
-    pure fn fmt_js_set(b text.TextBuilder, name Text, items List[Text], per_line Int, trailing_nl Bool)
+    pure fn fmt_js_set(b text.TextBuilder, name Text, items List[Text], per_line int, trailing_nl bool)
         requires per_line > 0
     {
         b.push_line("  const " ++ name ++ " = new Set([")
@@ -420,8 +420,8 @@ impl DocsRenderer {
             }
             b.push_line(
                 "              <tr><td data-label=\"Command\"><code>" ++ SiteFmt.esc(item.cmd)
-                ++ "</code></td><td data-label=\"Purpose\">" ++ SiteFmt.esc(item.desc)
-                ++ "</td><td data-label=\"Key Flags\">" ++ flags_html ++ "</td></tr>"
+                    ++ "</code></td><td data-label=\"Purpose\">" ++ SiteFmt.esc(item.desc)
+                    ++ "</td><td data-label=\"Key Flags\">" ++ flags_html ++ "</td></tr>"
             )
             i += 1
         }
@@ -431,7 +431,7 @@ impl DocsRenderer {
         b.finish()
     }
 
-    pub pure fn count_error_codes(grouped collections.Map[Text, List[Text]]) Int {
+    pub pure fn count_error_codes(grouped collections.Map[Text, List[Text]]) int {
         let keys = grouped.keys()
         var total = 0
         var i = 0
@@ -451,7 +451,7 @@ impl DocsRenderer {
         let b = text.TextBuilder.new()
         b.push_line(
             "        <p class=\"muted\" style=\"font-size:.88rem;margin-top:-.35rem;\">Auto-scanned across <code>packages/</code>, <code>std/</code> &amp; <code>docs/diagnostic-codes.txt</code>: <strong>"
-            ++ total.to_text() ++ " active diagnostic codes</strong>.</p>"
+                ++ total.to_text() ++ " active diagnostic codes</strong>.</p>"
         )
         b.push_line("        <div class=\"table-wrapper\" tabindex=\"0\" role=\"region\" aria-label=\"Error code families\">")
         b.push_line("          <table class=\"data-table stack-mobile\">")
@@ -481,11 +481,11 @@ impl DocsRenderer {
                 }
                 b.push_line(
                     "              <tr><td data-label=\"Code Range\"><code>" ++ fam.range_html
-                    ++ "</code> <span class=\"badge badge-neutral\" style=\"margin-left:.25rem;\">"
-                    ++ codes.len().to_text() ++ "</span></td><td data-label=\"Domain\">"
-                    ++ fam.domain ++ "</td><td data-label=\"Diagnostics\">" ++ fam.desc
-                    ++ "<br><span style=\"font-size:.8rem;color:var(--muted);\">Active codes: "
-                    ++ pb.finish() ++ "</span></td></tr>"
+                        ++ "</code> <span class=\"badge badge-neutral\" style=\"margin-left:.25rem;\">"
+                        ++ codes.len().to_text() ++ "</span></td><td data-label=\"Domain\">"
+                        ++ fam.domain ++ "</td><td data-label=\"Diagnostics\">" ++ fam.desc
+                        ++ "<br><span style=\"font-size:.8rem;color:var(--muted);\">Active codes: "
+                        ++ pb.finish() ++ "</span></td></tr>"
                 )
             }
             fi += 1
@@ -528,9 +528,9 @@ impl DocsRenderer {
             }
             b.push_line(
                 "              <tr><td data-label=\"Attribute\">" ++ ab.finish()
-                ++ "<br><span style=\"font-size:.8rem;color:var(--muted);\"><code>"
-                ++ SiteFmt.esc(g.import_stmt) ++ "</code></span></td><td data-label=\"Applies To\">"
-                ++ g.applies ++ "</td><td data-label=\"Effect\">" ++ g.effect ++ "</td></tr>"
+                    ++ "<br><span style=\"font-size:.8rem;color:var(--muted);\"><code>"
+                    ++ SiteFmt.esc(g.import_stmt) ++ "</code></span></td><td data-label=\"Applies To\">"
+                    ++ g.applies ++ "</td><td data-label=\"Effect\">" ++ g.effect ++ "</td></tr>"
             )
             gi += 1
         }
@@ -551,7 +551,7 @@ impl DocsRenderer {
             let anchor = a.id.to_ascii_lower()
             b.push_line(
                 "          <li><a href=\"../docs/compiler-and-kova.html#" ++ SiteFmt.esc(anchor)
-                ++ "\">" ++ SiteFmt.esc(a.id) ++ "</a>: " ++ SiteFmt.esc(a.title) ++ "</li>"
+                    ++ "\">" ++ SiteFmt.esc(a.id) ++ "</a>: " ++ SiteFmt.esc(a.title) ++ "</li>"
             )
             i += 1
         }
@@ -565,8 +565,8 @@ impl DocsRenderer {
     pub pure fn render_ai_demo_blocks(ai_meta AiDemoMeta, std_ns List[StdNamespaceEntry]) AiDemoBlocks {
         let wasm_kb_int = SiteFmt.round_div_1024(ai_meta.wasm_bytes)
         let wgsl_kb_int = SiteFmt.round_div_1024(ai_meta.wgsl_bytes)
-        let wasm_kb_1d = SiteFmt.fixed_1(ai_meta.wasm_bytes.as(Float) / 1024.0)
-        let wgsl_kb_1d = SiteFmt.fixed_1(ai_meta.wgsl_bytes.as(Float) / 1024.0)
+        let wasm_kb_1d = SiteFmt.fixed_1(ai_meta.wasm_bytes.as(float) / 1024.0)
+        let wgsl_kb_1d = SiteFmt.fixed_1(ai_meta.wgsl_bytes.as(float) / 1024.0)
         let kernels = ai_meta.kernel_count.to_text()
         let proofs = ai_meta.total_proofs.to_text()
         let total_mods = DocsRenderer.total_std_modules(std_ns).to_text()

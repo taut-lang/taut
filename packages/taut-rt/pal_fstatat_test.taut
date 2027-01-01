@@ -20,21 +20,21 @@ import std.testing
 
 @target(os = "macos")
 extern "C" {
-    fn fchmodat(dirfd CInt, path CStr, mode UInt32, flag CInt) CInt
-    fn mkfifo(path CStr, mode UInt32) CInt
+    fn fchmodat(dirfd CInt, path CStr, mode u32, flag CInt) CInt
+    fn mkfifo(path CStr, mode u32) CInt
 }
 
 @target(os = "macos")
-fn pal_probe_lowest_free_fd() Int {
-    let fd = unsafe { dup(0i32).as(Int) }
+fn pal_probe_lowest_free_fd() int {
+    let fd = unsafe { dup(0i32).as(int) }
     if fd >= 0 {
-        discard pal_close_fd(fd.as!(Int32))
+        discard pal_close_fd(fd.as!(i32))
     }
     fd
 }
 
 @target(os = "macos")
-fn pal_stat_helper(is_fd Int, dir_or_fd PalDirFd, path CStr, flags Int) (Int, StatBuf9, Int) {
+fn pal_stat_helper(is_fd int, dir_or_fd PalDirFd, path CStr, flags int) (int, StatBuf9, int) {
     var sb = StatBuf9 {
         dev = 0,
         ino = 0,
@@ -52,7 +52,7 @@ fn pal_stat_helper(is_fd Int, dir_or_fd PalDirFd, path CStr, flags Int) (Int, St
         dir_or_fd,
         path,
         flags,
-        unsafe { MutPtr.of(sb).as(MutPtr[Int]) },
+        unsafe { MutPtr.of(sb).as(MutPtr[int]) },
         unsafe { MutPtr.of(err) },
     )
     (ok, sb, err)
@@ -62,14 +62,14 @@ fn pal_stat_helper(is_fd Int, dir_or_fd PalDirFd, path CStr, flags Int) (Int, St
 fn test_pal_cross_platform_fstatat_flag_layout_and_errno_parity() {
     // 1. Darwin `AT_FDCWD` & `AT_SYMLINK_NOFOLLOW` flag translation parity
     testing.assert_eq_int(PAL_AT_FDCWD.raw(), -100, "portable AT_FDCWD == -100")
-    testing.assert_eq_int(darwin_decode_dirfd(PAL_AT_FDCWD).as(Int), -2, "Darwin AT_FDCWD == -2")
-    testing.assert_eq_int(darwin_decode_dirfd(PalDirFd.from(0)).as(Int), 0, "dir_fd 0 preserved")
-    testing.assert_eq_int(darwin_decode_dirfd(PalDirFd.from(42)).as(Int), 42, "dir_fd 42 preserved")
+    testing.assert_eq_int(darwin_decode_dirfd(PAL_AT_FDCWD).as(int), -2, "Darwin AT_FDCWD == -2")
+    testing.assert_eq_int(darwin_decode_dirfd(PalDirFd.from(0)).as(int), 0, "dir_fd 0 preserved")
+    testing.assert_eq_int(darwin_decode_dirfd(PalDirFd.from(42)).as(int), 42, "dir_fd 42 preserved")
 
-    testing.assert_eq_int(darwin_fstatat_flags(0).as(Int), 0, "Darwin flags(0) == 0")
-    testing.assert_eq_int(darwin_fstatat_flags(1).as(Int), 32, "Darwin AT_SYMLINK_NOFOLLOW == 0x20 (32)")
-    testing.assert_eq_int(darwin_fstatat_flags(2).as(Int), 0, "Darwin flags(2) ignores non-nofollow bits")
-    testing.assert_eq_int(darwin_fstatat_flags(3).as(Int), 32, "Darwin flags(3) sets AT_SYMLINK_NOFOLLOW")
+    testing.assert_eq_int(darwin_fstatat_flags(0).as(int), 0, "Darwin flags(0) == 0")
+    testing.assert_eq_int(darwin_fstatat_flags(1).as(int), 32, "Darwin AT_SYMLINK_NOFOLLOW == 0x20 (32)")
+    testing.assert_eq_int(darwin_fstatat_flags(2).as(int), 0, "Darwin flags(2) ignores non-nofollow bits")
+    testing.assert_eq_int(darwin_fstatat_flags(3).as(int), 32, "Darwin flags(3) sets AT_SYMLINK_NOFOLLOW")
 
     // 2. Unified Darwin 144-byte `struct stat64` layout (arm64 + x86_64) & ftype classification
     testing.assert_eq_int(DarwinStat144.type.size, 144, "DarwinStat144 == 144 bytes (arm64 + x86_64)")
@@ -94,7 +94,7 @@ fn test_pal_cross_platform_fstatat_flag_layout_and_errno_parity() {
     //    Linux: AT_FDCWD=-100, AT_SYMLINK_NOFOLLOW=0x100(256), struct stat=144B
     //    Windows: AT_FDCWD=-100, non-FDCWD -> ENOSYS(40), _stat64=64B
     let linux_at_nofollow = 256
-    let darwin_at_nofollow = darwin_fstatat_flags(1).as(Int)
+    let darwin_at_nofollow = darwin_fstatat_flags(1).as(int)
     testing.assert_true(darwin_at_nofollow == 32 && linux_at_nofollow == 256, "Darwin(32) & Linux(256) AT_SYMLINK_NOFOLLOW distinct & exact")
 }
 
@@ -150,12 +150,12 @@ fn test_pal_darwin_native_fstatat64_full_posix_boundary_matrix() {
         "symlinkat broken/dangling link",
     )
     testing.assert_eq_int(
-        unsafe { mkfifo(c"/tmp/taut_pal_fstatat64_matrix/pipe.fifo", 420u32) }.as(Int),
+        unsafe { mkfifo(c"/tmp/taut_pal_fstatat64_matrix/pipe.fifo", 420u32) }.as(int),
         0,
         "mkfifo succeeded",
     )
     testing.assert_eq_int(
-        unsafe { fchmodat(dir_fd_raw.as!(Int32), c"chmod000.txt", 0u32, 0i32) }.as(Int),
+        unsafe { fchmodat(dir_fd_raw.as!(i32), c"chmod000.txt", 0u32, 0i32) }.as(int),
         0,
         "fchmodat(chmod000.txt, 0000) succeeded",
     )
@@ -291,7 +291,7 @@ fn test_pal_darwin_native_fstatat64_full_posix_boundary_matrix() {
     let (ok_notdir_fd, _, err_notdir_fd) = pal_stat_helper(0, PalDirFd.from(reg_fd), c"child", 0)
     testing.assert_eq_int(ok_notdir_fd, 0, "fstatat64 on regular-file dir_fd fails")
     testing.assert_eq_int(err_notdir_fd, 20, "regular-file dir_fd errno == ENOTDIR (20)")
-    testing.assert_eq_int(pal_close_fd(reg_fd.as!(Int32)).as(Int), 0, "close reg_fd")
+    testing.assert_eq_int(pal_close_fd(reg_fd.as!(i32)).as(int), 0, "close reg_fd")
 
     // Closed FD -> EBADF (9)
     let (ok_ebadf, _, err_ebadf) = pal_stat_helper(0, PalDirFd.from(reg_fd), c"regular.txt", 0)
@@ -315,7 +315,7 @@ fn test_pal_darwin_native_fstatat64_full_posix_boundary_matrix() {
     testing.assert_eq_int(fd_after, fd_before, "ZERO leaked FDs across 256+ fstatat64 boundary calls")
 
     // Cleanup (restore chmod000.txt permissions before recursive removal)
-    unsafe { discard fchmodat(dir_fd_raw.as!(Int32), c"chmod000.txt", 420u32, 0i32) }
-    testing.assert_eq_int(pal_close_fd(dir_fd_raw.as!(Int32)).as(Int), 0, "close dir_fd")
+    unsafe { discard fchmodat(dir_fd_raw.as!(i32), c"chmod000.txt", 420u32, 0i32) }
+    testing.assert_eq_int(pal_close_fd(dir_fd_raw.as!(i32)).as(int), 0, "close dir_fd")
     discard fs.remove_dir_all(base)
 }

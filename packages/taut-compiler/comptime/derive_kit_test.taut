@@ -126,8 +126,8 @@ fn test_derive_tagmap_unit_and_payload_enums() {
     testing.assert_true(!out.contains("@derive(TagMap)"), "consumed TagMap on IrNode must be stripped:\n" ++ out)
     // Exhaustive methods synthesized with ZERO `_ =>` wildcards!
     testing.assert_true(out.contains("pub pure fn tag_name(self) Text"), "missing tag_name:\n" ++ out)
-    testing.assert_true(out.contains("pub pure fn tag_ordinal(self) Int"), "missing tag_ordinal:\n" ++ out)
-    testing.assert_true(out.contains("pub pure fn variant_count() Int"), "missing variant_count:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn tag_ordinal(self) int"), "missing tag_ordinal:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn variant_count() int"), "missing variant_count:\n" ++ out)
     testing.assert_true(out.contains("pub pure fn from_tag_ordinal("), "missing from_tag_ordinal on unit enum:\n" ++ out)
     testing.assert_true(out.contains("pub pure fn from_tag_name("), "missing from_tag_name on unit enum:\n" ++ out)
     testing.assert_true(!out.contains("_ =>"), "TagMap must emit ZERO `_ =>` wildcards:\n" ++ out)
@@ -165,26 +165,26 @@ fn test_derive_tagmap_unit_and_payload_enums() {
 fn test_derive_visitor_and_folder_records_and_enums() {
     let src = "@derive(Visitor, Folder)\n"
         ++ "pub record Point {\n"
-        ++ "    pub x Int\n"
-        ++ "    pub y Int\n"
+        ++ "    pub x int\n"
+        ++ "    pub y int\n"
         ++ "}\n"
         ++ "@derive(Visitor, Folder)\n"
         ++ "pub record FnMeta {\n"
         ++ "    pub label Text\n"
-        ++ "    pub arity Int\n"
-        ++ "    pub pure_flag Bool\n"
+        ++ "    pub arity int\n"
+        ++ "    pub pure_flag bool\n"
         ++ "}\n"
         ++ "@derive(Visitor, Folder, TagMap)\n"
         ++ "pub enum AstExpr {\n"
         ++ "    Empty\n"
-        ++ "    Lit(Int)\n"
-        ++ "    Neg(Int)\n"
-        ++ "    Add(Int, Int)\n"
+        ++ "    Lit(int)\n"
+        ++ "    Neg(int)\n"
+        ++ "    Add(int, int)\n"
         ++ "}\n"
         ++ "@derive(Visitor, Folder)\n"
         ++ "pub enum MirTerm {\n"
-        ++ "    RetVal(Int)\n"
-        ++ "    JumpLabel { target Int, tag Text }\n"
+        ++ "    RetVal(int)\n"
+        ++ "    JumpLabel { target int, tag Text }\n"
         ++ "    Trap\n"
         ++ "}\n"
 
@@ -198,13 +198,13 @@ fn test_derive_visitor_and_folder_records_and_enums() {
 
     testing.assert_true(out.contains("// @expanded-from builtin_derive Visitor(Point)"), "missing Visitor(Point) origin:\n" ++ out)
     testing.assert_true(out.contains("// @expanded-from builtin_derive Folder(Point)"), "missing Folder(Point) origin:\n" ++ out)
-    testing.assert_true(out.contains("pub pure fn field_count() Int"), "missing field_count:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn field_count() int"), "missing field_count:\n" ++ out)
     testing.assert_true(out.contains("pub pure fn visit_fields[Acc]("), "missing visit_fields[Acc]:\n" ++ out)
     testing.assert_true(out.contains("pub pure fn fold_children[Acc]("), "missing homogeneous fold_children[Acc]:\n" ++ out)
-    testing.assert_true(out.contains("pub pure fn fold_fields(self, on_x fn(Int) Int, on_y fn(Int) Int) Point"), "missing fold_fields on Point:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn fold_fields(self, on_x fn(int) int, on_y fn(int) int) Point"), "missing fold_fields on Point:\n" ++ out)
     testing.assert_true(out.contains("pub pure fn map_children(self,"), "missing homogeneous map_children:\n" ++ out)
     testing.assert_true(out.contains("pub pure fn variant_name(self) Text"), "missing variant_name on enum:\n" ++ out)
-    testing.assert_true(out.contains("pub pure fn child_count(self) Int"), "missing child_count on enum:\n" ++ out)
+    testing.assert_true(out.contains("pub pure fn child_count(self) int"), "missing child_count on enum:\n" ++ out)
     testing.assert_true(out.contains("pub pure fn visit_variants[Acc]("), "missing visit_variants[Acc]:\n" ++ out)
     testing.assert_true(out.contains("pub pure fn fold_variants(self,"), "missing fold_variants:\n" ++ out)
     testing.assert_true(out.contains("MirTerm.JumpLabel"), "missing named-field variant match arm:\n" ++ out)
@@ -266,8 +266,8 @@ fn test_derive_binary_codec_ast_and_nested_order_independence() {
     testing.assert_true(out.contains("pub pure fn encode_into(self, inout "), "missing encode_into:\n" ++ out)
     testing.assert_true(out.contains("pub pure fn encode_bytes(self) Bytes"), "missing encode_bytes:\n" ++ out)
     testing.assert_true(out.contains("pub pure fn decode_at("), "missing decode_at:\n" ++ out)
-    testing.assert_true(out.contains("Float32.from_bits("), "missing Float32.from_bits:\n" ++ out)
-    testing.assert_true(out.contains("Float.from_bits("), "missing Float.from_bits:\n" ++ out)
+    testing.assert_true(out.contains("f32.from_bits("), "missing f32.from_bits:\n" ++ out)
+    testing.assert_true(out.contains("float.from_bits("), "missing float.from_bits:\n" ++ out)
     testing.assert_true(!out.contains("_ =>"), "BinaryCodec must emit ZERO `_ =>` wildcards:\n" ++ out)
     assert_derive_reparse_and_closed("binary_codec_nested", out)
 }

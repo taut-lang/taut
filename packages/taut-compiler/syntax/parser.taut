@@ -7,7 +7,7 @@ import std.verify
 
 /// Pinned kernel: exact Taut 0.7 Pratt binary operator binding powers (`1..9`, or `0` for non-binop).
 @verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_pratt_binop_prec_bounded")
-pub pure fn pratt_binop_prec(op_tag Int) Int
+pub pure fn pratt_binop_prec(op_tag int) int
     ensures result >= 0 && result <= 9
 {
     if op_tag == 1 {
@@ -35,7 +35,7 @@ pub pure fn pratt_binop_prec(op_tag Int) Int
 
 /// Pinned kernel: Pratt operator binds iff `bp > 0 && bp >= min_bp`.
 @verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_pratt_should_bind_sound")
-pub pure fn pratt_should_bind(bp Int, min_bp Int) Bool
+pub pure fn pratt_should_bind(bp int, min_bp int) bool
     ensures result == (bp > 0 && bp >= min_bp)
 {
     bp > 0 && bp >= min_bp
@@ -44,7 +44,7 @@ pub pure fn pratt_should_bind(bp Int, min_bp Int) Bool
 /// Pinned kernel: left-associative Pratt climbing strictly increases `min_bp`,
 /// bounding precedence recursion depth to at most 9 levels.
 @verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_pratt_next_min_bp_strict")
-pub pure fn pratt_next_min_bp(bp Int) Int
+pub pure fn pratt_next_min_bp(bp int) int
     requires bp >= 1 && bp <= 9
     ensures result == bp + 1 && result > bp
 {
@@ -83,7 +83,7 @@ pub pure fn tok_to_binop(k TokKind) BinOpKind {
     }
 }
 
-pub pure fn is_upper_ident(name Text) Bool
+pub pure fn is_upper_ident(name Text) bool
     ensures name.len() == 0 => !result
 {
     let n = name.len()
@@ -101,7 +101,7 @@ pub record ParseOutput {
 }
 
 impl ParseOutput {
-    pub pure fn is_ok(self) Bool {
+    pub pure fn is_ok(self) bool {
         self.errors.len() == 0
     }
 }
@@ -109,23 +109,23 @@ impl ParseOutput {
 pub record Parser {
     pub src               Text
     pub tokens            List[Token]
-    pub tok_len           Int
+    pub tok_len           int
     pub pos               TokIdx
     pub arena             AstArena
-    pub no_struct_lit     Bool
-    pub paren_depth       Int
-    pub recursion_depth        Int
-    pub quote_items_depth      Int
-    pub in_record_lit_comptime Bool
-    pub allow_top_requires_as  Bool
-    pub in_calc_term           Bool
-    pub calc_paren_base        Int
-    pub recover                Bool
+    pub no_struct_lit     bool
+    pub paren_depth       int
+    pub recursion_depth        int
+    pub quote_items_depth      int
+    pub in_record_lit_comptime bool
+    pub allow_top_requires_as  bool
+    pub in_calc_term           bool
+    pub calc_paren_base        int
+    pub recover                bool
     pub errors            List[SyntaxError]
 }
 
 impl Parser {
-    pub pure fn new(tokens List[Token], recover Bool) Parser {
+    pub pure fn new(tokens List[Token], recover bool) Parser {
         Parser {
             src = ""
             tokens = tokens
@@ -145,7 +145,7 @@ impl Parser {
         }
     }
 
-    pub pure fn new_with_source(src Text, tokens List[Token], recover Bool) Parser {
+    pub pure fn new_with_source(src Text, tokens List[Token], recover bool) Parser {
         Parser {
             src = src
             tokens = tokens
@@ -294,7 +294,7 @@ impl Parser {
         }
     }
 
-    pub pure fn slice_source(self, start Int, end Int) Text
+    pub pure fn slice_source(self, start int, end int) Text
         ensures self.src.len() == 0 => result.len() == 0
     {
         let n = self.src.len()
@@ -319,7 +319,7 @@ impl Parser {
         Token { kind = TokKind.Eof, text = "", span = sp }
     }
 
-    pub pure fn tok_at(self, idx Int) Token {
+    pub pure fn tok_at(self, idx int) Token {
         if idx >= 0 && idx < self.tokens.len() {
             self.tokens[idx]
         } else {
@@ -346,7 +346,7 @@ impl Parser {
         }
     }
 
-    pub pure fn at_eof(self) Bool
+    pub pure fn at_eof(self) bool
         ensures self.tokens.len() == 0 => result
     {
         if self.tokens.len() == 0 {
@@ -358,7 +358,7 @@ impl Parser {
         }
     }
 
-    pub pure fn at(self, k TokKind) Bool
+    pub pure fn at(self, k TokKind) bool
         ensures self.tokens.len() == 0 => result == (k.tag() == TokKind.Eof.tag())
     {
         if self.tokens.len() == 0 {
@@ -370,7 +370,7 @@ impl Parser {
         }
     }
 
-    pub pure fn at_ident(self, name Text) Bool
+    pub pure fn at_ident(self, name Text) bool
         ensures self.tokens.len() == 0 => !result
     {
         if self.tokens.len() == 0 {
@@ -383,7 +383,7 @@ impl Parser {
         }
     }
 
-    pub pure fn peek_non_nl_idx(self, start_idx Int) Int
+    pub pure fn peek_non_nl_idx(self, start_idx int) int
         ensures result >= 0
     {
         var i = if start_idx < 0 { 0 } else { start_idx }
@@ -401,7 +401,7 @@ impl Parser {
         self.tok_at(idx)
     }
 
-    pure fn peek_ahead_non_nl_idx(self, n Int) Int {
+    pure fn peek_ahead_non_nl_idx(self, n int) int {
         var idx = self.peek_non_nl_idx(self.pos.raw())
         var rem = if n < 0 { 0 } else { n }
         while rem > 0 && idx < self.tok_len {
@@ -411,11 +411,11 @@ impl Parser {
         idx
     }
 
-    pub pure fn peek_ahead_non_nl(self, n Int) Token {
+    pub pure fn peek_ahead_non_nl(self, n int) Token {
         self.tok_at(self.peek_ahead_non_nl_idx(n))
     }
 
-    pure fn peek_offset_idx(self, offset Int) Int {
+    pure fn peek_offset_idx(self, offset int) int {
         let p = self.pos.raw()
         if offset < 0 {
             return -1
@@ -430,7 +430,7 @@ impl Parser {
         MAX_SYNTAX_INT - rem
     }
 
-    pub pure fn peek_offset(self, offset Int) Token {
+    pub pure fn peek_offset(self, offset int) Token {
         self.tok_at(self.peek_offset_idx(offset))
     }
 
@@ -511,7 +511,7 @@ impl Parser {
 
     /// Parses either an identifier/keyword segment or `unquote_ident(<expr>)` in declaration,
     /// field, variant, or parameter name position.
-    pub pure fn expect_name_or_unquote(inout self, allow_kw Bool) Result[Token, SyntaxError]
+    pub pure fn expect_name_or_unquote(inout self, allow_kw bool) Result[Token, SyntaxError]
         ensures self.tokens.len() == old(self.tokens.len())
     {
         if self.at_ident("unquote_ident") && self.peek_offset(1).is_kind(TokKind.LParen) {
@@ -565,7 +565,7 @@ impl Parser {
         tok
     }
 
-    pub pure fn eat(inout self, k TokKind) Bool
+    pub pure fn eat(inout self, k TokKind) bool
         ensures self.tokens.len() == old(self.tokens.len())
     {
         if self.at(k) {
@@ -576,7 +576,7 @@ impl Parser {
         }
     }
 
-    pub pure fn eat_ident(inout self, name Text) Bool
+    pub pure fn eat_ident(inout self, name Text) bool
         ensures self.tokens.len() == old(self.tokens.len())
     {
         if self.at_ident(name) {
@@ -625,7 +625,7 @@ impl Parser {
     }
 
     /// Consumes at least one `;` or `\n` separator (or succeeds before `}` / EOF).
-    pub pure fn eat_sep(inout self) Bool
+    pub pure fn eat_sep(inout self) bool
         ensures self.tokens.len() == old(self.tokens.len())
     {
         var ate = false
@@ -638,7 +638,7 @@ impl Parser {
         ate || self.at(TokKind.RBrace) || self.at_eof()
     }
 
-    pub pure fn enter_recursion(inout self, sp Span) Result[Bool, SyntaxError]
+    pub pure fn enter_recursion(inout self, sp Span) Result[bool, SyntaxError]
         ensures self.tokens.len() == old(self.tokens.len())
         ensures match result { Ok(_) => self.recursion_depth >= 0, Err(_) => self.recursion_depth >= 256 }
     {
@@ -813,7 +813,7 @@ impl Parser {
 
     /// Rejects retired attributes (`@distinct` -> `E0452`, batch-A `@ghost`/`@bitfield`/`@bits` -> `E0018`)
     /// and misplaced item-attached `@file(...)` directives (`D-88`).
-    pub pure fn check_retired_attrs(self, attrs List[AttrNode]) Result[Bool, SyntaxError]
+    pub pure fn check_retired_attrs(self, attrs List[AttrNode]) Result[bool, SyntaxError]
         ensures match result { Ok(_) => true, Err(_) => attrs.len() > 0 }
     {
         if attrs.len() == 0 {

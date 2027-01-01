@@ -49,25 +49,25 @@ pub enum PubOrderRej {
 }
 
 pub record PubOrderState {
-    buf_node_init       Bool
-    buf_bloom           Int
-    buf_head            Int
-    rel_head_snap_node  Bool
-    rel_head_snap_bloom Int
-    vis_node_init       Bool
-    vis_bloom           Int
-    vis_head            Int
-    vis_head_snap_node  Bool
-    vis_head_snap_bloom Int
-    w_pc                Int
-    r_pc                Int
-    r_head              Int
-    r_acq_node          Bool
-    r_acq_bloom         Int
-    r_result            Int
-    r_missed_published  Bool
-    r_uninit_read       Bool
-    where (buf_bloom == 0 || buf_bloom == 1)
+    buf_node_init       bool
+    buf_bloom           int
+    buf_head            int
+    rel_head_snap_node  bool
+    rel_head_snap_bloom int
+    vis_node_init       bool
+    vis_bloom           int
+    vis_head            int
+    vis_head_snap_node  bool
+    vis_head_snap_bloom int
+    w_pc                int
+    r_pc                int
+    r_head              int
+    r_acq_node          bool
+    r_acq_bloom         int
+    r_result            int
+    r_missed_published  bool
+    r_uninit_read       bool
+        where (buf_bloom == 0 || buf_bloom == 1)
         && (buf_head == 0 || buf_head == 1)
         && (rel_head_snap_bloom == 0 || rel_head_snap_bloom == 1)
         && (vis_bloom == 0 || vis_bloom == 1)
@@ -142,15 +142,15 @@ pub pure fn pub_fault_uninit_events(s PubOrderState) List[PubOrderEv] {
     ]
 }
 
-pub pure fn inv_no_missed_published_drop(s PubOrderState) Bool {
+pub pure fn inv_no_missed_published_drop(s PubOrderState) bool {
     !s.r_missed_published
 }
 
-pub pure fn inv_no_uninit_node_read(s PubOrderState) Bool {
+pub pure fn inv_no_uninit_node_read(s PubOrderState) bool {
     !s.r_uninit_read
 }
 
-pub pure fn inv_post_publish_linearizable(s PubOrderState) Bool {
+pub pure fn inv_post_publish_linearizable(s PubOrderState) bool {
     !(s.r_pc == 3 && s.r_head == 1 && s.r_result != 1)
 }
 
@@ -297,20 +297,20 @@ pub enum OverrideRej {
 }
 
 pub record OverrideState {
-    head     Int
-    n1_fn    Int
-    n1_io    Int
-    n1_freed Bool
-    n2_ready Bool
-    n2_fn    Int
-    n2_io    Int
-    w_pc     Int
-    r_pc     Int
-    r_node   Int
-    r_fn     Int
-    r_io     Int
-    r_uaf    Bool
-    where (head == 1 || head == 2)
+    head     int
+    n1_fn    int
+    n1_io    int
+    n1_freed bool
+    n2_ready bool
+    n2_fn    int
+    n2_io    int
+    w_pc     int
+    r_pc     int
+    r_node   int
+    r_fn     int
+    r_io     int
+    r_uaf    bool
+        where (head == 1 || head == 2)
         && (n1_fn == 1 || n1_fn == 2)
         && (n1_io == 0 || n1_io == 1)
         && (n2_fn == 0 || n2_fn == 2)
@@ -352,15 +352,15 @@ pub pure fn override_fault_realloc_events(s OverrideState) List[OverrideEv] {
     [WAllocInitN2, WPublishN2Rel, WReallocFreeOld, RLoadHead, RReadFn, RReadIo]
 }
 
-pub pure fn inv_zero_torn_pair(s OverrideState) Bool {
+pub pure fn inv_zero_torn_pair(s OverrideState) bool {
     !(s.r_pc == 3 && !s.r_uaf && !((s.r_fn == 1 && s.r_io == 0) || (s.r_fn == 2 && s.r_io == 1)))
 }
 
-pub pure fn inv_zero_realloc_uaf(s OverrideState) Bool {
+pub pure fn inv_zero_realloc_uaf(s OverrideState) bool {
     !s.r_uaf
 }
 
-pub pure fn inv_first_match_wins(s OverrideState) Bool {
+pub pure fn inv_first_match_wins(s OverrideState) bool {
     !(s.r_pc == 3 && s.r_node == 2 && (s.r_fn != 2 || s.r_io != 1))
 }
 
@@ -452,7 +452,7 @@ pub pure fn step_pub_ok(s PubOrderState, ev PubOrderEv) PubOrderState {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     // Concrete non-FIFO weak-memory trace: `PropHeadRel` arrives before `PropNode`/`PropBloom`.
     let s0 = init_pub_order()
     let s1 = step_pub_ok(s0, WInitNode)

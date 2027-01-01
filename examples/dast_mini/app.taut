@@ -15,9 +15,9 @@ import taut_evolve.evolve
 pub record AgentSession {
     @evolve.field(1) session_id Text
 
-    @sync.axis("Intent")    @evolve.field(2) active_branch Int64 where self >= 1
-    @sync.axis("Intent")    @evolve.field(3) conv_gen      Int64 where self >= 1
-    @sync.axis("Execution") @evolve.field(4) exec_epoch    Int64 where self >= 0
+    @sync.axis("Intent")    @evolve.field(2) active_branch i64 where self >= 1
+    @sync.axis("Intent")    @evolve.field(3) conv_gen      i64 where self >= 1
+    @sync.axis("Execution") @evolve.field(4) exec_epoch    i64 where self >= 0
 }
 
 @sync.stream(
@@ -35,10 +35,10 @@ pub record ActiveTurnStream {
 @sync.view(
     "session.msg_list",
     durability = "Reconstructible",
-    max_items = 50 turns,
-    max_payload = 16 MiB,
-    max_frame = 4 MiB,
-    journal_budget = 16 MiB,
+    max_items = "50 turns",
+    max_payload = "16 MiB",
+    max_frame = "4 MiB",
+    journal_budget = "16 MiB",
     offline_recovery = "BoundedReset",
     anti_join = true
 )

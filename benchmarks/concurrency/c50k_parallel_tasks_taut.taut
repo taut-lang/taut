@@ -6,7 +6,7 @@ import std.text
 import std.time as tm
 import std.sync as sched
 
-pub pure fn work_kernel(seed Int) Int {
+pub pure fn work_kernel(seed int) int {
     var z = seed
     var i = 0
     while i < 400 {
@@ -19,10 +19,10 @@ pub pure fn work_kernel(seed Int) Int {
     z
 }
 
-pub fn main() Int {
+pub fn main() int {
     let n_tasks = 50000
     let t0 = tm.monotonic_ns()
-    var handles List[Int] = List.filled(n_tasks, 0)
+    var handles List[int] = List.filled(n_tasks, 0)
     var i = 0
     while i < n_tasks {
         let id = i + 1

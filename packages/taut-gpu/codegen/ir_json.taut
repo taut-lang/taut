@@ -6,7 +6,7 @@ import std.encoding.json
 import std.text
 import std.verify
 
-pure fn gpu_is_ident_ch(ch Int) Bool {
+pure fn gpu_is_ident_ch(ch int) bool {
     (ch >= b'a' && ch <= b'z')
         || (ch >= b'A' && ch <= b'Z')
         || (ch >= b'0' && ch <= b'9')
@@ -39,7 +39,7 @@ pub pure fn gpu_sanitize_ident(raw Text) Text {
     if out.is_empty() { "k_unnamed" } else { out }
 }
 
-pure fn gpu_is_json_obj(v json.JsonValue) Bool {
+pure fn gpu_is_json_obj(v json.JsonValue) bool {
     match v {
         json.JObj(_) => true
         _ => false
@@ -60,7 +60,7 @@ pure fn gpu_push_stmt(inout stmts List[GpuStmt], s GpuStmt) StmtIdx {
 
 pure fn gpu_parse_expr_json(
     v json.JsonValue,
-    depth Int,
+    depth int,
     inout exprs List[GpuExpr]
 ) Result[ExprIdx, Text] {
     if depth > 64 {
@@ -393,7 +393,7 @@ pure fn gpu_parse_expr_json(
 
 pure fn gpu_parse_stmt_list_json(
     v json.JsonValue,
-    depth Int,
+    depth int,
     inout exprs List[GpuExpr],
     inout stmts List[GpuStmt]
 ) Result[List[StmtIdx], Text] {

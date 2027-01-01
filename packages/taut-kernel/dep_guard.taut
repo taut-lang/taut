@@ -7,7 +7,7 @@
 import std.text
 
 pub record DepFixGuard {
-    pub strict Bool
+    pub strict bool
 }
 
 impl DepFixGuard {
@@ -19,11 +19,11 @@ impl DepFixGuard {
         inout kernel DepKernel,
         ctx LocalCtx,
         name Text,
-        rec_arg Int,
+        rec_arg int,
         fix_ty TermId,
         body TermId,
-        fuel Int
-    ) Result[Bool, KernelErr]
+        fuel int
+    ) Result[bool, KernelErr]
         requires rec_arg >= 0 && fuel >= 0
         ensures match result {
         Ok(_) => rec_arg <= 1024
@@ -98,7 +98,7 @@ impl DepFixGuard {
         if !found_target {
             return Err(KernelErr.new(NonTerminatingFix, "fix `" ++ name ++ "` missing structural argument"))
         }
-        let empty_smaller List[Int] = []
+        let empty_smaller List[int] = []
         match DepFixGuard.check_term(kernel, ctx2, fix_fv, rec_arg, target_fv, ind_name, empty_smaller, cur_body, 0) {
             Ok(_) => Ok(true)
             Err(e) => Err(e)
@@ -109,13 +109,13 @@ impl DepFixGuard {
         inout kernel DepKernel,
         ctx LocalCtx,
         fix_fv FVarId,
-        rec_arg Int,
+        rec_arg int,
         target_fv FVarId,
         ind_name Text,
-        smaller List[Int],
+        smaller List[int],
         tid TermId,
-        depth Int
-    ) Result[Bool, KernelErr]
+        depth int
+    ) Result[bool, KernelErr]
         requires rec_arg >= 0
         ensures match result {
         Ok(_) => depth <= 256

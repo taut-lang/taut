@@ -13,24 +13,24 @@ import std.time
 import std.verify
 import taut_ai.layers
 
-pub const DOSA_MAX_HEADS Int = 64
-pub const DOSA_MAX_HEAD_DIM Int = 128
-pub const DOSA_MAX_BLOCK_SIZE Int = 128
-pub const DOSA_MAX_SEQ_LEN Int = 4096
-pub const DOSA_MAX_BLOCKS Int = 256
-pub const DOSA_DEFAULT_ENV_ALPHA Float32 = 0.35f32
-const DOSA_MAX_TENSOR_ELEMS Int = 4194304
-const DOSA_MAX_DOTS Int = 1000000000
+pub const DOSA_MAX_HEADS int = 64
+pub const DOSA_MAX_HEAD_DIM int = 128
+pub const DOSA_MAX_BLOCK_SIZE int = 128
+pub const DOSA_MAX_SEQ_LEN int = 4096
+pub const DOSA_MAX_BLOCKS int = 256
+pub const DOSA_DEFAULT_ENV_ALPHA f32 = 0.35f32
+const DOSA_MAX_TENSOR_ELEMS int = 4194304
+const DOSA_MAX_DOTS int = 1000000000
 
 // =========================================================================
 // 1. Nominal Causal Types & Verified `CausalBlock` (`block_k <= block_q`, `t_k <= t_q`)
 // =========================================================================
 
 @derive(Eq, Ord, Hash)
-pub type BlockIdx = Int where self >= 0 && self <= 256
+pub type BlockIdx = int where self >= 0 && self <= 256
 
 @derive(Eq, Ord, Hash)
-pub type TokenPos = Int where self >= 0 && self <= 4096
+pub type TokenPos = int where self >= 0 && self <= 4096
 
 /// Statically certified causal KV block span:
 /// GUARANTEES `block_k <= block_q` AND `start <= end_inc <= query_pos` on every instance.
@@ -40,7 +40,7 @@ pub record CausalBlock {
     pub start     TokenPos
     pub end_inc   TokenPos
     pub query_pos TokenPos
-    where block_k.raw() <= block_q.raw()
+        where block_k.raw() <= block_q.raw()
         && start.raw() <= end_inc.raw()
         && end_inc.raw() <= query_pos.raw()
 }
@@ -49,11 +49,11 @@ impl CausalBlock {
     /// Constructs a statically verified causal block span proving `block_k <= block_q` and `end_inc <= query_pos`.
     @verify.checkfree
     pub pure fn new(
-        block_k Int,
-        block_q Int,
-        start Int,
-        end_inc Int,
-        query_pos Int,
+        block_k int,
+        block_q int,
+        start int,
+        end_inc int,
+        query_pos int,
     ) CausalBlock
         requires block_k >= 0 && block_k <= block_q && block_q <= DOSA_MAX_BLOCKS
         requires start >= 0 && start <= end_inc && end_inc <= query_pos && query_pos < DOSA_MAX_SEQ_LEN
@@ -76,7 +76,7 @@ impl CausalBlock {
     }
 
     @verify.checkfree
-    pub pure fn is_strictly_causal(self, q_pos Int) Bool
+    pub pure fn is_strictly_causal(self, q_pos int) bool
         ensures result => (self.block_k.raw() <= self.block_q.raw() && self.start.raw() <= self.end_inc.raw() && self.end_inc.raw() <= q_pos)
     {
         self.block_k.raw() <= self.block_q.raw()
@@ -90,38 +90,38 @@ impl CausalBlock {
 // =========================================================================
 
 pub record DoSAConfig {
-    pub n_heads       Positive[Int]
-    pub head_dim      Positive[Int]
-    pub block_size    Positive[Int]
-    pub top_k         Positive[Int]
-    pub max_seq_len   Positive[Int]
-    pub max_blocks    Positive[Int]
-    pub env_alpha     Float32
-    pub attn_scale    Float32
-    max_tensor_elems  Positive[Int]
-    max_summary_elems Positive[Int]
-    where (n_heads <= DOSA_MAX_HEADS
-        && head_dim <= DOSA_MAX_HEAD_DIM
-        && block_size <= DOSA_MAX_BLOCK_SIZE
-        && top_k <= DOSA_MAX_BLOCKS
-        && max_seq_len >= block_size
-        && max_seq_len <= DOSA_MAX_SEQ_LEN)
+    pub n_heads       Positive[int]
+    pub head_dim      Positive[int]
+    pub block_size    Positive[int]
+    pub top_k         Positive[int]
+    pub max_seq_len   Positive[int]
+    pub max_blocks    Positive[int]
+    pub env_alpha     f32
+    pub attn_scale    f32
+    max_tensor_elems  Positive[int]
+    max_summary_elems Positive[int]
+        where (n_heads <= DOSA_MAX_HEADS
+            && head_dim <= DOSA_MAX_HEAD_DIM
+            && block_size <= DOSA_MAX_BLOCK_SIZE
+            && top_k <= DOSA_MAX_BLOCKS
+            && max_seq_len >= block_size
+            && max_seq_len <= DOSA_MAX_SEQ_LEN)
         && (max_blocks <= DOSA_MAX_BLOCKS
-        && max_tensor_elems <= DOSA_MAX_TENSOR_ELEMS
-        && max_summary_elems <= DOSA_MAX_TENSOR_ELEMS
-        && env_alpha >= 0.0f32 && env_alpha <= 10.0f32
-        && attn_scale > 0.0f32 && attn_scale <= 100.0f32)
+            && max_tensor_elems <= DOSA_MAX_TENSOR_ELEMS
+            && max_summary_elems <= DOSA_MAX_TENSOR_ELEMS
+            && env_alpha >= 0.0f32 && env_alpha <= 10.0f32
+            && attn_scale > 0.0f32 && attn_scale <= 100.0f32)
 }
 
 impl DoSAConfig {
     /// Fail-closed constructor validating all geometry, block-count, tensor-size, and scaling invariants.
     pub pure fn new(
-        n_heads Int,
-        head_dim Int,
-        block_size Int,
-        top_k Int,
-        max_seq_len Int = 512,
-        env_alpha Float32 = DOSA_DEFAULT_ENV_ALPHA,
+        n_heads int,
+        head_dim int,
+        block_size int,
+        top_k int,
+        max_seq_len int = 512,
+        env_alpha f32 = DOSA_DEFAULT_ENV_ALPHA,
     ) Result[DoSAConfig, Text]
         ensures match result {
         Ok(c) => c.n_heads == n_heads && c.head_dim == head_dim
@@ -158,8 +158,8 @@ impl DoSAConfig {
         {
             return Err("DoSAConfig.new: tensor size exceeds 4194304 elements")
         }
-        let scale_f = 1.0 / math.sqrt(head_dim.as(Float))
-        let scale_raw = scale_f.as!(Float32)
+        let scale_f = 1.0 / math.sqrt(head_dim.as(float))
+        let scale_raw = scale_f.as!(f32)
         if scale_raw > 0.0f32 && scale_raw <= 100.0f32 {
             Ok(DoSAConfig {
                     n_heads,
@@ -190,7 +190,7 @@ impl DoSAConfig {
     }
 
     /// Returns a copy with an explicit finite positive attention scale.
-    pub pure fn with_scale(self, attn_scale Float32) Result[DoSAConfig, Text]
+    pub pure fn with_scale(self, attn_scale f32) Result[DoSAConfig, Text]
         ensures match result {
         Ok(c) => c.n_heads == self.n_heads && c.head_dim == self.head_dim
             && c.block_size == self.block_size && c.max_seq_len == self.max_seq_len
@@ -220,7 +220,7 @@ impl DoSAConfig {
 
     /// Ceiling-division causal block count (`TautAiDosaMuonSoundness.lean#thm_dosa_num_blocks_covers`).
     @verify.checkfree
-    pub pure fn num_blocks(self, seq_len Int) Positive[Int]
+    pub pure fn num_blocks(self, seq_len int) Positive[int]
         requires seq_len >= 1 && seq_len <= self.max_seq_len
         ensures result >= 1 && result <= self.max_blocks
     {
@@ -236,7 +236,7 @@ impl DoSAConfig {
 
     /// Returns `true` when `top_k` covers every strictly prior causal block (exact dense equivalence).
     @verify.checkfree
-    pub pure fn is_exact_mode(self, seq_len Int) Bool
+    pub pure fn is_exact_mode(self, seq_len int) bool
         requires seq_len >= 1 && seq_len <= self.max_seq_len
         ensures (self.top_k >= self.max_blocks - 1) => result
     {
@@ -246,18 +246,18 @@ impl DoSAConfig {
 }
 
 pub record DoSAStats {
-    pub seq_len       Positive[Int]
-    pub num_blocks    Positive[Int]
-    pub attended_dots NonNegative[Int]
-    pub dense_dots    NonNegative[Int]
+    pub seq_len       Positive[int]
+    pub num_blocks    Positive[int]
+    pub attended_dots NonNegative[int]
+    pub dense_dots    NonNegative[int]
 }
 
 impl DoSAStats {
-    pub pure fn dot_reduction_pct(self) Float
+    pub pure fn dot_reduction_pct(self) float
         ensures result <= 100.0
     {
         if self.dense_dots > 0 {
-            let raw = 100.0 * (1.0 - (self.attended_dots.as(Float)) / (self.dense_dots.as(Float)))
+            let raw = 100.0 * (1.0 - (self.attended_dots.as(float)) / (self.dense_dots.as(float)))
             if raw <= 100.0 { raw } else { 100.0 }
         } else {
             0.0
@@ -266,16 +266,16 @@ impl DoSAStats {
 }
 
 pub record DoSABenchReport {
-    pub seq_len           Positive[Int]
-    pub top_k             Positive[Int]
-    pub dense_us          Float
-    pub sparse_us         Float
-    pub speedup           Float
-    pub dense_dots        NonNegative[Int]
-    pub sparse_dots       NonNegative[Int]
-    pub dot_reduction_pct Float
-    pub max_abs_diff      Float32
-    pub cosine_sim        Float32
+    pub seq_len           Positive[int]
+    pub top_k             Positive[int]
+    pub dense_us          float
+    pub sparse_us         float
+    pub speedup           float
+    pub dense_dots        NonNegative[int]
+    pub sparse_dots       NonNegative[int]
+    pub dot_reduction_pct float
+    pub max_abs_diff      f32
+    pub cosine_sim        f32
 }
 
 // =========================================================================
@@ -286,14 +286,14 @@ pub record DoSABenchReport {
 /// Strict causal hygiene: block `b` summary reads ONLY tokens `t in [b * B, min((b + 1) * B, seq_len))`.
 @verify.checkfree
 pure fn dosa_build_summary_kernel(
-    k_buf List[Float32],
-    inout k_mean List[Float32],
-    inout k_radius List[Float32],
-    seq_len Int,
-    num_blks Int,
-    n_heads Int,
-    head_dim Int,
-    block_size Int,
+    k_buf List[f32],
+    inout k_mean List[f32],
+    inout k_radius List[f32],
+    seq_len int,
+    num_blks int,
+    n_heads int,
+    head_dim int,
+    block_size int,
 )
     requires seq_len >= 1 && seq_len <= DOSA_MAX_SEQ_LEN
     requires n_heads >= 1 && n_heads <= DOSA_MAX_HEADS
@@ -306,8 +306,8 @@ pure fn dosa_build_summary_kernel(
     let kmlen = k_mean.len()
     let krlen = k_radius.len()
     let row_stride = n_heads * head_dim
-    var ss Float32 = 0.0f32
-    var diff Float32 = 0.0f32
+    var ss f32 = 0.0f32
+    var diff f32 = 0.0f32
     var b = 0
     while b < num_blks
         invariant b >= 0 && b <= num_blks && k_mean.len() == kmlen && k_radius.len() == krlen
@@ -317,8 +317,8 @@ pure fn dosa_build_summary_kernel(
         let t_end_raw = t_start + block_size
         let t_end = if t_end_raw <= seq_len { t_end_raw } else { seq_len }
         let cnt = if t_end > t_start { t_end - t_start } else { 1 }
-        let cnt_f Float32 = cnt.as(Float32)
-        let inv_cnt Float32 = 1.0f32 / cnt_f
+        let cnt_f f32 = cnt.as(f32)
+        let inv_cnt f32 = 1.0f32 / cnt_f
 
         var h = 0
         while h < n_heads
@@ -360,7 +360,7 @@ pure fn dosa_build_summary_kernel(
                     d1 += 1
                 }
 
-                var max_rad Float32 = 0.0f32
+                var max_rad f32 = 0.0f32
                 t = t_start
                 while t < t_end
                     invariant t >= t_start && t <= t_end && t_end <= seq_len && k_mean.len() == kmlen
@@ -376,7 +376,7 @@ pure fn dosa_build_summary_kernel(
                             ss = ss + diff * diff
                             di += 1
                         }
-                        let rad Float32 = layers.sqrt_f32(ss)
+                        let rad f32 = layers.sqrt_f32(ss)
                         if rad > max_rad {
                             max_rad = rad
                         }
@@ -398,24 +398,24 @@ pure fn dosa_build_summary_kernel(
 /// proving `block_k <= block_q` AND `st <= en <= q_pos`.
 @verify.checkfree
 pure fn dosa_select_causal_kernel(
-    k_mean List[Float32],
-    k_radius List[Float32],
-    q_buf List[Float32],
-    inout best_idx List[Int],
-    inout best_score List[Float32],
-    inout sel_start List[Int],
-    inout sel_end List[Int],
-    seq_len Int,
-    num_blks Int,
-    n_heads Int,
-    head_dim Int,
-    block_size Int,
-    top_k Int,
-    env_alpha Float32,
-    attn_scale Float32,
-    q_pos Int,
-    head Int,
-) Positive[Int]
+    k_mean List[f32],
+    k_radius List[f32],
+    q_buf List[f32],
+    inout best_idx List[int],
+    inout best_score List[f32],
+    inout sel_start List[int],
+    inout sel_end List[int],
+    seq_len int,
+    num_blks int,
+    n_heads int,
+    head_dim int,
+    block_size int,
+    top_k int,
+    env_alpha f32,
+    attn_scale f32,
+    q_pos int,
+    head int,
+) Positive[int]
     requires seq_len >= 1 && seq_len <= DOSA_MAX_SEQ_LEN
     requires n_heads >= 1 && n_heads <= DOSA_MAX_HEADS
     requires head_dim >= 1 && head_dim <= DOSA_MAX_HEAD_DIM
@@ -471,8 +471,8 @@ pure fn dosa_select_causal_kernel(
         }
         n_sel = cur_blk
     } else if q_off >= 0 && q_off <= DOSA_MAX_TENSOR_ELEMS && q_off + head_dim <= q_buf.len() {
-        let q_norm Float32 = layers.sqrt_f32(layers.dot_slice(q_buf, q_off, q_buf, q_off, head_dim))
-        let rad_coeff Float32 = env_alpha * q_norm * attn_scale
+        let q_norm f32 = layers.sqrt_f32(layers.dot_slice(q_buf, q_off, q_buf, q_off, head_dim))
+        let rad_coeff f32 = env_alpha * q_norm * attn_scale
         var b = 0
         while b < cur_blk
             invariant b >= 0 && b <= cur_blk && b <= DOSA_MAX_BLOCKS && cur_blk < num_blks && num_blks <= bil
@@ -482,7 +482,7 @@ pure fn dosa_select_causal_kernel(
         {
             let m_off = (b * n_heads + head) * head_dim
             let r_idx = b * n_heads + head
-            var sc Float32 = 0.0f32
+            var sc f32 = 0.0f32
             if m_off >= 0 && m_off <= DOSA_MAX_TENSOR_ELEMS && m_off + head_dim <= k_mean.len() {
                 sc = layers.dot_slice(q_buf, q_off, k_mean, m_off, head_dim) * attn_scale
             }
@@ -559,23 +559,23 @@ pure fn dosa_select_causal_kernel(
 /// Uses strictly `O(block_size)` score scratch + `O(head_dim)` value accumulator.
 @verify.checkfree
 pure fn dosa_online_softmax_kernel(
-    q_buf List[Float32],
-    k_buf List[Float32],
-    v_buf List[Float32],
-    inout out_buf List[Float32],
-    sel_start List[Int],
-    sel_end List[Int],
-    n_sel Int,
-    inout scores_blk List[Float32],
-    inout acc_head List[Float32],
-    seq_len Int,
-    n_heads Int,
-    head_dim Int,
-    block_size Int,
-    attn_scale Float32,
-    q_pos Int,
-    head Int,
-) NonNegative[Int]
+    q_buf List[f32],
+    k_buf List[f32],
+    v_buf List[f32],
+    inout out_buf List[f32],
+    sel_start List[int],
+    sel_end List[int],
+    n_sel int,
+    inout scores_blk List[f32],
+    inout acc_head List[f32],
+    seq_len int,
+    n_heads int,
+    head_dim int,
+    block_size int,
+    attn_scale f32,
+    q_pos int,
+    head int,
+) NonNegative[int]
     requires seq_len >= 1 && seq_len <= DOSA_MAX_SEQ_LEN
     requires n_heads >= 1 && n_heads <= DOSA_MAX_HEADS
     requires head_dim >= 1 && head_dim <= DOSA_MAX_HEAD_DIM
@@ -607,8 +607,8 @@ pure fn dosa_online_softmax_kernel(
         d_init += 1
     }
 
-    var m_run Float32 = -3.0e38f32
-    var l_run Float32 = 0.0f32
+    var m_run f32 = -3.0e38f32
+    var l_run f32 = 0.0f32
     var has_prev = false
     var dots = 0
 
@@ -624,7 +624,7 @@ pure fn dosa_online_softmax_kernel(
         if b_st >= 0 && b_st <= b_en && b_en <= q_pos && b_en - b_st < block_size {
             let blk_len = b_en - b_st + 1
             // Step 1: block dot scores + block max
-            var m_blk Float32 = -3.0e38f32
+            var m_blk f32 = -3.0e38f32
             var bi = 0
             while bi < blk_len
                 invariant bi >= 0 && bi <= blk_len && blk_len <= block_size && b_st + blk_len - 1 <= q_pos
@@ -632,7 +632,7 @@ pure fn dosa_online_softmax_kernel(
             {
                 let t = b_st + bi
                 let k_off = t * row_stride + head * head_dim
-                let sc Float32 = if k_off >= 0 && k_off <= DOSA_MAX_TENSOR_ELEMS && k_off + head_dim <= k_buf.len() {
+                let sc f32 = if k_off >= 0 && k_off <= DOSA_MAX_TENSOR_ELEMS && k_off + head_dim <= k_buf.len() {
                     layers.dot_slice(q_buf, q_off, k_buf, k_off, head_dim) * attn_scale
                 } else {
                     0.0f32
@@ -648,9 +648,9 @@ pure fn dosa_online_softmax_kernel(
             }
 
             // Step 2: online softmax running max & rescaling of previous accumulator
-            let m_new Float32 = if !has_prev || m_blk > m_run { m_blk } else { m_run }
+            let m_new f32 = if !has_prev || m_blk > m_run { m_blk } else { m_run }
             if has_prev && m_new > m_run {
-                let alpha Float32 = layers.strict_exp_f32(m_run - m_new)
+                let alpha f32 = layers.strict_exp_f32(m_run - m_new)
                 l_run = l_run * alpha
                 var dr = 0
                 while dr < head_dim
@@ -668,7 +668,7 @@ pure fn dosa_online_softmax_kernel(
                 invariant scores_blk.len() == sblen && sblen >= block_size
                 invariant acc_head.len() == ahlen && ahlen >= head_dim
             {
-                let p Float32 = layers.strict_exp_f32(scores_blk[bi] - m_new)
+                let p f32 = layers.strict_exp_f32(scores_blk[bi] - m_new)
                 l_run = l_run + p
                 let t = b_st + bi
                 let v_off = t * row_stride + head * head_dim
@@ -689,7 +689,7 @@ pure fn dosa_online_softmax_kernel(
         si += 1
     }
 
-    let inv_l Float32 = if l_run > 0.0f32 { 1.0f32 / l_run } else { 0.0f32 }
+    let inv_l f32 = if l_run > 0.0f32 { 1.0f32 / l_run } else { 0.0f32 }
     var d_out = 0
     while d_out < head_dim
         invariant d_out >= 0 && d_out <= head_dim
@@ -705,27 +705,27 @@ pure fn dosa_online_softmax_kernel(
 /// Complete `@verify.checkfree` DoSA forward driver over all `(q_pos, head)` pairs.
 @verify.checkfree
 pure fn dosa_forward_all_kernel(
-    k_mean List[Float32],
-    k_radius List[Float32],
-    q_buf List[Float32],
-    k_buf List[Float32],
-    v_buf List[Float32],
-    inout out_buf List[Float32],
-    inout best_idx List[Int],
-    inout best_score List[Float32],
-    inout sel_start List[Int],
-    inout sel_end List[Int],
-    inout scores_blk List[Float32],
-    inout acc_head List[Float32],
-    seq_len Int,
-    num_blks Int,
-    n_heads Int,
-    head_dim Int,
-    block_size Int,
-    top_k Int,
-    env_alpha Float32,
-    attn_scale Float32,
-) NonNegative[Int]
+    k_mean List[f32],
+    k_radius List[f32],
+    q_buf List[f32],
+    k_buf List[f32],
+    v_buf List[f32],
+    inout out_buf List[f32],
+    inout best_idx List[int],
+    inout best_score List[f32],
+    inout sel_start List[int],
+    inout sel_end List[int],
+    inout scores_blk List[f32],
+    inout acc_head List[f32],
+    seq_len int,
+    num_blks int,
+    n_heads int,
+    head_dim int,
+    block_size int,
+    top_k int,
+    env_alpha f32,
+    attn_scale f32,
+) NonNegative[int]
     requires seq_len >= 1 && seq_len <= DOSA_MAX_SEQ_LEN
     requires n_heads >= 1 && n_heads <= DOSA_MAX_HEADS
     requires head_dim >= 1 && head_dim <= DOSA_MAX_HEAD_DIM
@@ -794,16 +794,16 @@ pure fn dosa_forward_all_kernel(
 /// used as ground-truth reference for equivalence testing & live speedup benchmarking.
 @verify.checkfree
 pure fn dosa_dense_causal_kernel(
-    q_buf List[Float32],
-    k_buf List[Float32],
-    v_buf List[Float32],
-    inout out_buf List[Float32],
-    inout dense_scores List[Float32],
-    seq_len Int,
-    n_heads Int,
-    head_dim Int,
-    attn_scale Float32,
-) NonNegative[Int]
+    q_buf List[f32],
+    k_buf List[f32],
+    v_buf List[f32],
+    inout out_buf List[f32],
+    inout dense_scores List[f32],
+    seq_len int,
+    n_heads int,
+    head_dim int,
+    attn_scale f32,
+) NonNegative[int]
     requires seq_len >= 1 && seq_len <= DOSA_MAX_SEQ_LEN
     requires n_heads >= 1 && n_heads <= DOSA_MAX_HEADS
     requires head_dim >= 1 && head_dim <= DOSA_MAX_HEAD_DIM
@@ -813,8 +813,8 @@ pure fn dosa_dense_causal_kernel(
     let olen = out_buf.len()
     let dslen = dense_scores.len()
     let row_stride = n_heads * head_dim
-    var sum Float32 = 0.0f32
-    var e Float32 = 0.0f32
+    var sum f32 = 0.0f32
+    var e f32 = 0.0f32
     var total_dots = 0
     var q_pos = 0
     while q_pos < seq_len
@@ -832,14 +832,14 @@ pure fn dosa_dense_causal_kernel(
             if q_off >= 0 && q_off <= DOSA_MAX_TENSOR_ELEMS
                 && q_off + head_dim <= q_buf.len() && q_off + head_dim <= olen
             {
-                var mx Float32 = -3.0e38f32
+                var mx f32 = -3.0e38f32
                 var t = 0
                 while t <= q_pos
                     invariant t >= 0 && t <= q_pos + 1 && total_dots >= 0 && total_dots <= DOSA_MAX_DOTS
                     invariant dense_scores.len() == dslen && dslen >= seq_len
                 {
                     let k_off = t * row_stride + h * head_dim
-                    let s Float32 = if k_off >= 0 && k_off <= DOSA_MAX_TENSOR_ELEMS && k_off + head_dim <= k_buf.len() {
+                    let s f32 = if k_off >= 0 && k_off <= DOSA_MAX_TENSOR_ELEMS && k_off + head_dim <= k_buf.len() {
                         layers.dot_slice(q_buf, q_off, k_buf, k_off, head_dim) * attn_scale
                     } else {
                         0.0f32
@@ -863,7 +863,7 @@ pure fn dosa_dense_causal_kernel(
                     sum = sum + e
                     t += 1
                 }
-                let inv Float32 = if sum > 0.0f32 { 1.0f32 / sum } else { 0.0f32 }
+                let inv f32 = if sum > 0.0f32 { 1.0f32 / sum } else { 0.0f32 }
                 var d = 0
                 while d < head_dim
                     invariant d >= 0 && d <= head_dim && out_buf.len() == olen
@@ -877,7 +877,7 @@ pure fn dosa_dense_causal_kernel(
                     invariant out_buf.len() == olen
                     invariant dense_scores.len() == dslen && dslen >= seq_len
                 {
-                    let w Float32 = dense_scores[t] * inv
+                    let w f32 = dense_scores[t] * inv
                     let v_off = t * row_stride + h * head_dim
                     if v_off >= 0 && v_off <= DOSA_MAX_TENSOR_ELEMS && v_off + head_dim <= v_buf.len() {
                         var dv = 0
@@ -904,28 +904,28 @@ pure fn dosa_dense_causal_kernel(
 
 pub record DoSAAttention {
     cfg          DoSAConfig
-    k_mean       List[Float32]
-    k_radius     List[Float32]
-    scores_blk   List[Float32]
-    acc_head     List[Float32]
-    best_idx     List[Int]
-    best_score   List[Float32]
-    sel_start    List[Int]
-    sel_end      List[Int]
-    dense_scores List[Float32]
-    summary_seq  NonNegative[Int]
-    summary_blks NonNegative[Int]
-    where (k_mean.len() >= 1 && k_mean.len() <= DOSA_MAX_TENSOR_ELEMS
-        && k_radius.len() >= 1 && k_radius.len() <= DOSA_MAX_BLOCKS * DOSA_MAX_HEADS
-        && scores_blk.len() >= 1 && scores_blk.len() <= DOSA_MAX_BLOCK_SIZE
-        && acc_head.len() >= 1 && acc_head.len() <= DOSA_MAX_HEAD_DIM)
+    k_mean       List[f32]
+    k_radius     List[f32]
+    scores_blk   List[f32]
+    acc_head     List[f32]
+    best_idx     List[int]
+    best_score   List[f32]
+    sel_start    List[int]
+    sel_end      List[int]
+    dense_scores List[f32]
+    summary_seq  NonNegative[int]
+    summary_blks NonNegative[int]
+        where (k_mean.len() >= 1 && k_mean.len() <= DOSA_MAX_TENSOR_ELEMS
+            && k_radius.len() >= 1 && k_radius.len() <= DOSA_MAX_BLOCKS * DOSA_MAX_HEADS
+            && scores_blk.len() >= 1 && scores_blk.len() <= DOSA_MAX_BLOCK_SIZE
+            && acc_head.len() >= 1 && acc_head.len() <= DOSA_MAX_HEAD_DIM)
         && (best_idx.len() >= 1 && best_idx.len() <= DOSA_MAX_BLOCKS
-        && best_score.len() >= 1 && best_score.len() <= DOSA_MAX_BLOCKS
-        && sel_start.len() >= 2 && sel_start.len() <= DOSA_MAX_BLOCKS + 1
-        && sel_end.len() >= 2 && sel_end.len() <= DOSA_MAX_BLOCKS + 1)
+            && best_score.len() >= 1 && best_score.len() <= DOSA_MAX_BLOCKS
+            && sel_start.len() >= 2 && sel_start.len() <= DOSA_MAX_BLOCKS + 1
+            && sel_end.len() >= 2 && sel_end.len() <= DOSA_MAX_BLOCKS + 1)
         && (dense_scores.len() >= 1 && dense_scores.len() <= DOSA_MAX_SEQ_LEN
-        && summary_seq <= DOSA_MAX_SEQ_LEN
-        && summary_blks <= DOSA_MAX_BLOCKS)
+            && summary_seq <= DOSA_MAX_SEQ_LEN
+            && summary_blks <= DOSA_MAX_BLOCKS)
 }
 
 impl DoSAAttention {
@@ -969,9 +969,9 @@ impl DoSAAttention {
     /// Precomputes per-block DoSA mean-key centroids and L2 residual envelope radii for `k_buf`.
     pub fn build_summary(
         inout self,
-        k_buf List[Float32],
-        seq_len Int,
-    ) Result[Positive[Int], Text]
+        k_buf List[f32],
+        seq_len int,
+    ) Result[Positive[int], Text]
         ensures match result {
         Ok(nb) => nb >= 1 && nb <= self.cfg.max_blocks
         Err(_) => true
@@ -1004,10 +1004,10 @@ impl DoSAAttention {
     /// Every block carries a statically proved `block_k <= block_q` and `end_inc <= query_pos` invariant.
     pub fn select_causal_blocks(
         inout self,
-        q_buf List[Float32],
-        seq_len Int,
-        query_pos Int,
-        head Int,
+        q_buf List[f32],
+        seq_len int,
+        query_pos int,
+        head int,
     ) Result[List[CausalBlock], Text]
         ensures match result {
         Ok(_) => self.summary_seq == seq_len && self.summary_blks >= 1
@@ -1015,8 +1015,8 @@ impl DoSAAttention {
             && head >= 0 && head < self.cfg.n_heads
         Err(_) => true
     }
-    ensures self.summary_seq == old(self.summary_seq)
-    ensures self.summary_blks == old(self.summary_blks)
+        ensures self.summary_seq == old(self.summary_seq)
+        ensures self.summary_blks == old(self.summary_blks)
     {
         if seq_len < 1 || seq_len > self.cfg.max_seq_len {
             return Err("DoSAAttention.select_causal_blocks: seq_len out of configured range")
@@ -1086,11 +1086,11 @@ impl DoSAAttention {
     /// Executes `DoSA` dynamic block-sparse causal attention with streaming online softmax.
     pub fn forward(
         inout self,
-        q_buf List[Float32],
-        k_buf List[Float32],
-        v_buf List[Float32],
-        inout out_buf List[Float32],
-        seq_len Int,
+        q_buf List[f32],
+        k_buf List[f32],
+        v_buf List[f32],
+        inout out_buf List[f32],
+        seq_len int,
     ) Result[DoSAStats, Text]
         ensures out_buf.len() == old(out_buf.len())
     {
@@ -1151,11 +1151,11 @@ impl DoSAAttention {
     /// Executes exact 3-pass dense causal attention as an independent reference baseline.
     pub fn forward_dense(
         inout self,
-        q_buf List[Float32],
-        k_buf List[Float32],
-        v_buf List[Float32],
-        inout out_buf List[Float32],
-        seq_len Int,
+        q_buf List[f32],
+        k_buf List[f32],
+        v_buf List[f32],
+        inout out_buf List[f32],
+        seq_len int,
     ) Result[DoSAStats, Text]
         ensures out_buf.len() == old(out_buf.len())
     {
@@ -1189,11 +1189,11 @@ impl DoSAAttention {
     /// Measures live wall-clock speedup, KV dot reduction, max-abs diff, and cosine similarity vs dense causal attention.
     pub fn benchmark_vs_dense(
         inout self,
-        q_buf List[Float32],
-        k_buf List[Float32],
-        v_buf List[Float32],
-        seq_len Int,
-        iters Int = 3,
+        q_buf List[f32],
+        k_buf List[f32],
+        v_buf List[f32],
+        seq_len int,
+        iters int = 3,
     ) Result[DoSABenchReport, Text]
         ensures match result {
         Ok(rep) => rep.seq_len == seq_len && rep.top_k >= 1 && rep.top_k <= DOSA_MAX_BLOCKS
@@ -1230,7 +1230,7 @@ impl DoSAAttention {
         }
         let td1 = time.monotonic_ns()
         let dense_ns = if td1 > td0 && td0 >= 0 { td1 - td0 } else { 1 }
-        let dense_us = (dense_ns.as(Float)) * 1e-3 / (iters.as(Float))
+        let dense_us = (dense_ns.as(float)) * 1e-3 / (iters.as(float))
 
         // Timed Sparse
         let ts0 = time.monotonic_ns()
@@ -1243,12 +1243,12 @@ impl DoSAAttention {
         }
         let ts1 = time.monotonic_ns()
         let sparse_ns = if ts1 > ts0 && ts0 >= 0 { ts1 - ts0 } else { 1 }
-        let sparse_us = (sparse_ns.as(Float)) * 1e-3 / (iters.as(Float))
+        let sparse_us = (sparse_ns.as(float)) * 1e-3 / (iters.as(float))
 
-        var max_abs Float32 = 0.0f32
-        var dot_ab Float32 = 0.0f32
-        var na2 Float32 = 0.0f32
-        var nb2 Float32 = 0.0f32
+        var max_abs f32 = 0.0f32
+        var dot_ab f32 = 0.0f32
+        var na2 f32 = 0.0f32
+        var nb2 f32 = 0.0f32
         var i = 0
         while i < total
             invariant i >= 0 && i <= total

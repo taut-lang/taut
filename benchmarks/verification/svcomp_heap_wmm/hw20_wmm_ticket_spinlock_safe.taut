@@ -18,13 +18,13 @@ pub enum TktRej {
 }
 
 pub record TktState {
-    next_tkt Int
-    serving Int
-    pc0 Int // 0=idle, 1=waiting, 2=in_cs
-    t0 Int
-    pc1 Int
-    t1 Int
-    where 0 <= next_tkt && next_tkt <= 6 && 0 <= serving && serving <= next_tkt
+    next_tkt int
+    serving int
+    pc0 int // 0=idle, 1=waiting, 2=in_cs
+    t0 int
+    pc1 int
+    t1 int
+        where 0 <= next_tkt && next_tkt <= 6 && 0 <= serving && serving <= next_tkt
         && 0 <= pc0 && pc0 <= 2 && 0 <= pc1 && pc1 <= 2
         && 0 <= t0 && t0 <= 6 && 0 <= t1 && t1 <= 6
 }
@@ -37,7 +37,7 @@ pub pure fn tkt_evs(_s TktState) List[TktEv] {
     [T0Take, T0Enter, T0Unlock, T1Take, T1Enter, T1Unlock]
 }
 
-pub pure fn inv_tkt_mutex(s TktState) Bool {
+pub pure fn inv_tkt_mutex(s TktState) bool {
     !(s.pc0 == 2 && s.pc1 == 2) && s.serving <= s.next_tkt
 }
 
@@ -76,4 +76,4 @@ impl StateMachine for TktState {
     }
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

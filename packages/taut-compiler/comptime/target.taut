@@ -10,11 +10,11 @@ pub record ComptimeTarget {
     pub triple        Text
     pub arch          Text
     pub os            Text
-    pub ptr_bytes     Int
-    pub pointer_width Int
+    pub ptr_bytes     int
+    pub pointer_width int
     pub endian        Text
-    pub freestanding  Bool
-    where (ptr_bytes == 4 || ptr_bytes == 8) && pointer_width == ptr_bytes * 8
+    pub freestanding  bool
+        where (ptr_bytes == 4 || ptr_bytes == 8) && pointer_width == ptr_bytes * 8
 }
 
 pub alias TargetProfile = ComptimeTarget
@@ -33,7 +33,7 @@ impl ComptimeTarget {
         }
     }
 
-    pure fn make64(triple Text, arch Text, os Text, freestanding Bool) ComptimeTarget
+    pure fn make64(triple Text, arch Text, os Text, freestanding bool) ComptimeTarget
         ensures result.ptr_bytes == 8 && result.pointer_width == 64
     {
         ComptimeTarget {
@@ -47,7 +47,7 @@ impl ComptimeTarget {
         }
     }
 
-    pure fn make32(triple Text, arch Text, os Text, freestanding Bool) ComptimeTarget
+    pure fn make32(triple Text, arch Text, os Text, freestanding bool) ComptimeTarget
         ensures result.ptr_bytes == 4 && result.pointer_width == 32
     {
         ComptimeTarget {
@@ -78,7 +78,7 @@ impl ComptimeTarget {
         }
         if norm.match(
             "aarch64-linux" | "arm64-linux" | "linux-arm64" | "linux-aarch64" | "aarch64-unknown-linux-gnu"
-            | "aarch64-unknown-linux-musl"
+                | "aarch64-unknown-linux-musl"
         ) {
             return Ok(ComptimeTarget.make64("aarch64-linux", "aarch64", "linux", false))
         }
@@ -90,7 +90,7 @@ impl ComptimeTarget {
         }
         if norm.match(
             "riscv64" | "riscv64-none" | "riscv64-freestanding" | "riscv64-unknown-none-elf"
-            | "riscv64gc-unknown-none-elf" | "riscv64imac-unknown-none-elf"
+                | "riscv64gc-unknown-none-elf" | "riscv64imac-unknown-none-elf"
         ) {
             return Ok(ComptimeTarget.make64("riscv64-none", "riscv64", "none", true))
         }
@@ -110,8 +110,8 @@ impl ComptimeTarget {
         // 32-bit bare-metal, MCU & Wasm32 targets (`ptr_bytes = 4`, `pointer_width = 32`)
         if norm.match(
             "riscv32" | "riscv32-none" | "riscv32imac" | "riscv32imc" | "riscv32i" | "riscv32-freestanding"
-            | "riscv32imac-unknown-none-elf" | "riscv32imc-unknown-none-elf" | "riscv32i-unknown-none-elf"
-            | "riscv32-unknown-none-elf"
+                | "riscv32imac-unknown-none-elf" | "riscv32imc-unknown-none-elf" | "riscv32i-unknown-none-elf"
+                | "riscv32-unknown-none-elf"
         ) {
             return Ok(ComptimeTarget.make32("riscv32-none", "riscv32", "none", true))
         }
@@ -120,8 +120,8 @@ impl ComptimeTarget {
         }
         if norm.match(
             "arm32" | "arm32-none" | "thumbv7m" | "thumbv7em" | "cortex-m4" | "cortex-m3" | "cortex-m0" | "cortex-m7"
-            | "armv7em" | "armv7m" | "thumbv7m-none-eabi" | "thumbv7em-none-eabi" | "thumbv7em-none-eabihf"
-            | "arm-none-eabi"
+                | "armv7em" | "armv7m" | "thumbv7m-none-eabi" | "thumbv7em-none-eabi" | "thumbv7em-none-eabihf"
+                | "arm-none-eabi"
         ) {
             return Ok(ComptimeTarget.make32("arm32-none", "arm32", "none", true))
         }
@@ -139,22 +139,22 @@ impl ComptimeTarget {
         }
         if norm.match(
             "x86-windows" | "windows-x86" | "i686-windows" | "windows-i686"
-            | "i686-pc-windows-msvc" | "i686-pc-windows-gnu"
+                | "i686-pc-windows-msvc" | "i686-pc-windows-gnu"
         ) {
             return Ok(ComptimeTarget.make32("x86-windows", "x86", "windows", false))
         }
         Err(ComptimeError.eval_err("unsupported or unknown comptime target triple `" ++ raw ++ "`", syntax.Span.zero()))
     }
 
-    pub pure fn is_ptr32(self) Bool {
+    pub pure fn is_ptr32(self) bool {
         self.ptr_bytes == 4
     }
 
-    pure fn is_ptr64(self) Bool {
+    pure fn is_ptr64(self) bool {
         self.ptr_bytes == 8
     }
 
-    pure fn is_unix(self) Bool {
+    pure fn is_unix(self) bool {
         self.os == "macos" || self.os == "linux"
     }
 
@@ -174,7 +174,7 @@ impl ComptimeTarget {
         )
     }
 
-    pure fn match_os_value(self, raw_os Text, sp syntax.Span) Result[Bool, ComptimeError] {
+    pure fn match_os_value(self, raw_os Text, sp syntax.Span) Result[bool, ComptimeError] {
         let v = ct_ascii_to_lower(raw_os.trim())
         if v.match("macos" | "linux" | "windows" | "none" | "wasi") {
             return Ok(self.os == v)
@@ -191,7 +191,7 @@ impl ComptimeTarget {
         Err(ComptimeError.eval_err("unsupported `@target` os value `" ++ raw_os ++ "`", sp))
     }
 
-    pure fn match_arch_value(self, raw_arch Text, sp syntax.Span) Result[Bool, ComptimeError] {
+    pure fn match_arch_value(self, raw_arch Text, sp syntax.Span) Result[bool, ComptimeError] {
         let v = ct_ascii_to_lower(raw_arch.trim())
         if v.match("aarch64" | "x86_64" | "x86" | "riscv64" | "riscv32" | "arm32" | "xtensa" | "wasm32") {
             return Ok(self.arch == v)
@@ -211,7 +211,7 @@ impl ComptimeTarget {
         key Text,
         val_eid syntax.ExprId,
         sp syntax.Span
-    ) Result[Bool, ComptimeError] {
+    ) Result[bool, ComptimeError] {
         let idx = val_eid.raw() - 1
         if !val_eid.is_some() || idx < 0 || idx >= len(arena.exprs) {
             return Err(ComptimeError.eval_err("missing value for `@target` key `" ++ key ++ "`", sp))
@@ -278,8 +278,8 @@ impl ComptimeTarget {
         key Text,
         arg_eid syntax.ExprId,
         sp syntax.Span,
-        depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int
+    ) Result[bool, ComptimeError] {
         if depth > 32 {
             return Err(ComptimeError.budget_exceeded("`@target` predicate nesting depth exceeded", sp))
         }
@@ -353,7 +353,7 @@ impl ComptimeTarget {
         self,
         arena syntax.AstArena,
         attrs List[syntax.AttrNode]
-    ) Result[Bool, ComptimeError]
+    ) Result[bool, ComptimeError]
         ensures match result { Ok(_) => true, Err(_) => len(attrs) > 0 }
     {
         if len(attrs) == 0 {
@@ -406,7 +406,7 @@ pub pure fn ct_canonical_prim_name(name Text) Text {
 }
 
 /// (`ptr_bytes == 4` on 32-bit MCU/Wasm32 targets, `ptr_bytes == 8` on 64-bit targets).
-pure fn target_scalar_size_align(ty_name Text, ptr_bytes Int) (Int, Int)
+pure fn target_scalar_size_align(ty_name Text, ptr_bytes int) (int, int)
     ensures result.0 >= 0 && result.1 >= 1
 {
     let pw = if ptr_bytes == 4 { 4 } else { 8 }
@@ -422,11 +422,29 @@ pure fn target_scalar_size_align(ty_name Text, ptr_bytes Int) (Int, Int)
     }
 }
 
+/// Strips already-satisfied `@target(...)` / `@cfg(...)` attributes so target-filtered ASTs are
+/// idempotent (`!arena_needs_comptime_expansion`) and re-expanding on another host cannot drop kept items.
+pure fn strip_target_attrs(attrs List[syntax.AttrNode]) List[syntax.AttrNode]
+    ensures result.len() <= attrs.len()
+{
+    var out List[syntax.AttrNode] = []
+    var i = 0
+    while i < attrs.len()
+        invariant i >= 0 && i <= attrs.len() && out.len() <= i
+    {
+        if !attrs[i].path.match("target" | "cfg") {
+            out.push(attrs[i])
+        }
+        i = ct_step_inc(i)
+    }
+    out
+}
+
 pure fn filter_module_target_decls_depth(
     inout arena syntax.AstArena,
     decls List[syntax.DeclId],
     target ComptimeTarget,
-    depth Int
+    depth int
 ) Result[List[syntax.DeclId], ComptimeError] {
     if depth > 32 {
         return Err(ComptimeError.budget_exceeded("target decl filter depth exceeded", syntax.Span.zero()))
@@ -440,6 +458,7 @@ pure fn filter_module_target_decls_depth(
             let d = arena.decls[idx]
             if target.matches_attrs(arena, d.attrs)? {
                 var nd = d
+                nd.attrs = strip_target_attrs(d.attrs)
                 if len(d.methods) > 0 {
                     nd.methods = filter_module_target_decls_depth(arena, d.methods, target, ct_step_inc(depth))?
                 }
@@ -448,7 +467,9 @@ pure fn filter_module_target_decls_depth(
                     var fi = 0
                     while fi < len(d.fields) {
                         if target.matches_attrs(arena, d.fields[fi].attrs)? {
-                            nf.push(d.fields[fi])
+                            var f = d.fields[fi]
+                            f.attrs = strip_target_attrs(f.attrs)
+                            nf.push(f)
                         }
                         fi = ct_step_inc(fi)
                     }
@@ -459,7 +480,9 @@ pure fn filter_module_target_decls_depth(
                     var vi = 0
                     while vi < len(d.variants) {
                         if target.matches_attrs(arena, d.variants[vi].attrs)? {
-                            nv.push(d.variants[vi])
+                            var v = d.variants[vi]
+                            v.attrs = strip_target_attrs(v.attrs)
+                            nv.push(v)
                         }
                         vi = ct_step_inc(vi)
                     }
@@ -524,10 +547,14 @@ pure fn validate_embed_rel_path(raw Text, sp syntax.Span) Result[Text, ComptimeE
             )
         }
     }
+    let check_n = if n > 1 && raw.byte_at(n - 1) == b'/' { n - 1 } else { n }
     var seg_start = 0
     var i = 0
-    while i <= n {
-        let at_end = i == n
+    while i <= check_n
+        invariant i >= 0
+        invariant seg_start >= 0
+    {
+        let at_end = i == check_n
         if !at_end {
             let b = raw.byte_at(i)
             if b < 32 || b == 127 {
@@ -573,7 +600,7 @@ pure fn validate_embed_rel_path(raw Text, sp syntax.Span) Result[Text, ComptimeE
 pure fn validate_module_embed_attrs(
     arena syntax.AstArena,
     decls List[syntax.DeclId]
-) Result[Bool, ComptimeError]
+) Result[bool, ComptimeError]
     ensures match result { Ok(_) => true, Err(_) => len(decls) > 0 }
 {
     if len(decls) == 0 {
@@ -631,7 +658,7 @@ pure fn validate_module_embed_attrs(
     Ok(true)
 }
 
-pure fn expr_type_reflection_name_depth(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+pure fn expr_type_reflection_name_depth(arena syntax.AstArena, eid syntax.ExprId, depth int) Text {
     let idx = eid.raw() - 1
     if depth > 64 || !eid.is_some() || idx < 0 || idx >= len(arena.exprs) {
         return ""
@@ -703,12 +730,14 @@ pub pure fn expand_program_to_source_for_target(
 
 /// Expands an already-parsed single `.taut` program directly from uniquely-owned `(arena, prog_decls)`
 /// (zero duplicate parse and zero Perceus CoW `AstArena` clone) and formats valid re-parseable source.
-pure fn expand_arena_to_source_for_target(
+pub pure fn expand_arena_to_source_for_target(
     arena syntax.AstArena,
     prog_decls List[syntax.DeclId],
     triple Text,
     opts ExpandFormatOptions
-) Result[Text, ComptimeError] {
+) Result[Text, ComptimeError]
+    ensures match result { Ok(_) => true, Err(e) => e.message.len() >= 0 }
+{
     let target = if triple.is_empty() {
         ComptimeTarget.host_default()
     } else {
@@ -755,7 +784,7 @@ pub pure fn expand_or_keep_parsed_for_target(
     src Text,
     triple Text,
     opts ExpandFormatOptions
-) Result[(Bool, Text, syntax.ParseOutput), Text]
+) Result[(bool, Text, syntax.ParseOutput), Text]
     ensures match result { Ok(_) => true, Err(_) => src.len() > 0 }
 {
     if src.len() == 0 {

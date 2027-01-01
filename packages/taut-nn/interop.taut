@@ -14,21 +14,21 @@ import std.math.numerics
 
 pub record DLViewDesc {
     pub dtype                numerics.DTypeKind
-    pub device_type          Int
-    pub shape                List[Int]
-    pub strides              List[Int]
-    pub byte_offset          Int
-    pub buffer_bytes         types.NonNegative[Int]
-    pub writable             Bool
-    pub producer_stream_id   Int
-    pub consumer_stream_id   Int
-    pub stream_synced        Bool
-    pub active_consumers     types.NonNegative[Int]
+    pub device_type          int
+    pub shape                List[int]
+    pub strides              List[int]
+    pub byte_offset          int
+    pub buffer_bytes         types.NonNegative[int]
+    pub writable             bool
+    pub producer_stream_id   int
+    pub consumer_stream_id   int
+    pub stream_synced        bool
+    pub active_consumers     types.NonNegative[int]
 }
 
 /// Checks whether any dimension with `shape[d] > 1` has `strides[d] == 0` (broadcast-aliased storage).
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_dlpack_from_f16_list_contract")
-pub pure fn dlview_is_broadcast_aliased(shape List[Int], strides List[Int]) Bool {
+pub pure fn dlview_is_broadcast_aliased(shape List[int], strides List[int]) bool {
     if shape.len() == 0 || strides.len() == 0 {
         return false
     }
@@ -49,19 +49,19 @@ pub pure fn dlview_is_broadcast_aliased(shape List[Int], strides List[Int]) Bool
 /// Returns the verified minimum backing byte extent on success.
 pub pure fn dlpack_validate_zero_copy(
     v DLViewDesc,
-    require_writable Bool,
-    allow_implicit_copy Bool,
-) Result[types.NonNegative[Int], Text]
+    require_writable bool,
+    allow_implicit_copy bool,
+) Result[types.NonNegative[int], Text]
     ensures match result { Ok(n) => n >= 0 && n <= v.buffer_bytes, Err(_) => true }
 {
     if v.byte_offset < 0 {
         return Err("dlpack: negative byte_offset")
     }
-    let elem_bytes Int = numerics.dtype_byte_width(v.dtype)
+    let elem_bytes int = numerics.dtype_byte_width(v.dtype)
     if elem_bytes <= 0 {
         return Err("dlpack: invalid dtype byte width")
     }
-    let safe_eb Int = if elem_bytes > 0 { elem_bytes } else { 1 }
+    let safe_eb int = if elem_bytes > 0 { elem_bytes } else { 1 }
     if (v.byte_offset % safe_eb) != 0 {
         return Err("dlpack: byte_offset is misaligned for dtype " ++ numerics.dtype_name(v.dtype))
     }
@@ -133,7 +133,7 @@ pub pure fn dlpack_validate_zero_copy(
 /// Releases one consumer handle on a DLPack managed buffer.
 /// Returns `(remaining_consumers, safe_to_free)` — deleter callback MUST NOT fire until `safe_to_free == true`!
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_dlpack_release_contract")
-pub pure fn dlpack_release_consumer(active_consumers types.Positive[Int]) (types.NonNegative[Int], Bool)
+pub pure fn dlpack_release_consumer(active_consumers types.Positive[int]) (types.NonNegative[int], bool)
     ensures result.0 == active_consumers - 1 && result.1 == (result.0 == 0)
 {
     let rem = active_consumers - 1
@@ -145,19 +145,19 @@ pub pure fn dlpack_release_consumer(active_consumers types.Positive[Int]) (types
 // =========================================================================
 
 pub record OnnxNodeDesc {
-    pub node_id        types.NonNegative[Int]
+    pub node_id        types.NonNegative[int]
     pub op_type        Text
-    pub opset          types.Positive[Int]
-    pub is_quantized   Bool
-    pub has_scale      Bool
-    pub has_zero_point Bool
+    pub opset          types.Positive[int]
+    pub is_quantized   bool
+    pub has_scale      bool
+    pub has_zero_point bool
 }
 
-pure fn onnx_op_supported(op Text) Bool {
+pure fn onnx_op_supported(op Text) bool {
     op.match(
         "MatMul" | "Gemm" | "Add" | "Mul" | "Relu" | "Gelu"
-        | "Softmax" | "LayerNormalization" | "RMSNormalization"
-        | "QuantizeLinear" | "DequantizeLinear"
+            | "Softmax" | "LayerNormalization" | "RMSNormalization"
+            | "QuantizeLinear" | "DequantizeLinear"
     )
 }
 
@@ -165,9 +165,9 @@ pure fn onnx_op_supported(op Text) Bool {
 /// Unknown operators or missing quantization scale/zero-point report the exact failing node_id.
 pub pure fn onnx_validate_graph(
     nodes List[OnnxNodeDesc],
-    min_opset types.Positive[Int],
-    max_opset types.Positive[Int],
-) Result[types.NonNegative[Int], Text]
+    min_opset types.Positive[int],
+    max_opset types.Positive[int],
+) Result[types.NonNegative[int], Text]
     ensures match result { Ok(n) => n == nodes.len() && n >= 0, Err(_) => true }
 {
     var i = 0

@@ -3,13 +3,13 @@
 // License: MIT
 
 pub record GapBufBad {
-    buf List[Int]
-    l Int
-    r Int
-    where 0 <= l && l <= r && r <= len(buf)
+    buf List[int]
+    l int
+    r int
+        where 0 <= l && l <= r && r <= len(buf)
 }
 
-pub pure fn gb_insert_unchecked(g GapBufBad, ch Int) GapBufBad {
+pub pure fn gb_insert_unchecked(g GapBufBad, ch int) GapBufBad {
     // BUG: when l == r == len(buf), b[g.l] is out of bounds!
     var b = g.buf
     b[g.l] = ch

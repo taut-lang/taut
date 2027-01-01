@@ -7,7 +7,7 @@ import std.encoding.json
 import std.text
 
 pub record DepBundleCodec {
-    pub strict Bool
+    pub strict bool
 }
 
 impl DepBundleCodec {
@@ -110,7 +110,7 @@ impl DepBundleCodec {
         AuditReport.ok(fmt, n, v_fin)
     }
 
-    pub pure fn parse_level(inout kernel DepKernel, v json.JsonValue, depth Int) Result[LevelId, KernelErr]
+    pub pure fn parse_level(inout kernel DepKernel, v json.JsonValue, depth int) Result[LevelId, KernelErr]
         ensures match result {
         Ok(_) => depth <= 64
         Err(_) => true
@@ -174,7 +174,7 @@ impl DepBundleCodec {
         Err(KernelErr.new(InvalidFormat, "unrecognized Level JSON"))
     }
 
-    pub pure fn parse_term(inout kernel DepKernel, v json.JsonValue, depth Int) Result[TermId, KernelErr]
+    pub pure fn parse_term(inout kernel DepKernel, v json.JsonValue, depth int) Result[TermId, KernelErr]
         ensures match result {
         Ok(_) => depth <= 128
         Err(_) => true
@@ -310,7 +310,7 @@ impl DepBundleCodec {
         Ok(out)
     }
 
-    pub pure fn replay_decl(inout kernel DepKernel, decl json.JsonValue) Result[Bool, KernelErr]
+    pub pure fn replay_decl(inout kernel DepKernel, decl json.JsonValue) Result[bool, KernelErr]
         ensures match result {
         Ok(_) => kernel.entries.len() >= 1
         Err(_) => true
@@ -327,7 +327,7 @@ impl DepBundleCodec {
         inout kernel DepKernel,
         decl json.JsonValue,
         policy DepAxiomPolicy
-    ) Result[Bool, KernelErr]
+    ) Result[bool, KernelErr]
         ensures match result {
         Ok(_) => kernel.entries.len() >= 1
         Err(_) => true
@@ -415,7 +415,7 @@ impl DepBundleCodec {
     // Canonical `taut-dep-kernel-cert-v1` Serializers & Offline Bundle Builders
     // =========================================================================
 
-    pure fn encode_level(levels LevelArena, id LevelId, depth Int) json.JsonValue {
+    pure fn encode_level(levels LevelArena, id LevelId, depth int) json.JsonValue {
         if depth > 64 {
             return json.JStr("Zero")
         }
@@ -463,7 +463,7 @@ impl DepBundleCodec {
         json.JArr(out)
     }
 
-    pure fn encode_term(levels LevelArena, terms TermArena, id TermId, depth Int) json.JsonValue {
+    pure fn encode_term(levels LevelArena, terms TermArena, id TermId, depth int) json.JsonValue {
         if depth > 128 {
             return json.JsonValue.object().set("Sort", json.JStr("Zero"))
         }
@@ -675,7 +675,7 @@ impl DepBundleCodec {
         Ok(DepBundleCodec.build_sealed_bundle(kept).stringify())
     }
 
-    pure fn collect_term_const_refs(v json.JsonValue, inout out List[Text], depth Int) {
+    pure fn collect_term_const_refs(v json.JsonValue, inout out List[Text], depth int) {
         if depth > 128 {
             return
         }

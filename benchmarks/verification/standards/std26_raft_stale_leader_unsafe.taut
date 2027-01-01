@@ -16,15 +16,15 @@ pub enum BadMtRej {
 }
 
 pub record BadMtState {
-    t0_n0 Int
-    v0_n0 Int
-    t0_n1 Int
-    v0_n1 Int
-    t0_n2 Int
-    v0_n2 Int
-    committed_v0 Int
-    leader_t2 Int
-    where 0 <= t0_n0 && t0_n0 <= 2 && 0 <= v0_n0 && v0_n0 <= 2
+    t0_n0 int
+    v0_n0 int
+    t0_n1 int
+    v0_n1 int
+    t0_n2 int
+    v0_n2 int
+    committed_v0 int
+    leader_t2 int
+        where 0 <= t0_n0 && t0_n0 <= 2 && 0 <= v0_n0 && v0_n0 <= 2
         && 0 <= t0_n1 && t0_n1 <= 2 && 0 <= v0_n1 && v0_n1 <= 2
         && 0 <= t0_n2 && t0_n2 <= 2 && 0 <= v0_n2 && v0_n2 <= 2
         && 0 <= committed_v0 && committed_v0 <= 2
@@ -49,7 +49,7 @@ pub pure fn bad_mt_evs(s BadMtState) List[BadMtEv] {
 }
 
 // Violated: committed_v0 == 1 yet Term-2 leader N2 has v0_n2 == 0!
-pub pure fn inv_bad_leader_completeness(s BadMtState) Bool {
+pub pure fn inv_bad_leader_completeness(s BadMtState) bool {
     !(s.committed_v0 > 0 && s.leader_t2 == 2 && s.v0_n2 != s.committed_v0)
 }
 

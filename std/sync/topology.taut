@@ -35,7 +35,7 @@ comptime fn _sync_named(entry AttrInfo, key Text) Text {
     ""
 }
 
-comptime fn _sync_has_named(entry AttrInfo, key Text) Bool
+comptime fn _sync_has_named(entry AttrInfo, key Text) bool
     ensures !result || entry.named_keys.len() > 0
 {
     let ks = entry.named_keys
@@ -58,7 +58,7 @@ comptime fn _sync_has_named(entry AttrInfo, key Text) Bool
     false
 }
 
-comptime fn _sync_find_entry_idx(entries List[AttrInfo], target Text) Int
+comptime fn _sync_find_entry_idx(entries List[AttrInfo], target Text) int
     ensures result >= -1 && result < entries.len()
 {
     let n = entries.len()
@@ -77,7 +77,7 @@ comptime fn _sync_find_entry_idx(entries List[AttrInfo], target Text) Int
     -1
 }
 
-comptime fn _sync_parse_bytes(raw Text, fallback Int) Int {
+comptime fn _sync_parse_bytes(raw Text, fallback int) int {
     let s = raw.trim()
     if len(s) == 0 {
         return fallback
@@ -98,7 +98,7 @@ comptime fn _sync_parse_bytes(raw Text, fallback Int) Int {
     parse_int_or(s, fallback)
 }
 
-comptime fn _sync_parse_ms(raw Text, fallback Int) Int {
+comptime fn _sync_parse_ms(raw Text, fallback int) int {
     let s = raw.trim()
     if len(s) == 0 {
         return fallback
@@ -110,7 +110,7 @@ comptime fn _sync_parse_ms(raw Text, fallback Int) Int {
     parse_int_or(s, fallback)
 }
 
-comptime fn _sync_opt_int_json(v Int) Text {
+comptime fn _sync_opt_int_json(v int) Text {
     if v < 0 { "null" } else { Text.from_int(v) }
 }
 
@@ -224,7 +224,7 @@ pub comptime fn verify_sync_topology() {
 
         let sub_idx = _sync_find_entry_idx(entries, a_subscriber)
         let cli_idx = _sync_find_entry_idx(entries, a_client)
-        var ch_indices List[Int] = []
+        var ch_indices List[int] = []
         var ci = 0
         while ci < len(entries) {
             if entries[ci].name == a_channel {
@@ -296,62 +296,62 @@ pub comptime fn verify_sync_topology() {
 /// Users can define custom distributed sync protocols by implementing `SyncArchetype`.
 pub trait SyncArchetype {
     pure fn archetype_name(self) Text
-    pure fn supports_bounded_reset(self) Bool
-    pure fn requires_epoch_fence(self) Bool
+    pure fn supports_bounded_reset(self) bool
+    pure fn requires_epoch_fence(self) bool
 }
 
 pub record SnapshotReplaceArchetype {
-    max_frame_bytes Int where self > 0
+    max_frame_bytes int where self > 0
 }
 
 impl SyncArchetype for SnapshotReplaceArchetype {
     pub pure fn archetype_name(self) Text { "SnapshotReplace" }
-    pub pure fn supports_bounded_reset(self) Bool
+    pub pure fn supports_bounded_reset(self) bool
         ensures result
     { true }
-    pub pure fn requires_epoch_fence(self) Bool
+    pub pure fn requires_epoch_fence(self) bool
         ensures !result
     { false }
 }
 
 pub record VolatilePrefixDeltaArchetype {
-    coalesce_ms Int where self >= 0
+    coalesce_ms int where self >= 0
 }
 
 impl SyncArchetype for VolatilePrefixDeltaArchetype {
     pub pure fn archetype_name(self) Text { "VolatilePrefixDelta" }
-    pub pure fn supports_bounded_reset(self) Bool
+    pub pure fn supports_bounded_reset(self) bool
         ensures result
     { true }
-    pub pure fn requires_epoch_fence(self) Bool
+    pub pure fn requires_epoch_fence(self) bool
         ensures result
     { true }
 }
 
 pub record DigestRefBlobArchetype {
-    max_blob_bytes Int where self > 0
+    max_blob_bytes int where self > 0
 }
 
 impl SyncArchetype for DigestRefBlobArchetype {
     pub pure fn archetype_name(self) Text { "DigestRefBlob" }
-    pub pure fn supports_bounded_reset(self) Bool
+    pub pure fn supports_bounded_reset(self) bool
         ensures !result
     { false }
-    pub pure fn requires_epoch_fence(self) Bool
+    pub pure fn requires_epoch_fence(self) bool
         ensures !result
     { false }
 }
 
 pub record FencedIncrementalArchetype {
-    journal_budget_bytes Int where self > 0
+    journal_budget_bytes int where self > 0
 }
 
 impl SyncArchetype for FencedIncrementalArchetype {
     pub pure fn archetype_name(self) Text { "FencedIncremental" }
-    pub pure fn supports_bounded_reset(self) Bool
+    pub pure fn supports_bounded_reset(self) bool
         ensures result
     { true }
-    pub pure fn requires_epoch_fence(self) Bool
+    pub pure fn requires_epoch_fence(self) bool
         ensures result
     { true }
 }

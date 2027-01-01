@@ -10,7 +10,7 @@ import std.mem
 pub import std.prelude.{FromIntLit, Wrapping, Saturating, ModInt, is_prime}
 
 @mem.no_heap
-pure fn _mod_norm(v Int, p Int) Int
+pure fn _mod_norm(v int, p int) int
     requires p >= 2
     ensures result >= 0 && result < p
 {
@@ -29,7 +29,7 @@ pure fn _mod_norm(v Int, p Int) Int
 }
 
 @mem.no_heap
-pure fn _mod_add(a Int, b Int, p Int) Int
+pure fn _mod_add(a int, b int, p int) int
     requires p >= 2 && a >= 0 && a < p && b >= 0 && b < p
     ensures result >= 0 && result < p
 {
@@ -41,7 +41,7 @@ pure fn _mod_add(a Int, b Int, p Int) Int
 }
 
 @mem.no_heap
-pure fn _mod_sub(a Int, b Int, p Int) Int
+pure fn _mod_sub(a int, b int, p int) int
     requires p >= 2 && a >= 0 && a < p && b >= 0 && b < p
     ensures result >= 0 && result < p
 {
@@ -60,7 +60,7 @@ pure fn _mod_sub(a Int, b Int, p Int) Int
 }
 
 @mem.no_heap
-pure fn _mod_neg(a Int, p Int) Int
+pure fn _mod_neg(a int, p int) int
     requires p >= 2 && a >= 0 && a < p
     ensures result >= 0 && result < p
 {
@@ -71,7 +71,7 @@ pure fn _mod_neg(a Int, p Int) Int
 }
 
 @mem.no_heap
-pure fn _mod_mul(a Int, b Int, p Int) Int
+pure fn _mod_mul(a int, b int, p int) int
     requires p >= 2 && a >= 0 && a < p && b >= 0 && b < p
     ensures result >= 0 && result < p
 {
@@ -105,7 +105,7 @@ pure fn _mod_mul(a Int, b Int, p Int) Int
 }
 
 @mem.no_heap
-pure fn _mod_pow(base Int, exp Int, p Int) Int
+pure fn _mod_pow(base int, exp int, p int) int
     requires p >= 2 && base >= 0 && base < p && exp >= 0
     ensures result >= 0 && result < p
 {
@@ -157,7 +157,7 @@ pure fn _mod_pow(base Int, exp Int, p Int) Int
     0
 }
 
-pure fn _mod_inv_prime(a Int, p Int) Int
+pure fn _mod_inv_prime(a int, p int) int
     requires p >= 2 && a >= 0 && a < p
     ensures result >= 0 && result < p
 {
@@ -187,7 +187,7 @@ impl[T Integer] Wrapping[T] {
 }
 
 impl[T Integer + Bitwise] Wrapping[T] {
-    pub pure fn rotate_left(self, n Int) Wrapping[T] {
+    pub pure fn rotate_left(self, n int) Wrapping[T] {
         let mask = T.shift_mask()
         let k = n & mask
         if k == 0 {
@@ -199,7 +199,7 @@ impl[T Integer + Bitwise] Wrapping[T] {
         Wrapping { val = hi.bit_or(lo) }
     }
 
-    pub pure fn rotate_right(self, n Int) Wrapping[T] {
+    pub pure fn rotate_right(self, n int) Wrapping[T] {
         let mask = T.shift_mask()
         let k = n & mask
         if k == 0 {
@@ -222,11 +222,11 @@ impl[T Integer] Saturating[T] {
     }
 }
 
-impl[const P Int] ModInt[P] {
-    pub pure fn new(v Int) ModInt[P]
+impl[const P int] ModInt[P] {
+    pub pure fn new(v int) ModInt[P]
         ensures result.val >= 0
     {
-        let p Int = P
+        let p int = P
         if p < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
@@ -238,7 +238,7 @@ impl[const P Int] ModInt[P] {
         ModInt { val = 0 }
     }
 
-    pub pure fn try_from(v Int) Option[ModInt[P]]
+    pub pure fn try_from(v int) Option[ModInt[P]]
         ensures match result {
         Some(m) => m.val == v && m.val >= 0
         None => true
@@ -250,20 +250,20 @@ impl[const P Int] ModInt[P] {
         Some(ModInt { val = v })
     }
 
-    pub pure fn raw(self) Int
+    pub pure fn raw(self) int
         ensures result >= 0
     {
-        let v Int = self.val
+        let v int = self.val
         if v >= 0 {
             return v
         }
         0
     }
 
-    pub pure fn pow(self, exp NonNegative[Int]) ModInt[P]
+    pub pure fn pow(self, exp NonNegative[int]) ModInt[P]
         ensures result.val >= 0
     {
-        let p Int = P
+        let p int = P
         if p < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
@@ -282,7 +282,7 @@ impl[const P Int] ModInt[P] {
     pub pure fn inv(self) ModInt[P]
         ensures result.val >= 0
     {
-        let p Int = P
+        let p int = P
         if p < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
@@ -301,7 +301,7 @@ impl[const P Int] ModInt[P] {
     pub pure fn add(self, other ModInt[P]) ModInt[P]
         ensures result.val >= 0
     {
-        let p Int = P
+        let p int = P
         if p < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
@@ -321,7 +321,7 @@ impl[const P Int] ModInt[P] {
     pub pure fn sub(self, other ModInt[P]) ModInt[P]
         ensures result.val >= 0
     {
-        let p Int = P
+        let p int = P
         if p < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
@@ -341,7 +341,7 @@ impl[const P Int] ModInt[P] {
     pub pure fn mul(self, other ModInt[P]) ModInt[P]
         ensures result.val >= 0
     {
-        let p Int = P
+        let p int = P
         if p < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
@@ -361,7 +361,7 @@ impl[const P Int] ModInt[P] {
     pub pure fn div(self, other ModInt[P]) ModInt[P]
         ensures result.val >= 0
     {
-        let p Int = P
+        let p int = P
         if p < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
@@ -385,7 +385,7 @@ impl[const P Int] ModInt[P] {
     pub pure fn neg(self) ModInt[P]
         ensures result.val >= 0
     {
-        let p Int = P
+        let p int = P
         if p < 2 {
             // @allow(panic: D-86 verifier statically rejects P < 2 with E0414; Stage-0 defense-in-depth)
             panic("ModInt modulus P must be >= 2")
@@ -402,18 +402,18 @@ impl[const P Int] ModInt[P] {
     }
 }
 
-impl[const P Int] Pod for ModInt[P] {}
+impl[const P int] Pod for ModInt[P] {}
 
 // Generic trait impls for `Wrapping[T]` & `Saturating[T]` (`D-86`).
 // Parameterized `impl[T ...]` templates avoid Stage-0 `0.6.1` LLVM Wasm32/Polyglot
 // monomorphization collisions on non-generic `impl Trait for Wrapping[ConcreteTy]`
 // while keeping full trait & law-carrying verification semantics intact.
 impl[T Integer] PartialEq for Wrapping[T] {
-    pub pure fn eq(self, other Wrapping[T]) Bool {
+    pub pure fn eq(self, other Wrapping[T]) bool {
         self.val == other.val
     }
 
-    pub pure fn ne(self, other Wrapping[T]) Bool {
+    pub pure fn ne(self, other Wrapping[T]) bool {
         self.val != other.val
     }
 }
@@ -421,7 +421,7 @@ impl[T Integer] PartialEq for Wrapping[T] {
 impl[T Integer] Eq for Wrapping[T] {}
 
 impl[T Integer] PartialOrd for Wrapping[T] {
-    pub pure fn partial_cmp(self, other Wrapping[T]) Option[Int]
+    pub pure fn partial_cmp(self, other Wrapping[T]) Option[int]
         ensures match result {
         Some(c) => c >= -1 && c <= 1
         None => false
@@ -438,7 +438,7 @@ impl[T Integer] PartialOrd for Wrapping[T] {
 }
 
 impl[T Integer] Ord for Wrapping[T] {
-    pub pure fn cmp(self, other Wrapping[T]) Int
+    pub pure fn cmp(self, other Wrapping[T]) int
         ensures result >= -1 && result <= 1
     {
         if self.val < other.val {
@@ -472,7 +472,7 @@ impl[T Integer] Default for Wrapping[T] {
 impl[T Integer + Pod] Pod for Wrapping[T] {}
 
 impl[T Integer + Bitwise] Bitwise for Wrapping[T] {
-    pub pure fn shift_mask() Int {
+    pub pure fn shift_mask() int {
         T.shift_mask()
     }
 
@@ -492,11 +492,11 @@ impl[T Integer + Bitwise] Bitwise for Wrapping[T] {
         Wrapping { val = self.val.bit_not() }
     }
 
-    pub pure fn shl(self, shift Int) Wrapping[T] {
+    pub pure fn shl(self, shift int) Wrapping[T] {
         Wrapping { val = self.val.shl(shift) }
     }
 
-    pub pure fn shr(self, shift Int) Wrapping[T] {
+    pub pure fn shr(self, shift int) Wrapping[T] {
         Wrapping { val = self.val.shr(shift) }
     }
 }
@@ -525,9 +525,9 @@ impl[T Integer] Neg for Wrapping[T] {
     }
 }
 
-pure fn _int_to_ring[T Integer](v Int) T {
+pure fn _int_to_ring[T Integer](v int) T {
     let neg = v < 0
-    var rem = if neg { wrapping { 0 - v }.wrapping_as(UInt64) } else { v.wrapping_as(UInt64) }
+    var rem = if neg { wrapping { 0 - v }.wrapping_as(u64) } else { v.wrapping_as(u64) }
     var acc = T.zero()
     var step = T.one()
     var bits = 0
@@ -548,17 +548,17 @@ pure fn _int_to_ring[T Integer](v Int) T {
 }
 
 impl[T Integer] FromIntLit for Wrapping[T] {
-    pub pure fn from_int_lit(v Int) Wrapping[T] {
+    pub pure fn from_int_lit(v int) Wrapping[T] {
         Wrapping { val = _int_to_ring[T](v) }
     }
 }
 
 impl[T Integer] PartialEq for Saturating[T] {
-    pub pure fn eq(self, other Saturating[T]) Bool {
+    pub pure fn eq(self, other Saturating[T]) bool {
         self.val == other.val
     }
 
-    pub pure fn ne(self, other Saturating[T]) Bool {
+    pub pure fn ne(self, other Saturating[T]) bool {
         self.val != other.val
     }
 }
@@ -566,7 +566,7 @@ impl[T Integer] PartialEq for Saturating[T] {
 impl[T Integer] Eq for Saturating[T] {}
 
 impl[T Integer] PartialOrd for Saturating[T] {
-    pub pure fn partial_cmp(self, other Saturating[T]) Option[Int]
+    pub pure fn partial_cmp(self, other Saturating[T]) Option[int]
         ensures match result {
         Some(c) => c >= -1 && c <= 1
         None => false
@@ -583,7 +583,7 @@ impl[T Integer] PartialOrd for Saturating[T] {
 }
 
 impl[T Integer] Ord for Saturating[T] {
-    pub pure fn cmp(self, other Saturating[T]) Int
+    pub pure fn cmp(self, other Saturating[T]) int
         ensures result >= -1 && result <= 1
     {
         if self.val < other.val {
@@ -617,7 +617,7 @@ impl[T Integer] Default for Saturating[T] {
 impl[T Integer + Pod] Pod for Saturating[T] {}
 
 impl[T Integer] FromIntLit for Saturating[T] {
-    pub pure fn from_int_lit(v Int) Saturating[T] {
+    pub pure fn from_int_lit(v int) Saturating[T] {
         Saturating { val = _int_to_ring[T](v) }
     }
 }

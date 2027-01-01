@@ -8,34 +8,34 @@
 import std.text
 
 extern "C" {
-    fn taut_zc_rc_alloc_raw_abi(tag Int, len Int, cap Int) Int
-    fn taut_zc_rc_inc(ptr Int) Int
-    fn taut_zc_rc_dec(ptr Int)
-    fn taut_zc_slab_is_slab_ptr_abi(ptr Int) Int
-    fn taut_zc_rt_live_objects() Int
-    fn taut_zc_trace_push(fn_ptr Int, file_ptr Int, line Int)
+    fn taut_zc_rc_alloc_raw_abi(tag int, len int, cap int) int
+    fn taut_zc_rc_inc(ptr int) int
+    fn taut_zc_rc_dec(ptr int)
+    fn taut_zc_slab_is_slab_ptr_abi(ptr int) int
+    fn taut_zc_rt_live_objects() int
+    fn taut_zc_trace_push(fn_ptr int, file_ptr int, line int)
     fn taut_zc_trace_pop()
 }
 
 pub record ScoreItem {
-    pub id    Int
-    pub score Int
+    pub id    int
+    pub score int
 }
 
 @verify.checkfree
-pub pure fn weighted_score(a Int, b Int) Int
+pub pure fn weighted_score(a int, b int) int
     requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000
     ensures result == a * 2 + b
 {
     a * 2 + b
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Verified arithmetic + records + dynamic List[Int]
     let it1 = ScoreItem { id = 1, score = weighted_score(15, 10) }
     let it2 = ScoreItem { id = 2, score = weighted_score(20, 20) }
     let it3 = ScoreItem { id = 3, score = weighted_score(25, 0) }
-    var xs List[Int] = []
+    var xs List[int] = []
     xs.push(it1.score)
     xs.push(it2.score)
     xs.push(it3.score)

@@ -30,7 +30,7 @@ fn grad_find_repo_root() Text {
     ""
 }
 
-fn grad_write_file(path Text, content Text) Bool {
+fn grad_write_file(path Text, content Text) bool {
     let dir = loader.PathUtil.parent_dir(path)
     if !dir.is_empty() && !fs.is_dir(dir) {
         let mk = process.Process.spawn_capture("mkdir", ["-p", dir])
@@ -63,7 +63,7 @@ fn test_v08_api_dump_check_and_negative_controls() {
     let math_file = loader.PathUtil.join(std_dir, "demo/math.taut")
     let base_file = loader.PathUtil.join(work, "baseline.txt")
 
-    let v1_src = "pub record Vec2 {\n    pub x Int\n    pub y Int\n}\n\npub pure fn add(a Int, b Int) Int\n    requires a >= 0 && b >= 0\n    ensures result >= 0\n{\n    a + b\n}\n"
+    let v1_src = "pub record Vec2 {\n    pub x int\n    pub y int\n}\n\npub pure fn add(a int, b int) int\n    requires a >= 0 && b >= 0\n    ensures result >= 0\n{\n    a + b\n}\n"
     assert grad_write_file(math_file, v1_src)
 
     // 2. `tautc api dump --std <dir> --out <baseline>`
@@ -77,30 +77,30 @@ fn test_v08_api_dump_check_and_negative_controls() {
             return
         }
     }
-    assert dumped.contains("pkg std.demo, fn add(a Int, b Int) Int pure requires a >= 0 && b >= 0 ensures result >= 0")
-    assert dumped.contains("pkg std.demo, record Vec2 { pub x Int, pub y Int }")
+    assert dumped.contains("pkg std.demo, fn add(a int, b int) int pure requires a >= 0 && b >= 0 ensures result >= 0")
+    assert dumped.contains("pkg std.demo, record Vec2 { pub x int, pub y int }")
 
     // 3. Reflexive check: identical live vs baseline PASS
     assert TautcDriver.run_argv(["api", "check", "--std", std_dir, "--baseline", base_file]) == 0
 
     // 4. Strictly additive new `pub fn` MUST be accepted (exit 0), rejected under `--require-next` (exit 1)
-    let v2_additive = v1_src ++ "\npub pure fn mul(a Int, b Int) Int {\n    a * b\n}\n"
+    let v2_additive = v1_src ++ "\npub pure fn mul(a int, b int) int {\n    a * b\n}\n"
     assert grad_write_file(math_file, v2_additive)
     assert TautcDriver.run_argv(["api", "check", "--std", std_dir, "--baseline", base_file]) == 0
     assert TautcDriver.run_argv(["api", "check", "--std", std_dir, "--baseline", base_file, "--require-next"]) == 1
 
     // 5. Negative control (a): removing a `pub fn` MUST fail closed
-    let v3_removed_fn = "pub record Vec2 {\n    pub x Int\n    pub y Int\n}\n"
+    let v3_removed_fn = "pub record Vec2 {\n    pub x int\n    pub y int\n}\n"
     assert grad_write_file(math_file, v3_removed_fn)
     assert TautcDriver.run_argv(["api", "check", "--std", std_dir, "--baseline", base_file]) == 1
 
     // 6. Negative control (b): changing a parameter/return type MUST fail closed
-    let v4_sig_changed = "pub record Vec2 {\n    pub x Int\n    pub y Int\n}\n\npub pure fn add(a Int32, b Int32) Int32 {\n    a + b\n}\n"
+    let v4_sig_changed = "pub record Vec2 {\n    pub x int\n    pub y int\n}\n\npub pure fn add(a i32, b i32) i32 {\n    a + b\n}\n"
     assert grad_write_file(math_file, v4_sig_changed)
     assert TautcDriver.run_argv(["api", "check", "--std", std_dir, "--baseline", base_file]) == 1
 
     // 7. Negative control (c): removing a `pub record` field MUST fail closed
-    let v5_removed_field = "pub record Vec2 {\n    pub x Int\n}\n\npub pure fn add(a Int, b Int) Int\n    requires a >= 0 && b >= 0\n    ensures result >= 0\n{\n    a + b\n}\n"
+    let v5_removed_field = "pub record Vec2 {\n    pub x int\n}\n\npub pure fn add(a int, b int) int\n    requires a >= 0 && b >= 0\n    ensures result >= 0\n{\n    a + b\n}\n"
     assert grad_write_file(math_file, v5_removed_field)
     assert TautcDriver.run_argv(["api", "check", "--std", std_dir, "--baseline", base_file]) == 1
 
@@ -162,7 +162,7 @@ fn test_v08_build_lib_shared_static_header_and_no_runtime() {
         }
     }
     let lib_src_path = loader.PathUtil.join(work, "math_ffi.taut")
-    let lib_src = "import std.ffi\n\n@ffi.repr(C)\npub record Point2D {\n    pub x Int32\n    pub y Int32\n}\n\n@ffi.repr(UInt8)\npub enum Status {\n    Ok = 0\n    ErrBad = 1\n}\n\npure fn internal_helper(v Int32) Int32\n    requires v >= 0 && v <= 1000\n    ensures result >= 0\n{\n    v + 1i32\n}\n\n@ffi.export\npub pure fn add_i32(a Int32, b Int32) Int32\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result >= 0\n{\n    a + b\n}\n\n@ffi.export(\"custom_mul\")\npub pure fn mul_u64(a UInt64, b UInt64) UInt64\n    requires a <= 1000 && b <= 1000\n{\n    a * b\n}\n"
+    let lib_src = "import std.ffi\n\n@ffi.repr(C)\npub record Point2D {\n    pub x i32\n    pub y i32\n}\n\n@ffi.repr(u8)\npub enum Status {\n    Ok = 0\n    ErrBad = 1\n}\n\npure fn internal_helper(v i32) i32\n    requires v >= 0 && v <= 1000\n    ensures result >= 0\n{\n    v + 1i32\n}\n\n@ffi.export\npub pure fn add_i32(a i32, b i32) i32\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result >= 0\n{\n    a + b\n}\n\n@ffi.export(\"custom_mul\")\npub pure fn mul_u64(a u64, b u64) u64\n    requires a <= 1000 && b <= 1000\n{\n    a * b\n}\n"
     assert grad_write_file(lib_src_path, lib_src)
 
     let target = CompilerPipeline.detect_kova_target("")
@@ -263,7 +263,7 @@ fn test_v08_build_lib_shared_static_header_and_no_runtime() {
 
     // 3. `--no-runtime --emit-obj <o>` freestanding pure fn: ZERO `taut_rt_*` and ZERO libc undefined symbols!
     let free_src_path = loader.PathUtil.join(work, "freestanding.taut")
-    let free_src = "@ffi.export\npub pure fn kernel_add_u32(a UInt32, b UInt32) UInt32\n    requires a <= 100000 && b <= 100000\n{\n    a + b\n}\n"
+    let free_src = "@ffi.export\npub pure fn kernel_add_u32(a u32, b u32) u32\n    requires a <= 100000 && b <= 100000\n{\n    a + b\n}\n"
     assert grad_write_file(free_src_path, free_src)
     let rc_nort = TautcDriver.run_argv([
             "build",
@@ -388,7 +388,7 @@ fn test_v08_multi_package_dependencies_e2e_and_fail_closed() {
     )
     assert grad_write_file(
         loader.PathUtil.join(base_dir, "base.taut"),
-        "pub pure fn base_inc(x Int) Int\n    requires x >= 0 && x <= 1000\n    ensures result >= 1\n{\n    x + 1\n}\n"
+        "pub pure fn base_inc(x int) int\n    requires x >= 0 && x <= 1000\n    ensures result >= 1\n{\n    x + 1\n}\n"
     )
 
     assert grad_write_file(
@@ -397,7 +397,7 @@ fn test_v08_multi_package_dependencies_e2e_and_fail_closed() {
     )
     assert grad_write_file(
         loader.PathUtil.join(dep_dir, "lib.taut"),
-        "import base_lib\n\npub pure fn compute(a Int, b Int) Int\n    requires a >= 0 && a <= 500 && b >= 0 && b <= 500\n    ensures result >= 1\n{\n    base_lib.base_inc(a + b)\n}\n"
+        "import base_lib\n\npub pure fn compute(a int, b int) int\n    requires a >= 0 && a <= 500 && b >= 0 && b <= 500\n    ensures result >= 1\n{\n    base_lib.base_inc(a + b)\n}\n"
     )
 
     assert grad_write_file(
@@ -406,7 +406,7 @@ fn test_v08_multi_package_dependencies_e2e_and_fail_closed() {
     )
     assert grad_write_file(
         app_main,
-        "import dep_lib\n\npub fn main() Int {\n    let v = dep_lib.compute(20, 21)\n    println(v)\n    0\n}\n"
+        "import dep_lib\n\npub fn main() int {\n    let v = dep_lib.compute(20, 21)\n    println(v)\n    0\n}\n"
     )
 
     // 1. Positive E2E: `tautc check` on BOTH directory AND file, plus `tautc build` & native exec!
@@ -441,7 +441,7 @@ fn test_v08_multi_package_dependencies_e2e_and_fail_closed() {
     )
     assert grad_write_file(
         loader.PathUtil.join(miss_dir, "main.taut"),
-        "pub fn main() Int { 0 }\n"
+        "pub fn main() int { 0 }\n"
     )
     let miss_proj = loader.ProjectLoader.load_project(miss_dir, "", false)
     assert !miss_proj.is_ok()
@@ -457,12 +457,12 @@ fn test_v08_multi_package_dependencies_e2e_and_fail_closed() {
         loader.PathUtil.join(cyc_a, "taut.toml"),
         "[package]\nname = \"cyc_a\"\nversion = \"0.1.0\"\n\n[dependencies]\ncyc_b = { path = \"../cyc_b\" }\n"
     )
-    assert grad_write_file(loader.PathUtil.join(cyc_a, "a.taut"), "pub pure fn fa() Int { 1 }\n")
+    assert grad_write_file(loader.PathUtil.join(cyc_a, "a.taut"), "pub pure fn fa() int { 1 }\n")
     assert grad_write_file(
         loader.PathUtil.join(cyc_b, "taut.toml"),
         "[package]\nname = \"cyc_b\"\nversion = \"0.1.0\"\n\n[dependencies]\ncyc_a = { path = \"../cyc_a\" }\n"
     )
-    assert grad_write_file(loader.PathUtil.join(cyc_b, "b.taut"), "pub pure fn fb() Int { 2 }\n")
+    assert grad_write_file(loader.PathUtil.join(cyc_b, "b.taut"), "pub pure fn fb() int { 2 }\n")
     let cyc_proj = loader.ProjectLoader.load_project(cyc_a, "", false)
     assert !cyc_proj.is_ok()
     assert cyc_proj.has_cycle_error()
@@ -508,7 +508,7 @@ fn test_v08_rc2_ancestor_manifest_discovery_and_git_root_boundary() {
     )
     assert grad_write_file(
         loader.PathUtil.join(ext_dir, "core.taut"),
-        "pub pure fn ext_add(x Int) Int\n    requires x >= 0 && x <= 1000\n    ensures result >= 7\n{\n    x + 7\n}\n"
+        "pub pure fn ext_add(x int) int\n    requires x >= 0 && x <= 1000\n    ensures result >= 7\n{\n    x + 7\n}\n"
     )
     // Mark `repo/.git` boundary + package `repo/taut.toml` declaring `ext_dep`
     assert grad_write_file(loader.PathUtil.join(repo_dir, ".git"), "gitdir: /dev/null\n")
@@ -518,7 +518,7 @@ fn test_v08_rc2_ancestor_manifest_discovery_and_git_root_boundary() {
     )
     assert grad_write_file(
         loader.PathUtil.join(sub_dir, "cert.taut"),
-        "import ext_dep.{\n    ext_add,\n}\n\npub pure fn cert_fn(n Int) Int\n    requires n >= 0 && n <= 100\n    ensures result >= 7\n{\n    ext_add(n)\n}\n"
+        "import ext_dep.{\n    ext_add,\n}\n\npub pure fn cert_fn(n int) int\n    requires n >= 0 && n <= 100\n    ensures result >= 7\n{\n    ext_add(n)\n}\n"
     )
 
     // 1. Positive: loading nested subdir `repo/verify/cert` discovers ancestor `repo/taut.toml` & loads `ext_dep`!
@@ -543,7 +543,7 @@ fn test_v08_rc2_ancestor_manifest_discovery_and_git_root_boundary() {
     let inner_repo = loader.PathUtil.join(repo_dir, "isolated_child")
     let inner_sub = loader.PathUtil.join(inner_repo, "sub")
     assert grad_write_file(loader.PathUtil.join(inner_repo, ".git"), "gitdir: /dev/null\n")
-    assert grad_write_file(loader.PathUtil.join(inner_sub, "leaf.taut"), "pub pure fn ok() Int { 1 }\n")
+    assert grad_write_file(loader.PathUtil.join(inner_sub, "leaf.taut"), "pub pure fn ok() int { 1 }\n")
     assert loader.ManifestParser.find_enclosing_dir(inner_sub).is_none()
 
     remove_temp_dir_best_effort(work)
@@ -578,7 +578,7 @@ fn test_v08_rc2_embed_rodata_hosted_and_mcu32_e2e_and_fail_closed() {
     let hosted_main = loader.PathUtil.join(pkg, "main.taut")
     assert grad_write_file(
         hosted_main,
-        "import std.mem\n\n@embed(\"assets/blob.bin\")\npub const BLOB Span[UInt8]\n\n@mem.no_heap\npub pure fn read_at(i UInt32) UInt8\n    requires i < 8u32\n{\n    BLOB[i.as(Int)]\n}\n\npub fn main() Int {\n    let sum = read_at(0u32).as(Int) + read_at(7u32).as(Int) + BLOB.len()\n    println(sum)\n    0\n}\n"
+        "import std.mem\n\n@embed(\"assets/blob.bin\")\npub const BLOB Span[u8]\n\n@mem.no_heap\npub pure fn read_at(i u32) u8\n    requires i < 8u32\n{\n    BLOB[i.as(int)]\n}\n\npub fn main() int {\n    let sum = read_at(0u32).as(int) + read_at(7u32).as(int) + BLOB.len()\n    println(sum)\n    0\n}\n"
     )
 
     // 1. Positive hosted 64-bit native build & execution (`'K'=75 + 42 + len=8 == 125`)
@@ -600,7 +600,7 @@ fn test_v08_rc2_embed_rodata_hosted_and_mcu32_e2e_and_fail_closed() {
     let mcu_src = loader.PathUtil.join(mcu_pkg, "mcu.taut")
     assert grad_write_file(
         mcu_src,
-        "import std.ffi\nimport std.mem\n\n@embed(\"assets/blob.bin\")\npub const MCU_BLOB Span[UInt8]\n\n@ffi.export(\"mcu_probe_entry\")\n@codegen.link_section(\".text.boot\")\n@mem.no_heap\npub pure fn mcu_probe_entry(i UInt32) UInt32\n    requires i < 8u32\n{\n    MCU_BLOB[i.as(Int)].as(UInt32)\n}\n"
+        "import std.ffi\nimport std.mem\n\n@embed(\"assets/blob.bin\")\npub const MCU_BLOB Span[u8]\n\n@ffi.export(\"mcu_probe_entry\")\n@codegen.link_section(\".text.boot\")\n@mem.no_heap\npub pure fn mcu_probe_entry(i u32) u32\n    requires i < 8u32\n{\n    MCU_BLOB[i.as(int)].as(u32)\n}\n"
     )
     let rv32_kbc = loader.PathUtil.join(work, "mcu_rv32.kbc")
     let rv32_obj = loader.PathUtil.join(work, "mcu_rv32.o")
@@ -637,13 +637,13 @@ fn test_v08_rc2_embed_rodata_hosted_and_mcu32_e2e_and_fail_closed() {
 
     // 3. Negative controls: missing asset AND `..` traversal fail closed with `E0908`!
     let bad_miss = loader.PathUtil.join(work, "bad_miss.taut")
-    assert grad_write_file(bad_miss, "@embed(\"assets/missing.bin\")\npub const M Span[UInt8]\n")
+    assert grad_write_file(bad_miss, "@embed(\"assets/missing.bin\")\npub const M Span[u8]\n")
     match CompilerPipeline.bundle_entry_path(bad_miss, "", false) {
         Ok(_) => { assert false }
         Err(e) => { assert e.contains("E0908") }
     }
     let bad_trav = loader.PathUtil.join(work, "bad_trav.taut")
-    assert grad_write_file(bad_trav, "@embed(\"../escape.bin\")\npub const T Span[UInt8]\n")
+    assert grad_write_file(bad_trav, "@embed(\"../escape.bin\")\npub const T Span[u8]\n")
     match CompilerPipeline.bundle_entry_path(bad_trav, "", false) {
         Ok(_) => { assert false }
         Err(e) => { assert e.contains("E0908") }

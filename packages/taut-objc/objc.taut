@@ -6,19 +6,19 @@ import std.ffi
 @ffi.link(framework = "Foundation")
 @ffi.c_src("objc_shim.m")
 extern "C" {
-    fn tn_objc_class(name CStr) Int
-    fn tn_objc_nsstring(s CStr, n Int) Int
-    fn tn_objc_to_text(obj Int) Text
-    fn tn_objc_release(obj Int)
-    fn tn_objc_send0_obj(target Int, sel CStr) Int
-    fn tn_objc_send0_int(target Int, sel CStr) Int
-    fn tn_objc_send1_obj(target Int, sel CStr, arg Int) Int
-    fn tn_objc_send1_int(target Int, sel CStr, arg Int) Int
-    fn tn_objc_subclass_with_method(base CStr, name CStr, sel CStr, c_sym CStr) Int
+    fn tn_objc_class(name CStr) int
+    fn tn_objc_nsstring(s CStr, n int) int
+    fn tn_objc_to_text(obj int) Text
+    fn tn_objc_release(obj int)
+    fn tn_objc_send0_obj(target int, sel CStr) int
+    fn tn_objc_send0_int(target int, sel CStr) int
+    fn tn_objc_send1_obj(target int, sel CStr, arg int) int
+    fn tn_objc_send1_int(target int, sel CStr, arg int) int
+    fn tn_objc_subclass_with_method(base CStr, name CStr, sel CStr, c_sym CStr) int
 }
 
 pub record ObjcObj {
-    handle Int
+    handle int
 }
 
 pub fn objc_class(name Text) ObjcObj {
@@ -43,17 +43,17 @@ pub fn objc_subclass_with_method(base_cls Text, new_cls Text, sel Text, export_s
 }
 
 impl ObjcObj {
-    pub pure fn is_null(self) Bool
+    pub pure fn is_null(self) bool
         ensures result == (self.handle == 0)
     {
         self.handle == 0
     }
-    pub pure fn is_valid(self) Bool
+    pub pure fn is_valid(self) bool
         ensures result == (self.handle != 0)
     {
         self.handle != 0
     }
-    pub pure fn raw_handle(self) Int
+    pub pure fn raw_handle(self) int
         ensures result == self.handle
     {
         self.handle
@@ -63,13 +63,13 @@ impl ObjcObj {
     pub fn send0_obj(self, sel Text) ObjcObj {
         ObjcObj { handle = unsafe { tn_objc_send0_obj(self.handle, text_cstr_ptr(sel)) } }
     }
-    pub fn send0_int(self, sel Text) Int {
+    pub fn send0_int(self, sel Text) int {
         unsafe { tn_objc_send0_int(self.handle, text_cstr_ptr(sel)) }
     }
     pub fn send1_obj(self, sel Text, arg ObjcObj) ObjcObj {
         ObjcObj { handle = unsafe { tn_objc_send1_obj(self.handle, text_cstr_ptr(sel), arg.handle) } }
     }
-    pub fn send1_int(self, sel Text, arg Int) Int {
+    pub fn send1_int(self, sel Text, arg int) int {
         unsafe { tn_objc_send1_int(self.handle, text_cstr_ptr(sel), arg) }
     }
 }

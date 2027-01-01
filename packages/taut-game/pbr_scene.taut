@@ -10,7 +10,7 @@ import std.verify
 /// `@mem.no_heap` GGX Trowbridge-Reitz Normal Distribution Function (NDF).
 @mem.no_heap
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pbr_ggx_ndf_contract")
-pub pure fn pbr_ggx_ndf(ndoth Float, roughness Float) Float {
+pub pure fn pbr_ggx_ndf(ndoth float, roughness float) float {
     let r = if roughness < 0.05 { 0.05 } else if roughness > 1.0 { 1.0 } else { roughness }
     let a = r * r
     let a2 = a * a
@@ -22,7 +22,7 @@ pub pure fn pbr_ggx_ndf(ndoth Float, roughness Float) Float {
 /// `@mem.no_heap` Schlick Fresnel approximation `F0 + (1 - F0) * (1 - cos_theta)^5`.
 @mem.no_heap
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pbr_schlick_fresnel_contract")
-pub pure fn pbr_schlick_fresnel(cos_theta Float, f0 Float) Float {
+pub pure fn pbr_schlick_fresnel(cos_theta float, f0 float) float {
     let ct = if cos_theta < 0.0 { 0.0 } else if cos_theta > 1.0 { 1.0 } else { cos_theta }
     let m = 1.0 - ct
     let m2 = m * m
@@ -33,7 +33,7 @@ pub pure fn pbr_schlick_fresnel(cos_theta Float, f0 Float) Float {
 /// `@mem.no_heap` ACES Filmic Tonemapping curve (maps HDR linear radiance -> `[0.0, 1.0]`).
 @mem.no_heap
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_aces_tonemap_channel_contract")
-pub pure fn aces_tonemap_channel(x Float) Float {
+pub pure fn aces_tonemap_channel(x float) float {
     let v = if !(x >= 0.0) { 0.0 } else { x }
     let num = v * (2.51 * v + 0.03)
     let den = v * (2.43 * v + 0.59) + 0.14
@@ -44,9 +44,9 @@ pub pure fn aces_tonemap_channel(x Float) Float {
 /// Verified single-source `@gpu.kernel` GPU post-process ACES tonemap pass (MSL/WGSL/CUDA/SPIR-V ready).
 @gpu.kernel("elementwise")
 @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_pbr_tonemap_kernel_bounds")
-pub fn pbr_tonemap_kernel(hdr List[Float32], inout ldr List[Float32], n UInt32) {
-    let idx Int = gpu_global_id_x()
-    if idx >= 0 && idx < hdr.len() && idx < ldr.len() && idx < (n.as(Int)) {
+pub fn pbr_tonemap_kernel(hdr List[f32], inout ldr List[f32], n u32) {
+    let idx int = gpu_global_id_x()
+    if idx >= 0 && idx < hdr.len() && idx < ldr.len() && idx < (n.as(int)) {
         let v = hdr[idx]
         let pos = if v < 0.0f32 { 0.0f32 } else { v }
         let num = pos * (2.51f32 * pos + 0.03f32)
@@ -56,12 +56,12 @@ pub fn pbr_tonemap_kernel(hdr List[Float32], inout ldr List[Float32], n UInt32) 
 }
 
 pub record PbrFrameOutput {
-    width          types.Positive[Int]
-    height         types.Positive[Int]
-    rgb_pixels     List[Float]
-    lit_pixels     types.NonNegative[Int]
-    render_passes  types.NonNegative[Int]
-    entities_step  types.NonNegative[Int]
+    width          types.Positive[int]
+    height         types.Positive[int]
+    rgb_pixels     List[float]
+    lit_pixels     types.NonNegative[int]
+    render_passes  types.NonNegative[int]
+    entities_step  types.NonNegative[int]
 }
 
 /// Executes a complete verified 3D PBR frame:
@@ -69,19 +69,19 @@ pub record PbrFrameOutput {
 /// 2. Steps the SoA 3D physics archetype table and resolves ground-plane contact impulses,
 /// 3. Ray-sphere intersects the primary dynamic body and shades every pixel with Cook-Torrance PBR + ACES.
 pub pure fn render_verified_pbr_frame(
-    width types.Positive[Int],
-    height types.Positive[Int],
+    width types.Positive[int],
+    height types.Positive[int],
     mat PbrMaterialUbo,
     sun DirLightUbo,
     physics ArchetypePhysicsTable,
-    dt Float,
+    dt float,
 ) Result[PbrFrameOutput, Text]
     requires dt > 0.0 &&
 physics.px.len() == physics.py.len() && physics.px.len() == physics.pz.len() &&
 physics.px.len() == physics.vx.len() && physics.px.len() == physics.vy.len() &&
 physics.px.len() == physics.vz.len() && physics.px.len() == physics.inv_mass.len() &&
 physics.px.len() == physics.radius.len()
-ensures match result { Ok(out) => out.width == width && out.height == height, Err(_) => true }
+    ensures match result { Ok(out) => out.width == width && out.height == height, Err(_) => true }
 {
     if width > 16384 || height > 16384 {
         return Err("PBR framebuffer dimensions exceed 16K limit")
@@ -91,7 +91,7 @@ ensures match result { Ok(out) => out.width == width && out.height == height, Er
         RenderGraphNode { name = "pbr_forward", reads = ["shadow_depth"], writes = ["hdr_color"] },
         RenderGraphNode { name = "aces_tonemap", reads = ["hdr_color"], writes = ["swapchain"] },
     ]
-    var passes types.NonNegative[Int] = 0
+    var passes types.NonNegative[int] = 0
     match validate_render_graph(rg) {
         Err(e) => { return Err(e) }
         Ok(cnt) => { passes = if cnt >= 0 { cnt } else { 0 } }
@@ -105,33 +105,33 @@ ensures match result { Ok(out) => out.width == width && out.height == height, Er
 
     let total = width * height * 3
     var fb = List.filled(total, 0.0)
-    var lit types.NonNegative[Int] = 0
-    let wf = (width.as(Float))
-    let hf = (height.as(Float))
-    let lx = sun.dir_x.as(Float)
-    let ly = sun.dir_y.as(Float)
-    let lz = sun.dir_z.as(Float)
+    var lit types.NonNegative[int] = 0
+    let wf = (width.as(float))
+    let hf = (height.as(float))
+    let lx = sun.dir_x.as(float)
+    let ly = sun.dir_y.as(float)
+    let lz = sun.dir_z.as(float)
     let l_len = math.sqrt(types.clamp_non_neg(lx * lx + ly * ly + lz * lz + 0.000001))
     let lnx = lx / l_len
     let lny = ly / l_len
     let lnz = lz / l_len
-    let rough = mat.roughness.as(Float)
-    let metal = mat.metallic.as(Float)
-    let ar = mat.albedo_r.as(Float)
-    let ag = mat.albedo_g.as(Float)
-    let ab = mat.albedo_b.as(Float)
-    let lint = sun.intensity.as(Float)
+    let rough = mat.roughness.as(float)
+    let metal = mat.metallic.as(float)
+    let ar = mat.albedo_r.as(float)
+    let ag = mat.albedo_g.as(float)
+    let ab = mat.albedo_b.as(float)
+    let lint = sun.intensity.as(float)
 
     var py = 0
     while py < height
         invariant 0 <= py && py <= height && fb.len() == total && lit >= 0
     {
-        let ndc_y = 1.0 - 2.0 * ((py.as(Float)) + 0.5) / hf
+        let ndc_y = 1.0 - 2.0 * ((py.as(float)) + 0.5) / hf
         var px = 0
         while px < width
             invariant 0 <= px && px <= width && fb.len() == total && lit >= 0
         {
-            let ndc_x = 2.0 * ((px.as(Float)) + 0.5) / wf - 1.0
+            let ndc_x = 2.0 * ((px.as(float)) + 0.5) / wf - 1.0
             // Camera at (0, 0, -4) looking +Z onto sphere at (sx, sy, sz)
             let dx = ndc_x * 2.0 - sx
             let dy = ndc_y * 2.0 - sy

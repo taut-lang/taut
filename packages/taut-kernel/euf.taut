@@ -18,7 +18,7 @@ import std.verify
 /// Pinned congruence guard: two applications are congruent candidates only when
 /// their function symbols match and their argument arities are identical and positive.
 @verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_euf_congruence_arity_sound")
-pub pure fn euf_congruence_arity_ok(same_sym Bool, arity_a Int, arity_b Int) Bool
+pub pure fn euf_congruence_arity_ok(same_sym bool, arity_a int, arity_b int) bool
     requires arity_a >= 0 && arity_b >= 0
     ensures result == (same_sym && arity_a > 0 && arity_a == arity_b)
 {
@@ -51,7 +51,7 @@ impl EufCert {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum EufStepKind {
     AssertEq    = 0
@@ -105,18 +105,18 @@ pub record EufNode {
 // 3. Term Arena, Recursive-Descent Parser & Union-Find Congruence Graph
 // =========================================================================
 
-pure fn euf_is_ws(b Int) Bool {
+pure fn euf_is_ws(b int) bool {
     b == 32 || b == 9 || b == 10 || b == 13
 }
 
-pure fn euf_is_ident_byte(b Int) Bool {
+pure fn euf_is_ident_byte(b int) bool {
     let lower = b >= 97 && b <= 122
     let upper = b >= 65 && b <= 90
     let digit = b >= 48 && b <= 57
     lower || upper || digit || b == 95 || b == 46 || b == 45 || b == 36 || b == 58 || b == 43 || b == 42 || b == 47
 }
 
-pure fn euf_args_equal(a List[TermId], b List[TermId]) Bool {
+pure fn euf_args_equal(a List[TermId], b List[TermId]) bool {
     let n = a.len()
     if n != b.len() {
         return false
@@ -133,17 +133,17 @@ pure fn euf_args_equal(a List[TermId], b List[TermId]) Bool {
 
 pub record EufGraph {
     nodes  List[EufNode]
-    parent List[Int]
+    parent List[int]
 }
 
 impl EufGraph {
     pub pure fn new() EufGraph {
         let empty_nodes List[EufNode] = []
-        let empty_parent List[Int] = []
+        let empty_parent List[int] = []
         EufGraph { nodes = empty_nodes, parent = empty_parent }
     }
 
-    pub pure fn node_count(self) Int {
+    pub pure fn node_count(self) int {
         self.nodes.len()
     }
 
@@ -211,7 +211,7 @@ impl EufGraph {
     }
 
     /// Merges the equivalence classes of `a` and `b`. Returns `true` iff a merge occurred.
-    pub pure fn merge(inout self, a TermId, b TermId) Bool
+    pub pure fn merge(inout self, a TermId, b TermId) bool
         ensures self.nodes.len() == old(self.nodes.len())
     {
         let ra = self.find(a).raw()
@@ -231,7 +231,7 @@ impl EufGraph {
         false
     }
 
-    pub pure fn are_equal(inout self, a TermId, b TermId) Bool
+    pub pure fn are_equal(inout self, a TermId, b TermId) bool
         ensures self.nodes.len() == old(self.nodes.len())
     {
         self.find(a).raw() == self.find(b).raw()
@@ -291,7 +291,7 @@ impl EufGraph {
         }
     }
 
-    pure fn parse_term_at(inout self, src Text, pos Int, depth Int) Result[(TermId, Int), KernelErr]
+    pure fn parse_term_at(inout self, src Text, pos int, depth int) Result[(TermId, int), KernelErr]
         requires pos >= 0 && depth >= 0
         ensures match result {
         Ok(_) => depth <= 64
@@ -399,7 +399,7 @@ impl EufGraph {
 
     /// Checks whether two interned terms are directly congruent (same symbol, equal non-zero arity,
     /// pairwise equivalent argument classes).
-    pub pure fn check_direct_congruence(inout self, a TermId, b TermId) Result[Bool, KernelErr]
+    pub pure fn check_direct_congruence(inout self, a TermId, b TermId) Result[bool, KernelErr]
         ensures self.nodes.len() == old(self.nodes.len())
     {
         let n = self.nodes.len()
@@ -438,8 +438,8 @@ impl EufGraph {
 // =========================================================================
 
 pub record EufChecker {
-    pub max_nodes Int
-    where max_nodes > 0
+    pub max_nodes int
+        where max_nodes > 0
 }
 
 impl EufChecker {

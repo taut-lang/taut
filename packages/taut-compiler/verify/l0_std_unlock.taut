@@ -54,9 +54,9 @@ pure fn seed_cross_pkg_span_fields(
 /// (`x <= src_v => x <= name` and `src_v <= y => name <= y`), proving `st <= en <= n` in clamped slices!
 pure fn l0_seed_if_src_rel_copy(name Text, src_v Text, inout env L0Env) {
     var add_l List[Text] = []
-    var add_ld List[Int] = []
+    var add_ld List[int] = []
     var add_r List[Text] = []
-    var add_rd List[Int] = []
+    var add_rd List[int] = []
     var i = 0
     while i < env.rel_le.len() {
         let r = env.rel_le[i]
@@ -107,7 +107,7 @@ pure fn env_proves_slice_idx_lt_len_lin(
     idx_eid syntax.ExprId,
     arr_name Text,
     env L0Env
-) Bool {
+) bool {
     let raw_idx_lin = match expr_to_cur_state_lin(arena, idx_eid, env, false, 0) {
         Some(l) => l
         None => { return false }
@@ -185,7 +185,7 @@ pure fn bytes_set_is_provably_oob(
     idx_eid syntax.ExprId,
     idx_iv Interval,
     env L0Env
-) Bool {
+) bool {
     if env.is_unreachable() || idx_iv.empty {
         return false
     }
@@ -226,7 +226,7 @@ pure fn bytes_set_is_proved_inbounds(
     idx_eid syntax.ExprId,
     idx_iv Interval,
     env L0Env
-) Bool {
+) bool {
     if env.is_unreachable() || idx_iv.empty {
         return true
     }
@@ -333,7 +333,7 @@ pure fn record_push_all_eq_vars_delta(arr_key Text, inout env L0Env) {
 }
 
 /// Helper: records `len(dst) == len(src) + k` (`k >= 1`) reading `src` bounds from `src_env` and writing to `dst_env`.
-pure fn seed_bytes_len_plus_k_from(dst Text, src Text, k Int, src_env L0Env, inout dst_env L0Env) {
+pure fn seed_bytes_len_plus_k_from(dst Text, src Text, k int, src_env L0Env, inout dst_env L0Env) {
     let cur = src_env.get_len(src)
     let ok_lo = cur.lo <= MAX_ALLOC_LEN - k
     let ok_hi = cur.hi <= MAX_ALLOC_LEN - k
@@ -364,7 +364,7 @@ pure fn seed_bytes_len_plus_k_from(dst Text, src Text, k Int, src_env L0Env, ino
 }
 
 /// Helper: records `len(dst) == len(src) + k` (`k >= 1`) with fail-closed overflow checks.
-pure fn seed_bytes_len_plus_k(dst Text, src Text, k Int, inout env L0Env) {
+pure fn seed_bytes_len_plus_k(dst Text, src Text, k int, inout env L0Env) {
     let snap = env.clone_env()
     seed_bytes_len_plus_k_from(dst, src, k, snap, env)
 }
@@ -488,18 +488,18 @@ impl L0Verifier {
                         && list_has_text(self.active_tparam_names, ln.text) {
                         let bnds = self.lookup_active_tparam_bounds(ln.text)
                         if en.text == "zero" && (text_contains_word(bnds, "Zero")
-                            || text_contains_word(bnds, "Numeric")
-                            || text_contains_word(bnds, "Integer")
-                            || text_contains_word(bnds, "SignedInt")
-                            || text_contains_word(bnds, "UnsignedInt")
-                            || text_contains_word(bnds, "Signed")) {
+                                || text_contains_word(bnds, "Numeric")
+                                || text_contains_word(bnds, "Integer")
+                                || text_contains_word(bnds, "SignedInt")
+                                || text_contains_word(bnds, "UnsignedInt")
+                                || text_contains_word(bnds, "Signed")) {
                             return Some(Interval.point(0))
                         }
                         if en.text == "one" && (text_contains_word(bnds, "One")
-                            || text_contains_word(bnds, "Numeric")
-                            || text_contains_word(bnds, "Integer")
-                            || text_contains_word(bnds, "SignedInt")
-                            || text_contains_word(bnds, "UnsignedInt")) {
+                                || text_contains_word(bnds, "Numeric")
+                                || text_contains_word(bnds, "Integer")
+                                || text_contains_word(bnds, "SignedInt")
+                                || text_contains_word(bnds, "UnsignedInt")) {
                             return Some(Interval.point(1))
                         }
                     }
@@ -516,14 +516,18 @@ impl L0Verifier {
             match expr_arr_key_in_env(arena, en.lhs, env) {
                 Some(sk) => {
                     let lk = sk ++ ".len"
-                    let liv = env.get(lk).intersect(Interval.alloc_len())
+                    let liv = env.get(lk).intersect(env.get_len(sk)).intersect(Interval.alloc_len())
                     self.has_last_call_lin = true
                     self.last_call_eid = eid
-                    self.last_call_lin = LinExpr.var_term(if env.is_path_mutated(key_root_ident(lk), lk) {
-                            lk
-                        } else {
-                            "old(" ++ lk ++ ")"
-                    })
+                    self.last_call_lin = if liv.is_point() {
+                        LinExpr.constant(liv.lo)
+                    } else {
+                        LinExpr.var_term(if env.is_path_mutated(key_root_ident(lk), lk) {
+                                lk
+                            } else {
+                                "old(" ++ lk ++ ")"
+                        })
+                    }
                     return Some(liv)
                 }
                 None => { return Some(Interval.alloc_len()) }
@@ -732,7 +736,7 @@ pure fn refine_idx_ne_len(aname Text, lname Text, inout env L0Env) {
 pure fn check_idx_ne_len_pred(
     arena syntax.AstArena,
     en syntax.ExprNode,
-    op_tag UInt8,
+    op_tag u8,
     env L0Env
 ) Option[AtomicCheckRes] {
     if op_tag == syntax.BinOpKind.BinNe.tag() {
@@ -794,7 +798,7 @@ pure fn check_idx_ne_len_pred(
                     let len_sym = "#len:" ++ aname
                     let eq_ok = env.has_eq_len(vname, aname)
                         || (env.best_rel_le_3hop(len_sym, vname) == Some(0)
-                        && env.best_rel_le_3hop(vname, len_sym) == Some(0))
+                            && env.best_rel_le_3hop(vname, len_sym) == Some(0))
                     if eq_ok {
                         return Some(AtomicCheckRes.proved(
                                 ProofTier.TierL0Interval,
@@ -839,7 +843,7 @@ pure fn check_idx_ne_len_pred(
                     let len_sym = "#len:" ++ aname
                     let eq_ok = env.has_eq_len(vname, aname)
                         || (env.best_rel_le_3hop(len_sym, vname) == Some(0)
-                        && env.best_rel_le_3hop(vname, len_sym) == Some(0))
+                            && env.best_rel_le_3hop(vname, len_sym) == Some(0))
                     if eq_ok {
                         return Some(AtomicCheckRes.proved(
                                 ProofTier.TierL0Interval,
@@ -898,7 +902,7 @@ pure fn snapshot_std_unlock_ret_lengths(
     ret_eid syntax.ExprId,
     src_env L0Env,
     inout dst_env L0Env,
-    depth Int
+    depth int
 ) {
     if depth > 6 || !ret_eid.is_some() { return }
     let rn = match arena_get_expr(arena, ret_eid) { Some(n) => n, None => { return } }
@@ -1026,7 +1030,7 @@ pure fn extract_array_elem_key_ext_d(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    depth Int
+    depth int
 ) Option[(Text, Text)] {
     if depth > 16 || !eid.is_some() { return None }
     let en = match arena_get_expr(arena, eid) {
@@ -1063,7 +1067,7 @@ pure fn l0_try_self_mut_intrinsic_assign(
     rhs_eid syntax.ExprId,
     pre_env L0Env,
     inout env L0Env
-) Bool {
+) bool {
     let re = match arena_get_expr(arena, rhs_eid) {
         Some(n) => n
         None => { return false }
@@ -1127,4 +1131,60 @@ pure fn l0_try_self_mut_intrinsic_assign(
         return false
     }
     false
+}
+
+impl L0Verifier {
+    pure fn eval_binop_shl_or_nz(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        en syntax.ExprNode,
+        a Interval,
+        b Interval,
+        div_nz bool,
+        types TypeTable
+    ) Interval {
+        let u_shl_bits = if en.bin_op.tag() == syntax.BinOpKind.BinShl.tag() {
+            let shl_head = self.infer_l0_ty_name(arena, en.lhs, types, 0)
+            let b0 = self.unsigned_shl_bits(shl_head)
+            if b0 > 0 { b0 } else { self.unsigned_shl_bits(self.hir_exact_int_head(eid, types)) }
+        } else { 0 }
+        if u_shl_bits > 0 && L0Verifier.unsigned_shl_fits(a, b, u_shl_bits) {
+            let ur = a.shl(b)
+            if ur.overflow_ok { ur.iv } else if u_shl_bits == 64 { Interval.non_neg() } else { Interval.top() }
+        } else {
+            self.eval_binop_with_nz(en.bin_op, a, b, div_nz, en.span)
+        }
+    }
+
+    pure fn eval_assoc_const_or_enum_count_l0(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        member Text,
+        env L0Env,
+        types TypeTable,
+        depth int
+    ) Option[Interval] {
+        match types.find_assoc_const(owner, member) {
+            Some(ac) => {
+                if ac.expr.is_some() {
+                    return Some(self.eval_expr(arena, ac.expr, env, types, v_inc(depth)))
+                }
+                return Some(self.initial_interval_for_ty(types.get(ac.ty), types))
+            }
+            None => {}
+        }
+        if member == "COUNT" {
+            match types.find_enum(owner) {
+                Some(einfo) => {
+                    if !list_has_text(einfo.variants, "COUNT") {
+                        return Some(Interval.point(einfo.variants.len()))
+                    }
+                }
+                None => {}
+            }
+        }
+        None
+    }
 }

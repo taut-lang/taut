@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut port of VSTTE 2008 / VerifyThis binary search specification.
 // License: MIT
 
-pub pure fn binary_search(xs List[Int], key Int) Int
+pub pure fn binary_search(xs List[int], key int) int
     requires len(xs) <= 1000000
     ensures result >= -1 && result < len(xs)
     ensures result >= 0 => xs[result] == key
@@ -26,7 +26,7 @@ pub pure fn binary_search(xs List[Int], key Int) Int
     -1
 }
 
-pub fn main() Int {
+pub fn main() int {
     let xs = [2, 5, 8, 12, 16, 23, 38]
     assert binary_search(xs, 16) == 4
     assert binary_search(xs, 2) == 0

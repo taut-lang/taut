@@ -1,7 +1,7 @@
 // tools/audit_hygiene/gates_codec.taut — Hygiene gates H1–H4, H6–H8, H11 (codecs, GPU HAL, perf hot-paths, BPE).
 
 pub record CodecGates {
-    pub unit Int
+    pub unit int
 }
 
 impl CodecGates {
@@ -30,27 +30,27 @@ impl CodecGates {
                 if hit_crc {
                     errors.push(
                         "[H1:duplicate-codec] " ++ rel
-                        ++ ": duplicated CRC32 polynomial outside canonical ['std/encoding/compress/compress.taut', 'std/freestanding/freestanding.taut']"
+                            ++ ": duplicated CRC32 polynomial outside canonical ['std/encoding/compress/compress.taut', 'std/freestanding/freestanding.taut']"
                     )
                 }
             }
             if rel != "std/encoding/compress/compress.taut" && SourceScanner.contains_word(txt, "65521") {
                 errors.push(
                     "[H1:duplicate-codec] " ++ rel
-                    ++ ": duplicated Adler-32 modulus (65521) outside canonical ['std/encoding/compress/compress.taut']"
+                        ++ ": duplicated Adler-32 modulus (65521) outside canonical ['std/encoding/compress/compress.taut']"
                 )
             }
             if rel != "std/crypto/crypto.taut" {
                 let hit_sha = (has_hex && (
                         SourceScanner.contains_word(lower, "0x6a09e667")
-                        || SourceScanner.contains_word(lower, "0x428a2f98")
+                            || SourceScanner.contains_word(lower, "0x428a2f98")
                 ))
                     || SourceScanner.contains_word(txt, "1779033703")
                     || SourceScanner.contains_word(txt, "1116352408")
                 if hit_sha {
                     errors.push(
                         "[H1:duplicate-codec] " ++ rel
-                        ++ ": duplicated SHA-256 constant (0x6a09e667 / 0x428a2f98) outside canonical ['std/crypto/crypto.taut']"
+                            ++ ": duplicated SHA-256 constant (0x6a09e667 / 0x428a2f98) outside canonical ['std/crypto/crypto.taut']"
                     )
                 }
             }
@@ -59,7 +59,7 @@ impl CodecGates {
             {
                 errors.push(
                     "[H1:duplicate-codec] " ++ rel
-                    ++ ": duplicated Base64 standard alphabet outside canonical ['std/encoding/base64/base64.taut']"
+                        ++ ": duplicated Base64 standard alphabet outside canonical ['std/encoding/base64/base64.taut']"
                 )
             }
             i += 1
@@ -83,7 +83,7 @@ impl CodecGates {
                             Some(_) => {
                                 errors.push(
                                     "[H2:raw-gpu-dispatch] " ++ f.rel_path
-                                    ++ ": raw `tn_gpu_dispatch(...)` outside packages/taut-gpu/common/hal.taut"
+                                        ++ ": raw `tn_gpu_dispatch(...)` outside packages/taut-gpu/common/hal.taut"
                                 )
                             }
                             None => {}
@@ -96,7 +96,7 @@ impl CodecGates {
         }
     }
 
-    pure fn parse_num_item(txt Text, start Int) Option[Int] {
+    pure fn parse_num_item(txt Text, start int) Option[int] {
         let n = txt.len()
         if start < 0 || start >= n {
             return None
@@ -140,7 +140,7 @@ impl CodecGates {
         Some(j)
     }
 
-    pure fn count_bracket_nums(txt Text, start Int) Int {
+    pure fn count_bracket_nums(txt Text, start int) int {
         let n = txt.len()
         var cur = start
         var count = 0
@@ -189,8 +189,8 @@ impl CodecGates {
         0
     }
 
-    pure fn scan_hot_const_tables(txt Text) List[Int] {
-        var hits List[Int] = []
+    pure fn scan_hot_const_tables(txt Text) List[int] {
+        var hits List[int] = []
         if !txt.contains("[") {
             return hits
         }
@@ -260,7 +260,7 @@ impl CodecGates {
                         {
                             errors.push(
                                 "[H3:hot-const-table] " ++ f.rel_path ++ ":" ++ hits[h].to_text()
-                                ++ ": large constant numeric list literal inside function; hoist to top-level `const` for .rodata"
+                                    ++ ": large constant numeric list literal inside function; hoist to top-level `const` for .rodata"
                             )
                             h += 1
                         }
@@ -272,7 +272,7 @@ impl CodecGates {
         }
     }
 
-    pure fn match_loop_header(trimmed Text) Bool {
+    pure fn match_loop_header(trimmed Text) bool {
         if trimmed.starts_with("while") {
             let n = trimmed.len()
             return n == 5 || !SourceScanner.is_word_byte(trimmed.byte_at(5))
@@ -353,7 +353,7 @@ impl CodecGates {
 
     pure fn scan_h4_file(rel Text, raw Text, inout errors List[Text]) {
         let n = raw.len()
-        var loop_indents List[Int] = []
+        var loop_indents List[int] = []
         var line_start = 0
         var lineno = 1
         while line_start < n {
@@ -405,8 +405,8 @@ impl CodecGates {
                         Some(vname) => {
                             errors.push(
                                 "[H4:quadratic-concat] " ++ rel ++ ":" ++ lineno.to_text()
-                                ++ ": O(N^2) string concat `" ++ vname ++ " = " ++ vname
-                                ++ " ++ ...` inside loop; use `buf_new`/`buf_push_str`/`buf_finish` or `TextBuilder`"
+                                    ++ ": O(N^2) string concat `" ++ vname ++ " = " ++ vname
+                                    ++ " ++ ...` inside loop; use `buf_new`/`buf_push_str`/`buf_finish` or `TextBuilder`"
                             )
                         }
                         None => {}
@@ -443,7 +443,7 @@ impl CodecGates {
                             Some(_) => {
                                 errors.push(
                                     "[H6:legacy-list-pop-shrink] " ++ f.rel_path
-                                    ++ ": raw `list_pop_shrink(...)` outside std/core/ops.taut; use `.pop()`"
+                                        ++ ": raw `list_pop_shrink(...)` outside std/core/ops.taut; use `.pop()`"
                                 )
                             }
                             None => {}
@@ -466,8 +466,8 @@ impl CodecGates {
             if SourceScanner.is_digit_byte(txt.byte_at(i)) {
                 let prev_ok = i == 0 || (
                     !SourceScanner.is_word_byte(txt.byte_at(i - 1))
-                    && txt.byte_at(i - 1) != b'.'
-                    && txt.byte_at(i - 1) != b'"'
+                        && txt.byte_at(i - 1) != b'.'
+                        && txt.byte_at(i - 1) != b'"'
                 )
                 if prev_ok {
                     var j = i + 1
@@ -542,8 +542,8 @@ impl CodecGates {
                             let matched = if sep + 1 <= hit.len() { hit[sep + 1..] } else { "" }
                             errors.push(
                                 "[H7:redundant-f32-lit-cast] " ++ f.rel_path ++ ":" ++ ln_s
-                                ++ ": redundant `" ++ matched
-                                ++ "`; narrow-float literals infer `Float32` bidirectionally"
+                                    ++ ": redundant `" ++ matched
+                                    ++ "`; narrow-float literals infer `Float32` bidirectionally"
                             )
                         }
                         None => {}
@@ -573,7 +573,7 @@ impl CodecGates {
                         if SourceScanner.contains_word(txt, "1179993927") {
                             errors.push(
                                 "[H8:hardcoded-gguf-magic] " ++ f.rel_path
-                                ++ ": hardcoded `1179993927` outside packages/taut-nn/gguf.taut; use `GGUF_MAGIC_LE`"
+                                    ++ ": hardcoded `1179993927` outside packages/taut-nn/gguf.taut; use `GGUF_MAGIC_LE`"
                             )
                         }
                     }
@@ -584,7 +584,7 @@ impl CodecGates {
         }
     }
 
-    pure fn has_gpt2_byte_range(txt Text) Bool {
+    pure fn has_gpt2_byte_range(txt Text) bool {
         if !txt.contains("161") || !txt.contains("172") {
             return false
         }
@@ -652,13 +652,13 @@ impl CodecGates {
                         if SourceScanner.contains_word(txt, "2166136261") {
                             errors.push(
                                 "[H11:duplicate-bpe] " ++ f.rel_path
-                                ++ ": duplicated FNV-1a constant `2166136261` outside packages/taut-ai/bpe/bpe.taut; use `taut_ai.bpe.fnv1a_text` / `fnv1a_bytes`"
+                                    ++ ": duplicated FNV-1a constant `2166136261` outside packages/taut-ai/bpe/bpe.taut; use `taut_ai.bpe.fnv1a_text` / `fnv1a_bytes`"
                             )
                         }
                         if CodecGates.has_gpt2_byte_range(txt) {
                             errors.push(
                                 "[H11:duplicate-bpe] " ++ f.rel_path
-                                ++ ": duplicated GPT-2 byte-level table outside packages/taut-ai/bpe/bpe.taut; use `taut_ai.bpe.gpt2_*`"
+                                    ++ ": duplicated GPT-2 byte-level table outside packages/taut-ai/bpe/bpe.taut; use `taut_ai.bpe.gpt2_*`"
                             )
                         }
                     }

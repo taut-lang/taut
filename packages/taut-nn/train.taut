@@ -15,10 +15,10 @@ import std.verify
 
 pub record OpRegistration {
     pub name         Text
-    pub version      types.Positive[Int]
-    pub has_vjp      Bool
-    pub supports_f32 Bool
-    pub supports_f64 Bool
+    pub version      types.Positive[int]
+    pub has_vjp      bool
+    pub supports_f32 bool
+    pub supports_f64 bool
 }
 
 pub pure fn rmsnorm_op_spec() OpRegistration {
@@ -32,7 +32,7 @@ pub pure fn rmsnorm_op_spec() OpRegistration {
 }
 
 /// Validates that every operator in a training graph supplies a VJP rule; fails closed at first missing op.
-pub pure fn validate_training_ops(ops List[OpRegistration]) Result[Int, Text] {
+pub pure fn validate_training_ops(ops List[OpRegistration]) Result[int, Text] {
     var i = 0
     while i < ops.len() {
         let op = ops[i]
@@ -49,12 +49,12 @@ pub pure fn validate_training_ops(ops List[OpRegistration]) Result[Int, Text] {
 /// Supports arbitrary positive `k` (including odd `k` and tiny amplitudes).
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_rmsnorm_forward_contract")
 pub pure fn rmsnorm_forward(
-    x List[Float],
-    weight List[Float],
-    rows types.Positive[Int],
-    k types.Positive[Int],
+    x List[float],
+    weight List[float],
+    rows types.Positive[int],
+    k types.Positive[int],
     eps PosFloat,
-) Result[List[Float], Text] {
+) Result[List[float], Text] {
     if rows > 65536 || k > 65536 {
         return Err("rmsnorm_forward: dimension exceeds safe flat-index ceiling")
     }
@@ -65,8 +65,8 @@ pub pure fn rmsnorm_forward(
     if weight.len() != k {
         return Err("rmsnorm_forward: weight length mismatch")
     }
-    let kf = (k.as(Float))
-    var out List[Float] = list_filled(total, 0.0)
+    let kf = (k.as(float))
+    var out List[float] = list_filled(total, 0.0)
     var r = 0
     while r < rows
         invariant 0 <= r && r <= rows && out.len() == total
@@ -101,8 +101,8 @@ pub pure fn rmsnorm_forward(
 }
 
 pub record RmsNormGrad {
-    pub dx List[Float]
-    pub dw List[Float]
+    pub dx List[float]
+    pub dw List[float]
 }
 
 /// Exact analytical reverse-mode VJP for `rmsnorm_forward`:
@@ -111,11 +111,11 @@ pub record RmsNormGrad {
 ///   `dx[r,j] = inv_rms_r * (u_j - inv_rms_r^2 * c * x[r,j])`
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_rmsnorm_vjp_contract")
 pub pure fn rmsnorm_vjp(
-    x List[Float],
-    weight List[Float],
-    dy List[Float],
-    rows types.Positive[Int],
-    k types.Positive[Int],
+    x List[float],
+    weight List[float],
+    dy List[float],
+    rows types.Positive[int],
+    k types.Positive[int],
     eps PosFloat,
 ) Result[RmsNormGrad, Text] {
     if rows > 65536 || k > 65536 {
@@ -125,9 +125,9 @@ pub pure fn rmsnorm_vjp(
     if x.len() != total || dy.len() != total || weight.len() != k {
         return Err("rmsnorm_vjp: input dimension mismatch")
     }
-    let kf = (k.as(Float))
-    var dx List[Float] = list_filled(total, 0.0)
-    var dw List[Float] = list_filled(k, 0.0)
+    let kf = (k.as(float))
+    var dx List[float] = list_filled(total, 0.0)
+    var dw List[float] = list_filled(k, 0.0)
     var r = 0
     while r < rows
         invariant 0 <= r && r <= rows && dx.len() == total && dw.len() == k
@@ -183,25 +183,25 @@ pub pure fn rmsnorm_vjp(
 // =========================================================================
 
 pub record RngKey {
-    pub state Int
+    pub state int
 }
 
 @mem.no_heap
-pure fn mix64(x Int) Int {
+pure fn mix64(x int) int {
     var z = wrapping_add(x, -7046029254386353131)
     z = wrapping_mul(z ^ ((z >> 30) & 17179869183), -4658895280553007687)
     z = wrapping_mul(z ^ ((z >> 27) & 137438953471), -7723592293110705685)
     z ^ ((z >> 31) & 8589934591)
 }
 
-pub pure fn rng_key_new(seed Int) RngKey {
+pub pure fn rng_key_new(seed int) RngKey {
     RngKey { state = mix64(seed) }
 }
 
 /// Deterministically derives a child RNG key for `(global_step, rank, op_id)` without mutating global state.
 /// Identical `(root, step, rank, op_id)` produces bit-identical masks during checkpoint recomputation!
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_split_step_key_contract")
-pub pure fn split_step_key(root RngKey, global_step Int, rank Int, op_id Int) RngKey {
+pub pure fn split_step_key(root RngKey, global_step int, rank int, op_id int) RngKey {
     let h1 = mix64(root.state ^ wrapping_mul(global_step, -7046029254386353131))
     let h2 = mix64(h1 ^ wrapping_mul(wrapping_add(rank, 1), -4658895280553007687))
     RngKey { state = mix64(h2 ^ wrapping_mul(wrapping_add(op_id, 1), -7723592293110705685)) }
@@ -209,18 +209,18 @@ pub pure fn split_step_key(root RngKey, global_step Int, rank Int, op_id Int) Rn
 
 /// Generates a deterministic `[0.0, 1.0)` float at global element coordinate `elem_idx`.
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_key_uniform01_contract")
-pub pure fn key_uniform01(key RngKey, elem_idx Int) Float {
+pub pure fn key_uniform01(key RngKey, elem_idx int) float {
     let h = mix64(key.state ^ wrapping_mul(wrapping_add(elem_idx, 1), -7046029254386353131))
     let bits = (h >> 11) & 9007199254740991
-    (bits.as(Float)) / 9007199254740992.0
+    (bits.as(float)) / 9007199254740992.0
 }
 
 /// Deterministic inverted dropout mask generated solely from `(key, elem_idx)` — identical under recomputation!
-pub pure fn apply_stateless_dropout(xs List[Float], key RngKey, keep_prob UnitInterval) List[Float]
+pub pure fn apply_stateless_dropout(xs List[float], key RngKey, keep_prob UnitInterval) List[float]
     ensures result.len() == xs.len()
 {
     let n = xs.len()
-    var out List[Float] = list_filled(n, 0.0)
+    var out List[float] = list_filled(n, 0.0)
     if keep_prob <= 0.0 {
         return out
     }
@@ -244,27 +244,27 @@ pub pure fn apply_stateless_dropout(xs List[Float], key RngKey, keep_prob UnitIn
 // =========================================================================
 
 pub record TrainStepReceipt {
-    pub consumed_batches types.NonNegative[Int]
-    pub committed_steps  types.NonNegative[Int]
-    pub skipped_overflow Bool
-    pub scale            Float
-    pub loss             Float
+    pub consumed_batches types.NonNegative[int]
+    pub committed_steps  types.NonNegative[int]
+    pub skipped_overflow bool
+    pub scale            float
+    pub loss             float
 }
 
 pub record TrainCheckpoint {
-    pub schema_version   types.Positive[Int]
-    pub committed_steps  types.NonNegative[Int]
-    pub consumed_batches types.NonNegative[Int]
-    pub scale            Float
-    pub rng_seed         Int
-    pub weights          List[Float]
-    pub adam_m           List[Float]
-    pub adam_v           List[Float]
-    pub adam_step        types.NonNegative[Int]
+    pub schema_version   types.Positive[int]
+    pub committed_steps  types.NonNegative[int]
+    pub consumed_batches types.NonNegative[int]
+    pub scale            float
+    pub rng_seed         int
+    pub weights          List[float]
+    pub adam_m           List[float]
+    pub adam_v           List[float]
+    pub adam_step        types.NonNegative[int]
 }
 
 @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_debug_mode_contract")
-pub pure fn grads_all_finite(gs List[Float]) Bool {
+pub pure fn grads_all_finite(gs List[float]) bool {
     if gs.len() == 0 {
         return true
     }
@@ -285,20 +285,20 @@ pub pure fn grads_all_finite(gs List[Float]) Bool {
 ///   - Activation recomputation (recomputes forward dropout + RMSNorm identically in backward)
 ///   - Scaled gradient unscaling, finite check, overflow skip (leaves weights & AdamW untouched and halves scale)
 pub pure fn rmsnorm_amp_train_step(
-    x List[Float],
-    target List[Float],
-    rows types.Positive[Int],
-    k types.Positive[Int],
+    x List[float],
+    target List[float],
+    rows types.Positive[int],
+    k types.Positive[int],
     eps PosFloat,
-    inout weight List[Float],
+    inout weight List[float],
     inout adam_st AdamWParamState,
-    inout scale Float,
-    inout consumed_batches types.NonNegative[Int],
-    inout committed_steps types.NonNegative[Int],
+    inout scale float,
+    inout consumed_batches types.NonNegative[int],
+    inout committed_steps types.NonNegative[int],
     root_key RngKey,
     keep_prob UnitInterval,
     lr PosFloat,
-    inject_grad_overflow Bool,
+    inject_grad_overflow bool,
 ) Result[TrainStepReceipt, Text]
     ensures match result { Ok(r) => r.consumed_batches >= 0 && r.committed_steps >= 0, Err(_) => true }
 {
@@ -314,7 +314,7 @@ pub pure fn rmsnorm_amp_train_step(
     if n <= 0 || target.len() != n {
         return Err("rmsnorm_amp_train_step: target length mismatch")
     }
-    let nf = (n.as(Float))
+    let nf = (n.as(float))
     var loss = 0.0
     var i = 0
     while i < n
@@ -328,7 +328,7 @@ pub pure fn rmsnorm_amp_train_step(
 
     // Activation recomputation: re-derive `x_drop` from the exact same `step_key`!
     let x_recomputed = apply_stateless_dropout(x, step_key, keep_prob)
-    var dy List[Float] = list_filled(n, 0.0)
+    var dy List[float] = list_filled(n, 0.0)
     var j = 0
     while j < n
         invariant 0 <= j && j <= n && dy.len() == n
@@ -337,7 +337,7 @@ pub pure fn rmsnorm_amp_train_step(
         j += 1
     }
     let g = rmsnorm_vjp(x_recomputed, weight, dy, rows, k, eps)?
-    var unscaled_dw List[Float] = list_filled(k, 0.0)
+    var unscaled_dw List[float] = list_filled(k, 0.0)
     var wi = 0
     while wi < k
         invariant 0 <= wi && wi <= k && unscaled_dw.len() == k
@@ -380,11 +380,11 @@ pub pure fn rmsnorm_amp_train_step(
 }
 
 pub pure fn checkpoint_save(
-    committed_steps types.NonNegative[Int],
-    consumed_batches types.NonNegative[Int],
-    scale Float,
-    rng_seed Int,
-    weights List[Float],
+    committed_steps types.NonNegative[int],
+    consumed_batches types.NonNegative[int],
+    scale float,
+    rng_seed int,
+    weights List[float],
     adam_st AdamWParamState,
 ) TrainCheckpoint
     ensures result.schema_version == 1 && result.weights.len() == weights.len()
@@ -402,7 +402,7 @@ pub pure fn checkpoint_save(
     }
 }
 
-pub pure fn checkpoint_validate_restore(ckpt TrainCheckpoint, expected_params types.Positive[Int]) Result[TrainCheckpoint, Text]
+pub pure fn checkpoint_validate_restore(ckpt TrainCheckpoint, expected_params types.Positive[int]) Result[TrainCheckpoint, Text]
     ensures match result { Ok(c) => c.schema_version == 1, Err(_) => true }
 {
     if ckpt.schema_version != 1 {
@@ -423,17 +423,17 @@ pub pure fn checkpoint_validate_restore(ckpt TrainCheckpoint, expected_params ty
 // =========================================================================
 
 pub record RankGrad {
-    pub rank          types.NonNegative[Int]
-    pub valid_samples types.NonNegative[Int]
-    pub grads         List[Float]
-    pub has_overflow  Bool
-    pub device_lost   Bool
+    pub rank          types.NonNegative[int]
+    pub valid_samples types.NonNegative[int]
+    pub grads         List[float]
+    pub has_overflow  bool
+    pub device_lost   bool
 }
 
 pub enum AllReduceOutcome {
-    Synced(List[Float], Int),
+    Synced(List[float], int),
     AllRanksSkipOverflow,
-    GroupAbortRecover(Int, Text),
+    GroupAbortRecover(int, Text),
 }
 
 /// Coordinates data-parallel weighted gradient AllReduce across ranks:
@@ -476,8 +476,8 @@ pub pure fn dp_allreduce_weighted(ranks List[RankGrad]) AllReduceOutcome {
     if total_samples <= 0 {
         return GroupAbortRecover(-1, "collective total valid_samples is zero")
     }
-    let denom = (total_samples.as(Float))
-    var out List[Float] = list_filled(plen, 0.0)
+    let denom = (total_samples.as(float))
+    var out List[float] = list_filled(plen, 0.0)
     var i = 0
     while i < plen
         invariant 0 <= i && i <= plen && out.len() == plen
@@ -489,7 +489,7 @@ pub pure fn dp_allreduce_weighted(ranks List[RankGrad]) AllReduceOutcome {
         {
             let rg = ranks[r2]
             if i < rg.grads.len() {
-                acc = acc + (rg.valid_samples.as(Float)) * rg.grads[i]
+                acc = acc + (rg.valid_samples.as(float)) * rg.grads[i]
             }
             r2 += 1
         }

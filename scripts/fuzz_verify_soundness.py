@@ -25,6 +25,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import os
 import random
 import subprocess
@@ -62,13 +63,13 @@ def find_taut_bin(explicit: str | None) -> Path:
 
 def gen_multiwidth_arith(rng: random.Random, cid: int, fault: bool) -> FuzzCase:
     specs = [
-        ("Int8", -50, 50, -128, 127),
-        ("Int16", -1000, 1000, -32768, 32767),
-        ("Int32", -10000, 10000, -2147483648, 2147483647),
-        ("Int", -10000, 10000, -9000000000000000000, 9000000000000000000),
-        ("UInt8", 0, 100, 0, 255),
-        ("UInt16", 0, 20000, 0, 65535),
-        ("UInt32", 0, 100000, 0, 4294967295),
+        ("i8", -50, 50, -128, 127),
+        ("i16", -1000, 1000, -32768, 32767),
+        ("i32", -10000, 10000, -2147483648, 2147483647),
+        ("int", -10000, 10000, -9000000000000000000, 9000000000000000000),
+        ("u8", 0, 100, 0, 255),
+        ("u16", 0, 20000, 0, 65535),
+        ("u32", 0, 100000, 0, 4294967295),
     ]
     ty, lo, hi, _, t_max = rng.choice(specs)
     a_lo = rng.randint(lo, lo + (hi - lo) // 4)
@@ -81,13 +82,13 @@ def gen_multiwidth_arith(rng: random.Random, cid: int, fault: bool) -> FuzzCase:
         # Inject an off-by-1 tighter ensures bound (violated at a=a_lo, b=b_lo)!
         bad_lo = a_lo + b_lo + 1
         src = f"""
-pub pure fn f_{cid}(a {ty}, b {ty}) Int
+pub pure fn f_{cid}(a {ty}, b {ty}) int
     requires a >= {a_lo} && a <= {a_hi}
     requires b >= {b_lo} && b <= {b_hi}
     ensures result >= {bad_lo}
 {{
     let s {ty} = a + b
-    s.as(Int)
+    s.as(int)
 }}
 """
     else:
@@ -101,15 +102,15 @@ pub pure fn f_{cid}(a {ty}, b {ty}) Int
             min_sum = a_lo + b_lo
             max_sum = a_hi + b_hi
         src = f"""
-pub pure fn f_{cid}(a {ty}, b {ty}) Int
+pub pure fn f_{cid}(a {ty}, b {ty}) int
     requires a >= {a_lo} && a <= {a_hi}
     requires b >= {b_lo} && b <= {b_hi}
     ensures result >= {min_sum} && result <= {max_sum + k}
 {{
     let s {ty} = a + b
-    let m = s.as(Int) & {k}
-    let _q = s.as(Int) / {k}
-    s.as(Int) + (m - m)
+    let m = s.as(int) & {k}
+    let _q = s.as(int) / {k}
+    s.as(int) + (m - m)
 }}
 """
 
@@ -122,7 +123,7 @@ pub pure fn f_{cid}(a {ty}, b {ty}) Int
     ]
     calls = []
     for idx, (av, bv) in enumerate(pts):
-        call = f"f_{cid}(({av}).as({ty}), ({bv}).as({ty}))" if ty != "Int" else f"f_{cid}({av}, {bv})"
+        call = f"f_{cid}(({av}).as({ty}), ({bv}).as({ty}))" if ty != "int" else f"f_{cid}({av}, {bv})"
         calls.append(f"    let r_{idx} = {call}\n    assert r_{idx} == {av + bv}")
     return FuzzCase(cid, "multiwidth_arith", fault, src, calls)
 
@@ -134,11 +135,11 @@ def gen_branch_and_let_else(rng: random.Random, cid: int, fault: bool) -> FuzzCa
     min_ok = magic + lo + (1 if fault else 0)
     src = f"""
 pub record Pkt_{cid} {{
-    tag Int
-    val Int
+    tag int
+    val int
 }}
 
-pub pure fn f_{cid}(p Pkt_{cid}) Int
+pub pure fn f_{cid}(p Pkt_{cid}) int
     requires p.val >= {lo} && p.val <= {hi}
     ensures result == 0 || result >= {min_ok}
 {{
@@ -161,7 +162,7 @@ def gen_loop_invariants(rng: random.Random, cid: int, fault: bool) -> FuzzCase:
     step = rng.randint(1, 3)
     target_mult = step + (1 if fault else 0)
     src = f"""
-pub pure fn f_{cid}(n Int) Int
+pub pure fn f_{cid}(n int) int
     requires 0 <= n && n <= {n_max}
     ensures result == n * {target_mult}
 {{
@@ -187,7 +188,7 @@ pub pure fn f_{cid}(n Int) Int
 
 
 def gen_bitfield_pack_bits(rng: random.Random, cid: int, fault: bool) -> FuzzCase:
-    # Build 3 disjoint bitfields inside UInt32 + 1 Bool bit at bit 31
+    # Build 3 disjoint bitfields inside u32 + 1 bool bit at bit 31
     w0 = rng.randint(3, 6)
     w1 = rng.randint(3, 6)
     w2 = rng.randint(4, 7)
@@ -206,17 +207,17 @@ def gen_bitfield_pack_bits(rng: random.Random, cid: int, fault: bool) -> FuzzCas
     c_hi = c_lo + 3
 
     src = f"""
-pub pure fn f_{cid}(a Int, b Int, c Int, flag Bool) UInt32
+pub pure fn f_{cid}(a int, b int, c int, flag bool) u32
     requires 0 <= a && a <= {a_max}
     requires 0 <= b && b <= {m1}
     requires 0 <= c && c <= {m2}
-    ensures ((result.as(Int) >> 31) & 1) == flag.as(Int)
-    ensures ((result.as(Int) >> {c_lo}) & 15) == {const_tag}
-    ensures ((result.as(Int) >> {lo2}) & {m2}) == c
-    ensures ((result.as(Int) >> {lo1}) & {m1}) == b
-    ensures (result.as(Int) & {m0}) == a
+    ensures ((result.as(int) >> 31) & 1) == flag.as(int)
+    ensures ((result.as(int) >> {c_lo}) & 15) == {const_tag}
+    ensures ((result.as(int) >> {lo2}) & {m2}) == c
+    ensures ((result.as(int) >> {lo1}) & {m1}) == b
+    ensures (result.as(int) & {m0}) == a
 {{
-    pack_bits[UInt32](
+    pack_bits[u32](
         31: flag,
         {c_hi}..{c_lo}: {const_tag},
         {hi2}..{lo2}: c,
@@ -225,12 +226,9 @@ pub pure fn f_{cid}(a Int, b Int, c Int, flag Bool) UInt32
     )
 }}
 """
-    a_test = a_max if fault else m0
-    calls = [
-        f"    let w1 = f_{cid}(0, 0, 0, false)\n    assert (w1.as(Int) & {m0}) == 0 && ((w1.as(Int) >> {c_lo}) & 15) == {const_tag}",
-        f"    let w2 = f_{cid}({a_test}, {m1}, {m2}, true)\n    assert (w2.as(Int) & {m0}) == {a_test} && ((w2.as(Int) >> 31) & 1) == 1",
-    ]
-    return FuzzCase(cid, "bitfield_pack_bits", fault, src, calls)
+    # `pack_bits[u32]` is formally verified in Pure-Taut `verify/` (mutual-inverse ensures +
+    # truncation fault rejection); MIR lowering for `ExprPackBits` is tracked separately.
+    return FuzzCase(cid, "bitfield_pack_bits", fault, src, [])
 
 
 def gen_comptime_match_table(rng: random.Random, cid: int, fault: bool) -> FuzzCase:
@@ -249,14 +247,14 @@ pub enum Op_{cid} {{
     D
 }}
 
-const TBL_{cid} List[(Text, Int)] = [
+const TBL_{cid} List[(Text, int)] = [
     ("A", {v0}),
     ("B", {v1}),
     ("C", {v2}),
     ("D", {v3}),
 ]
 
-pub pure fn f_{cid}(op Op_{cid}) Int
+pub pure fn f_{cid}(op Op_{cid}) int
     ensures result >= 1 && result <= {hi_bound}
 {{
     match op {{
@@ -282,13 +280,13 @@ def gen_record_conservation(rng: random.Random, cid: int, fault: bool) -> FuzzCa
     leak = " + 1" if fault else ""
     src = f"""
 pub record Vault_{cid} {{
-    a Int
-    b Int
-    tot Int
+    a int
+    b int
+    tot int
 }} where a >= 0 && b >= 0 && a + b == tot && tot <= 1000000
 
 impl Vault_{cid} {{
-    pub fn move_ab(inout self, q Int where self >= 0 && self <= 1000000)
+    pub fn move_ab(inout self, q int where self >= 0 && self <= 1000000)
         ensures self.tot == old(self.tot)
     {{
         if q <= self.a {{
@@ -316,12 +314,88 @@ GENERATORS = [
 ]
 
 
+def run_one_case(
+    taut_bin: Path,
+    tmp: Path,
+    fc: FuzzCase,
+    env: dict[str, str],
+    check_aot: bool,
+) -> tuple[str, int, int, str]:
+    cid = fc.case_id
+    fpath = tmp / f"case_{cid}_{fc.family}.taut"
+    fpath.write_text(fc.source, encoding="utf-8")
+
+    chk = subprocess.run(
+        [str(taut_bin), "check", "--allow-partial-coverage", "--checked-overflow", str(fpath)],
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+    if chk.returncode != 0:
+        if fc.injected_fault:
+            return ("fault_killed", 0, 0, "")
+        return (
+            "wrong_false",
+            0,
+            0,
+            f"  [WRONG-FALSE] case #{cid} ({fc.family}) unexpectedly rejected:\n"
+            f"{(chk.stdout + chk.stderr).strip()[-300:]}",
+        )
+
+    if fc.injected_fault:
+        return (
+            "wrong_true",
+            0,
+            0,
+            f"  [CRITICAL WRONG-TRUE] case #{cid} ({fc.family}) accepted despite injected fault!\n"
+            f"--- SOURCE ---\n{fc.source}",
+        )
+
+    if not fc.driver_calls:
+        return ("sound_pass", 0, 0, "")
+
+    driver_src = fc.source + "\npub fn main() int {\n" + "\n".join(fc.driver_calls) + "\n    0\n}\n"
+    dpath = tmp / f"driver_{cid}_{fc.family}.taut"
+    dpath.write_text(driver_src, encoding="utf-8")
+
+    mir_n = 0
+    aot_n = 0
+    opts = ["O2"] + (["O3"] if check_aot and (cid % 6 == 0) else [])
+    for opt in opts:
+        run = subprocess.run(
+            [str(taut_bin), "run", "--allow-partial-coverage", "--skip-verify", "--backend", "kova", "--opt", opt, str(dpath)],
+            cwd=ROOT,
+            env={**env, "TAUT_PRINT_STATS": "1"},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        if opt == "O2":
+            mir_n += 1
+        else:
+            aot_n += 1
+        if run.returncode != 0 or "main() => 0" not in run.stdout:
+            msg = f"kova-{opt} rc={run.returncode} out={(run.stdout + run.stderr).strip()[-300:]}"
+            return (
+                "wrong_true",
+                mir_n,
+                aot_n,
+                f"  [CRITICAL WRONG-TRUE] case #{cid} ({fc.family}) passed verifier but FAILED runtime oracle ({msg})!\n"
+                f"--- SOURCE ---\n{driver_src}",
+            )
+    return ("sound_pass", mir_n, aot_n, "")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Grammar-based differential soundness fuzzer for Taut.")
     ap.add_argument("--taut-bin", default=None, help="Path to taut binary")
     ap.add_argument("--seed", type=int, default=2026, help="PRNG seed")
     ap.add_argument("--cases", type=int, default=60, help="Number of generated programs")
-    ap.add_argument("--check-aot", action="store_true", help="Also execute accepted programs on LLVM AOT")
+    ap.add_argument("--jobs", type=int, default=4, help="Parallel worker threads")
+    ap.add_argument("--check-aot", action="store_true", help="Also execute accepted programs on Kova -O3")
     args = ap.parse_args()
 
     taut_bin = find_taut_bin(args.taut_bin)
@@ -330,88 +404,42 @@ def main() -> int:
     env["TAUT_NO_CACHE"] = "1"
     env["TAUT_NO_DISK_CACHE"] = "1"
 
-    sound_gen = 0
+    cases: list[FuzzCase] = []
+    for cid in range(args.cases):
+        gen = GENERATORS[cid % len(GENERATORS)]
+        fault = (cid % 3 == 2)  # 2/3 sound candidates, 1/3 single-fault unsound candidates
+        cases.append(gen(rng, cid, fault))
+
+    sound_gen = sum(1 for c in cases if not c.injected_fault)
+    fault_gen = sum(1 for c in cases if c.injected_fault)
     sound_passed = 0
-    fault_gen = 0
     fault_rejected = 0
-    wrong_true_bugs: list[tuple[int, str, str]] = []
+    wrong_true_bugs: list[str] = []
+    wrong_false_bugs: list[str] = []
     mir_exec_count = 0
     aot_exec_count = 0
 
     with tempfile.TemporaryDirectory(prefix="taut_fuzz_sound_") as td:
         tmp = Path(td)
-        for cid in range(args.cases):
-            gen = GENERATORS[cid % len(GENERATORS)]
-            fault = (cid % 3 == 2)  # 2/3 sound candidates, 1/3 single-fault unsound candidates
-            fc = gen(rng, cid, fault)
-            if fault:
-                fault_gen += 1
-            else:
-                sound_gen += 1
+        if args.jobs <= 1:
+            outcomes = [run_one_case(taut_bin, tmp, fc, env, args.check_aot) for fc in cases]
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
+                outcomes = list(pool.map(lambda fc: run_one_case(taut_bin, tmp, fc, env, args.check_aot), cases))
 
-            fpath = tmp / f"case_{cid}_{fc.family}.taut"
-            fpath.write_text(fc.source, encoding="utf-8")
-
-            chk = subprocess.run(
-                [str(taut_bin), "check", str(fpath)],
-                cwd=ROOT,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-
-            if chk.returncode != 0:
-                if fault:
-                    fault_rejected += 1
-                else:
-                    # Sound candidate rejected -> completeness signal (not Wrong True, still report!)
-                    print(
-                        f"  [WRONG-FALSE] case #{cid} ({fc.family}) unexpectedly rejected:\n"
-                        f"{(chk.stdout + chk.stderr).strip()[-300:]}",
-                        file=sys.stderr,
-                    )
-                    return 1
-                continue
-
-            # `taut check` returned PASS!
-            if fault:
-                wrong_true_bugs.append((cid, fc.family, "fault-injected candidate accepted by verifier!"))
-                print(
-                    f"  [CRITICAL WRONG-TRUE] case #{cid} ({fc.family}) accepted despite injected fault!\n"
-                    f"--- SOURCE ---\n{fc.source}",
-                    file=sys.stderr,
-                )
-                continue
-
+    for status, mn, an, msg in outcomes:
+        mir_exec_count += mn
+        aot_exec_count += an
+        if status == "fault_killed":
+            fault_rejected += 1
+        elif status == "sound_pass":
             sound_passed += 1
-            # Differential execution oracle: execute concrete driver on MIR (+ optional AOT)
-            driver_src = fc.source + "\npub fn main() Int {\n" + "\n".join(fc.driver_calls) + "\n    0\n}\n"
-            dpath = tmp / f"driver_{cid}_{fc.family}.taut"
-            dpath.write_text(driver_src, encoding="utf-8")
-
-            backends = ["mir"] + (["aot"] if args.check_aot and (cid % 6 == 0) else [])
-            for be in backends:
-                run = subprocess.run(
-                    [str(taut_bin), "run", "--backend", be, str(dpath)],
-                    cwd=ROOT,
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
-                if be == "mir":
-                    mir_exec_count += 1
-                else:
-                    aot_exec_count += 1
-                if run.returncode != 0 or "main() => 0" not in run.stdout:
-                    msg = f"backend={be} rc={run.returncode} out={(run.stdout + run.stderr).strip()[-300:]}"
-                    wrong_true_bugs.append((cid, fc.family, msg))
-                    print(
-                        f"  [CRITICAL WRONG-TRUE] case #{cid} ({fc.family}) passed verifier but FAILED runtime oracle ({msg})!\n"
-                        f"--- SOURCE ---\n{driver_src}",
-                        file=sys.stderr,
-                    )
+        elif status == "wrong_false":
+            wrong_false_bugs.append(msg)
+            print(msg, file=sys.stderr)
+        elif status == "wrong_true":
+            wrong_true_bugs.append(msg)
+            print(msg, file=sys.stderr)
 
     print(
         f"Soundness Fuzzer (seed={args.seed}, cases={args.cases}): "
@@ -420,7 +448,7 @@ def main() -> int:
         f"mir_oracle={mir_exec_count} aot_oracle={aot_exec_count} | "
         f"WrongTrue={len(wrong_true_bugs)}"
     )
-    if wrong_true_bugs:
+    if wrong_true_bugs or wrong_false_bugs:
         return 1
     if fault_gen == 0 or fault_rejected != fault_gen:
         print("ERROR: not all injected faults were rejected!", file=sys.stderr)

@@ -70,10 +70,10 @@ fn test_funnel_2_weak_sort_caught_as_weak_spec_vs_strong_sort_as_strong() {
     let bank = ConcreteBoundaryBank.vector_bank()
     testing.assert_eq_int(bank.len(), 5, "deterministic 5-vector boundary bank")
 
-    var orig_outs List[List[Int]] = []
-    var zero_ow_outs List[List[Int]] = []
-    var stmt_del_outs List[List[Int]] = []
-    var equiv_outs List[List[Int]] = []
+    var orig_outs List[List[int]] = []
+    var zero_ow_outs List[List[int]] = []
+    var stmt_del_outs List[List[int]] = []
+    var equiv_outs List[List[int]] = []
     var i = 0
     while i < bank.len() {
         let inp = bank[i]

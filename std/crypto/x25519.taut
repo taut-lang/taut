@@ -36,7 +36,7 @@ impl CryptoError {
 
 /// Returns `n` cryptographically secure random bytes from the OS CSPRNG
 /// (`arc4random_buf` on macOS/BSD, `getrandom`/`/dev/urandom` on Linux, `BCryptGenRandom` on Windows).
-pub fn random_bytes(n Int) Result[Bytes, CryptoError]
+pub fn random_bytes(n int) Result[Bytes, CryptoError]
     ensures match result {
     Ok(_) => n >= 0 && n <= 67108864
     Err(_) => true
@@ -57,14 +57,14 @@ pub fn random_bytes(n Int) Result[Bytes, CryptoError]
 
 // --- GF(2^255 - 19) Field Arithmetic (16 x 16-bit signed limbs, constant-time) ---
 
-pure fn fe_zero() List[Int]
+pure fn fe_zero() List[int]
     ensures len(result) == 16
 {
     let out = list_filled(16, 0)
     out
 }
 
-pure fn fe_one() List[Int]
+pure fn fe_one() List[int]
     ensures len(result) == 16
 {
     var out = list_filled(16, 0)
@@ -72,7 +72,7 @@ pure fn fe_one() List[Int]
     out
 }
 
-pure fn fe_a24() List[Int]
+pure fn fe_a24() List[int]
     ensures len(result) == 16
 {
     // (486662 - 2) / 4 = 121665 = 0x1db41 = 56129 + 1 * 65536
@@ -82,7 +82,7 @@ pure fn fe_a24() List[Int]
     out
 }
 
-pure fn fe_carry(inout o List[Int])
+pure fn fe_carry(inout o List[int])
     ensures len(o) == old(len(o))
 {
     if len(o) != 16 {
@@ -103,7 +103,7 @@ pure fn fe_carry(inout o List[Int])
     }
 }
 
-pure fn fe_add(a List[Int], b List[Int]) List[Int]
+pure fn fe_add(a List[int], b List[int]) List[int]
     ensures len(result) == 16
 {
     if len(a) != 16 || len(b) != 16 {
@@ -120,7 +120,7 @@ pure fn fe_add(a List[Int], b List[Int]) List[Int]
     o
 }
 
-pure fn fe_sub(a List[Int], b List[Int]) List[Int]
+pure fn fe_sub(a List[int], b List[int]) List[int]
     ensures len(result) == 16
 {
     if len(a) != 16 || len(b) != 16 {
@@ -137,7 +137,7 @@ pure fn fe_sub(a List[Int], b List[Int]) List[Int]
     o
 }
 
-pure fn fe_mul(a List[Int], b List[Int]) List[Int]
+pure fn fe_mul(a List[int], b List[int]) List[int]
     ensures len(result) == 16
 {
     if len(a) != 16 || len(b) != 16 {
@@ -178,13 +178,13 @@ pure fn fe_mul(a List[Int], b List[Int]) List[Int]
     o
 }
 
-pure fn fe_sq(a List[Int]) List[Int]
+pure fn fe_sq(a List[int]) List[int]
     ensures len(result) == 16
 {
     fe_mul(a, a)
 }
 
-pure fn fe_inv(z List[Int]) List[Int]
+pure fn fe_inv(z List[int]) List[int]
     ensures len(result) == 16
 {
     if len(z) != 16 {
@@ -204,7 +204,7 @@ pure fn fe_inv(z List[Int]) List[Int]
     c
 }
 
-pure fn fe_cswap(inout p List[Int], inout q List[Int], bit Int)
+pure fn fe_cswap(inout p List[int], inout q List[int], bit int)
     ensures len(p) == old(len(p)) && len(q) == old(len(q))
 {
     if len(p) != 16 || len(q) != 16 {
@@ -223,7 +223,7 @@ pure fn fe_cswap(inout p List[Int], inout q List[Int], bit Int)
     }
 }
 
-pure fn fe_unpack25519(u Bytes) List[Int]
+pure fn fe_unpack25519(u Bytes) List[int]
     ensures len(result) == 16
 {
     var o = list_filled(16, 0)
@@ -231,8 +231,8 @@ pure fn fe_unpack25519(u Bytes) List[Int]
     while i < 16
         invariant 0 <= i && i <= 16 && len(o) == 16
     {
-        let lo = bytes_get(u, i * 2).as(Int)
-        let hi = bytes_get(u, i * 2 + 1).as(Int)
+        let lo = bytes_get(u, i * 2).as(int)
+        let hi = bytes_get(u, i * 2 + 1).as(int)
         o[i] = lo | (hi << 8)
         i += 1
     }
@@ -241,7 +241,7 @@ pure fn fe_unpack25519(u Bytes) List[Int]
     o
 }
 
-pure fn fe_pack25519(n List[Int]) Bytes
+pure fn fe_pack25519(n List[int]) Bytes
     ensures result.len() == 32
 {
     let out_len = 32
@@ -295,7 +295,7 @@ pure fn fe_pack25519(n List[Int]) Bytes
     {
         let limb = t[wi >> 1]
         let bv = if (wi & 1) == 0 { limb & 255 } else { (limb >> 8) & 255 }
-        out.push(bv.as(UInt8))
+        out.push(bv.as(u8))
         wi += 1
     }
     out
@@ -321,7 +321,7 @@ pub pure fn x25519(scalar Bytes, peer_pub Bytes) Result[Bytes, CryptoError]
     while i < 32
         invariant 0 <= i && i <= 32 && len(z) == 32
     {
-        z[i] = bytes_get(scalar, i).as(Int)
+        z[i] = bytes_get(scalar, i).as(int)
         i += 1
     }
     // RFC 7748 §5 clamping
@@ -371,7 +371,7 @@ pub pure fn x25519(scalar Bytes, peer_pub Bytes) Result[Bytes, CryptoError]
     while k < 32
         invariant 0 <= k && k <= 32
     {
-        nz = ct_barrier_int(nz | (bytes_get(shared, k).as(Int)))
+        nz = ct_barrier_int(nz | (bytes_get(shared, k).as(int)))
         k += 1
     }
     if nz == 0 {
@@ -390,8 +390,8 @@ pub pure fn x25519_public_key(scalar Bytes) Result[Bytes, CryptoError]
     if scalar.len() != 32 {
         return Err(CryptoError.InvalidKeyLength("X25519 scalar must be exactly 32 bytes"))
     }
-    var basepoint = bytes_filled(32, 0.as(UInt8))
-    basepoint = bytes_set(basepoint, 0, 9.as(UInt8))
+    var basepoint = bytes_filled(32, 0.as(u8))
+    basepoint = bytes_set(basepoint, 0, 9.as(u8))
     match x25519(scalar, basepoint) {
         Ok(pk) => Ok(pk)
         Err(e) => Err(e)

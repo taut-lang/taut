@@ -13,7 +13,7 @@ import std.verify
 ///   boundaries (`0` false alarms on `softmax([-MAX, +MAX])`, catches `matmul` / FP16 writeback overflow).
 /// - `OpIntermediateStep`: fine-grained step instrumentation inside ops — ALSO reports the FIRST
 ///   intermediate step producing a non-finite value (e.g. `x_i - max = -Inf` inside `softmax([-MAX, +MAX])`).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum NumericDebugMode {
     Off = 0
@@ -35,18 +35,18 @@ impl NumericDebugMode {
 pub record NumericAnomaly {
     pub op_name    Text
     pub stage      Text
-    pub flat_index types.NonNegative[Int]
+    pub flat_index types.NonNegative[int]
     pub kind       NonFiniteKind
-    pub value      Float
+    pub value      float
 }
 
 impl NumericAnomaly {
     pub pure fn new(
         op_name Text,
         stage Text,
-        flat_index types.NonNegative[Int],
+        flat_index types.NonNegative[int],
         kind NonFiniteKind,
-        value Float
+        value float
     ) NumericAnomaly {
         NumericAnomaly {
             op_name
@@ -79,11 +79,11 @@ impl NumericDebugContext {
         self.mode
     }
 
-    pub pure fn has_anomaly(self) Bool {
+    pub pure fn has_anomaly(self) bool {
         self.anomalies.len() > 0
     }
 
-    pub pure fn anomaly_count(self) types.NonNegative[Int] {
+    pub pure fn anomaly_count(self) types.NonNegative[int] {
         self.anomalies.len()
     }
 
@@ -108,9 +108,9 @@ impl NumericDebugContext {
         inout self,
         op_name Text,
         stage Text,
-        flat_index Int,
-        v Float
-    ) Bool
+        flat_index int,
+        v float
+    ) bool
         ensures self.anomalies.len() >= old(self.anomalies.len())
     {
         match classify_non_finite_f64(v) {
@@ -404,7 +404,7 @@ impl NumericDebugContext {
     }
 
     /// Executes scalar `scale` under active `NumericDebugMode`.
-    pub pure fn scale(inout self, op_name Text, x Tensor, factor Float) Tensor
+    pub pure fn scale(inout self, op_name Text, x Tensor, factor float) Tensor
         ensures result.rows == x.rows && result.cols == x.cols
     {
         match self.mode {

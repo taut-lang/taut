@@ -10,7 +10,7 @@ attr lean_model(pin Text)
 pub record ConnPool[T] {
     idle     Channel[T]
     in_use   AtomicInt
-    max_size Int
+    max_size int
 }
 
 /// RAII connection lease guard: automatically returns `conn` to `pool` on scope exit via `Drop`
@@ -27,7 +27,7 @@ impl[T] PooledConn[T] {
     }
 
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
-    pub fn is_checked_out(self) Bool {
+    pub fn is_checked_out(self) bool {
         atomic_load(self.returned, 2) == 0
     }
 
@@ -93,7 +93,7 @@ impl[T] ConnPool[T] {
 
     /// Acquires a healthy RAII connection, discarding stale connections failing `is_healthy(conn)`.
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
-    pub fn acquire_healthy(self, is_healthy fn(T) Bool) Option[PooledConn[T]] {
+    pub fn acquire_healthy(self, is_healthy fn(T) bool) Option[PooledConn[T]] {
         var attempts = 0
         while attempts < self.max_size
             invariant attempts >= 0
@@ -126,7 +126,7 @@ impl[T] ConnPool[T] {
     }
 
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
-    pub fn active_count(self) Int {
+    pub fn active_count(self) int {
         self.in_use.load(sync.ORDER_SEQ_CST)
     }
 
@@ -142,11 +142,11 @@ impl[T] ConnPool[T] {
 
 /// Bounded connection pool capacity (`1..=4096`), nominally distinct from bare `Int`.
 @derive(Eq, Ord, Hash, Display)
-pub type PoolCapacity = Int where self >= 1 && self <= 4096
+pub type PoolCapacity = int where self >= 1 && self <= 4096
 
 /// Bounded acquire deadline timeout in milliseconds (`0..=600000`).
 @derive(Eq, Ord, Hash, Display)
-pub type AcquireTimeoutMs = Int where self >= 0 && self <= 600000
+pub type AcquireTimeoutMs = int where self >= 0 && self <= 600000
 
 /// Configuration for `DbPool[T]`.
 pub record PoolConfig {
@@ -170,22 +170,22 @@ pub enum PoolError {
 
 /// Point-in-time observability snapshot for `DbPool[T]`.
 pub record PoolStats {
-    pub max_size      Int
-    pub active        Int
-    pub idle          Int
-    pub total_open    Int
-    pub total_created Int
-    pub total_evicted Int
-    pub closed        Bool
+    pub max_size      int
+    pub active        int
+    pub idle          int
+    pub total_open    int
+    pub total_created int
+    pub total_evicted int
+    pub closed        bool
 }
 
 /// Thread-safe bounded database connection pool with `Mutex` + FIFO `Channel` + `Condvar`
 /// coordination, bounded acquire deadlines, health-check eviction on borrow & return
 /// (e.g., evicting closed or non-`'I'` PostgreSQL connections), and `@linear PoolLease[T]`.
 pub record DbPool[T] {
-    max_size           Int
+    max_size           int
     acquire_timeout_ms AcquireTimeoutMs
-    lock               Mutex[Int]
+    lock               Mutex[int]
     idle               Channel[T]
     idle_cnt           AtomicInt
     avail_cv           sync.Condvar
@@ -195,8 +195,8 @@ pub record DbPool[T] {
     total_evicted      AtomicInt
     closed             AtomicInt
     create_conn        fn() Result[T, Text]
-    is_healthy         fn(T) Bool
-    on_close           fn(T) Int
+    is_healthy         fn(T) bool
+    on_close           fn(T) int
 }
 
 /// Compile-time must-consume (`@linear`, `E0821`) pool lease.
@@ -239,8 +239,8 @@ impl[T] DbPool[T] {
     pub fn new(
         cfg PoolConfig,
         create_conn fn() Result[T, Text],
-        is_healthy fn(T) Bool,
-        on_close fn(T) Int
+        is_healthy fn(T) bool,
+        on_close fn(T) int
     ) DbPool[T] {
         let cap = cfg.max_size.raw()
         let ch Channel[T] = chan_bounded(cap)
@@ -446,7 +446,7 @@ impl[T] DbPool[T] {
     }
 
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_db_pool_state_op_contract")
-    fn return_lease(self, conn T, allow_reuse Bool) {
+    fn return_lease(self, conn T, allow_reuse bool) {
         var keep = false
         if allow_reuse {
             let check_fn = self.is_healthy

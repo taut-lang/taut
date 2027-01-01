@@ -7,8 +7,8 @@
 import taut_compiler.syntax
 
 pub record AstCloner {
-    pub max_depth      Int
-    pub depth_exceeded Bool
+    pub max_depth      int
+    pub depth_exceeded bool
 }
 
 impl AstCloner {
@@ -24,7 +24,7 @@ impl AstCloner {
         src syntax.AstArena,
         inout dst syntax.AstArena,
         a syntax.AttrNode,
-        depth Int
+        depth int
     ) syntax.AttrNode {
         var new_args List[syntax.ExprId] = []
         var i = 0
@@ -46,7 +46,7 @@ impl AstCloner {
         src syntax.AstArena,
         inout dst syntax.AstArena,
         attrs List[syntax.AttrNode],
-        depth Int
+        depth int
     ) List[syntax.AttrNode] {
         var out List[syntax.AttrNode] = []
         var i = 0
@@ -62,7 +62,7 @@ impl AstCloner {
         src syntax.AstArena,
         inout dst syntax.AstArena,
         tid syntax.TypeId,
-        depth Int
+        depth int
     ) syntax.TypeId {
         if !tid.is_some() {
             return syntax.TypeId.none()
@@ -100,7 +100,7 @@ impl AstCloner {
         src syntax.AstArena,
         inout dst syntax.AstArena,
         gargs List[syntax.GenericArgNode],
-        depth Int
+        depth int
     ) List[syntax.GenericArgNode] {
         var out List[syntax.GenericArgNode] = []
         var i = 0
@@ -123,7 +123,7 @@ impl AstCloner {
         src syntax.AstArena,
         inout dst syntax.AstArena,
         gps List[syntax.GenericParamNode],
-        depth Int
+        depth int
     ) List[syntax.GenericParamNode] {
         var out List[syntax.GenericParamNode] = []
         var i = 0
@@ -152,7 +152,7 @@ impl AstCloner {
         src syntax.AstArena,
         inout dst syntax.AstArena,
         pid syntax.PatId,
-        depth Int
+        depth int
     ) syntax.PatId {
         if !pid.is_some() {
             return syntax.PatId.none()
@@ -187,7 +187,7 @@ impl AstCloner {
         src syntax.AstArena,
         inout dst syntax.AstArena,
         eid syntax.ExprId,
-        depth Int
+        depth int
     ) syntax.ExprId {
         if !eid.is_some() {
             return syntax.ExprId.none()
@@ -268,7 +268,7 @@ impl AstCloner {
         src syntax.AstArena,
         inout dst syntax.AstArena,
         sid syntax.StmtId,
-        depth Int
+        depth int
     ) syntax.StmtId {
         if !sid.is_some() {
             return syntax.StmtId.none()
@@ -326,7 +326,7 @@ impl AstCloner {
         src syntax.AstArena,
         inout dst syntax.AstArena,
         p syntax.ParamNode,
-        depth Int
+        depth int
     ) syntax.ParamNode {
         syntax.ParamNode {
             name = p.name
@@ -348,7 +348,7 @@ impl AstCloner {
         src syntax.AstArena,
         inout dst syntax.AstArena,
         f syntax.FieldNode,
-        depth Int
+        depth int
     ) syntax.FieldNode {
         syntax.FieldNode {
             attrs = self.clone_attrs_m(src, dst, f.attrs, ct_step_inc(depth))
@@ -371,7 +371,7 @@ impl AstCloner {
         src syntax.AstArena,
         inout dst syntax.AstArena,
         v syntax.VariantNode,
-        depth Int
+        depth int
     ) syntax.VariantNode {
         var npay List[syntax.TypeId] = []
         var pi = 0
@@ -404,7 +404,7 @@ impl AstCloner {
         src syntax.AstArena,
         inout dst syntax.AstArena,
         did syntax.DeclId,
-        depth Int
+        depth int
     ) syntax.DeclId {
         if !did.is_some() {
             return syntax.DeclId.none()
@@ -504,7 +504,7 @@ impl AstCloner {
         src syntax.AstArena,
         inout dst syntax.AstArena,
         eid syntax.ExprId,
-        depth Int
+        depth int
     ) Result[syntax.ExprId, ComptimeError]
         ensures match result { Ok(_) => true, Err(_) => eid.raw() > 0 }
     {
@@ -524,7 +524,7 @@ impl AstCloner {
         src syntax.AstArena,
         inout dst syntax.AstArena,
         sid syntax.StmtId,
-        depth Int
+        depth int
     ) Result[syntax.StmtId, ComptimeError]
         ensures match result { Ok(_) => true, Err(_) => sid.raw() > 0 }
     {
@@ -544,7 +544,7 @@ impl AstCloner {
         src syntax.AstArena,
         inout dst syntax.AstArena,
         did syntax.DeclId,
-        depth Int
+        depth int
     ) Result[syntax.DeclId, ComptimeError]
         ensures match result { Ok(_) => true, Err(_) => did.raw() > 0 }
     {
@@ -589,8 +589,8 @@ impl AstCloner {
     pub pure fn check_program_depth(
         arena syntax.AstArena,
         decls List[syntax.DeclId],
-        max_depth Int
-    ) Result[Bool, ComptimeError]
+        max_depth int
+    ) Result[bool, ComptimeError]
         ensures match result { Ok(_) => true, Err(_) => decls.len() > 0 }
     {
         if decls.len() == 0 {
@@ -607,9 +607,9 @@ impl AstCloner {
     pure fn check_decl_depth(
         arena syntax.AstArena,
         did syntax.DeclId,
-        depth Int,
-        max_depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int,
+        max_depth int
+    ) Result[bool, ComptimeError] {
         if !did.is_some() {
             return Ok(true)
         }
@@ -724,9 +724,9 @@ impl AstCloner {
     pure fn check_type_depth(
         arena syntax.AstArena,
         tid syntax.TypeId,
-        depth Int,
-        max_depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int,
+        max_depth int
+    ) Result[bool, ComptimeError] {
         if !tid.is_some() {
             return Ok(true)
         }
@@ -750,9 +750,9 @@ impl AstCloner {
     pure fn check_pat_depth(
         arena syntax.AstArena,
         pid syntax.PatId,
-        depth Int,
-        max_depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int,
+        max_depth int
+    ) Result[bool, ComptimeError] {
         if !pid.is_some() {
             return Ok(true)
         }
@@ -777,9 +777,9 @@ impl AstCloner {
     pure fn check_stmt_depth(
         arena syntax.AstArena,
         sid syntax.StmtId,
-        depth Int,
-        max_depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int,
+        max_depth int
+    ) Result[bool, ComptimeError] {
         if !sid.is_some() {
             return Ok(true)
         }
@@ -820,9 +820,9 @@ impl AstCloner {
     pure fn check_expr_depth(
         arena syntax.AstArena,
         eid syntax.ExprId,
-        depth Int,
-        max_depth Int
-    ) Result[Bool, ComptimeError] {
+        depth int,
+        max_depth int
+    ) Result[bool, ComptimeError] {
         if !eid.is_some() {
             return Ok(true)
         }

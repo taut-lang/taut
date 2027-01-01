@@ -6,7 +6,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Checks if an AST expression references an identifier `target`.
-pure fn expr_mentions_ident(arena syntax.AstArena, eid syntax.ExprId, target Text, depth Int) Bool {
+pure fn expr_mentions_ident(arena syntax.AstArena, eid syntax.ExprId, target Text, depth int) bool {
     if depth > VERIFY_MAX_DEPTH {
         return false
     }
@@ -41,9 +41,9 @@ pure fn expr_mentions_ident(arena syntax.AstArena, eid syntax.ExprId, target Tex
 pure fn refine_env_from_cond(
     arena syntax.AstArena,
     cond_id syntax.ExprId,
-    polarity Bool,
+    polarity bool,
     inout env L0Env,
-    depth Int
+    depth int
 ) {
     if depth > 64 {
         return
@@ -419,7 +419,8 @@ pure fn refine_env_from_cond(
                         if liv.lo > VERIFY_I64_MIN {
                             env.set(rname, riv.refine_gt(liv.lo))
                         }
-                        var eqi = 0; let n_eq0 = env.eq_len.len()
+                        var eqi = 0
+                        let n_eq0 = env.eq_len.len()
                         while eqi < n_eq0 && eqi < env.eq_len.len() {
                             if env.eq_len[eqi].idx_var == rname {
                                 let av = env.eq_len[eqi].arr_var
@@ -435,7 +436,8 @@ pure fn refine_env_from_cond(
                     } else if op_tag == syntax.BinOpKind.BinLe.tag() {
                         env.set(lname, liv.refine_le(riv.hi))
                         env.set(rname, riv.refine_ge(liv.lo))
-                        var eqi = 0; let n_eq0 = env.eq_len.len()
+                        var eqi = 0
+                        let n_eq0 = env.eq_len.len()
                         while eqi < n_eq0 && eqi < env.eq_len.len() {
                             if env.eq_len[eqi].idx_var == rname {
                                 let av = env.eq_len[eqi].arr_var
@@ -450,7 +452,8 @@ pure fn refine_env_from_cond(
                         if liv.hi < VERIFY_I64_MAX {
                             env.set(rname, riv.refine_lt(liv.hi))
                         }
-                        var eqi = 0; let n_eq1 = env.eq_len.len()
+                        var eqi = 0
+                        let n_eq1 = env.eq_len.len()
                         while eqi < n_eq1 && eqi < env.eq_len.len() {
                             if env.eq_len[eqi].idx_var == lname {
                                 let av = env.eq_len[eqi].arr_var
@@ -466,7 +469,8 @@ pure fn refine_env_from_cond(
                     } else if op_tag == syntax.BinOpKind.BinGe.tag() {
                         env.set(lname, liv.refine_ge(riv.lo))
                         env.set(rname, riv.refine_le(liv.hi))
-                        var eqi = 0; let n_eq2 = env.eq_len.len()
+                        var eqi = 0
+                        let n_eq2 = env.eq_len.len()
                         while eqi < n_eq2 && eqi < env.eq_len.len() {
                             if env.eq_len[eqi].idx_var == lname {
                                 let av = env.eq_len[eqi].arr_var
@@ -475,7 +479,8 @@ pure fn refine_env_from_cond(
                             eqi = v_inc(eqi)
                         }
                     } else if op_tag == syntax.BinOpKind.BinNe.tag() {
-                        var eqi = 0; let n_eq3 = env.eq_len.len()
+                        var eqi = 0
+                        let n_eq3 = env.eq_len.len()
                         while eqi < n_eq3 && eqi < env.eq_len.len() {
                             let eqr = env.eq_len[eqi]
                             if eqr.idx_var == rname { refine_idx_ne_len_bridge(eqr.arr_var, lname, env) }
@@ -521,15 +526,15 @@ pure fn key_root_ident(key Text) Text {
 
 pub record FnParamInoutEntry {
     pub name   Text
-    pub inouts List[Bool]
+    pub inouts List[bool]
 }
 
 /// Resolves `param_inout` flags for a function type `tid`, unwrapping `DkTypeAlias` (`alias Handler = fn(inout R, inout R)`).
 pure fn resolve_fn_type_param_inouts(
     arena syntax.AstArena,
     tid syntax.TypeId,
-    depth Int
-) List[Bool] {
+    depth int
+) List[bool] {
     if depth > 8 || !tid.is_some() {
         return []
     }
@@ -632,7 +637,7 @@ pure fn refine_env_from_record_where(
     prefix Text,
     rec_fields List[Text],
     inout env L0Env,
-    depth Int
+    depth int
 ) {
     if depth > 64 || !eid.is_some() || prefix.is_empty() {
         return
@@ -764,8 +769,8 @@ pure fn eval_const_int_in_env(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    depth Int
-) Option[Int] {
+    depth int
+) Option[int] {
     if depth > 16 || !eid.is_some() {
         return None
     }
@@ -876,7 +881,7 @@ pure fn expr_arr_key_in_env(arena syntax.AstArena, eid syntax.ExprId, env L0Env)
     expr_arr_key_env_d(arena, eid, env, 0)
 }
 
-pure fn expr_arr_key_env_d(arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth Int) Option[Text] {
+pure fn expr_arr_key_env_d(arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth int) Option[Text] {
     if depth > 8 || !eid.is_some() {
         return None
     }
@@ -912,7 +917,7 @@ pure fn expr_arr_key_env_d(arena syntax.AstArena, eid syntax.ExprId, env L0Env, 
 }
 
 /// Returns `true` if `eid` contains any `ExIndex` whose index does not evaluate to a constant integer in `env`.
-pure fn expr_has_nonconst_index(arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth Int) Bool {
+pure fn expr_has_nonconst_index(arena syntax.AstArena, eid syntax.ExprId, env L0Env, depth int) bool {
     if depth > 8 || !eid.is_some() {
         return false
     }
@@ -939,7 +944,7 @@ pure fn expr_first_nonconst_index_base(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    depth Int
+    depth int
 ) Option[Text] {
     if depth > 8 || !eid.is_some() {
         return None
@@ -963,7 +968,7 @@ pure fn expr_first_nonconst_index_base(
     None
 }
 
-pure fn expr_arr_key_d(arena syntax.AstArena, eid syntax.ExprId, depth Int) Option[Text] {
+pure fn expr_arr_key_d(arena syntax.AstArena, eid syntax.ExprId, depth int) Option[Text] {
     if depth > 8 || !eid.is_some() {
         return None
     }
@@ -1022,7 +1027,7 @@ pure fn extract_len_target_name(arena syntax.AstArena, eid syntax.ExprId) Option
 }
 
 /// Returns true iff the statement list unconditionally terminates via `break`, `continue`, or `return`.
-pure fn stmt_list_diverges(arena syntax.AstArena, stmts List[syntax.StmtId]) Bool {
+pure fn stmt_list_diverges(arena syntax.AstArena, stmts List[syntax.StmtId]) bool {
     let n = stmts.len()
     if n == 0 {
         return false
@@ -1042,9 +1047,9 @@ pure fn eval_concrete_expr(
     arena syntax.AstArena,
     eid syntax.ExprId,
     var_name Text,
-    val Int,
-    depth Int
-) Option[Int] {
+    val int,
+    depth int
+) Option[int] {
     if depth > 24 {
         return None
     }
@@ -1104,13 +1109,13 @@ pure fn probe_concrete_counterexample(
     body_expr syntax.ExprId,
     param_name Text,
     param_iv Interval,
-    req_lo Int,
-    req_hi Int
+    req_lo int,
+    req_hi int
 ) Option[Text] {
     if param_iv.empty {
         return None
     }
-    var candidates List[Int] = [0, 1, -1, 100, 101, 110, -10, param_iv.lo, param_iv.hi]
+    var candidates List[int] = [0, 1, -1, 100, 101, 110, -10, param_iv.lo, param_iv.hi]
     if param_iv.lo < VERIFY_I64_MAX { candidates.push(wrapping { param_iv.lo + 1 }) }
     if param_iv.hi > VERIFY_I64_MIN { candidates.push(wrapping { param_iv.hi - 1 }) }
     if req_hi < VERIFY_I64_MAX { candidates.push(wrapping { req_hi + 1 }) }
@@ -1146,7 +1151,7 @@ impl L0Verifier {
         pre_env L0Env,
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) {
         if depth > 3 || !ret_eid.is_some() { return }
         if depth == 0 && var_name == "result" && !self.active_ret_ty_name.is_empty()

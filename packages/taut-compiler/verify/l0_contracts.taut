@@ -12,7 +12,7 @@ import taut_compiler.syntax
 // 5. Fail-Closed Contract Clause Verification on `L0Verifier`
 // ============================================================================
 
-pure fn flip_cmp_op(op_tag UInt8) UInt8 {
+pure fn flip_cmp_op(op_tag u8) u8 {
     if op_tag == syntax.BinOpKind.BinLt.tag() { syntax.BinOpKind.BinGe.tag() }
     else if op_tag == syntax.BinOpKind.BinLe.tag() { syntax.BinOpKind.BinGt.tag() }
     else if op_tag == syntax.BinOpKind.BinGt.tag() { syntax.BinOpKind.BinLe.tag() }
@@ -24,8 +24,8 @@ pure fn flip_cmp_op(op_tag UInt8) UInt8 {
 
 pure fn check_scalar_result_bound(
     actual Interval,
-    op_tag UInt8,
-    c Int
+    op_tag u8,
+    c int
 ) AtomicCheckRes {
     if actual.empty {
         return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
@@ -77,7 +77,7 @@ pure fn check_scalar_result_bound(
     )
 }
 
-pure fn eval_diff_against_zero(d_iv Interval, op_tag UInt8) AtomicCheckRes {
+pure fn eval_diff_against_zero(d_iv Interval, op_tag u8) AtomicCheckRes {
     if d_iv.empty {
         return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
     }
@@ -109,7 +109,7 @@ pure fn eval_diff_against_zero(d_iv Interval, op_tag UInt8) AtomicCheckRes {
     AtomicCheckRes.unsupported("linear difference " ++ d_iv.format() ++ " does not discharge relation")
 }
 
-pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicCheckRes] {
+pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag u8) Option[AtomicCheckRes] {
     if op_tag == syntax.BinOpKind.BinLe.tag() {
         match v_checked_sub(0, dp.offset) {
             Some(req) => {
@@ -247,8 +247,8 @@ pure fn is_definitely_reflexive_param_type(
     tid syntax.TypeId,
     type_params List[Text],
     types TypeTable,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 16 || !tid.is_some() {
         return false
     }
@@ -332,7 +332,7 @@ impl L0Verifier {
     }
 
     /// Strict fail-closed clause gate: returns true iff ZERO clauses were refuted or unsupported.
-    pub pure fn all_clauses_proved(self) Bool
+    pub pure fn all_clauses_proved(self) bool
         ensures (self.clauses_refuted > 0 || self.clauses_unsupported > 0) => !result
     {
         if self.clauses_refuted > 0 || self.clauses_unsupported > 0 {
@@ -351,7 +351,7 @@ impl L0Verifier {
         }
     }
 
-    pure fn is_active_param(self, name Text) Bool {
+    pure fn is_active_param(self, name Text) bool {
         list_has_text(self.active_all_params, name)
     }
 
@@ -400,7 +400,7 @@ impl L0Verifier {
         iv
     }
 
-    pure fn requires_mentions_place(self, arena syntax.AstArena, place Text) Bool {
+    pure fn requires_mentions_place(self, arena syntax.AstArena, place Text) bool {
         var i = 0
         while i < self.active_requires.len() {
             if expr_mentions_place_or_root(arena, self.active_requires[i], place, 0) {
@@ -415,11 +415,11 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable
     ) AtomicCheckRes {
         if env.is_unreachable() {
@@ -811,8 +811,8 @@ impl L0Verifier {
         // 3. Exact affine linear expression difference (`LinExpr`: strictly gated on proven integer domain!)
         let ret_under_int = unwrap_underlying_int_head_name(arena, types, self.active_ret_ty_name, 0)
         let ret_is_int_dom = allow_result && (is_scalar_int_type_head(ret_under_int, types)
-            || is_scalar_int_type_head(self.active_ret_ty_name, types)
-            || is_repr_unit_enum_name(self.active_ret_ty_name, types))
+                || is_scalar_int_type_head(self.active_ret_ty_name, types)
+                || is_repr_unit_enum_name(self.active_ret_ty_name, types))
         var lin_env = if allow_result { ens_eval_env.clone_env() } else { env.clone_env() }
         if allow_result && self.is_unoverridden_nominal_raw_fast(self.active_ret_ty_name, types) {
             lin_env.add_nominal_raw_var("result")
@@ -1020,7 +1020,7 @@ impl L0Verifier {
                                             if !viv.empty && viv.lo < viv.hi {
                                                 return AtomicCheckRes.refuted(
                                                     "unconstrained `" ++ place ++ "` in " ++ viv.format()
-                                                    ++ " has values violating linear equality"
+                                                        ++ " has values violating linear equality"
                                                 )
                                             }
                                         }
@@ -1062,15 +1062,15 @@ impl L0Verifier {
                     let aname_is_res = allow_result && aroot == "result"
                     let aname_shadowed = allow_result
                         && ((list_has_text(self.active_all_params, aroot)
-                            && !list_has_text(self.active_inout_params, aroot)
-                            && env.is_mutated(aroot))
-                        || (list_has_text(self.active_inout_params, aroot) && env.is_shadowed_inout(aroot)))
+                                && !list_has_text(self.active_inout_params, aroot)
+                                && env.is_mutated(aroot))
+                            || (list_has_text(self.active_inout_params, aroot) && env.is_shadowed_inout(aroot)))
                     let lname_shadowed = allow_result
                         && lname != "result"
                         && ((list_has_text(self.active_all_params, lroot)
-                            && !list_has_text(self.active_inout_params, lroot)
-                            && env.is_mutated(lroot))
-                        || (list_has_text(self.active_inout_params, lroot) && env.is_shadowed_inout(lroot)))
+                                && !list_has_text(self.active_inout_params, lroot)
+                                && env.is_mutated(lroot))
+                            || (list_has_text(self.active_inout_params, lroot) && env.is_shadowed_inout(lroot)))
                     if !aname_shadowed && !aname_is_res {
                         let check_nm_opt = if lname == "result" && allow_result {
                             if ret_eid.is_some() {
@@ -1177,13 +1177,13 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if depth > 24 {
             return AtomicCheckRes.unsupported("contract predicate exceeded verification depth limit")

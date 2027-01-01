@@ -1,10 +1,10 @@
 // Negative Control: 2023 is NOT a leap year, so Feb 29 MUST fail at compile time!
 
-pub pure fn is_leap_year(y Int) Bool {
+pub pure fn is_leap_year(y int) bool {
     (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
 }
 
-pub pure fn days_in_month(y Int, m Int where 1 <= self && self <= 12) Int {
+pub pure fn days_in_month(y int, m int where 1 <= self && self <= 12) int {
     match m {
         2 => if is_leap_year(y) { 29 } else { 28 }
         4 | 6 | 9 | 11 => 30
@@ -13,9 +13,9 @@ pub pure fn days_in_month(y Int, m Int where 1 <= self && self <= 12) Int {
 }
 
 pub record Date {
-    year  Int where 1 <= self && self <= 9999
-    month Int where 1 <= self && self <= 12
-    day   Int where 1 <= self && self <= days_in_month(year, month)
+    year  int where 1 <= self && self <= 9999
+    month int where 1 <= self && self <= 12
+    day   int where 1 <= self && self <= days_in_month(year, month)
 }
 
 pub fn invalid_feb_29() Date {

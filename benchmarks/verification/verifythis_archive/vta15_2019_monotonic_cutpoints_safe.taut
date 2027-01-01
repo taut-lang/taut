@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2019 Challenge 1 (`monotonic_cutpoints`).
 // License: MIT
 
-pub pure fn next_monotonic_end(xs List[Int], x Int) Int
+pub pure fn next_monotonic_end(xs List[int], x int) int
     requires len(xs) >= 1 && len(xs) <= 10000
     requires 0 <= x && x < len(xs)
     ensures x < result && result <= len(xs)
@@ -22,12 +22,12 @@ pub pure fn next_monotonic_end(xs List[Int], x Int) Int
     y
 }
 
-pub pure fn monotonic_cutpoints(xs List[Int]) List[Int]
+pub pure fn monotonic_cutpoints(xs List[int]) List[int]
     requires len(xs) >= 1 && len(xs) <= 10000
     ensures len(result) >= 2 && result[0] == 0 && result[len(result) - 1] == len(xs)
 {
     let n = len(xs)
-    var cuts List[Int] = []
+    var cuts List[int] = []
     cuts.push(0)
     var x = 0
     while x < n
@@ -43,7 +43,7 @@ pub pure fn monotonic_cutpoints(xs List[Int]) List[Int]
     cuts
 }
 
-pub fn main() Int {
+pub fn main() int {
     let c = monotonic_cutpoints([1, 2, 5, 4, 2, 6, 7])
     assert c[0] == 0 && c[len(c) - 1] == 7
     0

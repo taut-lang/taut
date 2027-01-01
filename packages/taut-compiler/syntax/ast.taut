@@ -6,11 +6,11 @@ import std.ffi
 import std.text
 import std.verify
 
-pub const NODE_ID_DUMMY Int = 0
-pub const MAX_SYNTAX_INT Int = 9223372036854775807
+pub const NODE_ID_DUMMY int = 0
+pub const MAX_SYNTAX_INT int = 9223372036854775807
 
 /// Checked saturating non-negative increment for loop counters under `--strict-overflow`.
-pub pure fn step_inc(i Int) Int
+pub pure fn step_inc(i int) int
     ensures result >= 0
     ensures i >= 0 => result >= i
 {
@@ -24,7 +24,7 @@ pub pure fn step_inc(i Int) Int
 }
 
 /// Checked non-negative decrement bounded below by 0.
-pub pure fn step_dec(i Int) Int
+pub pure fn step_dec(i int) int
     ensures result >= 0
 {
     if i <= 0 { 0 } else { i - 1 }
@@ -32,7 +32,7 @@ pub pure fn step_dec(i Int) Int
 
 /// Pinned kernel: `NodeId::DUMMY` (0) is NEVER valid; every valid AST node has `id >= 1`.
 @verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_node_id_dummy_excluded")
-pub pure fn node_id_is_valid(raw Int) Bool
+pub pure fn node_id_is_valid(raw int) bool
     ensures result == (raw >= 1)
 {
     raw >= 1
@@ -40,7 +40,7 @@ pub pure fn node_id_is_valid(raw Int) Bool
 
 /// Pinned kernel: monotonic arena `NodeId` allocator strictly increases and never returns `0`.
 @verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_node_id_next_valid")
-pub pure fn node_id_next(cur Int) Int
+pub pure fn node_id_next(cur int) int
     requires cur >= 0 && cur < MAX_SYNTAX_INT
     ensures result == cur + 1 && result >= 1
 {
@@ -49,7 +49,7 @@ pub pure fn node_id_next(cur Int) Int
 
 /// Pinned kernel: span ordering invariant `0 <= start <= end`.
 @verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_span_ordered_sound")
-pub pure fn span_ordered(start Int, end Int) Bool
+pub pure fn span_ordered(start int, end int) bool
     ensures result == (0 <= start && start <= end)
 {
     0 <= start && start <= end
@@ -57,7 +57,7 @@ pub pure fn span_ordered(start Int, end Int) Bool
 
 /// Pinned kernel: lower bound of merged source span.
 @verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_span_merge_start_le")
-pub pure fn span_merge_start(a_start Int, b_start Int) Int
+pub pure fn span_merge_start(a_start int, b_start int) int
     ensures result <= a_start && result <= b_start
 {
     if a_start <= b_start { a_start } else { b_start }
@@ -65,7 +65,7 @@ pub pure fn span_merge_start(a_start Int, b_start Int) Int
 
 /// Pinned kernel: upper bound of merged source span.
 @verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_span_merge_end_ge")
-pub pure fn span_merge_end(a_end Int, b_end Int) Int
+pub pure fn span_merge_end(a_end int, b_end int) int
     ensures result >= a_end && result >= b_end
 {
     if a_end >= b_end { a_end } else { b_end }
@@ -76,42 +76,42 @@ pub pure fn span_merge_end(a_end Int, b_end Int) Int
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type NodeId = Int where self >= 0
+pub type NodeId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type SpanStart = Int where self >= 0
+pub type SpanStart = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type SpanEnd = Int where self >= 0
+pub type SpanEnd = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type TokIdx = Int where self >= 0
+pub type TokIdx = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type ExprId = Int where self >= 0
+pub type ExprId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type StmtId = Int where self >= 0
+pub type StmtId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type TypeId = Int where self >= 0
+pub type TypeId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type DeclId = Int where self >= 0
+pub type DeclId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type PatId = Int where self >= 0
+pub type PatId = int where self >= 0
 
 impl NodeId {
     pub pure fn dummy() NodeId {
         NodeId.from(0)
     }
 
-    pub pure fn is_dummy(self) Bool {
+    pub pure fn is_dummy(self) bool {
         !node_id_is_valid(self.raw())
     }
 
-    pub pure fn is_valid(self) Bool {
+    pub pure fn is_valid(self) bool {
         node_id_is_valid(self.raw())
     }
 }
@@ -121,7 +121,7 @@ impl ExprId {
         ExprId.from(0)
     }
 
-    pub pure fn is_some(self) Bool {
+    pub pure fn is_some(self) bool {
         self.raw() >= 1
     }
 }
@@ -131,7 +131,7 @@ impl StmtId {
         StmtId.from(0)
     }
 
-    pub pure fn is_some(self) Bool {
+    pub pure fn is_some(self) bool {
         self.raw() >= 1
     }
 }
@@ -141,7 +141,7 @@ impl TypeId {
         TypeId.from(0)
     }
 
-    pub pure fn is_some(self) Bool {
+    pub pure fn is_some(self) bool {
         self.raw() >= 1
     }
 }
@@ -151,7 +151,7 @@ impl DeclId {
         DeclId.from(0)
     }
 
-    pub pure fn is_some(self) Bool {
+    pub pure fn is_some(self) bool {
         self.raw() >= 1
     }
 }
@@ -161,7 +161,7 @@ impl PatId {
         PatId.from(0)
     }
 
-    pub pure fn is_some(self) Bool {
+    pub pure fn is_some(self) bool {
         self.raw() >= 1
     }
 }
@@ -170,7 +170,7 @@ impl PatId {
 // @ffi.repr(UInt8) Tag Enums
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum TokKind {
     // 35 hard keywords
@@ -277,7 +277,7 @@ pub enum TokKind {
     Implies = 94
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum BinOpKind {
     BinNone = 0
@@ -305,7 +305,7 @@ pub enum BinOpKind {
 
 /// Centralized total classification methods on `BinOpKind` (zero `_ =>` wildcards).
 impl BinOpKind {
-    pub pure fn may_trap_checked_arith(self) Bool {
+    pub pure fn may_trap_checked_arith(self) bool {
         match self {
             BinAdd | BinSub | BinMul | BinDiv | BinRem | BinShl | BinShr => true
             BinNone | BinOr | BinAnd | BinBitOr | BinBitXor | BinBitAnd | BinEq | BinNe | BinLt | BinLe | BinGt
@@ -313,7 +313,7 @@ impl BinOpKind {
         }
     }
 
-    pub pure fn is_comparison(self) Bool {
+    pub pure fn is_comparison(self) bool {
         match self {
             BinEq | BinNe | BinLt | BinLe | BinGt | BinGe => true
             BinNone | BinOr | BinAnd | BinBitOr | BinBitXor | BinBitAnd | BinShl | BinShr | BinAdd | BinSub
@@ -322,7 +322,7 @@ impl BinOpKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum UnOpKind {
     UnNeg = 0
@@ -331,7 +331,7 @@ pub enum UnOpKind {
     UnAwait = 3
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum AssignOpKind {
     AssignEq = 0
@@ -346,7 +346,7 @@ pub enum AssignOpKind {
     AssignShr = 9
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum VisKind {
     VisPrivate = 0
@@ -354,7 +354,7 @@ pub enum VisKind {
     VisPubPkg = 2
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum TypeKind {
     TyNamed = 0
@@ -365,7 +365,7 @@ pub enum TypeKind {
     TyInferred = 5
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum PatKind {
     PatWild = 0
@@ -382,7 +382,7 @@ pub enum PatKind {
     PatUnquote = 11
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum ExprKind {
     ExInt = 0
@@ -431,7 +431,7 @@ pub enum ExprKind {
 
 /// Centralized total classification methods on `ExprKind` (zero `_ =>` wildcards).
 impl ExprKind {
-    pub pure fn is_pure_literal(self) Bool {
+    pub pure fn is_pure_literal(self) bool {
         match self {
             ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr => true
             ExFStr | ExIdent | ExBinary | ExUnary | ExImplies | ExRange | ExCoalesce | ExCast | ExCall
@@ -442,7 +442,7 @@ impl ExprKind {
         }
     }
 
-    pub pure fn is_heap_alloc_expr(self) Bool {
+    pub pure fn is_heap_alloc_expr(self) bool {
         match self {
             ExList | ExArrayRepeat | ExFStr => true
             ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExIdent | ExBinary | ExUnary | ExImplies
@@ -454,7 +454,7 @@ impl ExprKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum StmtKind {
     StLet = 0
@@ -477,7 +477,7 @@ pub enum StmtKind {
 
 /// Centralized total classification methods on `StmtKind` (zero `_ =>` wildcards).
 impl StmtKind {
-    pub pure fn is_erased_spec(self) Bool {
+    pub pure fn is_erased_spec(self) bool {
         match self {
             StGhost | StProof => true
             StLet | StVar | StAssign | StExpr | StReturn | StWhile | StFor | StBreak | StContinue | StAssert
@@ -485,7 +485,7 @@ impl StmtKind {
         }
     }
 
-    pub pure fn is_control_transfer(self) Bool {
+    pub pure fn is_control_transfer(self) bool {
         match self {
             StReturn | StBreak | StContinue => true
             StLet | StVar | StAssign | StExpr | StWhile | StFor | StAssert | StDefer | StDiscard | StGhost | StProof
@@ -494,7 +494,7 @@ impl StmtKind {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum DeclKind {
     DkImport = 0
@@ -515,7 +515,7 @@ pub enum DeclKind {
 }
 
 /// Kind of generic parameter declared inside `[...]` (`is_variadic` is orthogonal!).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum GenericParamKind {
     GpType = 0
@@ -524,7 +524,7 @@ pub enum GenericParamKind {
 }
 
 /// Kind of structured generic argument passed inside `[...]` in BOTH type & expression positions.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum GenericArgKind {
     GaType = 0
@@ -540,12 +540,12 @@ pub enum GenericArgKind {
 pub record Span {
     pub start SpanStart
     pub end   SpanEnd
-    pub line  Int
-    pub col   Int
+    pub line  int
+    pub col   int
 }
 
 impl Span {
-    pub pure fn new(start Int, end Int, line Int, col Int) Span {
+    pub pure fn new(start int, end int, line int, col int) Span {
         let s = if start < 0 { 0 } else { start }
         let e = if end < s { s } else { end }
         let l = if line < 1 { 1 } else { line }
@@ -569,7 +569,7 @@ impl Span {
         }
     }
 
-    pub pure fn is_ordered(self) Bool {
+    pub pure fn is_ordered(self) bool {
         span_ordered(self.start.raw(), self.end.raw())
     }
 
@@ -599,7 +599,7 @@ impl Token {
         }
     }
 
-    pub pure fn is_kind(self, k TokKind) Bool {
+    pub pure fn is_kind(self, k TokKind) bool {
         self.kind.tag() == k.tag()
     }
 }
@@ -654,11 +654,11 @@ pub record AttrNode {
 pub record GenericParamNode {
     pub name          Text
     pub kind          GenericParamKind
-    pub is_variadic   Bool
-    pub named_only    Bool
+    pub is_variadic   bool
+    pub named_only    bool
     pub bound_text    Text
     pub const_ty      TypeId
-    pub has_def       Bool
+    pub has_def       bool
     pub def_type      TypeId
     pub def_expr      ExprId
     pub comptime_expr ExprId
@@ -680,7 +680,7 @@ impl GenericArgNode {
         self.label ?? ""
     }
 
-    pub pure fn is_named(self) Bool {
+    pub pure fn is_named(self) bool {
         self.label.is_some()
     }
 }
@@ -701,10 +701,10 @@ pub record ParsedCallArgs {
 pub record ParamNode {
     pub name          Text
     pub ty            TypeId
-    pub is_inout      Bool
-    pub is_var        Bool
-    pub named_only    Bool
-    pub has_def       Bool
+    pub is_inout      bool
+    pub is_var        bool
+    pub named_only    bool
+    pub has_def       bool
     pub def_expr      ExprId
     pub where_expr    ExprId
     pub doc           Text
@@ -715,11 +715,11 @@ pub record ParamNode {
 pub record FieldNode {
     pub attrs         List[AttrNode]
     pub vis           VisKind
-    pub is_ghost      Bool
+    pub is_ghost      bool
     pub name          Text
     pub ty            TypeId
-    pub bit_w         Int
-    pub has_pred      Bool
+    pub bit_w         int
+    pub has_pred      bool
     pub pred          ExprId
     pub def_expr      ExprId
     pub doc           Text
@@ -753,7 +753,7 @@ pub record TypeNode {
     pub name         Text
     pub args         List[TypeId]
     pub generic_args List[GenericArgNode]
-    pub param_inout  List[Bool]
+    pub param_inout  List[bool]
     pub ret_ty       TypeId
     pub arr_len      ExprId
     pub effects      List[Text]
@@ -767,7 +767,7 @@ pub record PatNode {
     pub sub_pats List[PatId]
     pub bound_lo ExprId
     pub bound_hi ExprId
-    pub incl     Bool
+    pub incl     bool
     pub span     Span
 }
 
@@ -790,7 +790,7 @@ pub record ExprNode {
     pub generic_args List[GenericArgNode]
     pub stmts        List[StmtId]
     pub arms      List[MatchArmNode]
-    pub flag      Bool
+    pub flag      bool
     pub span      Span
 }
 
@@ -821,13 +821,13 @@ pub record DeclNode {
     pub name               Text
     pub target_name        Text
     pub trait_ty           TypeId
-    pub is_pure            Bool
-    pub is_async           Bool
-    pub is_unsafe          Bool
-    pub is_ghost           Bool
-    pub is_proof           Bool
-    pub is_comptime        Bool
-    pub is_distinct        Bool
+    pub is_pure            bool
+    pub is_async           bool
+    pub is_unsafe          bool
+    pub is_ghost           bool
+    pub is_proof           bool
+    pub is_comptime        bool
+    pub is_distinct        bool
     pub type_params        List[Text]
     pub type_param_bounds  List[Text]
     pub type_param_splices List[ExprId]
@@ -855,7 +855,7 @@ pub record ProgramNode {
 }
 
 pub record AstArena {
-    pub next_id Int
+    pub next_id int
     pub types   List[TypeNode]
     pub pats    List[PatNode]
     pub exprs   List[ExprNode]
@@ -919,27 +919,27 @@ impl AstArena {
         DeclId.from(self.decls.len())
     }
 
-    pub pure fn expr_count(self) Int {
+    pub pure fn expr_count(self) int {
         self.exprs.len()
     }
 
-    pub pure fn stmt_count(self) Int {
+    pub pure fn stmt_count(self) int {
         self.stmts.len()
     }
 
-    pub pure fn decl_count(self) Int {
+    pub pure fn decl_count(self) int {
         self.decls.len()
     }
 
-    pub pure fn type_count(self) Int {
+    pub pure fn type_count(self) int {
         self.types.len()
     }
 
-    pub pure fn pat_count(self) Int {
+    pub pure fn pat_count(self) int {
         self.pats.len()
     }
 
-    pub pure fn node_count(self) Int {
+    pub pure fn node_count(self) int {
         self.next_id
     }
 }
@@ -985,7 +985,7 @@ impl StmtNode {
             body = []
             else_body = []
             invariants = []
-            decreases = ExprId.none()
+                decreases = ExprId.none()
             decl_id = DeclId.none()
             label = ""
             span = span
@@ -1064,14 +1064,14 @@ impl DeclNode {
         }
     }
 
-    pub pure fn is_file_attr(self) Bool {
+    pub pure fn is_file_attr(self) bool {
         self.kind.tag() == DeclKind.DkAttr.tag() && self.name == "@file"
     }
 }
 
 /// Returns true iff `suf` is a hex-safe D-86 algebraic integer literal suffix
 /// (`wu*`/`wi*`/`wint` for `Wrapping[T]`, `su*`/`si*`/`sint` for `Saturating[T]`).
-pub pure fn is_alg_int_suffix(suf Text) Bool {
+pub pure fn is_alg_int_suffix(suf Text) bool {
     suf.match(
         "wu8" | "wu16" | "wu32" | "wu64" | "wusize" |
         "wi8" | "wi16" | "wi32" | "wi64" | "wisize" | "wint" |
@@ -1081,7 +1081,7 @@ pub pure fn is_alg_int_suffix(suf Text) Bool {
 }
 
 /// Returns true iff `suf` is a valid primitive or D-86 algebraic numeric literal suffix.
-pub pure fn is_valid_int_suffix(suf Text) Bool
+pub pure fn is_valid_int_suffix(suf Text) bool
     ensures suf.len() == 0 => !result
 {
     let ok = if is_alg_int_suffix(suf) {

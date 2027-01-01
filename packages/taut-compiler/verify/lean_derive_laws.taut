@@ -54,7 +54,7 @@ pub pure fn emit_lean_derive_laws_prelude() Text {
 }
 
 /// Evaluates an explicit integer discriminant AST expression (handles positive and negated int literals).
-pure fn lean_eval_variant_discr(arena syntax.AstArena, eid syntax.ExprId, fallback Int) Int {
+pure fn lean_eval_variant_discr(arena syntax.AstArena, eid syntax.ExprId, fallback int) int {
     if !eid.is_some() {
         return fallback
     }
@@ -86,7 +86,7 @@ pure fn lean_eval_variant_discr(arena syntax.AstArena, eid syntax.ExprId, fallba
 }
 
 /// Returns `true` iff `d` is a non-ghost, non-generic unit `DkEnum` with `>= 1` variants.
-pure fn lean_decl_is_unit_enum(d syntax.DeclNode) Bool {
+pure fn lean_decl_is_unit_enum(d syntax.DeclNode) bool {
     if d.kind.tag() != syntax.DeclKind.DkEnum.tag()
         || d.is_ghost || d.type_params.len() > 0 || d.generic_params.len() > 0
         || d.variants.len() == 0 {
@@ -108,15 +108,15 @@ pure fn lean_field_type_is_reflexive_derive_eq(
     tname Text,
     derived_eq_enums List[Text],
     derived_eq_recs List[Text]
-) Bool {
+) bool {
     let cname = canonical_prim_type_name(tname)
     if cname.match("Float" | "Float32" | "Float64" | "Float16" | "BFloat16") {
         return false
     }
     if cname.match(
         "Bool" | "Text" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-        | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" | "Char"
-        | "Positive" | "NonNegative" | "NonZero"
+            | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" | "Char"
+            | "Positive" | "NonNegative" | "NonZero"
     ) {
         return true
     }
@@ -211,7 +211,7 @@ pure fn emit_unit_enum_derive_laws(
     inout full_b text.TextBuilder,
     inout def_acc Text,
     inout obls List[LeanExportObligation]
-) Int {
+) int {
     let has_eq = attr_has_arg_ident(arena, d.attrs, "derive", "Eq")
         || attr_has_arg_ident(arena, d.attrs, "derive", "PartialEq")
     let has_ord = attr_has_arg_ident(arena, d.attrs, "derive", "Ord")
@@ -386,7 +386,7 @@ pure fn emit_record_derive_eq_laws(
     inout full_b text.TextBuilder,
     inout def_acc Text,
     inout obls List[LeanExportObligation]
-) Int {
+) int {
     let nf = r.field_names.len()
     if nf == 0 || nf != r.field_tys.len() {
         return 0
@@ -582,7 +582,7 @@ pure fn emit_record_derive_eq_laws(
 }
 
 /// Checks whether a record declaration `name` carries `@derive(Eq)` or `@derive(Ord)`.
-pure fn lean_record_decl_has_derive_eq(arena syntax.AstArena, prog syntax.ProgramNode, rec_name Text) Bool {
+pure fn lean_record_decl_has_derive_eq(arena syntax.AstArena, prog syntax.ProgramNode, rec_name Text) bool {
     var i = 0
     while i < prog.decls.len() {
         match arena_get_decl(arena, prog.decls[i]) {
@@ -607,7 +607,7 @@ pub pure fn lean_export_derived_trait_laws(
     inout full_b text.TextBuilder,
     inout def_acc Text,
     inout obls List[LeanExportObligation]
-) Int
+) int
     ensures result >= 0
 {
     var has_any_derived = false
@@ -617,16 +617,16 @@ pub pure fn lean_export_derived_trait_laws(
             Some(d) => {
                 if lean_decl_is_unit_enum(d)
                     && (attr_has_arg_ident(arena, d.attrs, "derive", "Eq")
-                    || attr_has_arg_ident(arena, d.attrs, "derive", "PartialEq")
-                    || attr_has_arg_ident(arena, d.attrs, "derive", "Ord")
-                    || attr_has_arg_ident(arena, d.attrs, "derive", "PartialOrd")
-                    || attr_has_arg_ident(arena, d.attrs, "derive", "Hash")) {
+                        || attr_has_arg_ident(arena, d.attrs, "derive", "PartialEq")
+                        || attr_has_arg_ident(arena, d.attrs, "derive", "Ord")
+                        || attr_has_arg_ident(arena, d.attrs, "derive", "PartialOrd")
+                        || attr_has_arg_ident(arena, d.attrs, "derive", "Hash")) {
                     has_any_derived = true
                     break
                 }
                 if d.kind.tag() == syntax.DeclKind.DkRecord.tag() && !d.is_ghost && d.fields.len() > 0
                     && (attr_has_arg_ident(arena, d.attrs, "derive", "Eq")
-                    || attr_has_arg_ident(arena, d.attrs, "derive", "Ord")) {
+                        || attr_has_arg_ident(arena, d.attrs, "derive", "Ord")) {
                     has_any_derived = true
                     break
                 }
@@ -698,7 +698,7 @@ impl TypeTable {
         inout self,
         owner Text,
         name Text,
-        has_self Bool,
+        has_self bool,
         pnames List[Text],
         ptys List[SemTypeId],
         ret_ty SemTypeId

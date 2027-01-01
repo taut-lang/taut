@@ -8,15 +8,15 @@ import std.core as types
 import std.mem
 
 pub record DateTime {
-    pub year   Int
-    pub month  Int
-    pub day    Int
-    pub hour   Int
-    pub minute Int
-    pub second Int
+    pub year   int
+    pub month  int
+    pub day    int
+    pub hour   int
+    pub minute int
+    pub second int
 }
 
-pure fn floor_div(a Int, b Int where self > 0) Int {
+pure fn floor_div(a int, b int where self > 0) int {
     if a >= 0 {
         a / b
     } else {
@@ -31,7 +31,7 @@ pure fn floor_div(a Int, b Int where self > 0) Int {
 }
 
 /// Howard Hinnant O(1) days since 1970-01-01 (proleptic Gregorian calendar).
-pub pure fn days_from_civil(year Int, month Int, day Int) Int
+pub pure fn days_from_civil(year int, month int, day int) int
     ensures !(year == 1970 && month == 1 && day == 1) || result == 0
 {
     if year == 1970 && month == 1 && day == 1 {
@@ -49,7 +49,7 @@ pub pure fn days_from_civil(year Int, month Int, day Int) Int
 }
 
 /// Howard Hinnant O(1) civil `(year, month, day)` from days since 1970-01-01.
-pub pure fn civil_from_days(z_in Int) (Int, Int, Int)
+pub pure fn civil_from_days(z_in int) (int, int, int)
     ensures z_in != 0 || (result.0 == 1970 && result.1 == 1 && result.2 == 1)
 {
     if z_in == 0 {
@@ -70,7 +70,7 @@ pub pure fn civil_from_days(z_in Int) (Int, Int, Int)
     }
 }
 
-pub pure fn is_leap_year_gregorian(y Int) Bool
+pub pure fn is_leap_year_gregorian(y int) bool
     ensures y != 2000 || result
     ensures y != 1900 || !result
 {
@@ -83,7 +83,7 @@ pub pure fn is_leap_year_gregorian(y Int) Bool
     (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
 }
 
-pub pure fn days_in_month_gregorian(y Int, m Int) Int
+pub pure fn days_in_month_gregorian(y int, m int) int
     ensures result >= 28 && result <= 31
 {
     if m == 2 {
@@ -96,7 +96,7 @@ pub pure fn days_in_month_gregorian(y Int, m Int) Int
 }
 
 // lint_style:allow(S020) — ADR-0008 frozen Tier-1 std.time API
-pub pure fn datetime_to_unix_secs(dt DateTime) Int
+pub pure fn datetime_to_unix_secs(dt DateTime) int
     ensures !(dt.year == 1970 && dt.month == 1 && dt.day == 1 && dt.hour == 0 && dt.minute == 0 && dt.second == 0)
     || result == 0
 {
@@ -109,7 +109,7 @@ pub pure fn datetime_to_unix_secs(dt DateTime) Int
     }
 }
 
-pub pure fn unix_secs_to_datetime(ts Int) DateTime
+pub pure fn unix_secs_to_datetime(ts int) DateTime
     ensures result.hour >= 0 && result.hour <= 23 && result.minute >= 0 && result.minute <= 59 && result.second >= 0
     && result.second <= 59
 {
@@ -123,7 +123,7 @@ pub pure fn unix_secs_to_datetime(ts Int) DateTime
     DateTime { year = y, month = m, day = d, hour = h, minute = min, second = sec }
 }
 
-pure fn pad2_text(v Int) Text {
+pure fn pad2_text(v int) Text {
     var tb = builder.TextBuilder.new()
     let d1 = (v / 10) % 10
     let d0 = v % 10
@@ -132,7 +132,7 @@ pure fn pad2_text(v Int) Text {
     tb.finish()
 }
 
-pure fn pad4_text(v Int) Text {
+pure fn pad4_text(v int) Text {
     var tb = builder.TextBuilder.new()
     tb.push_byte(48 + ((v / 1000) % 10))
     tb.push_byte(48 + ((v / 100) % 10))
@@ -159,7 +159,7 @@ pub pure fn format_rfc3339(dt DateTime) Text {
     tb.finish()
 }
 
-pure fn parse_fixed_digits(s Text, start Int, count Int) Result[Int, Text] {
+pure fn parse_fixed_digits(s Text, start int, count int) Result[int, Text] {
     let slen = len(s)
     if start < 0 || count < 0 || count > 9 || slen - start < count {
         return Err("unexpected end of RFC 3339 timestamp")
@@ -225,7 +225,7 @@ pub pure fn parse_rfc3339(s Text) Result[DateTime, Text]
     Ok(DateTime { year = y, month = mo, day = d, hour = h, minute = mi, second = se })
 }
 
-pub pure fn duration_from_secs_ms(secs Int, ms Int) Int
+pub pure fn duration_from_secs_ms(secs int, ms int) int
     ensures secs != 0 || result == ms
 {
     if secs == 0 {
@@ -234,17 +234,17 @@ pub pure fn duration_from_secs_ms(secs Int, ms Int) Int
     wrapping { secs * 1000 + ms }
 }
 
-pub fn monotonic_ms() Int
+pub fn monotonic_ms() int
     ensures result >= 0
 {
-    let v Int = time_now_ms()
+    let v int = time_now_ms()
     if v < 0 { 0 } else { v }
 }
 
-pub fn monotonic_ns() Int
+pub fn monotonic_ns() int
     ensures result >= 0
 {
-    let v Int = time_now_ns()
+    let v int = time_now_ns()
     if v < 0 { 0 } else { v }
 }
 
@@ -253,7 +253,7 @@ pub fn monotonic_ns() Int
 // ---------------------------------------------------------------------------
 
 pub record Duration {
-    pub nanos types.NonNegative[Int]
+    pub nanos types.NonNegative[int]
 }
 
 impl Duration {
@@ -261,25 +261,25 @@ impl Duration {
         Duration { nanos = 0 }
     }
 
-    pub pure fn from_nanos(ns types.NonNegative[Int]) Duration {
+    pub pure fn from_nanos(ns types.NonNegative[int]) Duration {
         Duration { nanos = ns }
     }
 
-    pub pure fn from_micros(us types.NonNegative[Int]) Duration
+    pub pure fn from_micros(us types.NonNegative[int]) Duration
         ensures result.nanos >= 0 && (us != 0 || result.nanos == 0)
     {
         let ns = if us <= 9223372036854775 { us * 1000 } else { 9223372036854775807 }
         Duration { nanos = if ns >= 0 { ns } else { 0 } }
     }
 
-    pub pure fn from_millis(ms types.NonNegative[Int]) Duration
+    pub pure fn from_millis(ms types.NonNegative[int]) Duration
         ensures result.nanos >= 0 && (ms != 0 || result.nanos == 0)
     {
         let ns = if ms <= 9223372036854 { ms * 1000000 } else { 9223372036854775807 }
         Duration { nanos = if ns >= 0 { ns } else { 0 } }
     }
 
-    pub pure fn from_secs(secs types.NonNegative[Int]) Duration
+    pub pure fn from_secs(secs types.NonNegative[int]) Duration
         ensures result.nanos >= 0 && (secs != 0 || result.nanos == 0)
     {
         let ns = if secs <= 9223372036 { secs * 1000000000 } else { 9223372036854775807 }
@@ -287,12 +287,12 @@ impl Duration {
     }
 
     @mem.no_heap
-    pub pure fn as_nanos(self) types.NonNegative[Int] {
+    pub pure fn as_nanos(self) types.NonNegative[int] {
         self.nanos
     }
 
     @mem.no_heap
-    pub pure fn as_micros(self) types.NonNegative[Int]
+    pub pure fn as_micros(self) types.NonNegative[int]
         ensures result >= 0 && result <= 9223372036854775
     {
         let v = self.nanos / 1000
@@ -300,7 +300,7 @@ impl Duration {
     }
 
     @mem.no_heap
-    pub pure fn as_millis(self) types.NonNegative[Int]
+    pub pure fn as_millis(self) types.NonNegative[int]
         ensures result >= 0 && result <= 9223372036854
     {
         let v = self.nanos / 1000000
@@ -308,7 +308,7 @@ impl Duration {
     }
 
     @mem.no_heap
-    pub pure fn as_secs(self) types.NonNegative[Int]
+    pub pure fn as_secs(self) types.NonNegative[int]
         ensures result >= 0 && result <= 9223372036
     {
         let v = self.nanos / 1000000000
@@ -316,7 +316,7 @@ impl Duration {
     }
 
     @mem.no_heap
-    pub pure fn is_zero(self) Bool {
+    pub pure fn is_zero(self) bool {
         self.nanos == 0
     }
 
@@ -340,7 +340,7 @@ impl Duration {
 }
 
 impl ops.PartialEq for Duration {
-    pub pure fn eq(self, other Duration) Bool {
+    pub pure fn eq(self, other Duration) bool {
         self.nanos == other.nanos
     }
 }
@@ -348,13 +348,13 @@ impl ops.PartialEq for Duration {
 impl ops.Eq for Duration {}
 
 impl ops.PartialOrd for Duration {
-    pub pure fn partial_cmp(self, other Duration) Option[Int] {
+    pub pure fn partial_cmp(self, other Duration) Option[int] {
         Some(self.cmp(other))
     }
 }
 
 impl ops.Ord for Duration {
-    pub pure fn cmp(self, other Duration) Int
+    pub pure fn cmp(self, other Duration) int
         ensures result >= -1 && result <= 1
     {
         if self.nanos < other.nanos { -1 } else if self.nanos > other.nanos { 1 } else { 0 }
@@ -362,18 +362,18 @@ impl ops.Ord for Duration {
 }
 
 pub record Instant {
-    nanos Int
+    nanos int
 }
 
 impl Instant {
     pub fn now() Instant
         ensures result.nanos >= 0
     {
-        let v Int = time_now_ns()
+        let v int = time_now_ns()
         Instant { nanos = if v < 0 { 0 } else { v } }
     }
 
-    pub fn elapsed_ns(self) types.NonNegative[Int]
+    pub fn elapsed_ns(self) types.NonNegative[int]
         ensures result >= 0
     {
         let now = time_now_ns()
@@ -387,11 +387,11 @@ impl Instant {
             }
             return 0
         }
-        let d2 Int = wrapping_sub(now, self.nanos)
+        let d2 int = wrapping_sub(now, self.nanos)
         if d2 >= 0 { d2 } else { 0 }
     }
 
-    pub fn elapsed_ms(self) types.NonNegative[Int]
+    pub fn elapsed_ms(self) types.NonNegative[int]
         ensures result >= 0 && result <= 9223372036854
     {
         let v = self.elapsed_ns() / 1000000
@@ -407,7 +407,7 @@ impl Instant {
 }
 
 impl DateTime {
-    pub pure fn to_unix_secs(self) Int
+    pub pure fn to_unix_secs(self) int
         ensures !(self.year == 1970 && self.month == 1 && self.day == 1 && self.hour == 0 && self.minute == 0 && self.second == 0)
         || result == 0
     {
@@ -418,23 +418,23 @@ impl DateTime {
         datetime_to_unix_secs(self)
     }
 
-    pub pure fn from_unix_secs(ts Int) DateTime
+    pub pure fn from_unix_secs(ts int) DateTime
         ensures result.hour >= 0 && result.hour <= 23 && result.minute >= 0 && result.minute <= 59 && result.second >= 0
         && result.second <= 59
     {
         unix_secs_to_datetime(ts)
     }
 
-    pub pure fn add_secs(self, delta Int) DateTime
+    pub pure fn add_secs(self, delta int) DateTime
         ensures result.hour >= 0 && result.hour <= 23 && result.minute >= 0 && result.minute <= 59 && result.second >= 0
         && result.second <= 59
     {
         unix_secs_to_datetime(wrapping_add(datetime_to_unix_secs(self), delta))
     }
 
-    pub pure fn diff_secs(self, other DateTime) Int
+    pub pure fn diff_secs(self, other DateTime) int
         ensures !(self.year == other.year && self.month == other.month && self.day == other.day
-        && self.hour == other.hour && self.minute == other.minute && self.second == other.second) || result == 0
+            && self.hour == other.hour && self.minute == other.minute && self.second == other.second) || result == 0
     {
         if self.year == other.year && self.month == other.month && self.day == other.day
             && self.hour == other.hour && self.minute == other.minute && self.second == other.second {
@@ -444,7 +444,7 @@ impl DateTime {
     }
 
     /// Day of week in `[0, 6]` where `0 = Sunday, 1 = Monday, ..., 6 = Saturday` (1970-01-01 was Thursday = 4).
-    pub pure fn weekday(self) types.NonNegative[Int]
+    pub pure fn weekday(self) types.NonNegative[int]
         ensures result >= 0 && result <= 6
     {
         let d = days_from_civil(self.year, self.month, self.day)
@@ -477,10 +477,10 @@ impl DateTime {
 // Wall Clock, TimeZones (UTC / FixedOffset / Local / IANA + DST) & ZonedDateTime
 // =========================================================================
 
-pub fn now_unix_secs() Int
+pub fn now_unix_secs() int
     ensures result >= -62167219200 && result <= 253402300799
 {
-    let ts Int = time_unix_secs()
+    let ts int = time_unix_secs()
     if ts < -62167219200 {
         -62167219200
     } else if ts > 253402300799 {
@@ -490,10 +490,10 @@ pub fn now_unix_secs() Int
     }
 }
 
-pub fn local_offset_secs() Int
+pub fn local_offset_secs() int
     ensures result >= -86400 && result <= 86400
 {
-    let off Int = time_local_offset_secs()
+    let off int = time_local_offset_secs()
     if off < -86400 {
         -86400
     } else if off > 86400 {
@@ -507,12 +507,12 @@ pub fn local_offset_secs() Int
 /// 2 = EU (last Sun Mar 01:00 UTC .. last Sun Oct 01:00 UTC).
 pub record TimeZone {
     name          Text
-    std_offset_s  Int
-    dst_rule      Int
+    std_offset_s  int
+    dst_rule      int
 }
 
 /// N-th occurrence (1-based) of `target_dow` (0=Sun..6=Sat) in `(year, month)`.
-pub pure fn nth_weekday_of_month(year Int, month Int, target_dow Int, nth Int) Int
+pub pure fn nth_weekday_of_month(year int, month int, target_dow int, nth int) int
     ensures !(nth >= 1 && nth <= 5) || (result >= 1 && result <= 35)
 {
     let first_days = days_from_civil(year, month, 1)
@@ -529,7 +529,7 @@ pub pure fn nth_weekday_of_month(year Int, month Int, target_dow Int, nth Int) I
 }
 
 /// Last occurrence of `target_dow` (0=Sun..6=Sat) in `(year, month)`.
-pub pure fn last_weekday_of_month(year Int, month Int, target_dow Int) Int
+pub pure fn last_weekday_of_month(year int, month int, target_dow int) int
     ensures result >= 22 && result <= 31
 {
     let dim = days_in_month_gregorian(year, month)
@@ -548,7 +548,7 @@ impl TimeZone {
         TimeZone { name = "UTC", std_offset_s = 0, dst_rule = 0 }
     }
 
-    pub pure fn fixed_offset(offset_secs Int) TimeZone {
+    pub pure fn fixed_offset(offset_secs int) TimeZone {
         TimeZone { name = "FIXED", std_offset_s = offset_secs, dst_rule = 0 }
     }
 
@@ -605,7 +605,7 @@ impl TimeZone {
     }
 
     /// Computes effective UTC offset in seconds at `unix_secs`, applying DST if applicable.
-    pub pure fn offset_at(self, unix_secs Int) Int
+    pub pure fn offset_at(self, unix_secs int) int
         ensures self.dst_rule != 0 || result == self.std_offset_s
     {
         if self.dst_rule == 0 {
@@ -641,11 +641,11 @@ impl TimeZone {
 
 pub record ZonedDateTime {
     pub local_dt    DateTime
-    pub offset_secs Int
+    pub offset_secs int
     pub zone_name   Text
 }
 
-pure fn offset_hh(offset_secs Int) Int {
+pure fn offset_hh(offset_secs int) int {
     let mag = if offset_secs >= 0 {
         offset_secs
     } else if offset_secs > -9223372036854775807 {
@@ -656,7 +656,7 @@ pure fn offset_hh(offset_secs Int) Int {
     mag / 3600
 }
 
-pure fn offset_mm(offset_secs Int) Int {
+pure fn offset_mm(offset_secs int) int {
     let mag = if offset_secs >= 0 {
         offset_secs
     } else if offset_secs > -9223372036854775807 {
@@ -667,7 +667,7 @@ pure fn offset_mm(offset_secs Int) Int {
     (mag % 3600) / 60
 }
 
-pub pure fn format_offset_rfc3339(offset_secs Int) Text {
+pub pure fn format_offset_rfc3339(offset_secs int) Text {
     if offset_secs == 0 {
         return "Z"
     }
@@ -684,7 +684,7 @@ pub pure fn format_offset_rfc3339(offset_secs Int) Text {
 }
 
 impl ZonedDateTime {
-    pub pure fn from_unix_secs(ts Int, tz TimeZone) ZonedDateTime
+    pub pure fn from_unix_secs(ts int, tz TimeZone) ZonedDateTime
         ensures tz.dst_rule != 0 || result.offset_secs == tz.std_offset_s
     {
         if tz.dst_rule == 0 {
@@ -703,9 +703,9 @@ impl ZonedDateTime {
         }
     }
 
-    pub pure fn to_unix_secs(self) Int
+    pub pure fn to_unix_secs(self) int
         ensures !(self.offset_secs == 0 && self.local_dt.year == 1970 && self.local_dt.month == 1 && self.local_dt.day == 1
-        && self.local_dt.hour == 0 && self.local_dt.minute == 0 && self.local_dt.second == 0) || result == 0
+            && self.local_dt.hour == 0 && self.local_dt.minute == 0 && self.local_dt.second == 0) || result == 0
     {
         if self.offset_secs == 0 {
             if self.local_dt.year == 1970 && self.local_dt.month == 1 && self.local_dt.day == 1

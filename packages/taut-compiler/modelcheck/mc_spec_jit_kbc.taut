@@ -11,83 +11,83 @@ import std.text
 
 // Internal `.kbc` v1 binary wire constants (matching Kova ABI >= 710).
 // lint_style:allow(S047)
-const JIT_KBC_MAGIC Int = 0x0043424B
-const JIT_KBC_VER Int = 1
-const JIT_KBC_FLAG_EXT_META Int = 1
-const JIT_K_CC_C Int = 1
-const JIT_K_TY_VOID Int = 0
-const JIT_K_TY_I1 Int = 1
-const JIT_K_TY_I64 Int = 5
-const JIT_K_TY_PTR Int = 10
-const JIT_K_FLAG_NONE Int = 0
-const JIT_K_FLAG_NOESCAPE Int = 64
-const JIT_K_SYM_NONE Int = 0
-const JIT_K_SYM_ALWAYS_INLINE Int = 16
+const JIT_KBC_MAGIC int = 0x0043424B
+const JIT_KBC_VER int = 1
+const JIT_KBC_FLAG_EXT_META int = 1
+const JIT_K_CC_C int = 1
+const JIT_K_TY_VOID int = 0
+const JIT_K_TY_I1 int = 1
+const JIT_K_TY_I64 int = 5
+const JIT_K_TY_PTR int = 10
+const JIT_K_FLAG_NONE int = 0
+const JIT_K_FLAG_NOESCAPE int = 64
+const JIT_K_SYM_NONE int = 0
+const JIT_K_SYM_ALWAYS_INLINE int = 16
 
-const JIT_K_OP_PARAM Int = 1
-const JIT_K_OP_CONST_INT Int = 2
-const JIT_K_OP_ADD Int = 10
-const JIT_K_OP_SUB Int = 11
-const JIT_K_OP_MUL Int = 12
-const JIT_K_OP_SDIV Int = 13
-const JIT_K_OP_SREM Int = 15
-const JIT_K_OP_NEG Int = 17
-const JIT_K_OP_AND Int = 20
-const JIT_K_OP_OR Int = 21
-const JIT_K_OP_XOR Int = 22
-const JIT_K_OP_SHL Int = 23
-const JIT_K_OP_LSHR Int = 24
-const JIT_K_OP_ASHR Int = 25
-const JIT_K_OP_ICMP Int = 30
-const JIT_K_OP_SELECT Int = 31
-const JIT_K_OP_STACK_SLOT Int = 40
-const JIT_K_OP_PTR_ADD Int = 41
-const JIT_K_OP_LOAD Int = 42
-const JIT_K_OP_STORE Int = 43
-const JIT_K_OP_CALL Int = 50
-const JIT_K_OP_JMP Int = 60
-const JIT_K_OP_BR Int = 61
-const JIT_K_OP_RET Int = 64
-const JIT_K_OP_UNREACH Int = 66
+const JIT_K_OP_PARAM int = 1
+const JIT_K_OP_CONST_INT int = 2
+const JIT_K_OP_ADD int = 10
+const JIT_K_OP_SUB int = 11
+const JIT_K_OP_MUL int = 12
+const JIT_K_OP_SDIV int = 13
+const JIT_K_OP_SREM int = 15
+const JIT_K_OP_NEG int = 17
+const JIT_K_OP_AND int = 20
+const JIT_K_OP_OR int = 21
+const JIT_K_OP_XOR int = 22
+const JIT_K_OP_SHL int = 23
+const JIT_K_OP_LSHR int = 24
+const JIT_K_OP_ASHR int = 25
+const JIT_K_OP_ICMP int = 30
+const JIT_K_OP_SELECT int = 31
+const JIT_K_OP_STACK_SLOT int = 40
+const JIT_K_OP_PTR_ADD int = 41
+const JIT_K_OP_LOAD int = 42
+const JIT_K_OP_STORE int = 43
+const JIT_K_OP_CALL int = 50
+const JIT_K_OP_JMP int = 60
+const JIT_K_OP_BR int = 61
+const JIT_K_OP_RET int = 64
+const JIT_K_OP_UNREACH int = 66
 
-const JIT_K_ICMP_EQ Int = 0
-const JIT_K_ICMP_NE Int = 1
-const JIT_K_ICMP_SLT Int = 2
-const JIT_K_ICMP_SLE Int = 3
-const JIT_K_ICMP_SGT Int = 4
-const JIT_K_ICMP_SGE Int = 5
-const JIT_K_ICMP_UGE Int = 9
+const JIT_K_ICMP_EQ int = 0
+const JIT_K_ICMP_NE int = 1
+const JIT_K_ICMP_SLT int = 2
+const JIT_K_ICMP_SLE int = 3
+const JIT_K_ICMP_SGT int = 4
+const JIT_K_ICMP_SGE int = 5
+const JIT_K_ICMP_UGE int = 9
 
-const JIT_MK_RAW Int = 0
-const JIT_MK_A0_VID Int = 1
-const JIT_MK_A0_A1_VID Int = 2
-const JIT_MK_POOL_A0_A1 Int = 3
-const JIT_MK_JMP Int = 5
-const JIT_MK_BR Int = 6
+const JIT_MK_RAW int = 0
+const JIT_MK_A0_VID int = 1
+const JIT_MK_A0_A1_VID int = 2
+const JIT_MK_POOL_A0_A1 int = 3
+const JIT_MK_JMP int = 5
+const JIT_MK_BR int = 6
 
-pub const JIT_BFS_CTRL_LEN Int = 25
-pub const JIT_BFS_OUTCOME_EXHAUSTIVE Int = 0
-pub const JIT_BFS_OUTCOME_VIOL_INIT_INV Int = 1
-pub const JIT_BFS_OUTCOME_TRAP_INIT_INV Int = 2
-pub const JIT_BFS_OUTCOME_TRAP_STEP Int = 3
-pub const JIT_BFS_OUTCOME_VIOL_TRANS_INV Int = 4
-pub const JIT_BFS_OUTCOME_TRAP_TRANS_INV Int = 5
-pub const JIT_BFS_OUTCOME_UNKNOWN_MAX_DEPTH Int = 6
-pub const JIT_BFS_OUTCOME_UNKNOWN_MAX_STATES Int = 7
-pub const JIT_BFS_OUTCOME_VIOL_STATE_INV Int = 8
-pub const JIT_BFS_OUTCOME_TRAP_STATE_INV Int = 9
-pub const JIT_BFS_OUTCOME_VIOL_DEADLOCK Int = 10
-pub const JIT_BFS_OUTCOME_TRAP_WITNESS Int = 11
-pub const JIT_BFS_OUTCOME_VIOL_WITNESS Int = 12
-pub const JIT_BFS_OUTCOME_NEED_GROW_SLAB Int = 13
-pub const JIT_BFS_OUTCOME_DEOPT_EDGE_CAP Int = 14
+pub const JIT_BFS_CTRL_LEN int = 25
+pub const JIT_BFS_OUTCOME_EXHAUSTIVE int = 0
+pub const JIT_BFS_OUTCOME_VIOL_INIT_INV int = 1
+pub const JIT_BFS_OUTCOME_TRAP_INIT_INV int = 2
+pub const JIT_BFS_OUTCOME_TRAP_STEP int = 3
+pub const JIT_BFS_OUTCOME_VIOL_TRANS_INV int = 4
+pub const JIT_BFS_OUTCOME_TRAP_TRANS_INV int = 5
+pub const JIT_BFS_OUTCOME_UNKNOWN_MAX_DEPTH int = 6
+pub const JIT_BFS_OUTCOME_UNKNOWN_MAX_STATES int = 7
+pub const JIT_BFS_OUTCOME_VIOL_STATE_INV int = 8
+pub const JIT_BFS_OUTCOME_TRAP_STATE_INV int = 9
+pub const JIT_BFS_OUTCOME_VIOL_DEADLOCK int = 10
+pub const JIT_BFS_OUTCOME_TRAP_WITNESS int = 11
+pub const JIT_BFS_OUTCOME_VIOL_WITNESS int = 12
+pub const JIT_BFS_OUTCOME_NEED_GROW_SLAB int = 13
+pub const JIT_BFS_OUTCOME_DEOPT_EDGE_CAP int = 14
 
 // ============================================================================
 // Closed `@ffi.repr(UInt8)` Spec-JIT Engine & Deopt Reason Enums (`0` `_ =>`)
 // ============================================================================
 
 /// Structured fail-closed deoptimization reasons matching Lean 4 `McDeoptReason`.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum McDeoptReason {
     DeoptNone = 0
@@ -105,7 +105,7 @@ pub enum McDeoptReason {
 
 impl McDeoptReason {
     @deny(wildcard_match)
-    pub pure fn is_jit_active(self) Bool {
+    pub pure fn is_jit_active(self) bool {
         match self {
             DeoptNone => true
             DisabledByFlag | LibKovaUnavailable | HostArchUnsupported | IneligibleStateLayout
@@ -150,7 +150,7 @@ impl McDeoptReason {
 }
 
 /// Active exploration engine reported in diagnostics and `taut-modelcheck-v1` JSON.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum McExecEngineKind {
     EngineSpecJit = 0
@@ -171,11 +171,11 @@ impl McExecEngineKind {
 
 /// Runtime Spec-JIT policy (`mc_jit = true` Default-ON, opt-in diagnostics, zero verdict effect).
 pub record McJitOptions {
-    pub mc_jit              Bool
-    pub explain_deopt       Bool
-    pub explain_slow        Bool
-    pub slow_hint_threshold Int
-    pub opt_level           Int
+    pub mc_jit              bool
+    pub explain_deopt       bool
+    pub explain_slow        bool
+    pub slow_hint_threshold int
+    pub opt_level           int
     pub libkova_path        Text
 }
 
@@ -214,7 +214,7 @@ impl McJitOptions {
         }
     }
 
-    pub pure fn with_explain_deopt(self, enable Bool) McJitOptions
+    pub pure fn with_explain_deopt(self, enable bool) McJitOptions
         ensures result.mc_jit == self.mc_jit && result.explain_deopt == enable
     {
         McJitOptions {
@@ -227,7 +227,7 @@ impl McJitOptions {
         }
     }
 
-    pub pure fn with_explain_slow(self, enable Bool) McJitOptions
+    pub pure fn with_explain_slow(self, enable bool) McJitOptions
         ensures result.mc_jit == self.mc_jit && result.explain_slow == enable
     {
         McJitOptions {
@@ -240,7 +240,7 @@ impl McJitOptions {
         }
     }
 
-    pub pure fn with_slow_hint_threshold(self, threshold Int) McJitOptions
+    pub pure fn with_slow_hint_threshold(self, threshold int) McJitOptions
         ensures result.mc_jit == self.mc_jit && result.slow_hint_threshold >= 0
     {
         let th = if threshold >= 0 { threshold } else { 0 }
@@ -270,25 +270,25 @@ impl McJitOptions {
 
 /// Structured execution & deoptimization telemetry attached to each `McCaseResult` / `McExploreOutput`.
 pub record McJitDiag {
-    pub is_active       Bool
+    pub is_active       bool
     pub engine          McExecEngineKind
     pub deopt_reason    McDeoptReason
     pub detail          Text
-    pub kbc_bytes       Int
-    pub code_bytes      Int
-    pub compile_us      Int
-    pub exec_us         Int
-    pub states_explored Int
+    pub kbc_bytes       int
+    pub code_bytes      int
+    pub compile_us      int
+    pub exec_us         int
+    pub states_explored int
     pub libkova_used    Text
 }
 
 impl McJitDiag {
     pub pure fn jit_active(
-        kbc_bytes Int,
-        code_bytes Int,
-        compile_us Int,
-        exec_us Int,
-        states_explored Int,
+        kbc_bytes int,
+        code_bytes int,
+        compile_us int,
+        exec_us int,
+        states_explored int,
         libkova_used Text
     ) McJitDiag
         ensures result.deopt_reason.tag() == McDeoptReason.DeoptNone.tag()
@@ -311,8 +311,8 @@ impl McJitDiag {
         engine McExecEngineKind,
         reason McDeoptReason,
         detail Text,
-        exec_us Int,
-        states_explored Int
+        exec_us int,
+        states_explored int
     ) McJitDiag
         ensures result.kbc_bytes == 0 && result.code_bytes == 0 && result.exec_us >= 0 && result.states_explored >= 0
     {
@@ -334,7 +334,7 @@ impl McJitDiag {
     }
 
     /// Mirrors Lean 4 `shouldEmitHint` (`thm_auto_slow_hint_fires_on_large_deopt` / `thm_active_jit_default_quiet`).
-    pub pure fn should_emit_hint(self, opts McJitOptions) Bool {
+    pub pure fn should_emit_hint(self, opts McJitOptions) bool {
         opts.explain_deopt || opts.explain_slow
             || (!self.is_active && self.states_explored >= opts.slow_hint_threshold)
     }
@@ -381,44 +381,44 @@ impl McJitDiag {
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type JitVReg = Int where self >= 0
+pub type JitVReg = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type JitBlockId = Int where self >= 0
+pub type JitBlockId = int where self >= 0
 
 record JitKbcInst {
-    vid   Int
-    op    Int
-    flags Int
-    ty    Int
-    extra Int
-    a0    Int
-    a1    Int
-    mk    Int
+    vid   int
+    op    int
+    flags int
+    ty    int
+    extra int
+    a0    int
+    a1    int
+    mk    int
 }
 
 record JitKbcBr {
-    tbb Int
-    fbb Int
+    tbb int
+    fbb int
 }
 
 pub record JitKbcFn {
     pub fn_name   Text
-    pub sym_flags Int
-    pub param_tys List[Int]
-    pub ret_tys   List[Int]
-    pub consts    List[UInt64]
-    pub pool_vids List[Int]
+    pub sym_flags int
+    pub param_tys List[int]
+    pub ret_tys   List[int]
+    pub consts    List[u64]
+    pub pool_vids List[int]
     pub br_descs  List[JitKbcBr]
     pub blk_insts List[List[JitKbcInst]]
-    pub blk_done  List[Bool]
-    pub cur_bb    Int
-    pub next_vid  Int
+    pub blk_done  List[bool]
+    pub cur_bb    int
+    pub next_vid  int
     pub err_msg   Text
 }
 
 impl JitKbcFn {
-    pub pure fn new(fn_name Text, param_tys List[Int], ret_tys List[Int], sym_flags Int) JitKbcFn
+    pub pure fn new(fn_name Text, param_tys List[int], ret_tys List[int], sym_flags int) JitKbcFn
         ensures result.blk_insts.len() == 1 && result.cur_bb == 0
     {
         let np = param_tys.len()
@@ -438,11 +438,11 @@ impl JitKbcFn {
         }
     }
 
-    pure fn is_term(op Int) Bool {
+    pure fn is_term(op int) bool {
         op.match(JIT_K_OP_JMP | JIT_K_OP_BR | JIT_K_OP_RET | JIT_K_OP_UNREACH)
     }
 
-    pub pure fn new_block(inout self) Int
+    pub pure fn new_block(inout self) int
         ensures result >= 0
     {
         let id = self.blk_insts.len()
@@ -451,7 +451,7 @@ impl JitKbcFn {
         id
     }
 
-    pure fn switch_to(inout self, bb Int) {
+    pure fn switch_to(inout self, bb int) {
         if bb >= 0 && bb < self.blk_insts.len() {
             self.cur_bb = bb
         } else {
@@ -464,11 +464,11 @@ impl JitKbcFn {
         }
     }
 
-    pub pure fn cur_sealed(self) Bool {
+    pub pure fn cur_sealed(self) bool {
         if self.cur_bb >= 0 && self.cur_bb < self.blk_done.len() { self.blk_done[self.cur_bb] } else { true }
     }
 
-    pure fn emit_raw(inout self, op Int, flags Int, ty Int, extra Int, a0 Int, a1 Int, mk Int) Int
+    pure fn emit_raw(inout self, op int, flags int, ty int, extra int, a0 int, a1 int, mk int) int
         ensures result >= 0
     {
         let bb = self.cur_bb
@@ -498,7 +498,7 @@ impl JitKbcFn {
         vid
     }
 
-    pure fn push_pool(inout self, vs List[Int]) Int
+    pure fn push_pool(inout self, vs List[int]) int
         ensures result >= 0
     {
         let st = self.pool_vids.len()
@@ -512,7 +512,7 @@ impl JitKbcFn {
         st
     }
 
-    pub pure fn const_u64(inout self, v UInt64) Int
+    pub pure fn const_u64(inout self, v u64) int
         ensures result >= 0
     {
         let ci = self.consts.len()
@@ -520,41 +520,41 @@ impl JitKbcFn {
         self.emit_raw(JIT_K_OP_CONST_INT, JIT_K_FLAG_NONE, JIT_K_TY_I64, 0, ci, 0, JIT_MK_RAW)
     }
 
-    pub pure fn const_i64(inout self, v Int) Int
+    pub pure fn const_i64(inout self, v int) int
         ensures result >= 0
     {
-        self.const_u64(v.wrapping_as(UInt64))
+        self.const_u64(v.wrapping_as(u64))
     }
 
-    pub pure fn stack_slot8(inout self) Int
+    pub pure fn stack_slot8(inout self) int
         ensures result >= 0
     {
         self.emit_raw(JIT_K_OP_STACK_SLOT, JIT_K_FLAG_NOESCAPE, JIT_K_TY_PTR, 0, 8, 8, JIT_MK_RAW)
     }
 
-    pub pure fn load_i64(inout self, ptr_v Int) Int
+    pub pure fn load_i64(inout self, ptr_v int) int
         ensures result >= 0
     {
         self.emit_raw(JIT_K_OP_LOAD, JIT_K_FLAG_NONE, JIT_K_TY_I64, 8, ptr_v, 0, JIT_MK_A0_VID)
     }
 
-    pub pure fn load_ptr(inout self, ptr_v Int) Int
+    pub pure fn load_ptr(inout self, ptr_v int) int
         ensures result >= 0
     {
         self.emit_raw(JIT_K_OP_LOAD, JIT_K_FLAG_NONE, JIT_K_TY_PTR, 8, ptr_v, 0, JIT_MK_A0_VID)
     }
 
-    pub pure fn store_i64(inout self, ptr_v Int, val_v Int) {
+    pub pure fn store_i64(inout self, ptr_v int, val_v int) {
         discard self.emit_raw(JIT_K_OP_STORE, JIT_K_FLAG_NONE, JIT_K_TY_VOID, 8, ptr_v, val_v, JIT_MK_A0_A1_VID)
     }
 
-    pub pure fn ptr_add_v(inout self, base_ptr Int, byte_off_v Int) Int
+    pub pure fn ptr_add_v(inout self, base_ptr int, byte_off_v int) int
         ensures result >= 0
     {
         self.emit_raw(JIT_K_OP_PTR_ADD, JIT_K_FLAG_NONE, JIT_K_TY_PTR, 0, base_ptr, byte_off_v, JIT_MK_A0_A1_VID)
     }
 
-    pub pure fn ptr_add_const(inout self, base_ptr Int, byte_off Int) Int
+    pub pure fn ptr_add_const(inout self, base_ptr int, byte_off int) int
         ensures result >= 0
     {
         if byte_off == 0 {
@@ -564,49 +564,49 @@ impl JitKbcFn {
         self.ptr_add_v(base_ptr, ov)
     }
 
-    pub pure fn binop(inout self, op Int, a Int, b Int) Int
+    pub pure fn binop(inout self, op int, a int, b int) int
         ensures result >= 0
     {
         self.emit_raw(op, JIT_K_FLAG_NONE, JIT_K_TY_I64, 0, a, b, JIT_MK_A0_A1_VID)
     }
 
-    pub pure fn neg_i64(inout self, a Int) Int
+    pub pure fn neg_i64(inout self, a int) int
         ensures result >= 0
     {
         self.emit_raw(JIT_K_OP_NEG, JIT_K_FLAG_NONE, JIT_K_TY_I64, 0, a, 0, JIT_MK_A0_VID)
     }
 
-    pub pure fn icmp(inout self, pred Int, a Int, b Int) Int
+    pub pure fn icmp(inout self, pred int, a int, b int) int
         ensures result >= 0
     {
         self.emit_raw(JIT_K_OP_ICMP, JIT_K_FLAG_NONE, JIT_K_TY_I1, pred, a, b, JIT_MK_A0_A1_VID)
     }
 
-    pub pure fn select_i64(inout self, cond_i1 Int, t_v Int, f_v Int) Int
+    pub pure fn select_i64(inout self, cond_i1 int, t_v int, f_v int) int
         ensures result >= 0
     {
         let st = self.push_pool([cond_i1, t_v, f_v])
         self.emit_raw(JIT_K_OP_SELECT, JIT_K_FLAG_NONE, JIT_K_TY_I64, 0, st, 3, JIT_MK_POOL_A0_A1)
     }
 
-    pub pure fn call_i64(inout self, callee_idx Int, args List[Int]) Int
+    pub pure fn call_i64(inout self, callee_idx int, args List[int]) int
         ensures result >= 0
     {
         let st = self.push_pool(args)
         self.emit_raw(JIT_K_OP_CALL, JIT_K_FLAG_NONE, JIT_K_TY_I64, callee_idx, st, args.len(), JIT_MK_POOL_A0_A1)
     }
 
-    pub pure fn jmp(inout self, target_bb Int) {
+    pub pure fn jmp(inout self, target_bb int) {
         discard self.emit_raw(JIT_K_OP_JMP, JIT_K_FLAG_NONE, JIT_K_TY_VOID, target_bb, 0, 0, JIT_MK_JMP)
     }
 
-    pub pure fn br(inout self, cond_i1 Int, tbb Int, fbb Int) {
+    pub pure fn br(inout self, cond_i1 int, tbb int, fbb int) {
         let di = self.br_descs.len()
         self.br_descs.push(JitKbcBr { tbb = tbb, fbb = fbb })
         discard self.emit_raw(JIT_K_OP_BR, JIT_K_FLAG_NONE, JIT_K_TY_VOID, 0, cond_i1, di, JIT_MK_BR)
     }
 
-    pub pure fn ret1(inout self, val_v Int) {
+    pub pure fn ret1(inout self, val_v int) {
         let st = self.push_pool([val_v])
         discard self.emit_raw(JIT_K_OP_RET, JIT_K_FLAG_NONE, JIT_K_TY_VOID, 0, st, 1, JIT_MK_POOL_A0_A1)
     }
@@ -615,7 +615,7 @@ impl JitKbcFn {
         discard self.emit_raw(JIT_K_OP_UNREACH, JIT_K_FLAG_NONE, JIT_K_TY_VOID, 0, 0, 0, JIT_MK_RAW)
     }
 
-    pure fn push_text_lp(inout buf Bytes, s Text) Int
+    pure fn push_text_lp(inout buf Bytes, s Text) int
         ensures result >= 0
     {
         let n = if s.len() >= 0 { s.len() } else { 0 }
@@ -624,7 +624,7 @@ impl JitKbcFn {
         n
     }
 
-    pure fn push_inst_words(inout buf Bytes, op Int, flags Int, ty Int, extra Int, a0 Int, a1 Int) {
+    pure fn push_inst_words(inout buf Bytes, op int, flags int, ty int, extra int, a0 int, a1 int) {
         let w0 = (op & 65535) | ((flags & 65535) << 16)
         let w1 = (ty & 65535) | ((extra & 65535) << 16)
         buf.push_u32_le(w0)
@@ -633,7 +633,7 @@ impl JitKbcFn {
         buf.push_u32_le(a1)
     }
 
-    pure fn encode_into(inout self, inout out Bytes) Result[Int, Text]
+    pure fn encode_into(inout self, inout out Bytes) Result[int, Text]
         ensures match result {
         Ok(n) => n >= 1
         Err(_) => true
@@ -658,7 +658,7 @@ impl JitKbcFn {
         }
         // BFS from bb0 so only reachable blocks are encoded and mapped cleanly.
         var visited = List.filled(nb_orig, false)
-        var order List[Int] = [0]
+        var order List[int] = [0]
         visited[0] = true
         var qh = 0
         while qh < order.len()
@@ -725,9 +725,9 @@ impl JitKbcFn {
 
         let vid_cap = mc_step_inc(if self.next_vid >= 0 { self.next_vid } else { 0 })
         var vid_to_flat = List.filled(vid_cap, -1)
-        var blk_starts List[Int] = []
-        var blk_counts List[Int] = []
-        var blk_pcounts List[Int] = []
+        var blk_starts List[int] = []
+        var blk_counts List[int] = []
+        var blk_pcounts List[int] = []
         var flat_total = 0
 
         oi = 0
@@ -772,7 +772,7 @@ impl JitKbcFn {
             oi = oi + 1
         }
 
-        var flat_pool List[Int] = []
+        var flat_pool List[int] = []
         let inst_cap = if flat_total > 0 && flat_total <= 67108864 { flat_total * 16 } else { 16 }
         var inst_buf = Bytes.new(inst_cap)
         oi = 0
@@ -886,7 +886,7 @@ impl JitKbcFn {
         while ci < self.consts.len()
             invariant 0 <= ci && ci <= self.consts.len()
         {
-            out.push_u64_le(self.consts[ci].wrapping_as(Int))
+            out.push_u64_le(self.consts[ci].wrapping_as(int))
             ci = ci + 1
         }
         out.push_u32_le(flat_pool.len())
@@ -924,7 +924,7 @@ impl JitKbcModule {
         JitKbcModule { mod_name = mod_name, funcs = [] }
     }
 
-    pub pure fn add_fn(inout self, f JitKbcFn) Int
+    pub pure fn add_fn(inout self, f JitKbcFn) int
         ensures result >= 0
     {
         let idx = self.funcs.len()

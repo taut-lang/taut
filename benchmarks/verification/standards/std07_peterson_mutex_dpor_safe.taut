@@ -21,12 +21,12 @@ pub enum PetRej {
 }
 
 pub record PetersonState {
-    flag0 Bool
-    flag1 Bool
-    turn Int
-    pc0 Int
-    pc1 Int
-    where (turn == 0 || turn == 1) && 0 <= pc0 && pc0 <= 3 && 0 <= pc1 && pc1 <= 3
+    flag0 bool
+    flag1 bool
+    turn int
+    pc0 int
+    pc1 int
+        where (turn == 0 || turn == 1) && 0 <= pc0 && pc0 <= 3 && 0 <= pc1 && pc1 <= 3
 }
 
 pub pure fn init_peterson() PetersonState {
@@ -37,7 +37,7 @@ pub pure fn peterson_evs(s PetersonState) List[PetEv] {
     [T0SetFlag, T0SetTurn, T0Enter, T0Exit, T1SetFlag, T1SetTurn, T1Enter, T1Exit]
 }
 
-pub pure fn inv_mutual_exclusion(s PetersonState) Bool {
+pub pure fn inv_mutual_exclusion(s PetersonState) bool {
     !(s.pc0 == 3 && s.pc1 == 3)
 }
 
@@ -82,7 +82,7 @@ impl StateMachine for PetersonState {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let s0 = init_peterson()
     let s1 = match s0.step(T0SetFlag) { Ok(v) => v, Err(_) => s0 }
     let s2 = match s1.step(T0SetTurn) { Ok(v) => v, Err(_) => s1 }

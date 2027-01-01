@@ -34,50 +34,50 @@ pub type SigHandlerPtr = Ptr[CVoid]
 
 /// Arbitrary 64-bit byte address inside PAL buffers or handle tables.
 @derive(Eq, Ord, Hash)
-pub type PalAddr = Int
+pub type PalAddr = int
 
 /// Pointer to a Perceus `TautObj` header (`Text` / `Bytes`) crossing the PAL C-ABI.
 @derive(Eq, Ord, Hash)
-pub type PalObjPtr = Int
+pub type PalObjPtr = int
 
 /// Pointer to the inline payload area (`obj + 40`) of a `TautObj`.
 @derive(Eq, Ord, Hash)
-pub type PalPayloadPtr = Int
+pub type PalPayloadPtr = int
 
 /// Valid index into the lock-free open-file handle table (`1..=1023`).
 @derive(Eq, Ord, Hash)
-pub type PalFileSlot = Int where self >= 1 && self < 1024
+pub type PalFileSlot = int where self >= 1 && self < 1024
 
 /// Opaque C `FILE*` stream pointer stored inside the lock-free open-file table.
 @derive(Eq, Ord, Hash)
-pub type PalFilePtr = Int
+pub type PalFilePtr = int
 
 impl PalAddr {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 
     @inline
     @mem.no_heap
-    pub pure fn slot_mut_i64(self, slot PalFileSlot) MutPtr[Int] {
-        (wrapping { self.raw() + wrapping { slot.raw() * 8 } }).as(MutPtr[Int])
+    pub pure fn slot_mut_i64(self, slot PalFileSlot) MutPtr[int] {
+        (wrapping { self.raw() + wrapping { slot.raw() * 8 } }).as(MutPtr[int])
     }
 }
 
 impl PalObjPtr {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 
     @inline
     @mem.no_heap
-    pub fn len(self) Int {
+    pub fn len(self) int {
         if self.is_null() { return 0 }
-        unsafe { ptr_read((self.raw() + TAUT_OBJ_LEN_OFF).as(Ptr[Int])) }
+        unsafe { ptr_read((self.raw() + TAUT_OBJ_LEN_OFF).as(Ptr[int])) }
     }
 
     @inline
@@ -91,14 +91,14 @@ impl PalObjPtr {
 impl PalPayloadPtr {
     @inline
     @mem.no_heap
-    pub pure fn as_ptr(self) Ptr[UInt8] {
-        self.raw().as(Ptr[UInt8])
+    pub pure fn as_ptr(self) Ptr[u8] {
+        self.raw().as(Ptr[u8])
     }
 
     @inline
     @mem.no_heap
-    pub pure fn as_mut_ptr(self) MutPtr[UInt8] {
-        self.raw().as(MutPtr[UInt8])
+    pub pure fn as_mut_ptr(self) MutPtr[u8] {
+        self.raw().as(MutPtr[u8])
     }
 
     @inline
@@ -123,7 +123,7 @@ impl PalPayloadPtr {
 impl PalFilePtr {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 
@@ -135,7 +135,7 @@ impl PalFilePtr {
 }
 
 /// Zero-cost C-ABI status/error codes replacing raw `-1`/`-2`/`-3` magic sentinels (`D-60`).
-@ffi.repr(Int32)
+@ffi.repr(i32)
 pub enum PalStatus {
     Ok = 0
     Err = -1
@@ -146,13 +146,13 @@ pub enum PalStatus {
 impl PalStatus {
     @inline
     @mem.no_heap
-    pub pure fn code(self) Int {
-        self.tag().as(Int)
+    pub pure fn code(self) int {
+        self.tag().as(int)
     }
 }
 
 /// Zero-cost portable `utimensat` timestamp sentinel classification (`D-60`).
-@ffi.repr(Int32)
+@ffi.repr(i32)
 pub enum PalUtimeKind {
     Exact = 0
     Omit = -1
@@ -162,7 +162,7 @@ pub enum PalUtimeKind {
 impl PalUtimeKind {
     @inline
     @mem.no_heap
-    pub pure fn classify(ns Int) PalUtimeKind {
+    pub pure fn classify(ns int) PalUtimeKind {
         if ns == -1 {
             PalUtimeKind.Omit
         } else if ns == -2 {
@@ -199,55 +199,55 @@ pub type PalDirHandle = MutPtr[CVoid]
 
 /// Validated non-negative OS socket descriptor (`>= 0`), nominally distinct from file/dir/reactor fds.
 @derive(Eq, Ord, Hash)
-pub type PalSockFd = Int where self >= 0
+pub type PalSockFd = int where self >= 0
 
 /// Validated POSIX `*at` directory descriptor (`AT_FDCWD = -100` or non-negative fd `>= 0`).
 @derive(Eq, Ord, Hash)
-pub type PalDirFd = Int where self == -100 || self >= 0
+pub type PalDirFd = int where self == -100 || self >= 0
 
 /// Cross-OS event reactor identifier (`kqueue` fd / `epoll` fd / Win32 `WSAPoll` table handle).
 @derive(Eq, Ord, Hash)
-pub type PalReactorId = Int
+pub type PalReactorId = int
 
 pub const PAL_AT_FDCWD PalDirFd = PalDirFd.from(-100)
 
 impl PalMutexHandle {
     @inline
     @mem.no_heap
-    pub pure fn from_raw(raw Int) PalMutexHandle {
+    pub pure fn from_raw(raw int) PalMutexHandle {
         PalMutexHandle.from(raw.as(MutPtr[CVoid]))
     }
 
     @inline
     @mem.no_heap
-    pub pure fn to_raw(self) Int {
-        self.raw().as(Int)
+    pub pure fn to_raw(self) int {
+        self.raw().as(int)
     }
 
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
-        self.raw().as(Int) == 0
+    pub pure fn is_null(self) bool {
+        self.raw().as(int) == 0
     }
 }
 
 impl PalCondHandle {
     @inline
     @mem.no_heap
-    pub pure fn from_raw(raw Int) PalCondHandle {
+    pub pure fn from_raw(raw int) PalCondHandle {
         PalCondHandle.from(raw.as(MutPtr[CVoid]))
     }
 
     @inline
     @mem.no_heap
-    pub pure fn to_raw(self) Int {
-        self.raw().as(Int)
+    pub pure fn to_raw(self) int {
+        self.raw().as(int)
     }
 
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
-        self.raw().as(Int) == 0
+    pub pure fn is_null(self) bool {
+        self.raw().as(int) == 0
     }
 }
 
@@ -260,54 +260,54 @@ impl PalThreadHandle {
 
     @inline
     @mem.no_heap
-    pub pure fn from_raw(raw Int) PalThreadHandle {
+    pub pure fn from_raw(raw int) PalThreadHandle {
         PalThreadHandle.from(raw.as(MutPtr[CVoid]))
     }
 
     @inline
     @mem.no_heap
-    pub pure fn to_raw(self) Int {
-        self.raw().as(Int)
+    pub pure fn to_raw(self) int {
+        self.raw().as(int)
     }
 
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
-        self.raw().as(Int) == 0
+    pub pure fn is_null(self) bool {
+        self.raw().as(int) == 0
     }
 }
 
 impl PalThreadFnPtr {
     @inline
     @mem.no_heap
-    pub pure fn from_raw(raw Int) PalThreadFnPtr {
+    pub pure fn from_raw(raw int) PalThreadFnPtr {
         PalThreadFnPtr.from(raw.as(Ptr[CVoid]))
     }
 
     @inline
     @mem.no_heap
-    pub pure fn to_raw(self) Int {
-        self.raw().as(Int)
+    pub pure fn to_raw(self) int {
+        self.raw().as(int)
     }
 }
 
 impl PalHttpStreamPtr {
     @inline
     @mem.no_heap
-    pub pure fn from_raw(raw Int) PalHttpStreamPtr {
+    pub pure fn from_raw(raw int) PalHttpStreamPtr {
         PalHttpStreamPtr.from(raw.as(MutPtr[CVoid]))
     }
 
     @inline
     @mem.no_heap
-    pub pure fn to_raw(self) Int {
-        self.raw().as(Int)
+    pub pure fn to_raw(self) int {
+        self.raw().as(int)
     }
 
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
-        self.raw().as(Int) == 0
+    pub pure fn is_null(self) bool {
+        self.raw().as(int) == 0
     }
 }
 
@@ -320,38 +320,38 @@ impl PalDirHandle {
 
     @inline
     @mem.no_heap
-    pub pure fn from_raw(raw Int) PalDirHandle {
+    pub pure fn from_raw(raw int) PalDirHandle {
         PalDirHandle.from(raw.as(MutPtr[CVoid]))
     }
 
     @inline
     @mem.no_heap
-    pub pure fn to_raw(self) Int {
-        self.raw().as(Int)
+    pub pure fn to_raw(self) int {
+        self.raw().as(int)
     }
 
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
-        self.raw().as(Int) == 0
+    pub pure fn is_null(self) bool {
+        self.raw().as(int) == 0
     }
 }
 
 impl PalSockFd {
     @inline
     @mem.no_heap
-    pub pure fn as_cint(self) Int32
+    pub pure fn as_cint(self) i32
         ensures result >= 0i32
     {
         let v = self.raw()
-        if v >= 0 && v <= 2147483647 { v.as(Int32) } else { 2147483647i32 }
+        if v >= 0 && v <= 2147483647 { v.as(i32) } else { 2147483647i32 }
     }
 }
 
 impl PalDirFd {
     @inline
     @mem.no_heap
-    pub pure fn is_at_fdcwd(self) Bool {
+    pub pure fn is_at_fdcwd(self) bool {
         self.raw() == -100
     }
 }
@@ -359,13 +359,13 @@ impl PalDirFd {
 impl PalReactorId {
     @inline
     @mem.no_heap
-    pub pure fn is_valid_posix(self) Bool {
+    pub pure fn is_valid_posix(self) bool {
         self.raw() >= 0
     }
 
     @inline
     @mem.no_heap
-    pub pure fn is_valid_win(self) Bool {
+    pub pure fn is_valid_win(self) bool {
         self.raw() != 0
     }
 }

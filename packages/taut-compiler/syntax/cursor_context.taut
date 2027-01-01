@@ -25,8 +25,8 @@ impl SyntaxFmt {
         arena AstArena,
         d DeclNode,
         b text.TextBuilder,
-        indent Int,
-        depth Int
+        indent int,
+        depth int
     ) {
         if depth > 64 || d.clauses.len() == 0 {
             return
@@ -62,7 +62,7 @@ pub record CursorHyp {
     pub name Text
     pub prop Text
     pub kind Text
-    pub line Int
+    pub line int
 }
 
 pub record CursorBranchStep {
@@ -71,29 +71,29 @@ pub record CursorBranchStep {
     pub pat_text   Text
     pub assumption Text
     pub bound_vars List[Text]
-    pub arm_index  Int
-    pub has_sorry  Bool
+    pub arm_index  int
+    pub has_sorry  bool
 }
 
 pub record CursorCallStep {
     pub callee   Text
     pub rendered Text
-    pub line     Int
+    pub line     int
 }
 
 pub record CursorBodyProofGoal {
     pub kind   Text
     pub target Text
-    pub line   Int
+    pub line   int
 }
 
 pub record CursorContext {
-    pub found_decl             Bool
+    pub found_decl             bool
     pub decl_name              Text
     pub decl_kind              Text
     pub decl_id                DeclId
-    pub is_proof_decl          Bool
-    pub has_std_proof_import   Bool
+    pub is_proof_decl          bool
+    pub has_std_proof_import   bool
     pub pin_target             Text
     pub clauses_summary        List[Text]
     pub params                 List[CursorHyp]
@@ -103,20 +103,20 @@ pub record CursorContext {
     pub specialized_targets    List[Text]
     pub body_proof_goals       List[CursorBodyProofGoal]
     pub arm_calls              List[CursorCallStep]
-    pub cursor_in_sorry_branch Bool
-    pub decl_has_sorry         Bool
-    pub sorry_lines            List[Int]
-    pub active_by_assert_line  Int
-    pub active_by_stmt_idx     Int
+    pub cursor_in_sorry_branch bool
+    pub decl_has_sorry         bool
+    pub sorry_lines            List[int]
+    pub active_by_assert_line  int
+    pub active_by_stmt_idx     int
     pub active_by_goal         Text
-    pub active_calc_line       Int
-    pub active_calc_edge_idx   Int
-    pub cursor_line            Int
-    pub cursor_col             Int
+    pub active_calc_line       int
+    pub active_calc_edge_idx   int
+    pub cursor_line            int
+    pub cursor_col             int
 }
 
 impl CursorContext {
-    pub pure fn empty(has_std_proof Bool, line Int, col Int) CursorContext
+    pub pure fn empty(has_std_proof bool, line int, col int) CursorContext
         ensures !result.found_decl
     {
         CursorContext {
@@ -165,7 +165,7 @@ impl CursorContext {
         b.finish()
     }
 
-    pub pure fn active_arm_index(self) Int
+    pub pure fn active_arm_index(self) int
         ensures self.branch_steps.len() == 0 => result == -1
     {
         if self.branch_steps.len() == 0 {
@@ -191,7 +191,7 @@ impl CursorContext {
 pub record CursorContextExtractor {}
 
 impl CursorContextExtractor {
-    pub pure fn program_imports_std_proof(arena AstArena, prog ProgramNode) Bool
+    pub pure fn program_imports_std_proof(arena AstArena, prog ProgramNode) bool
         ensures prog.decls.len() == 0 => !result
     {
         if prog.decls.len() == 0 {
@@ -219,7 +219,7 @@ impl CursorContextExtractor {
     }
 
     /// Returns `true` iff `eid` is a call to `sorry()`, `proof.sorry()`, or `std.proof.sorry()`.
-    pub pure fn expr_is_sorry_call(arena AstArena, eid ExprId) Bool
+    pub pure fn expr_is_sorry_call(arena AstArena, eid ExprId) bool
         ensures eid.raw() == 0 => !result
     {
         if eid.raw() == 0 {
@@ -290,7 +290,7 @@ impl CursorContextExtractor {
         eid ExprId,
         var_name Text,
         repl_text Text,
-        depth Int
+        depth int
     ) Text {
         if !eid.is_some() || depth > 32 {
             return ""
@@ -374,14 +374,14 @@ impl CursorContextExtractor {
         }
     }
 
-    pub pure fn collect_pat_bound_vars(arena AstArena, pid PatId, inout out List[Text], depth Int)
+    pub pure fn collect_pat_bound_vars(arena AstArena, pid PatId, inout out List[Text], depth int)
         ensures out.len() >= old(out.len())
     {
         if !pid.is_some() || depth > 24 {
             return
         }
         var work_pats List[PatId] = [pid]
-        var work_depths List[Int] = [depth]
+        var work_depths List[int] = [depth]
         var steps = 0
         while work_pats.len() > 0 && steps < 4096
             invariant out.len() >= old(out.len())
@@ -435,9 +435,9 @@ impl CursorContextExtractor {
     pure fn collect_sorry_lines_expr(
         arena AstArena,
         eid ExprId,
-        inout lines List[Int],
-        depth Int
-    ) Bool {
+        inout lines List[int],
+        depth int
+    ) bool {
         if !eid.is_some() || depth > 48 {
             return false
         }
@@ -487,14 +487,14 @@ impl CursorContextExtractor {
         found
     }
 
-    pure fn is_sorry_ident_byte(b Int) Bool {
+    pure fn is_sorry_ident_byte(b int) bool {
         (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z')
             || (b >= b'0' && b <= b'9') || b == b'_'
     }
 
     /// Returns `true` iff raw tactic script `raw` contains a standalone `sorry` token
     /// (catching `sorry` / `sorry()` inside raw-tactic fallback `StProof` blocks).
-    pub pure fn text_contains_sorry_token(raw Text) Bool
+    pub pure fn text_contains_sorry_token(raw Text) bool
         ensures raw.len() < 5 => !result
     {
         if raw.len() < 5 {
@@ -524,9 +524,9 @@ impl CursorContextExtractor {
     pure fn collect_sorry_lines_stmts(
         arena AstArena,
         stmts List[StmtId],
-        inout lines List[Int],
-        depth Int
-    ) Bool {
+        inout lines List[int],
+        depth int
+    ) bool {
         if depth > 48 {
             return false
         }
@@ -564,7 +564,7 @@ impl CursorContextExtractor {
         found
     }
 
-    pure fn expr_span_end(arena AstArena, eid ExprId, depth Int) Int {
+    pure fn expr_span_end(arena AstArena, eid ExprId, depth int) int {
         if !eid.is_some() || depth > 24 {
             return 0
         }
@@ -593,7 +593,7 @@ impl CursorContextExtractor {
         end_off
     }
 
-    pure fn stmt_span_end(arena AstArena, sid StmtId, depth Int) Int {
+    pure fn stmt_span_end(arena AstArena, sid StmtId, depth int) int {
         if !sid.is_some() || depth > 24 {
             return 0
         }
@@ -622,7 +622,7 @@ impl CursorContextExtractor {
         arena AstArena,
         eid ExprId,
         inout calls List[CursorCallStep],
-        depth Int
+        depth int
     ) {
         if !eid.is_some() || depth > 24 {
             return
@@ -674,9 +674,9 @@ impl CursorContextExtractor {
     pure fn walk_expr_for_cursor(
         arena AstArena,
         eid ExprId,
-        off Int,
+        off int,
         inout ctx CursorContext,
-        depth Int
+        depth int
     ) {
         if !eid.is_some() || depth > 32 {
             return
@@ -735,7 +735,7 @@ impl CursorContextExtractor {
                     }
                     var bvars List[Text] = []
                     CursorContextExtractor.collect_pat_bound_vars(arena, arm.pat, bvars, 0)
-                    var arm_sl List[Int] = []
+                    var arm_sl List[int] = []
                     let arm_sorry = CursorContextExtractor.collect_sorry_lines_expr(arena, arm.body, arm_sl, 0)
                     if arm_sorry {
                         ctx.cursor_in_sorry_branch = true
@@ -790,7 +790,7 @@ impl CursorContextExtractor {
                     }
                 }
                 if in_else {
-                    var esl List[Int] = []
+                    var esl List[int] = []
                     let esorry = CursorContextExtractor.collect_sorry_lines_expr(arena, e.rhs, esl, 0)
                     if esorry { ctx.cursor_in_sorry_branch = true }
                     ctx.branch_steps.push(CursorBranchStep {
@@ -804,7 +804,7 @@ impl CursorContextExtractor {
                     })
                     CursorContextExtractor.walk_expr_for_cursor(arena, e.rhs, off, ctx, step_inc(depth))
                 } else {
-                    var tsl List[Int] = []
+                    var tsl List[int] = []
                     let tsorry = CursorContextExtractor.collect_sorry_lines_stmts(arena, e.stmts, tsl, 0)
                     if tsorry { ctx.cursor_in_sorry_branch = true }
                     ctx.branch_steps.push(CursorBranchStep {
@@ -834,9 +834,9 @@ impl CursorContextExtractor {
     pure fn walk_stmts_for_cursor(
         arena AstArena,
         stmts List[StmtId],
-        off Int,
+        off int,
         inout ctx CursorContext,
-        depth Int
+        depth int
     ) {
         if depth > 32 {
             return
@@ -983,7 +983,7 @@ impl CursorContextExtractor {
         }
     }
 
-    pure fn find_cursor_stmt_index(arena AstArena, stmts List[StmtId], off Int) Int {
+    pure fn find_cursor_stmt_index(arena AstArena, stmts List[StmtId], off int) int {
         let n = stmts.len()
         var last_started = -1
         var i = 0
@@ -1007,7 +1007,7 @@ impl CursorContextExtractor {
         last_started
     }
 
-    pure fn offset_to_line_col_1based(src Text, off Int) (Int, Int) {
+    pure fn offset_to_line_col_1based(src Text, off int) (int, int) {
         let n = src.len()
         let lim = if off < 0 { 0 } else if off > n { n } else { off }
         var line = 1
@@ -1026,7 +1026,7 @@ impl CursorContextExtractor {
     }
 
     /// Converts a 1-based `(line, col)` coordinate into a UTF-8 byte offset in `src`.
-    pub pure fn line_col_1based_to_offset(src Text, target_line Int, target_col Int) Int
+    pub pure fn line_col_1based_to_offset(src Text, target_line int, target_col int) int
         ensures result >= 0 && result <= src.len()
     {
         let n = src.len()
@@ -1055,7 +1055,7 @@ impl CursorContextExtractor {
         n
     }
 
-    pure fn find_enclosing_decl_with_id(arena AstArena, prog ProgramNode, off Int) Option[(DeclId, DeclNode)] {
+    pure fn find_enclosing_decl_with_id(arena AstArena, prog ProgramNode, off int) Option[(DeclId, DeclNode)] {
         var i = 0
         while i < prog.decls.len() {
             let did = prog.decls[i]
@@ -1092,7 +1092,7 @@ impl CursorContextExtractor {
         arena AstArena,
         prog ProgramNode,
         src Text,
-        off Int
+        off int
     ) CursorContext
         ensures prog.decls.len() == 0 => !result.found_decl
     {
@@ -1197,7 +1197,7 @@ impl CursorContextExtractor {
         }
 
         // Scan decl body for any `sorry()` sites, then descend to exact cursor position
-        var all_sorry_lines List[Int] = []
+        var all_sorry_lines List[int] = []
         ctx.decl_has_sorry = CursorContextExtractor.collect_sorry_lines_stmts(arena, d.body, all_sorry_lines, 0)
         ctx.sorry_lines = all_sorry_lines
         CursorContextExtractor.walk_stmts_for_cursor(arena, d.body, off, ctx, 0)

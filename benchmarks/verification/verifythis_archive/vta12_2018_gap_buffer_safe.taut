@@ -2,21 +2,21 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2018 Challenge 1 (`GapBuffer`).
 // License: MIT
 
-pub alias CapBound = Int where 1 <= self && self <= 4096
-pub alias CursorIdx = Int where 0 <= self && self <= 4096
+pub alias CapBound = int where 1 <= self && self <= 4096
+pub alias CursorIdx = int where 0 <= self && self <= 4096
 
 pub record GapBuf {
-    buf List[Int]
+    buf List[int]
     cap CapBound
     l CursorIdx
     r CursorIdx
-    where len(buf) == cap && l <= r && r <= cap
+        where len(buf) == cap && l <= r && r <= cap
 }
 
 pub pure fn gb_new(cap CapBound) GapBuf
     ensures result.l == 0 && result.r == cap && result.cap == cap
 {
-    var b List[Int] = []
+    var b List[int] = []
     var i = 0
     while i < cap
         invariant 0 <= i && i <= cap && len(b) == i
@@ -28,7 +28,7 @@ pub pure fn gb_new(cap CapBound) GapBuf
     GapBuf { buf = b, cap = cap, l = 0, r = cap }
 }
 
-pub pure fn gb_len(g GapBuf) Int
+pub pure fn gb_len(g GapBuf) int
     requires g.l <= g.r && g.r <= g.cap
     ensures 0 <= result && result <= g.cap
 {
@@ -69,7 +69,7 @@ pub pure fn gb_move_right(g GapBuf) GapBuf
     }
 }
 
-pub pure fn gb_insert(g GapBuf, ch Int) GapBuf
+pub pure fn gb_insert(g GapBuf, ch int) GapBuf
     requires g.l < g.r && g.r <= g.cap
     ensures result.cap == g.cap && result.l == g.l + 1 && result.r == g.r
     ensures result.l + (result.cap - result.r) == g.l + (g.cap - g.r) + 1
@@ -87,7 +87,7 @@ pub pure fn gb_delete(g GapBuf) GapBuf
     GapBuf { buf = g.buf, cap = g.cap, l = g.l - 1, r = g.r }
 }
 
-pub fn main() Int {
+pub fn main() int {
     var g = gb_new(8)
     g = gb_insert(g, 65)
     g = gb_insert(g, 66)

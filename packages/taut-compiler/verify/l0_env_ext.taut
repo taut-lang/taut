@@ -12,12 +12,12 @@ import taut_compiler.syntax
 
 pub record AssumedDisj {
     pub expr        syntax.ExprId
-    pub polarity    Bool
+    pub polarity    bool
     pub subst_names List[Text]
     pub subst_exprs List[syntax.ExprId]
     pub self_var    Text
     pub vars        List[Text]
-    pub has_unknown Bool
+    pub has_unknown bool
 }
 
 /// Sound multi-variable linear inequality fact: `lin <= 0` (e.g. `off + width - blen <= 0`).
@@ -27,7 +27,7 @@ pub record LinLeFact {
 
 pub record BoolVarFact {
     pub name Text
-    pub val  Bool
+    pub val  bool
 }
 
 /// Sound Euclidean division fact for `var_name = numer_lin / divisor` where `numer_lin >= 0` and `divisor > 0`:
@@ -35,20 +35,20 @@ pub record BoolVarFact {
 pub record DivFact {
     pub var_name  Text
     pub numer_lin LinExpr
-    pub divisor   Int
+    pub divisor   int
 }
 
 /// Sound divisibility fact: `var_name % modulus == 0` for positive constant `modulus > 0`.
 pub record ModZeroFact {
     pub var_name Text
-    pub modulus  Int
+    pub modulus  int
 }
 
 /// Sound division upper-bound fact: `lhs_var <= numer_lin / divisor` with `numer_lin >= 0, divisor > 0`,
 /// implying exact integer inequality `lhs_var * divisor <= numer_lin`.
 pub record DivUbFact {
     pub lhs_var   Text
-    pub divisor   Int
+    pub divisor   int
     pub numer_lin LinExpr
 }
 
@@ -88,8 +88,8 @@ pub record L0EnvExt {
     pub non_int_vars       List[Text]
     pub custom_len_vars      List[Text]
     pub custom_len_elem_vars List[Text]
-    pub pure_bool_seeded   Bool
-    pub pure_bool_decls    List[Int]
+    pub pure_bool_seeded   bool
+    pub pure_bool_decls    List[int]
     pub non_inout_fns      List[Text]
     pub has_inout_fns      List[Text]
     pub views              ContainerViewState
@@ -105,8 +105,8 @@ pure fn collect_expr_var_deps(
     arena syntax.AstArena,
     eid syntax.ExprId,
     inout out List[Text],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 16 {
         return true
     }
@@ -173,7 +173,7 @@ pure fn collect_expr_var_deps(
     }
 }
 
-pure fn lin_eq_exact(a LinExpr, b LinExpr) Bool {
+pure fn lin_eq_exact(a LinExpr, b LinExpr) bool {
     match a.sub(b) {
         Some(d) => d.is_const() && d.const_val == 0
         None => false
@@ -215,7 +215,7 @@ impl L0EnvExt {
         }
     }
 
-    pure fn has_any_facts(self) Bool {
+    pure fn has_any_facts(self) bool {
         self.assumed_disjs.len() > 0 || self.bool_facts.len() > 0 || self.div_facts.len() > 0
             || self.mod_zero_facts.len() > 0 || self.div_ub_facts.len() > 0
             || self.sym_len_lin.len() > 0 || self.range_eq_facts.len() > 0
@@ -237,9 +237,9 @@ impl L0EnvExt {
     pure fn clear_for_key(
         inout self,
         target Text,
-        reset_own_binding Bool,
-        reset_own_len Bool,
-        reset_nested Bool
+        reset_own_binding bool,
+        reset_own_len bool,
+        reset_nested bool
     ) {
         if !self.has_any_facts() && !reset_own_binding && self.nominal_from_types.len() == 0 {
             return
@@ -664,7 +664,7 @@ impl L0EnvExt {
 }
 
 impl L0Env {
-    pure fn add_assumed_disj_pol(inout self, arena syntax.AstArena, eid syntax.ExprId, pol Bool) {
+    pure fn add_assumed_disj_pol(inout self, arena syntax.AstArena, eid syntax.ExprId, pol bool) {
         if !eid.is_some() || self.ext.assumed_disjs.len() >= 12 { return }
         var vars List[Text] = []
         if collect_expr_var_deps(arena, eid, vars, 0) { return }
@@ -687,7 +687,7 @@ impl L0Env {
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        pol Bool,
+        pol bool,
         subst_names List[Text],
         subst_exprs List[syntax.ExprId]
     ) {
@@ -747,7 +747,12 @@ impl L0Env {
             let rel = lin_terms_match_sign(ex, lin)
             if rel == -1 {
                 match v_checked_add(ex.const_val, lin.const_val) {
-                    Some(sc) => { if sc > 0 { self.unreachable = true; return } }
+                    Some(sc) => {
+                        if sc > 0 {
+                            self.unreachable = true
+                            return
+                        }
+                    }
                     None => {}
                 }
             } else if rel == 1 {
@@ -764,20 +769,20 @@ impl L0Env {
     }
 
     /// Returns `true` iff some stored `fact <= 0` (or 2-fact Farkas / `rel_le -> sym_lin` / scaled `rel_le`) implies `diff <= 0`.
-    pure fn proves_lin_le_via_facts(self, diff LinExpr) Bool {
+    pure fn proves_lin_le_via_facts(self, diff LinExpr) bool {
         if self.proves_lin_le_via_facts_fast(diff) { return true }
         if proves_lin_le_via_facts_ext(self, diff) { return true }
         diff.proves_scaled_rel_le_in_env(self)
     }
 
-    pure fn proves_lin_eq_zero_via_facts(self, diff LinExpr) Bool {
+    pure fn proves_lin_eq_zero_via_facts(self, diff LinExpr) bool {
         if !self.proves_lin_le_via_facts(diff) { return false }
         match diff.neg() { Some(nd) => self.proves_lin_le_via_facts(nd), None => false }
     }
 
     /// Records a point-in-time difference bound `lhs - rhs <= max_diff` even for variables mutated earlier
     /// (atomically cleared by `clear_for_key` on any subsequent mutation of `lhs` or `rhs`).
-    pure fn add_local_rel_le(inout self, lhs Text, rhs Text, max_diff Int) {
+    pure fn add_local_rel_le(inout self, lhs Text, rhs Text, max_diff int) {
         if lhs.is_empty() || rhs.is_empty() {
             return
         }
@@ -800,7 +805,7 @@ impl L0Env {
     }
 
     /// Tightest upper bound on `lhs - rhs` combining `rel_le` and `ext.local_rel_le` (up to 1-hop).
-    pure fn best_local_or_rel_le(self, lhs Text, rhs Text) Option[Int] {
+    pure fn best_local_or_rel_le(self, lhs Text, rhs Text) Option[int] {
         var best = self.best_diff_le(lhs, rhs)
         var i = 0
         while i < self.ext.local_rel_le.len() {
@@ -868,7 +873,7 @@ impl L0Env {
         None
     }
 
-    pure fn set_bool_fact(inout self, name Text, val Bool) {
+    pure fn set_bool_fact(inout self, name Text, val bool) {
         if name.is_empty() {
             return
         }
@@ -885,7 +890,7 @@ impl L0Env {
         self.ext.bool_facts.push(BoolVarFact { name = name, val = val })
     }
 
-    pure fn get_bool_fact(self, name Text) Option[Bool] {
+    pure fn get_bool_fact(self, name Text) Option[bool] {
         var i = 0
         while i < self.ext.bool_facts.len() {
             if self.ext.bool_facts[i].name == name {
@@ -896,7 +901,7 @@ impl L0Env {
         None
     }
 
-    pure fn set_div_fact(inout self, var_name Text, numer_lin LinExpr, divisor Int) {
+    pure fn set_div_fact(inout self, var_name Text, numer_lin LinExpr, divisor int) {
         if var_name.is_empty() || divisor <= 0 {
             return
         }
@@ -922,7 +927,7 @@ impl L0Env {
         None
     }
 
-    pure fn add_mod_zero(inout self, var_name Text, modulus Int) {
+    pure fn add_mod_zero(inout self, var_name Text, modulus int) {
         if var_name.is_empty() || modulus <= 0 {
             return
         }
@@ -936,7 +941,7 @@ impl L0Env {
         self.ext.mod_zero_facts.push(ModZeroFact { var_name = var_name, modulus = modulus })
     }
 
-    pure fn has_mod_zero(self, var_name Text, modulus Int) Bool {
+    pure fn has_mod_zero(self, var_name Text, modulus int) bool {
         var i = 0
         while i < self.ext.mod_zero_facts.len() {
             if self.ext.mod_zero_facts[i].var_name == var_name && self.ext.mod_zero_facts[i].modulus == modulus {
@@ -947,7 +952,7 @@ impl L0Env {
         false
     }
 
-    pure fn add_div_ub(inout self, lhs_var Text, divisor Int, numer_lin LinExpr) {
+    pure fn add_div_ub(inout self, lhs_var Text, divisor int, numer_lin LinExpr) {
         if lhs_var.is_empty() || divisor <= 0 {
             return
         }
@@ -994,7 +999,7 @@ impl L0Env {
         self.ext.elem_eq_facts.push(ElemRelFact { arr_a = arr_a, arr_b = arr_b, idx_var = idx_var })
     }
 
-    pure fn has_elem_eq(self, arr_a Text, arr_b Text, idx_var Text) Bool {
+    pure fn has_elem_eq(self, arr_a Text, arr_b Text, idx_var Text) bool {
         var i = 0
         while i < self.ext.elem_eq_facts.len() {
             let ef = self.ext.elem_eq_facts[i]
@@ -1022,7 +1027,7 @@ impl L0Env {
         arr_b Text,
         lo_lin LinExpr,
         hi_lin LinExpr
-    ) Bool {
+    ) bool {
         var i = 0
         while i < self.ext.elem_ne_witnesses.len() {
             let ef = self.ext.elem_ne_witnesses[i]
@@ -1060,10 +1065,10 @@ impl L0Env {
     pure fn record_var_type_tags(
         inout self,
         name Text,
-        is_int_scalar Bool,
-        is_exact_i64 Bool,
-        is_int_elem_arr Bool,
-        is_non_int Bool
+        is_int_scalar bool,
+        is_exact_i64 bool,
+        is_int_elem_arr bool,
+        is_non_int bool
     ) {
         if name.is_empty() { return }
         self.clear_var_type_tags(name)
@@ -1081,7 +1086,7 @@ impl L0Env {
         }
     }
 
-    pure fn record_custom_len_tags(inout self, name Text, has_custom_len Bool, elem_has_custom_len Bool) {
+    pure fn record_custom_len_tags(inout self, name Text, has_custom_len bool, elem_has_custom_len bool) {
         if name.is_empty() { return }
         if list_has_text(self.ext.custom_len_vars, name) && !has_custom_len {
             var k List[Text] = []
@@ -1152,7 +1157,7 @@ impl L0Env {
         }
     }
 
-    pure fn allows_nominal_from_identity(self, arena syntax.AstArena, lhs syntax.ExprId) Bool {
+    pure fn allows_nominal_from_identity(self, arena syntax.AstArena, lhs syntax.ExprId) bool {
         match arena_get_expr(arena, lhs) {
             Some(tn) => {
                 if tn.kind.tag() != syntax.ExprKind.ExIdent.tag() || self.has_binding_name(tn.text) {
@@ -1170,7 +1175,7 @@ impl L0Env {
 
 impl LinExpr {
     /// Returns `true` if any term in `self` references a variable whose root identifier is in `keys`.
-    pure fn mentions_any_root(self, keys List[Text]) Bool {
+    pure fn mentions_any_root(self, keys List[Text]) bool {
         var i = 0
         while i < self.terms.len() {
             if list_has_text(keys, key_root_ident(self.terms[i].name)) {
@@ -1188,8 +1193,8 @@ pure fn expr_is_proven_i64_in_env(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 12 || !eid.is_some() {
         return false
     }
@@ -1203,7 +1208,7 @@ pure fn expr_is_proven_i64_in_env(
             syntax.ExprKind.ExField => match expr_arr_key(arena, eid) {
                 Some(k) => list_has_text(env.ext.i64_vars, k)
                     || (!env.has_binding(key_root_ident(k)) && !list_has_text(env.ext.non_int_vars, k)
-                    && env.has_const_name(en.text))
+                        && env.has_const_name(en.text))
                 None => false
             }
             syntax.ExprKind.ExCall => extract_len_target_name(arena, eid).is_some()
@@ -1213,14 +1218,14 @@ pure fn expr_is_proven_i64_in_env(
                 (en.text == "len" && en.args.len() == 0 && env_allows_builtin_len(arena, en.lhs, env))
                     || (en.text == "byte_at" && en.args.len() == 1)
                     || (en.text == "raw" && en.args.len() == 0
-                    && env.allows_raw_identity(arena, en.lhs)
-                    && expr_is_proven_i64_in_env(arena, en.lhs, env, v_inc(depth)))
+                        && env.allows_raw_identity(arena, en.lhs)
+                        && expr_is_proven_i64_in_env(arena, en.lhs, env, v_inc(depth)))
             }
             syntax.ExprKind.ExUnary => en.un_op.tag() == syntax.UnOpKind.UnNeg.tag()
                 && expr_is_proven_i64_in_env(arena, en.lhs, env, v_inc(depth))
             syntax.ExprKind.ExBinary => en.bin_op.match(
                 syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
-                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                    | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
             ) && expr_is_proven_i64_in_env(arena, en.lhs, env, v_inc(depth))
                 && expr_is_proven_i64_in_env(arena, en.rhs, env, v_inc(depth))
             syntax.ExprKind.ExCast => {

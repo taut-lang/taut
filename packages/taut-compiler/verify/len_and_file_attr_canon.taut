@@ -9,7 +9,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Canonical builtin container category for Scheme A `xs.len()` == `len(xs)` parity.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum CanonContainerKind {
     CkNone = 0
@@ -21,7 +21,7 @@ pub enum CanonContainerKind {
 }
 
 impl CanonContainerKind {
-    pub pure fn is_builtin(self) Bool {
+    pub pure fn is_builtin(self) bool {
         match self {
             CanonContainerKind.CkNone => false
             CanonContainerKind.CkList | CanonContainerKind.CkSlice | CanonContainerKind.CkText
@@ -45,14 +45,14 @@ impl CanonContainerKind {
 /// and typed procedural helpers (`list_len`, `slice_len`, `str_len`, `bytes_len`).
 pub record CanonLenTarget {
     pub target_name Text
-    pub from_method Bool
+    pub from_method bool
 }
 
 /// Canonical classified AST container type + optional constant fixed-array length `[T; N]`.
 pub record ClassifiedContainer {
     pub kind       CanonContainerKind
-    pub fixed_len  Option[Int]
-    pub is_builtin Bool
+    pub fixed_len  Option[int]
+    pub is_builtin bool
 }
 
 impl ClassifiedContainer {
@@ -68,7 +68,7 @@ pub record D88FileAttrCanon {}
 impl D88FileAttrCanon {
     /// Returns `true` iff `path` is a safety-weakening, trust-assumption, ABI, or item-specific
     /// attribute strictly forbidden on `impl Type { ... }` blocks under `D-88`.
-    pub pure fn is_forbidden_impl_attr_path(path Text) Bool {
+    pub pure fn is_forbidden_impl_attr_path(path Text) bool {
         path.match("unsafe" | "verify.trusted" | "verify.assume" | "verify.axiom" | "ffi.export" | "mem.fip" | "test")
     }
 
@@ -95,7 +95,7 @@ impl D88FileAttrCanon {
         impl_name Text,
         attr syntax.AttrNode,
         inout diags List[Diag]
-    ) Bool {
+    ) bool {
         if D88FileAttrCanon.is_forbidden_impl_attr_path(attr.path) {
             diags.push(Diag.new(
                     DiagCode.E0701,
@@ -117,7 +117,7 @@ impl D88FileAttrCanon {
         true
     }
 
-    pure fn program_has_deny_warnings(arena syntax.AstArena, prog syntax.ProgramNode) Bool {
+    pure fn program_has_deny_warnings(arena syntax.AstArena, prog syntax.ProgramNode) bool {
         var di = 0
         while di < prog.decls.len()
             invariant di >= 0
@@ -207,7 +207,7 @@ pub record SchemeALenCanon {}
 
 impl SchemeALenCanon {
     /// Extracts the constant non-negative element count `N` from a fixed-size array AST type `[T; N]`.
-    pub pure fn extract_fixed_array_len(arena syntax.AstArena, tid syntax.TypeId) Option[Int]
+    pub pure fn extract_fixed_array_len(arena syntax.AstArena, tid syntax.TypeId) Option[int]
         ensures match result { Some(n) => n >= 0, None => true }
     {
         if tid.raw() < 1 {
@@ -267,7 +267,7 @@ impl SchemeALenCanon {
     }
 
     /// Returns `true` iff `name` refers to builtin `Slice[T]` (not shadowed by a user record/type/enum).
-    pub pure fn is_unshadowed_builtin_slice(raw_ty_name Text, effective_tn Text, types TypeTable) Bool
+    pub pure fn is_unshadowed_builtin_slice(raw_ty_name Text, effective_tn Text, types TypeTable) bool
         ensures raw_ty_name.len() == 0 && effective_tn.len() == 0 => !result
     {
         if raw_ty_name.len() == 0 && effective_tn.len() == 0 {
@@ -286,12 +286,12 @@ impl SchemeALenCanon {
     pure fn seed_param_container_len(
         arena syntax.AstArena,
         p syntax.ParamNode,
-        p_is_list Bool,
+        p_is_list bool,
         pty Ty,
         raw_ty_name Text,
         effective_tn Text,
         p_resolved_elem Text,
-        ptr_width_bits Int,
+        ptr_width_bits int,
         types TypeTable,
         clauses List[syntax.ExprId],
         inout env L0Env
@@ -472,7 +472,7 @@ impl SchemeALenCanon {
 
     /// Maps scalar & ALL FIVE canonical builtin container parameter types (`List[T]`, `Slice[T]`,
     /// `Text`, `Bytes`, and `[T; N]`) to official Lean 4.36.0 parameter types (`(lean_ty, is_container)`).
-    pub pure fn lean_param_type(arena syntax.AstArena, tid syntax.TypeId) Option[(Text, Bool)]
+    pub pure fn lean_param_type(arena syntax.AstArena, tid syntax.TypeId) Option[(Text, bool)]
         ensures match result { Some(_) => tid.raw() >= 1, None => true }
     {
         if tid.raw() < 1 {
@@ -587,7 +587,7 @@ impl SchemeALenCanon {
         arena syntax.AstArena,
         eid syntax.ExprId,
         container_params List[Text],
-        depth Int
+        depth int
     ) Option[Text] {
         if depth > 24 || !eid.is_some() {
             return None
@@ -712,7 +712,7 @@ impl SchemeALenCanon {
         arena syntax.AstArena,
         d syntax.DeclNode,
         b text.TextBuilder
-    ) Result[Int, Text] {
+    ) Result[int, Text] {
         if d.kind.tag() != syntax.DeclKind.DkFn.tag() || d.is_ghost || d.is_proof || d.clauses.len() == 0 {
             return Ok(0)
         }
@@ -756,7 +756,7 @@ impl SchemeALenCanon {
             pi = v_inc(pi)
         }
         let body_smt = SchemeALenCanon.emit_smt_expr(arena, body_eid, container_params, 0)
-            ?? return Err("FAIL-CLOSED: unsupported body expression in `" ++ d.name ++ "` for SMT-LIB2 export")
+        ?? return Err("FAIL-CLOSED: unsupported body expression in `" ++ d.name ++ "` for SMT-LIB2 export")
         hdr.push_line("(declare-const result " ++ ret_ty ++ ")")
         hdr.push_line("(assert (= result " ++ body_smt ++ "))")
         var ens_smts List[Text] = []
@@ -768,11 +768,11 @@ impl SchemeALenCanon {
             let ck = classify_fn_clause(src, arena, cid)
             if ck.tag() == FnClauseKind.FnRequires.tag() {
                 let rs = SchemeALenCanon.emit_smt_expr(arena, cid, container_params, 0)
-                    ?? return Err("FAIL-CLOSED: unsupported `requires` in `" ++ d.name ++ "` for SMT-LIB2 export")
+                ?? return Err("FAIL-CLOSED: unsupported `requires` in `" ++ d.name ++ "` for SMT-LIB2 export")
                 hdr.push_line("(assert " ++ rs ++ ")")
             } else if ck.tag() == FnClauseKind.FnEnsures.tag() {
                 let es = SchemeALenCanon.emit_smt_expr(arena, cid, container_params, 0)
-                    ?? return Err("FAIL-CLOSED: unsupported `ensures` in `" ++ d.name ++ "` for SMT-LIB2 export")
+                ?? return Err("FAIL-CLOSED: unsupported `ensures` in `" ++ d.name ++ "` for SMT-LIB2 export")
                 ens_smts.push(es)
             }
             ci = v_inc(ci)

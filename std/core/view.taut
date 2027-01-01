@@ -6,13 +6,13 @@
 /// Zero-copy borrowed window `[off, off + len)` into a `Bytes` buffer.
 pub record BytesView {
     data Bytes
-    off  Int
-    len  Int
-    where off >= 0 && len >= 0 && off <= len(data) && len <= len(data) - off
+    off  int
+    len  int
+        where off >= 0 && len >= 0 && off <= len(data) && len <= len(data) - off
 }
 
 /// Creates a clamped zero-copy view `[off, off + length)` over `buf`.
-pub pure fn bytes_view(buf Bytes, off Int, length Int) BytesView
+pub pure fn bytes_view(buf Bytes, off int, length int) BytesView
     ensures result.off >= 0 && result.len >= 0 && result.off + result.len <= len(buf)
 {
     let blen = len(buf)
@@ -23,7 +23,7 @@ pub pure fn bytes_view(buf Bytes, off Int, length Int) BytesView
 }
 
 /// Creates a zero-copy sub-view `[start, end)` relative to an existing `BytesView`.
-pub pure fn view_sub(v BytesView, start Int, end Int) BytesView
+pub pure fn view_sub(v BytesView, start int, end int) BytesView
     ensures result.off >= v.off && result.len >= 0 && result.len <= v.len
 {
     let st = if start < 0 { 0 } else if start > v.len { v.len } else { start }
@@ -32,15 +32,15 @@ pub pure fn view_sub(v BytesView, start Int, end Int) BytesView
 }
 
 /// Reads the byte at relative index `idx` (returns 0 if out of range).
-pub pure fn view_get(v BytesView, idx Int) Int
+pub pure fn view_get(v BytesView, idx int) int
     ensures (idx >= 0 && idx < v.len) || result == 0
 {
     if idx < 0 || idx >= v.len { return 0 }
-    bytes_get(v.data, v.off + idx).as(Int)
+    bytes_get(v.data, v.off + idx).as(int)
 }
 
 /// Zero-allocation byte-for-byte equality between two `BytesView`s.
-pub pure fn view_eq(a BytesView, b BytesView) Bool
+pub pure fn view_eq(a BytesView, b BytesView) bool
     ensures a.len == b.len || !result
 {
     if a.len != b.len { return false }
@@ -48,7 +48,7 @@ pub pure fn view_eq(a BytesView, b BytesView) Bool
 }
 
 /// Zero-allocation equality between a `BytesView` and a `Text` string.
-pub pure fn view_eq_text(v BytesView, s Text) Bool
+pub pure fn view_eq_text(v BytesView, s Text) bool
     ensures v.len == len(s) || !result
 {
     if v.len != len(s) { return false }
@@ -56,7 +56,7 @@ pub pure fn view_eq_text(v BytesView, s Text) Bool
 }
 
 /// Zero-allocation suffix match against a `Text` suffix.
-pub pure fn view_ends_with(v BytesView, suf Text) Bool
+pub pure fn view_ends_with(v BytesView, suf Text) bool
     ensures v.len >= len(suf) || !result
 {
     if v.len < suf.len() {
@@ -72,7 +72,7 @@ pub pure fn view_to_text(v BytesView) Text {
 }
 
 /// Computes an FNV-1a hash directly over the `BytesView` with zero allocations.
-pub pure fn view_fnv1a(v BytesView) Int
+pub pure fn view_fnv1a(v BytesView) int
     ensures result >= 0 && result <= 2166136261
 {
     var h = 2166136261
@@ -80,7 +80,7 @@ pub pure fn view_fnv1a(v BytesView) Int
     while i < v.len
         invariant 0 <= i && i <= v.len && h >= 0 && h <= 2166136261
     {
-        h = wrapping_mul(h ^ (bytes_get(v.data, v.off + i).as(Int)), 16777619) & 2147483647
+        h = wrapping_mul(h ^ (bytes_get(v.data, v.off + i).as(int)), 16777619) & 2147483647
         i += 1
     }
     h

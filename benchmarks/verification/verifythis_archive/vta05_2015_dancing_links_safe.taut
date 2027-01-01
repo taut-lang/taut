@@ -2,18 +2,18 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2015 Challenge 3 (`remove` + `restore`).
 // License: MIT
 
-pub pure fn dlx_remove_restore_roundtrip(n Int, x Int) Bool
+pub pure fn dlx_remove_restore_roundtrip(n int, x int) bool
     requires n >= 3 && n <= 10000
     requires 1 <= x && x < n - 1
     ensures result
 {
-    var left List[Int] = []
-    var right List[Int] = []
+    var left List[int] = []
+    var right List[int] = []
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
         invariant len(left) == i && len(right) == i
-        invariant forall k in 0..i: left[k] == k - 1 && right[k] == k + 1
+        invariant forall k in 0..i { left[k] == k - 1 && right[k] == k + 1 }
         decreases n - i
     {
         left.push(i - 1)
@@ -32,7 +32,7 @@ pub pure fn dlx_remove_restore_roundtrip(n Int, x Int) Bool
     right[lx] == x && left[rx] == x && left[x] == lx && right[x] == rx
 }
 
-pub fn main() Int {
+pub fn main() int {
     assert dlx_remove_restore_roundtrip(8, 3)
     0
 }

@@ -11,7 +11,7 @@ import std.text
 import taut_compiler.syntax
 
 /// Checks if `eid` mentions `"result"` or `old(...)` anywhere (0 `_ =>`).
-pure fn expr_mentions_result_or_old(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn expr_mentions_result_or_old(arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
     if depth > 16 || !eid.is_some() {
         return depth > 16
     }
@@ -103,10 +103,10 @@ pure fn extract_array_elem_key(arena syntax.AstArena, eid syntax.ExprId, env L0E
 pure fn collect_disj_branches(
     arena syntax.AstArena,
     eid syntax.ExprId,
-    polarity Bool,
+    polarity bool,
     inout out List[syntax.ExprId],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 8 || out.len() >= 8 || !eid.is_some() {
         return false
     }
@@ -138,13 +138,13 @@ pure fn collect_disj_branches(
 pure fn refine_env_from_cond_subst(
     arena syntax.AstArena,
     cond_id syntax.ExprId,
-    polarity Bool,
+    polarity bool,
     snames List[Text],
     sexprs List[syntax.ExprId],
     active_vars List[Text],
     visited List[Text],
     inout env L0Env,
-    depth Int
+    depth int
 ) {
     if depth > 36 || !cond_id.is_some() {
         return
@@ -510,8 +510,8 @@ pure fn refine_env_from_cond_subst(
         }
     }
     if both_int && (op_tag == syntax.BinOpKind.BinLe.tag() || op_tag == syntax.BinOpKind.BinLt.tag()
-        || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag()
-        || op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinNe.tag()) {
+            || op_tag == syntax.BinOpKind.BinGe.tag() || op_tag == syntax.BinOpKind.BinGt.tag()
+            || op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinNe.tag()) {
         refine_subst_or_cur_lin_cmp(arena, cn.lhs, cn.rhs, eff_snames, eff_sexprs, op_tag, env)
     }
     // Division upper-bound refinement: `v <= numer / d` (or `!(v > numer / d)`) with `numer >= 0, d > 0`
@@ -636,8 +636,8 @@ pure fn refine_cmp_pair_subst(
     r_raw syntax.ExprId,
     snames List[Text],
     sexprs List[syntax.ExprId],
-    op_tag UInt8,
-    both_int Bool,
+    op_tag u8,
+    both_int bool,
     inout env L0Env
 ) {
     let lname_opt = resolve_subst_arr_key(arena, l_raw, snames, sexprs, env, 0)
@@ -841,7 +841,7 @@ pure fn refine_cmp_pair_subst(
 }
 
 impl L0Verifier {
-    pure fn expr_mentions_mutated_param(self, arena syntax.AstArena, eid syntax.ExprId, env L0Env) Bool {
+    pure fn expr_mentions_mutated_param(self, arena syntax.AstArena, eid syntax.ExprId, env L0Env) bool {
         var vars List[Text] = []
         if collect_expr_var_deps(arena, eid, vars, 0) {
             return true
@@ -864,7 +864,7 @@ impl L0Verifier {
         arena syntax.AstArena,
         eid syntax.ExprId,
         env L0Env
-    ) Bool {
+    ) bool {
         var vars List[Text] = []
         if collect_expr_var_deps(arena, eid, vars, 0) {
             return false
@@ -895,7 +895,7 @@ impl L0Verifier {
         assumed_entry L0Env,
         cons_eid syntax.ExprId,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         let prev_sup = self.suppress_diags
         self.suppress_diags = true
@@ -914,15 +914,15 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         pred_eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         goal_snames List[Text],
         goal_sexprs List[syntax.ExprId],
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) Option[AtomicCheckRes] {
         if depth > 6 || env.ext.assumed_disjs.len() == 0 {
             return None
@@ -994,7 +994,7 @@ impl L0Verifier {
         None
     }
 
-    pure fn expr_has_any_mutated_var(self, arena syntax.AstArena, eid syntax.ExprId, env L0Env) Bool {
+    pure fn expr_has_any_mutated_var(self, arena syntax.AstArena, eid syntax.ExprId, env L0Env) bool {
         var vars List[Text] = []
         if collect_expr_var_deps(arena, eid, vars, 0) {
             return true
@@ -1007,13 +1007,13 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         pred_eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) Option[AtomicCheckRes] {
         self.verify_goal_via_assumed_disj(
             arena, pred_eid, polarity, [], [], env, ret_eid, ret_iv, allow_result, types, depth
@@ -1024,12 +1024,12 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         snames List[Text],
         sexprs List[syntax.ExprId],
         env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if depth > 12 || !eid.is_some() {
             return AtomicCheckRes.unsupported("substituted predicate depth limit")
@@ -1220,7 +1220,8 @@ impl L0Env {
         var pass = 0
         while pass < 2 {
             var changed = false
-            var i = 0; let n_rl = self.rel_le.len()
+            var i = 0
+            let n_rl = self.rel_le.len()
             while i < n_rl && i < self.rel_le.len() {
                 let r = self.rel_le[i]
                 let aiv = self.get(r.lhs)
@@ -1271,7 +1272,8 @@ impl L0Env {
         var pass = 0
         while pass < 3 {
             var changed = false
-            var i = 0; let n_sl = self.sym_lin.len()
+            var i = 0
+            let n_sl = self.sym_lin.len()
             while i < n_sl && i < self.sym_lin.len() {
                 let sb = self.sym_lin[i]
                 let ev = sb.lin.eval_interval(self)
@@ -1295,7 +1297,7 @@ impl L0Env {
     }
 }
 
-pure fn expr_is_ident_named(arena syntax.AstArena, eid syntax.ExprId, name Text) Bool {
+pure fn expr_is_ident_named(arena syntax.AstArena, eid syntax.ExprId, name Text) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == name
         None => false
@@ -1335,7 +1337,7 @@ pure fn unwrap_nominal_from_expr(arena syntax.AstArena, eid syntax.ExprId, env L
     eid
 }
 
-pure fn expr_is_bool_compound(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn expr_is_bool_compound(arena syntax.AstArena, eid syntax.ExprId) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.match(syntax.ExprKind.ExBool | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists |
@@ -1348,8 +1350,8 @@ pure fn expr_is_bool_compound(arena syntax.AstArena, eid syntax.ExprId) Bool {
             if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
                 return en.bin_op.match(
                     syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
-                    | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
-                    | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr
+                        | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                        | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr
                 )
             }
             false
@@ -1382,9 +1384,19 @@ impl L0Verifier {
         var q_eid = syntax.ExprId.none()
         var d = 0
         match eval_const_int_in_env(arena, en.rhs, env, 0) {
-            Some(c) => { if c > 0 { q_eid = en.lhs; d = c } }
+            Some(c) => {
+                if c > 0 {
+                    q_eid = en.lhs
+                    d = c
+                }
+            }
             None => match eval_const_int_in_env(arena, en.lhs, env, 0) {
-                Some(c) => { if c > 0 { q_eid = en.rhs; d = c } }
+                Some(c) => {
+                    if c > 0 {
+                        q_eid = en.rhs
+                        d = c
+                    }
+                }
                 None => {}
             }
         }
@@ -1412,13 +1424,13 @@ impl L0Verifier {
         arena syntax.AstArena,
         res AtomicCheckRes,
         ant_eid syntax.ExprId,
-        ant_pol Bool,
+        ant_pol bool,
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if res.status.tag() != ClauseStatus.Refuted.tag() {
             return res

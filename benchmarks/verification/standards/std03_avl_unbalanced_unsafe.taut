@@ -3,17 +3,17 @@
 // License: MIT
 
 pub record AvlNode {
-    lh Int
-    rh Int
-    height Int
-    where 0 <= lh && lh <= 60
+    lh int
+    rh int
+    height int
+        where 0 <= lh && lh <= 60
         && 0 <= rh && rh <= 60
         && lh - rh >= -1 && lh - rh <= 1
         && height == 1 + (if lh >= rh { lh } else { rh })
 }
 
 // BUG: skips rotation when `lh = r + 2`, violating AVL balance factor `|lh - rh| <= 1`!
-pub pure fn avl_unbalanced_construct(r Int) AvlNode
+pub pure fn avl_unbalanced_construct(r int) AvlNode
     requires 0 <= r && r <= 40
 {
     AvlNode { lh = r + 2, rh = r, height = r + 3 }

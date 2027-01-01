@@ -13,7 +13,7 @@ import std.verify
 
 /// Pinned kernel: every lexer iteration strictly advances `pos` without exceeding `limit`.
 @verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_lex_step_progress")
-pub pure fn lex_step_progress(pos Int, next_pos Int, limit Int) Bool
+pub pure fn lex_step_progress(pos int, next_pos int, limit int) bool
     ensures result == (pos >= 0 && next_pos > pos && next_pos <= limit)
 {
     pos >= 0 && next_pos > pos && next_pos <= limit
@@ -21,37 +21,37 @@ pub pure fn lex_step_progress(pos Int, next_pos Int, limit Int) Bool
 
 /// Pinned kernel: emitted token span stays ordered and inside `[0, limit]`.
 @verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_lex_span_within")
-pub pure fn lex_span_within(start Int, end Int, limit Int) Bool
+pub pure fn lex_span_within(start int, end int, limit int) bool
     ensures result == (0 <= start && start <= end && end <= limit)
 {
     0 <= start && start <= end && end <= limit
 }
 
-pure fn is_ascii_digit(b Int) Bool {
+pure fn is_ascii_digit(b int) bool {
     b >= b'0' && b <= b'9'
 }
 
-pure fn is_hex_digit(b Int) Bool {
+pure fn is_hex_digit(b int) bool {
     (b >= b'0' && b <= b'9') || (b >= b'a' && b <= b'f') || (b >= b'A' && b <= b'F')
 }
 
-pure fn is_bin_digit(b Int) Bool {
+pure fn is_bin_digit(b int) bool {
     b == b'0' || b == b'1'
 }
 
-pure fn is_oct_digit(b Int) Bool {
+pure fn is_oct_digit(b int) bool {
     b >= b'0' && b <= b'7'
 }
 
-pure fn is_ident_start(b Int) Bool {
+pure fn is_ident_start(b int) bool {
     (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_'
 }
 
-pure fn is_ident_cont(b Int) Bool {
+pure fn is_ident_cont(b int) bool {
     is_ident_start(b) || is_ascii_digit(b)
 }
 
-pure fn hex_nibble(b Int) Int {
+pure fn hex_nibble(b int) int {
     if b >= b'0' && b <= b'9' {
         b - b'0'
     } else if b >= b'a' && b <= b'f' {
@@ -63,7 +63,7 @@ pure fn hex_nibble(b Int) Int {
     }
 }
 
-pure fn all_indent_ws(s Text) Bool {
+pure fn all_indent_ws(s Text) bool {
     let n = s.len()
     var i = 0
     while i < n {
@@ -151,7 +151,7 @@ pure fn unescape_triple_body(s Text) Text {
 /// strips closing-delimiter indentation (when closing `"""` is on its own whitespace-only line),
 /// strips the trailing newline before the closing delimiter line, fails closed (`E0002`) when a
 /// non-blank content line has less indentation than the closing `"""`, and decodes escapes unless `is_raw`.
-pub pure fn dedent_triple_string(raw Text, has_leading_nl Bool, is_raw Bool, sp Span) Result[Text, SyntaxError]
+pub pure fn dedent_triple_string(raw Text, has_leading_nl bool, is_raw bool, sp Span) Result[Text, SyntaxError]
     ensures match result { Ok(_) => true, Err(_) => !(is_raw && raw.len() == 0) }
 {
     let rlen = raw.len()
@@ -266,10 +266,10 @@ pub pure fn keyword_kind(word Text) TokKind {
 
 pub record Lexer {
     pub src     Text
-    pub src_len Int
-    pub pos     Int
-    pub line    Int
-    pub col     Int
+    pub src_len int
+    pub pos     int
+    pub line    int
+    pub col     int
 }
 
 impl Lexer {
@@ -311,11 +311,11 @@ impl Lexer {
         Ok(toks)
     }
 
-    pure fn at_eof(self) Bool {
+    pure fn at_eof(self) bool {
         self.pos >= self.src_len
     }
 
-    pure fn peek_byte(self) Int {
+    pure fn peek_byte(self) int {
         if self.pos >= 0 && self.pos < self.src_len {
             self.src.byte_at(self.pos)
         } else {
@@ -323,7 +323,7 @@ impl Lexer {
         }
     }
 
-    pure fn peek_at(self, offset Int) Int {
+    pure fn peek_at(self, offset int) int {
         if self.pos < 0 || offset < 0 {
             return -1
         }
@@ -343,7 +343,7 @@ impl Lexer {
         }
     }
 
-    pure fn advance_same_line(inout self, target_pos Int) {
+    pure fn advance_same_line(inout self, target_pos int) {
         if target_pos > self.pos && target_pos <= self.src_len && self.pos >= 0 {
             let delta = target_pos - self.pos
             self.pos = target_pos
@@ -355,7 +355,7 @@ impl Lexer {
         }
     }
 
-    pure fn bump_byte(inout self) Int {
+    pure fn bump_byte(inout self) int {
         if self.pos < 0 || self.pos >= self.src_len {
             return -1
         }
@@ -371,7 +371,7 @@ impl Lexer {
         ch
     }
 
-    pure fn make_span(self, start Int, sline Int, scol Int) Span {
+    pure fn make_span(self, start int, sline int, scol int) Span {
         let end = self.pos
         if lex_span_within(start, end, self.src_len) {
             Span.new(start, end, sline, scol)
@@ -380,7 +380,7 @@ impl Lexer {
         }
     }
 
-    pure fn slice_src(self, start Int, end Int) Text {
+    pure fn slice_src(self, start int, end int) Text {
         if start >= 0 && start <= end && end <= self.src_len {
             self.src[start..end]
         } else {
@@ -388,7 +388,7 @@ impl Lexer {
         }
     }
 
-    pure fn lex_block_comment(inout self, sbuf Bytes) Result[Bool, SyntaxError]
+    pure fn lex_block_comment(inout self, sbuf Bytes) Result[bool, SyntaxError]
         ensures self.src_len == old(self.src_len)
     {
         let start = self.pos
@@ -432,10 +432,10 @@ impl Lexer {
     pure fn lex_triple_string(
         inout self,
         sbuf Bytes,
-        is_raw Bool,
-        start Int,
-        sline Int,
-        scol Int
+        is_raw bool,
+        start int,
+        sline int,
+        scol int
     ) Result[Token, SyntaxError]
         ensures self.src_len == old(self.src_len)
     {
@@ -502,11 +502,11 @@ impl Lexer {
         inout self,
         sbuf Bytes,
         kind TokKind,
-        forbid_nul Bool,
-        is_raw Bool,
-        start Int,
-        sline Int,
-        scol Int
+        forbid_nul bool,
+        is_raw bool,
+        start int,
+        sline int,
+        scol int
     ) Result[Token, SyntaxError]
         ensures self.src_len == old(self.src_len)
     {
@@ -623,7 +623,7 @@ impl Lexer {
         Err(SyntaxError.new("E0002", "unterminated string literal", self.make_span(start, sline, scol)))
     }
 
-    pure fn lex_byte_char(inout self, start Int, sline Int, scol Int) Result[Token, SyntaxError] {
+    pure fn lex_byte_char(inout self, start int, sline int, scol int) Result[Token, SyntaxError] {
         // Consumes `b'`
         discard self.bump_byte()
         discard self.bump_byte()
@@ -677,7 +677,7 @@ impl Lexer {
         Ok(Token.new(TokKind.IntLit, text.from_int(byte_val), self.make_span(start, sline, scol)))
     }
 
-    pure fn lex_fstring(inout self, start Int, sline Int, scol Int) Result[Token, SyntaxError] {
+    pure fn lex_fstring(inout self, start int, sline int, scol int) Result[Token, SyntaxError] {
         // Consumes `f`
         discard self.bump_byte()
         let is_triple = self.peek_byte() == b'"' && self.peek_at(1) == b'"' && self.peek_at(2) == b'"'
@@ -792,7 +792,7 @@ impl Lexer {
         Ok(Token.new(TokKind.FStrLit, self.slice_src(body_start, body_end), self.make_span(start, sline, scol)))
     }
 
-    pure fn lex_number(inout self, sbuf Bytes, start Int, sline Int, scol Int) Result[Token, SyntaxError]
+    pure fn lex_number(inout self, sbuf Bytes, start int, sline int, scol int) Result[Token, SyntaxError]
         ensures self.src_len == old(self.src_len)
     {
         let slen0 = self.src_len
@@ -880,7 +880,7 @@ impl Lexer {
         Ok(Token.new(kind, self.slice_src(start, self.pos), self.make_span(start, sline, scol)))
     }
 
-    pure fn lex_operator(inout self, start Int, sline Int, scol Int) Result[Token, SyntaxError] {
+    pure fn lex_operator(inout self, start int, sline int, scol int) Result[Token, SyntaxError] {
         let c0 = self.bump_byte()
         let c1 = self.peek_byte()
         let c2 = self.peek_at(1)
@@ -1082,7 +1082,7 @@ impl Lexer {
             let start = self.pos
             let sline = self.line
             let scol = self.col
-            let ch = sbuf.get(start).as(Int)
+            let ch = sbuf.get(start).as(int)
             if ch == 32 || ch == 9 || ch == 13 {
                 let next_pos = LexerSimd.scan_horiz_ws_bytes(sbuf, start, slen0)
                 self.advance_same_line(next_pos)
@@ -1097,7 +1097,7 @@ impl Lexer {
             }
             // Fast inline path for common identifiers (most frequent token class in source code)
             if (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || ch == b'_' {
-                if !(ch.match(b'c' | b'b' | b'r' | b'f') && start + 1 < slen0 && (sbuf.get(start + 1).as(Int) == b'"' || (ch == b'b' && sbuf.get(start + 1).as(Int) == b'\''))) {
+                if !(ch.match(b'c' | b'b' | b'r' | b'f') && start + 1 < slen0 && (sbuf.get(start + 1).as(int) == b'"' || (ch == b'b' && sbuf.get(start + 1).as(int) == b'\''))) {
                     let end_pos = LexerSimd.scan_ident_cont_bytes(sbuf, start + 1, slen0)
                     self.advance_same_line(end_pos)
                     let word = src[start..self.pos]
@@ -1157,7 +1157,7 @@ impl Lexer {
                 tokens.push(Token.new(TokKind.At, "@", Span.new(start, self.pos, sline, scol)))
                 continue
             }
-            if ch == b'.' && (start + 1 >= slen0 || sbuf.get(start + 1).as(Int) != b'.') {
+            if ch == b'.' && (start + 1 >= slen0 || sbuf.get(start + 1).as(int) != b'.') {
                 self.advance_same_line(start + 1)
                 tokens.push(Token.new(TokKind.Dot, ".", Span.new(start, self.pos, sline, scol)))
                 continue

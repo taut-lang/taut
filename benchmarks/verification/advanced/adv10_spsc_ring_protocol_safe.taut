@@ -15,12 +15,12 @@ pub enum SpscRej {
 }
 
 pub record SpscRing {
-    head Int
-    tail Int
-    cap Int
-    produced Int
-    consumed Int
-    where 0 <= head && head <= 1000
+    head int
+    tail int
+    cap int
+    produced int
+    consumed int
+        where 0 <= head && head <= 1000
         && 0 <= tail && tail <= 1000
         && 1 <= cap && cap <= 64
         && 0 <= produced && produced <= 1000
@@ -35,7 +35,7 @@ pub pure fn spsc_evs(s SpscRing) List[SpscEv] {
     [Produce, Consume]
 }
 
-pub pure fn inv_spsc_bounds(s SpscRing) Bool {
+pub pure fn inv_spsc_bounds(s SpscRing) bool {
     let diff = s.head - s.tail
     diff >= 0 && diff <= s.cap && s.produced - s.consumed == diff
 }
@@ -83,7 +83,7 @@ impl StateMachine for SpscRing {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let s0 = init_spsc()
     let s1 = match s0.step(Produce) { Ok(v) => v, Err(_) => s0 }
     let s2 = match s1.step(Consume) { Ok(v) => v, Err(_) => s1 }

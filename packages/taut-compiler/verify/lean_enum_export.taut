@@ -63,7 +63,7 @@ pure fn resolve_lean_enum_variant(
     enums List[LeanEnumDef],
     opt_enum Text,
     var_name Text
-) Option[(Text, Text, Int)] {
+) Option[(Text, Text, int)] {
     var hits = 0
     var found_e = ""
     var found_v = ""
@@ -144,7 +144,7 @@ pure fn lean_param_type_with_enums_opt(
     arena syntax.AstArena,
     tid syntax.TypeId,
     enums List[LeanEnumDef]
-) Option[(Text, Bool, Bool)] {
+) Option[(Text, bool, bool)] {
     match lean_param_type_with_containers_opt(arena, tid) {
         Some((pt, is_c)) => Some((pt, is_c, false))
         None => {
@@ -188,8 +188,8 @@ pure fn collect_lean_pat_alts(
     pid syntax.PatId,
     enums List[LeanEnumDef],
     inout out List[Text],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 16 || !pid.is_some() {
         return false
     }
@@ -266,10 +266,10 @@ pure fn collect_lean_pat_alts(
 pure fn emit_lean_match_expr(
     arena syntax.AstArena,
     en syntax.ExprNode,
-    as_prop Bool,
+    as_prop bool,
     container_params List[Text],
     enums List[LeanEnumDef],
-    depth Int
+    depth int
 ) Option[Text] {
     if en.arms.len() == 0 || !en.lhs.is_some() {
         return None
@@ -340,8 +340,8 @@ pure fn pat_matches_unit_enum_variant(
     enums List[LeanEnumDef],
     enum_name Text,
     var_name Text,
-    depth Int
-) Option[Bool] {
+    depth int
+) Option[bool] {
     if depth > 16 || !pid.is_some() {
         return None
     }
@@ -394,23 +394,23 @@ pure fn pat_matches_unit_enum_variant(
 /// Exact concrete evaluator for finite-domain pure unit-enum expressions given single enum binding
 /// `param_name = (enum_name, var_idx)` and optional `result` binding `(has_res, res_is_bool, res_b, res_i, res_ev)`.
 record EnumEvalVal {
-    pub kind     Int // 0 = Bool, 1 = Int, 2 = EnumVariant
-    pub bval     Bool
-    pub ival     Int
+    pub kind     int // 0 = Bool, 1 = Int, 2 = EnumVariant
+    pub bval     bool
+    pub ival     int
     pub enum_nm  Text
-    pub var_idx  Int
+    pub var_idx  int
 }
 
 impl EnumEvalVal {
-    pure fn of_bool(b Bool) EnumEvalVal {
+    pure fn of_bool(b bool) EnumEvalVal {
         EnumEvalVal { kind = 0, bval = b, ival = 0, enum_nm = "", var_idx = -1 }
     }
 
-    pure fn of_int(v Int) EnumEvalVal {
+    pure fn of_int(v int) EnumEvalVal {
         EnumEvalVal { kind = 1, bval = false, ival = v, enum_nm = "", var_idx = -1 }
     }
 
-    pure fn of_enum(en Text, vi Int) EnumEvalVal {
+    pure fn of_enum(en Text, vi int) EnumEvalVal {
         EnumEvalVal { kind = 2, bval = false, ival = 0, enum_nm = en, var_idx = vi }
     }
 }
@@ -421,10 +421,10 @@ pure fn eval_unit_enum_expr_concrete(
     enums List[LeanEnumDef],
     param_name Text,
     enum_name Text,
-    var_idx Int,
-    has_res Bool,
+    var_idx int,
+    has_res bool,
     res_val EnumEvalVal,
-    depth Int
+    depth int
 ) Option[EnumEvalVal] {
     if depth > 24 || !eid.is_some() {
         return None
@@ -814,8 +814,8 @@ pure fn build_enum_contract_kernel_steps_json(
     //   Clause 0: `(v_1 ∨ v_2 ∨ ... ∨ v_k)` (exhaustiveness of finite enum variants)
     //   Clauses 1..k: `(-v_i)` (negated ensures refuted under concrete case `v_i`)
     //   RUP lemma: `[]` (empty clause derived directly by unit propagation!)
-    var cls List[List[Int]] = []
-    var exh List[Int] = []
+    var cls List[List[int]] = []
+    var exh List[int] = []
     vi = 0
     while vi < ed.variants.len() {
         exh.push(v_inc(vi))
@@ -829,8 +829,8 @@ pure fn build_enum_contract_kernel_steps_json(
     }
     discard ret_lean_ty
     Ok("[{\"rule\":\"resolution_unsat\",\"clauses\":"
-        ++ cnf_int_matrix_to_json(cls)
-        ++ ",\"rup_lemmas\":[[]]}]")
+            ++ cnf_int_matrix_to_json(cls)
+            ++ ",\"rup_lemmas\":[[]]}]")
 }
 
 /// Emits O(1) non-splitting tactics for multi-parameter or large-enum theorems (preventing O(N^2)/O(N^3)
@@ -838,7 +838,7 @@ pure fn build_enum_contract_kernel_steps_json(
 pure fn lean_emit_enum_proof_tactic(
     tb text.TextBuilder,
     fn_id Text,
-    imp_cnt Int,
+    imp_cnt int,
     enum_params List[Text],
     enums List[LeanEnumDef],
     enum_param_tys List[Text]
@@ -901,7 +901,7 @@ pure fn lean_build_contract_steps_with_enums(
     req_hyps List[Text],
     ens_cid syntax.ExprId,
     ens_prop Text,
-    ens_is_eq_body Bool
+    ens_is_eq_body bool
 ) Result[Text, Text] {
     if enum_params.len() == 1 && enum_param_tys.len() > 0 && d.params.len() == 1 && !ens_is_eq_body {
         return build_enum_contract_kernel_steps_json(
@@ -924,7 +924,7 @@ pure fn lean_export_impl_block_obligations(
     inout full_b text.TextBuilder,
     inout def_acc Text,
     inout obls List[LeanExportObligation]
-) Result[Int, Text] {
+) Result[int, Text] {
     let is_enum_impl = find_lean_enum(unit_enums, d.name).is_some()
     var added_total = 0
     var mi = 0
@@ -973,7 +973,7 @@ pure fn lean_collect_param_for_export(
     inout enum_params List[Text],
     inout enum_param_tys List[Text],
     inout container_params List[Text]
-) Result[Bool, Text] {
+) Result[bool, Text] {
     if p.is_inout {
         return Err("FAIL-CLOSED: `inout` parameter `" ++ p.name ++ "` on `" ++ qual_name ++ "` with contracts cannot be exported to Lean 4")
     }

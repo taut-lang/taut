@@ -29,24 +29,24 @@ Authoritative v0.8.0 reference for writing idiomatic, CI-verified Taut programs,
 
 ### 1. Nominal `type`, Transparent `alias`, Parameterized Refinements (`D-80`) & OOP `impl`
 ```taut
-pub type Port = Int where self >= 1 && self <= 65535
-pub alias Score = Float64 where is_finite(self)
+pub type Port = int where self >= 1 && self <= 65535
+pub alias Score = f64 where is_finite(self)
 
 pub record Counter {
-    limit Int
-    value Int
+    limit int
+    value int
     where limit > 0 && limit <= 1000000 && value >= 0 && value <= 1000000
 }
 
 impl Counter {
-    pub pure fn new(limit Int) Counter
+    pub pure fn new(limit int) Counter
         requires limit > 0 && limit <= 1000000
         ensures result.value == 0 && result.limit == limit
     {
         Counter { limit = limit, value = 0 }
     }
 
-    pub fn try_inc(inout self) Bool {
+    pub fn try_inc(inout self) bool {
         if self.value < self.limit && self.value < 1000000 {
             self.value = self.value + 1
             return true
@@ -55,7 +55,7 @@ impl Counter {
     }
 }
 
-pub pure fn clamp_nonneg(x NonNegative[Int], score Finite[Float64]) NonNegative[Int]
+pub pure fn clamp_nonneg(x NonNegative[int], score Finite[f64]) NonNegative[int]
     ensures result >= 0
 {
     let _ok = score == score
@@ -65,28 +65,28 @@ pub pure fn clamp_nonneg(x NonNegative[Int], score Finite[Float64]) NonNegative[
 
 ### 2. Chained Casts, `.match(...)`, `??`, and `?`
 ```taut
-pub pure fn is_ascii_space(b UInt8) Bool {
+pub pure fn is_ascii_space(b u8) bool {
     b.match(32u8 | 9u8 | 10u8 | 13u8)
 }
 
-pub pure fn safe_casts(x Int) UInt32
+pub pure fn safe_casts(x int) u32
     requires x >= 0 && x <= 255
 {
-    let narrowed = x.as(UInt8)
-    let maybe_u8 = x.as?(UInt8) ?? 0u8
-    let checked = x.as!(UInt8)
-    let wide = narrowed.as(Int) + maybe_u8.as(Int) + checked.as(Int)
-    wide.wrapping_as(UInt32)
+    let narrowed = x.as(u8)
+    let maybe_u8 = x.as?(u8) ?? 0u8
+    let checked = x.as!(u8)
+    let wide = narrowed.as(int) + maybe_u8.as(int) + checked.as(int)
+    wide.wrapping_as(u32)
 }
 
-pub pure fn parse_positive(raw Int) Result[Int, Text] {
+pub pure fn parse_positive(raw int) Result[int, Text] {
     if raw <= 0 || raw > 1000000 {
         return Err("must be in 1..=1000000")
     }
     Ok(raw)
 }
 
-pub pure fn double_positive(raw Int) Result[Int, Text] {
+pub pure fn double_positive(raw int) Result[int, Text] {
     let v = parse_positive(raw)?
     if v >= 1 && v <= 1000000 {
         return Ok(v + v)
@@ -97,14 +97,14 @@ pub pure fn double_positive(raw Int) Result[Int, Text] {
 
 ### 3. Postfix `expr.await`
 ```taut
-async fn fetch_metric(x Int) Int
+async fn fetch_metric(x int) int
     requires x >= 0 && x <= 1000
     ensures result == x + 1
 {
     x + 1
 }
 
-pub async fn run_pipeline(x Int) Int
+pub async fn run_pipeline(x int) int
     requires x >= 0 && x <= 1000
 {
     let a = fetch_metric(x).await
@@ -118,28 +118,28 @@ import std.ffi
 
 @ffi.repr(C)
 pub record PacketHdr {
-    pub magic UInt32
-    pub flags UInt32
-    pub length UInt64
+    pub magic u32
+    pub flags u32
+    pub length u64
 }
 
-pub const PACKET_SIZE Int = PacketHdr.type.size
-pub const PACKET_ALIGN Int = PacketHdr.type.align
+pub const PACKET_SIZE int = PacketHdr.type.size
+pub const PACKET_ALIGN int = PacketHdr.type.align
 pub const PACKET_NAME Text = PacketHdr.type.name
-pub const OFF_LENGTH Int = PacketHdr.type.offset_of(length)
+pub const OFF_LENGTH int = PacketHdr.type.offset_of(length)
 ```
 
 ### 5. Algebraic Integer Types (`D-86`) & Indexed `for i, x in xs`
 ```taut
 @verify.checkfree
-pub pure fn mix_hash(seed Wrapping[UInt32], delta Wrapping[UInt32]) Wrapping[UInt32] {
-    var h Wrapping[UInt32] = seed
+pub pure fn mix_hash(seed Wrapping[u32], delta Wrapping[u32]) Wrapping[u32] {
+    var h Wrapping[u32] = seed
     h = (h ^ delta) * 16777619
     h
 }
 
 @verify.checkfree
-pub pure fn clamp_and_mod(a Saturating[UInt8], m ModInt[7]) Int
+pub pure fn clamp_and_mod(a Saturating[u8], m ModInt[7]) int
     ensures result >= 0 && result < 7
 {
     let _clamped = a + 20
@@ -147,12 +147,12 @@ pub pure fn clamp_and_mod(a Saturating[UInt8], m ModInt[7]) Int
     y.raw()
 }
 
-pub pure fn sum_bounded(xs List[UInt8]) Int
+pub pure fn sum_bounded(xs List[u8]) int
     requires len(xs) <= 1000
 {
     var acc = 0
     for i, b in xs {
-        let v = b.as(Int)
+        let v = b.as(int)
         if i >= 0 && acc >= 0 && acc <= 1000000 {
             acc = acc + v
         }

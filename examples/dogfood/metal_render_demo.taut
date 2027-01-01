@@ -9,12 +9,12 @@ import std.os.io
 import std.text
 import taut_gpu.metal as gpu
 
-pure fn px_channel(rgba Bytes, width Int, x Int, y Int, ch Int) Int {
+pure fn px_channel(rgba Bytes, width int, x int, y int, ch int) int {
     let offset = (y * width + x) * 4 + ch
-    rgba[offset].as(Int)
+    rgba[offset].as(int)
 }
 
-pub fn main() Int {
+pub fn main() int {
     if !gpu.gpu_init() {
         io.println("ERROR: Metal GPU device unavailable")
         return 1

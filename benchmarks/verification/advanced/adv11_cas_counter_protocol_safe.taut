@@ -18,12 +18,12 @@ pub enum CasRej {
 }
 
 pub record CasCounter {
-    shared Int
-    w1_snap Int
-    w2_snap Int
-    w1_done Int
-    w2_done Int
-    where 0 <= shared && shared <= 100
+    shared int
+    w1_snap int
+    w2_snap int
+    w1_done int
+    w2_done int
+        where 0 <= shared && shared <= 100
         && -1 <= w1_snap && w1_snap <= 100
         && -1 <= w2_snap && w2_snap <= 100
         && 0 <= w1_done && w1_done <= 10
@@ -42,7 +42,7 @@ pub pure fn buggy_cas_evs(s CasCounter) List[CasEv] {
     [W1Read, W1Cas, W2Read, W2UnsyncWrite]
 }
 
-pub pure fn inv_no_lost_update(s CasCounter) Bool {
+pub pure fn inv_no_lost_update(s CasCounter) bool {
     s.shared == s.w1_done + s.w2_done
 }
 
@@ -112,7 +112,7 @@ impl StateMachine for CasCounter {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let s0 = init_cas()
     let s1 = match s0.step(W1Read) { Ok(v) => v, Err(_) => s0 }
     let s2 = match s1.step(W1Cas) { Ok(v) => v, Err(_) => s1 }

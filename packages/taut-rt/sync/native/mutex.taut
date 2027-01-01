@@ -12,9 +12,9 @@ import std.mem
 import std.verify
 
 @derive(Eq, Ord, Hash)
-pub type MutexId = Int
+pub type MutexId = int
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum MutexState {
     Unlocked = 0
     Locked = 1
@@ -30,12 +30,12 @@ pub const NULL_MUTEX MutexId = MutexId.from(0)
 //   +24: waiters (non-negative parked waiter count)
 //   +32: handoff_pending (0 or 1)
 //   +40: state_tag (MutexState: 0=Unlocked, 1=Locked, 2=Contended)
-const RMU_OFF_MU Int = 0
-const RMU_OFF_CV Int = 8
-const RMU_OFF_LOCKED Int = 16
-const RMU_OFF_WAITERS Int = 24
-const RMU_OFF_HANDOFF Int = 32
-const RMU_OFF_STATE Int = 40
+const RMU_OFF_MU int = 0
+const RMU_OFF_CV int = 8
+const RMU_OFF_LOCKED int = 16
+const RMU_OFF_WAITERS int = 24
+const RMU_OFF_HANDOFF int = 32
+const RMU_OFF_STATE int = 40
 
 pub record RtMutex {
     pub id MutexId
@@ -48,7 +48,7 @@ impl RtMutex {
     }
 
     @mem.no_heap
-    pub fn is_valid(self) Bool {
+    pub fn is_valid(self) bool {
         self.id != NULL_MUTEX
     }
 
@@ -59,7 +59,7 @@ impl RtMutex {
     }
 
     @mem.no_heap
-    pub fn try_lock(self) Bool
+    pub fn try_lock(self) bool
         ensures self.id == NULL_MUTEX => !result
     {
         if self.id == NULL_MUTEX { return false }
@@ -67,7 +67,7 @@ impl RtMutex {
     }
 
     @mem.no_heap
-    pub fn lock_timeout_ms(self, timeout_ms Int) Bool
+    pub fn lock_timeout_ms(self, timeout_ms int) bool
         ensures self.id == NULL_MUTEX => !result
     {
         if self.id == NULL_MUTEX { return false }
@@ -114,7 +114,7 @@ pub fn rt_mutex_new() MutexId {
     sync_wr64(p.add(RMU_OFF_LOCKED), 0)
     sync_wr64(p.add(RMU_OFF_WAITERS), 0)
     sync_wr64(p.add(RMU_OFF_HANDOFF), 0)
-    sync_wr64(p.add(RMU_OFF_STATE), MutexState.Unlocked.tag().as(Int))
+    sync_wr64(p.add(RMU_OFF_STATE), MutexState.Unlocked.tag().as(int))
     MutexId.from(p.to_raw())
 }
 
@@ -128,7 +128,7 @@ pub fn rt_mutex_lock(id MutexId) {
     os_mu_lock(mu)
     if sync_rd64(p.add(RMU_OFF_LOCKED)) == 0 && sync_rd64(p.add(RMU_OFF_HANDOFF)) == 0 {
         sync_wr64(p.add(RMU_OFF_LOCKED), 1)
-        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Locked.tag().as(Int))
+        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Locked.tag().as(int))
         os_mu_unlock(mu)
         return
     }
@@ -136,7 +136,7 @@ pub fn rt_mutex_lock(id MutexId) {
     if w0 < 1000000 {
         sync_wr64(p.add(RMU_OFF_WAITERS), w0 + 1)
     }
-    sync_wr64(p.add(RMU_OFF_STATE), MutexState.Contended.tag().as(Int))
+    sync_wr64(p.add(RMU_OFF_STATE), MutexState.Contended.tag().as(int))
     var spins = 0
     while sync_rd64(p.add(RMU_OFF_LOCKED)) != 0
         invariant 0 <= spins && spins <= 1000000000
@@ -149,13 +149,13 @@ pub fn rt_mutex_lock(id MutexId) {
     sync_wr64(p.add(RMU_OFF_WAITERS), wn)
     sync_wr64(p.add(RMU_OFF_HANDOFF), 0)
     sync_wr64(p.add(RMU_OFF_LOCKED), 1)
-    let st = if wn > 0 { MutexState.Contended.tag().as(Int) } else { MutexState.Locked.tag().as(Int) }
+    let st = if wn > 0 { MutexState.Contended.tag().as(int) } else { MutexState.Locked.tag().as(int) }
     sync_wr64(p.add(RMU_OFF_STATE), st)
     os_mu_unlock(mu)
 }
 
 @mem.no_heap
-pub fn rt_mutex_try_lock(id MutexId) Bool
+pub fn rt_mutex_try_lock(id MutexId) bool
     ensures id.raw() == 0 => !result
 {
     if id.raw() == 0 { return false }
@@ -166,7 +166,7 @@ pub fn rt_mutex_try_lock(id MutexId) Bool
     var ok = false
     if sync_rd64(p.add(RMU_OFF_LOCKED)) == 0 && sync_rd64(p.add(RMU_OFF_HANDOFF)) == 0 {
         sync_wr64(p.add(RMU_OFF_LOCKED), 1)
-        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Locked.tag().as(Int))
+        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Locked.tag().as(int))
         ok = true
     }
     os_mu_unlock(mu)
@@ -174,7 +174,7 @@ pub fn rt_mutex_try_lock(id MutexId) Bool
 }
 
 @mem.no_heap
-pub fn rt_mutex_lock_timeout_ms(id MutexId, timeout_ms Int) Bool
+pub fn rt_mutex_lock_timeout_ms(id MutexId, timeout_ms int) bool
     ensures id.raw() == 0 => !result
 {
     if id.raw() == 0 { return false }
@@ -188,7 +188,7 @@ pub fn rt_mutex_lock_timeout_ms(id MutexId, timeout_ms Int) Bool
     os_mu_lock(mu)
     if sync_rd64(p.add(RMU_OFF_LOCKED)) == 0 && sync_rd64(p.add(RMU_OFF_HANDOFF)) == 0 {
         sync_wr64(p.add(RMU_OFF_LOCKED), 1)
-        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Locked.tag().as(Int))
+        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Locked.tag().as(int))
         os_mu_unlock(mu)
         let fast_ok = true
         return fast_ok
@@ -197,8 +197,8 @@ pub fn rt_mutex_lock_timeout_ms(id MutexId, timeout_ms Int) Bool
     if w0 < 1000000 {
         sync_wr64(p.add(RMU_OFF_WAITERS), w0 + 1)
     }
-    sync_wr64(p.add(RMU_OFF_STATE), MutexState.Contended.tag().as(Int))
-    var wait_state Int = 0
+    sync_wr64(p.add(RMU_OFF_STATE), MutexState.Contended.tag().as(int))
+    var wait_state int = 0
     while wait_state == 0
         invariant 0 <= wait_state && wait_state <= 2
     {
@@ -221,13 +221,13 @@ pub fn rt_mutex_lock_timeout_ms(id MutexId, timeout_ms Int) Bool
     if acquired {
         sync_wr64(p.add(RMU_OFF_HANDOFF), 0)
         sync_wr64(p.add(RMU_OFF_LOCKED), 1)
-        let st = if wn > 0 { MutexState.Contended.tag().as(Int) } else { MutexState.Locked.tag().as(Int) }
+        let st = if wn > 0 { MutexState.Contended.tag().as(int) } else { MutexState.Locked.tag().as(int) }
         sync_wr64(p.add(RMU_OFF_STATE), st)
     } else if sync_rd64(p.add(RMU_OFF_LOCKED)) == 0 && wn > 0 {
         os_cv_signal(cv)
     } else if sync_rd64(p.add(RMU_OFF_LOCKED)) == 0 && wn == 0 {
         sync_wr64(p.add(RMU_OFF_HANDOFF), 0)
-        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Unlocked.tag().as(Int))
+        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Unlocked.tag().as(int))
     }
     os_mu_unlock(mu)
     acquired
@@ -245,11 +245,11 @@ pub fn rt_mutex_unlock(id MutexId) {
     let w = sync_rd64(p.add(RMU_OFF_WAITERS))
     if w > 0 {
         sync_wr64(p.add(RMU_OFF_HANDOFF), 1)
-        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Contended.tag().as(Int))
+        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Contended.tag().as(int))
         os_cv_signal(cv)
     } else {
         sync_wr64(p.add(RMU_OFF_HANDOFF), 0)
-        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Unlocked.tag().as(Int))
+        sync_wr64(p.add(RMU_OFF_STATE), MutexState.Unlocked.tag().as(int))
     }
     os_mu_unlock(mu)
 }

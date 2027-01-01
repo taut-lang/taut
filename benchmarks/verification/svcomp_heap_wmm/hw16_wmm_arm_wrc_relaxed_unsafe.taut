@@ -17,15 +17,15 @@ pub enum WrcBadRej {
 }
 
 pub record WrcBadState {
-    x_vis1 Int
-    x_vis2 Int
-    y_vis2 Int
-    pc0 Int
-    pc1 Int
-    pc2 Int
-    r1 Int
-    r2 Int
-    where 0 <= x_vis1 && x_vis1 <= 1 && 0 <= x_vis2 && x_vis2 <= 1 && 0 <= y_vis2 && y_vis2 <= 1
+    x_vis1 int
+    x_vis2 int
+    y_vis2 int
+    pc0 int
+    pc1 int
+    pc2 int
+    r1 int
+    r2 int
+        where 0 <= x_vis1 && x_vis1 <= 1 && 0 <= x_vis2 && x_vis2 <= 1 && 0 <= y_vis2 && y_vis2 <= 1
         && 0 <= pc0 && pc0 <= 1 && 0 <= pc1 && pc1 <= 2 && 0 <= pc2 && pc2 <= 2
         && -1 <= r1 && r1 <= 1 && -1 <= r2 && r2 <= 1
 }
@@ -38,7 +38,7 @@ pub pure fn wrc_bad_evs(_s WrcBadState) List[WrcBadEv] {
     [T0StoreX, T1LoadX, T1StoreRelaxedY, T2LoadY, T2LoadX]
 }
 
-pub pure fn inv_wrc_bad(s WrcBadState) Bool {
+pub pure fn inv_wrc_bad(s WrcBadState) bool {
     !(s.pc2 == 2 && s.r1 == 1 && s.r2 == 0)
 }
 

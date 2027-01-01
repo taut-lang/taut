@@ -11,11 +11,11 @@ import taut_compiler.mir
 import taut_compiler.syntax
 import taut_verify_pure
 
-pub const MAX_PG_INT Int = 9223372036854775807
-pub const PRESET_TOTAL Int = 13
+pub const MAX_PG_INT int = 9223372036854775807
+pub const PRESET_TOTAL int = 13
 
 /// Checked saturating non-negative increment for `--strict-overflow` loops.
-pub pure fn pg_inc(i Int) Int
+pub pure fn pg_inc(i int) int
     ensures result >= 0
 {
     if i < 0 {
@@ -32,15 +32,15 @@ pub pure fn pg_inc(i Int) Int
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type PresetId = Int where self >= 0
+pub type PresetId = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type ProofCount = Int where self >= 0
+pub type ProofCount = int where self >= 0
 
 @derive(Eq, Ord, Hash, Display)
-pub type DiagCount = Int where self >= 0
+pub type DiagCount = int where self >= 0
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum PlaygroundAction {
     ActInfo = 0
@@ -69,7 +69,7 @@ impl PlaygroundAction {
     }
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(EnumName)
 pub enum BannerVerdict {
     VerdictOk = 0
@@ -105,7 +105,7 @@ impl PlaygroundEngine {
     }
 
     /// Returns the total number of canonical Web Playground presets (`13`).
-    pub pure fn preset_count() Int
+    pub pure fn preset_count() int
         ensures result == 13
     {
         PRESET_TOTAL
@@ -158,7 +158,7 @@ impl PlaygroundEngine {
         .stringify()
     }
 
-    pure fn preset_id_at(i Int) Text {
+    pure fn preset_id_at(i int) Text {
         PlaygroundEngine.preset_id(PresetId.from(if i >= 0 { i } else { 0 }))
     }
 
@@ -184,6 +184,7 @@ impl PlaygroundEngine {
         match code {
             E0414 | E0410 => "refuted"
             E0415 => "vacuous-precondition"
+            E0460 => "legacy-primitive"
             E0411 | E0412 | E0413 => "undetermined"
             E0821 | E0860 | E0880 | E0881 | E0882 | E0883 | E0884 | E0885 | E0886 => "safety-violation"
             E0763 => "gate-bypass"
@@ -198,10 +199,10 @@ impl PlaygroundEngine {
         }
     }
 
-    pure fn is_deferred_smt_diag(code taut_verify_pure.DiagCode, msg Text) Bool {
+    pure fn is_deferred_smt_diag(code taut_verify_pure.DiagCode, msg Text) bool {
         match code {
             E0411 => true
-            E0201 | E0202 | E0205 | E0206 | E0207 | E0235 | E0301 | E0410 | E0412 | E0413 | E0414 | E0415 | E0622
+            E0201 | E0202 | E0205 | E0206 | E0207 | E0235 | E0301 | E0410 | E0412 | E0413 | E0414 | E0415 | E0460 | E0622
                 | E0701 | E0703 | E0750 | E0751 | E0763 | E0796 | E0821 | E0823 | E0860 | E0880 | E0881 | E0882 | E0883
                 | E0884 | E0885 | E0886 | E0001 | E0501 | E0506 => msg.contains("unavailable in browser WASM")
         }
@@ -262,7 +263,7 @@ impl PlaygroundEngine {
         }
     }
 
-    pure fn build_check_json_raw(src Text, strict_overflow Bool) Text
+    pure fn build_check_json_raw(src Text, strict_overflow bool) Text
         ensures src.len() >= 1 => result.len() >= 1
     {
         let rep = taut_verify_pure.PureVerifier.check_source(src, strict_overflow)
@@ -401,7 +402,7 @@ impl PlaygroundEngine {
 
     /// Runs `taut_verify_pure` (`taut_compiler.syntax` + L0 + `taut_kernel` Farkas/BV + safety rules)
     /// and returns the full Playground JSON contract with honest fail-closed browser banner metadata.
-    pub pure fn check_json(src Text, strict_overflow Bool) Text
+    pub pure fn check_json(src Text, strict_overflow bool) Text
         ensures src.len() >= 1 => result.len() >= 1
     {
         let out = PlaygroundEngine.build_check_json_raw(src, strict_overflow)

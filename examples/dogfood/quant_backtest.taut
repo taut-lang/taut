@@ -12,7 +12,7 @@ import std.mem
 import std.verify
 import std.simd
 
-pub alias Range[LO Int, HI Int] = Int where self >= LO && self <= HI
+pub alias Range[LO int, HI int] = int where self >= LO && self <= HI
 pub alias PriceCents = Range[1, 1000000000]
 pub alias QtyUnits   = Range[1, 1000000]
 pub alias FeeBps     = Range[0, 500]
@@ -26,8 +26,8 @@ pub pure fn quant_verify_order_risk(
     price PriceCents,
     qty QtyUnits,
     fee_bps FeeBps,
-    max_notional Int
-) Int {
+    max_notional int
+) int {
     let notional = price * qty
     let fee = (notional * fee_bps) / 10000
     if notional + fee <= max_notional { 1 } else { 0 }
@@ -41,13 +41,13 @@ pub pure fn quant_ema_bps(
     prev_ema Range[0, 1000000000],
     price PriceCents,
     alpha_bps Range[1, 10000]
-) Int {
+) int {
     (alpha_bps * price + (10000 - alpha_bps) * prev_ema) / 10000
 }
 
 /// Exact `Decimal64` (10^8 fixed-point) notional computation exposed over C-ABI to Go/Wails!
 @ffi.export("quant_decimal_notional_scaled")
-pub pure fn quant_decimal_notional_scaled(price_scaled Int, qty_scaled Int) Int {
+pub pure fn quant_decimal_notional_scaled(price_scaled int, qty_scaled int) int {
     let p = decimal.dec_from_scaled(price_scaled)
     let q = decimal.dec_from_scaled(qty_scaled)
     decimal.dec_mul(p, q).raw
@@ -55,17 +55,17 @@ pub pure fn quant_decimal_notional_scaled(price_scaled Int, qty_scaled Int) Int 
 
 /// 4-wide SIMD `Float64x4` weighted factor signal score (returns score scaled by 100).
 @ffi.export("quant_simd_signal_score")
-pub fn quant_simd_signal_score(p0 Float, p1 Float, p2 Float, p3 Float) Int {
+pub fn quant_simd_signal_score(p0 float, p1 float, p2 float, p3 float) int {
     let bars = Float64x4.new(p0, p1, p2, p3)
     let weights = Float64x4.new(0.10, 0.20, 0.30, 0.40)
     let score = bars.dot(weights)
-    (score * 100.0).as!(Int)
+    (score * 100.0).as!(int)
 }
 
 /// Verified deterministic trend-following backtest over `n` synthetic bars (zero negative cash!).
 @ffi.export("quant_backtest_pnl")
-pub fn quant_backtest_pnl(initial_cash Range[10000, 100000000], bars Range[4, 256]) Int {
-    var cash Int = initial_cash
+pub fn quant_backtest_pnl(initial_cash Range[10000, 100000000], bars Range[4, 256]) int {
+    var cash int = initial_cash
     var pos = 0
     var ema = 10000
     var i = 0
@@ -93,7 +93,7 @@ pub fn quant_backtest_pnl(initial_cash Range[10000, 100000000], bars Range[4, 25
     final_equity - initial_cash
 }
 
-pub fn main() Int {
+pub fn main() int {
     let ok = quant_verify_order_risk(50000, 2, 10, 200000)
     let ema = quant_ema_bps(10000, 11000, 2000)
     let sig = quant_simd_signal_score(100.0, 102.0, 105.0, 110.0)

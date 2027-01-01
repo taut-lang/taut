@@ -12,7 +12,7 @@ import std.testing
 import std.text
 import taut_compiler.syntax
 
-fn assert_bfs_parity(src Text, case_idx Int) {
+fn assert_bfs_parity(src Text, case_idx int) {
     let parsed = match syntax.Parser.parse_source(src) {
         Ok(p) => p
         Err(e) => {
@@ -49,7 +49,7 @@ fn assert_bfs_parity(src Text, case_idx Int) {
     let res_batch = rt_batch.explore_bfs_batch(spec, McBatchConfig.default())
     let o_batch = res_batch.output
 
-    testing.assert_eq_int(o_batch.verdict.tag().as(Int), o_scal.verdict.tag().as(Int), "verdict must match bit-exact")
+    testing.assert_eq_int(o_batch.verdict.tag().as(int), o_scal.verdict.tag().as(int), "verdict must match bit-exact")
     testing.assert_eq_int(o_batch.graph.states_explored, o_scal.graph.states_explored, "states_explored parity")
     testing.assert_eq_int(o_batch.graph.transitions_explored, o_scal.graph.transitions_explored, "transitions parity")
     testing.assert_eq_int(o_batch.graph.max_depth_reached, o_scal.graph.max_depth_reached, "max_depth parity")
@@ -62,7 +62,7 @@ fn assert_bfs_parity(src Text, case_idx Int) {
     )
     match (o_batch.violation, o_scal.violation) {
         (Some(vb), Some(vs)) => {
-            testing.assert_eq_int(vb.kind.tag().as(Int), vs.kind.tag().as(Int), "violation kind parity")
+            testing.assert_eq_int(vb.kind.tag().as(int), vs.kind.tag().as(int), "violation kind parity")
             testing.assert_eq_text(vb.violated_name, vs.violated_name, "violated_name parity")
             testing.assert_eq_int(vb.events.len(), vs.events.len(), "counterexample trace length parity")
             var ei = 0
@@ -82,7 +82,7 @@ fn assert_bfs_parity(src Text, case_idx Int) {
 fn test_mc_batch_bfs_bit_exact_parity_pass_fail_deadlock_and_bounds() {
     let src = """
     pub enum GridEv { IncX, IncY, DecX, DecY, BugJump }
-    pub record Grid { x Int, y Int, allow_bug Bool }
+    pub record Grid { x int, y int, allow_bug bool }
 
     pub pure fn init_safe() Grid { Grid { x = 0, y = 0, allow_bug = false } }
     pub pure fn init_buggy() Grid { Grid { x = 0, y = 0, allow_bug = true } }
@@ -98,8 +98,8 @@ fn test_mc_batch_bfs_bit_exact_parity_pass_fail_deadlock_and_bounds() {
         }
     }
 
-    pub pure fn inv_in_grid(s Grid) Bool { s.x >= 0 && s.x <= 5 && s.y >= 0 && s.y <= 5 }
-    pub pure fn inv_small_step(p Grid, _e GridEv, n Grid) Bool {
+    pub pure fn inv_in_grid(s Grid) bool { s.x >= 0 && s.x <= 5 && s.y >= 0 && s.y <= 5 }
+    pub pure fn inv_small_step(p Grid, _e GridEv, n Grid) bool {
         let dx = n.x - p.x
         let dy = n.y - p.y
         dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1
@@ -109,7 +109,7 @@ fn test_mc_batch_bfs_bit_exact_parity_pass_fail_deadlock_and_bounds() {
     @verify.model_check(name = "grid_bug_caught_depth9", init = init_buggy, events = grid_evs, step = grid_step, invariants = [inv_in_grid], max_states = 64)
     @verify.model_check(name = "grid_trunc_max_states", init = init_safe, events = grid_evs, step = grid_step, invariants = [inv_in_grid], max_states = 10)
     @verify.model_check(name = "grid_trunc_max_depth", init = init_safe, events = grid_evs, step = grid_step, invariants = [inv_in_grid], max_states = 64, max_depth = 3)
-    pub pure fn grid_marker() Bool { true }
+    pub pure fn grid_marker() bool { true }
     """
     // All 4 cases (exhaustive 36-state safe, deep counterexample at depth 9, max_states Unknown, max_depth Unknown)
     assert_bfs_parity(src, 0)
@@ -135,30 +135,30 @@ fn test_batch_contract_oracle_i64_simd_eq_scalar_and_adversarial_tail_bugs() {
     // 1. Hardware backend selection & fallback policy
     let cpu_cfg = McBatchConfig.default()
     testing.assert_eq_int(
-        cpu_cfg.select_backend(4).tag().as(Int),
-        McBatchBackend.CpuScalar.tag().as(Int),
+        cpu_cfg.select_backend(4).tag().as(int),
+        McBatchBackend.CpuScalar.tag().as(int),
         "tiny -> scalar"
     )
     testing.assert_eq_int(
-        cpu_cfg.select_backend(64).tag().as(Int),
-        McBatchBackend.CpuSimdSwar.tag().as(Int),
+        cpu_cfg.select_backend(64).tag().as(int),
+        McBatchBackend.CpuSimdSwar.tag().as(int),
         "medium -> simd"
     )
     testing.assert_eq_int(
-        cpu_cfg.select_backend(100000).tag().as(Int),
-        McBatchBackend.CpuSimdSwar.tag().as(Int),
+        cpu_cfg.select_backend(100000).tag().as(int),
+        McBatchBackend.CpuSimdSwar.tag().as(int),
         "no-gpu fallback -> simd"
     )
     let metal_cfg = McBatchConfig.with_gpu(false)
     testing.assert_eq_int(
-        metal_cfg.select_backend(4096).tag().as(Int),
-        McBatchBackend.GpuMetal.tag().as(Int),
+        metal_cfg.select_backend(4096).tag().as(int),
+        McBatchBackend.GpuMetal.tag().as(int),
         "gpu -> Metal"
     )
     let vk_cfg = McBatchConfig.with_gpu(true)
     testing.assert_eq_int(
-        vk_cfg.select_backend(4096).tag().as(Int),
-        McBatchBackend.GpuVulkan.tag().as(Int),
+        vk_cfg.select_backend(4096).tag().as(int),
+        McBatchBackend.GpuVulkan.tag().as(int),
         "gpu -> Vulkan"
     )
 
@@ -167,8 +167,8 @@ fn test_batch_contract_oracle_i64_simd_eq_scalar_and_adversarial_tail_bugs() {
     var si = 0
     while si < sizes.len() {
         let n = sizes[si]
-        var xs List[Int] = []
-        var ys List[Int] = []
+        var xs List[int] = []
+        var ys List[int] = []
         var i = 0
         while i < n {
             xs.push(i % 16)

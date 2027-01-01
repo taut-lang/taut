@@ -7,7 +7,7 @@ import std.ffi
 import std.text
 import taut_compiler.syntax
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 enum SpecAtomKind {
     AtomTrue = 0
@@ -28,20 +28,20 @@ enum SpecAtomKind {
 
 pub record SpecLinTerm {
     pub name  Text
-    pub coeff Int
+    pub coeff int
 }
 
 pub record SpecLin {
-    pub const_val Int
+    pub const_val int
     pub terms     List[SpecLinTerm]
 }
 
 impl SpecLin {
-    pure fn constant(c Int) SpecLin {
+    pure fn constant(c int) SpecLin {
         SpecLin { const_val = c, terms = [] }
     }
 
-    pure fn single(name Text, coeff Int) SpecLin {
+    pure fn single(name Text, coeff int) SpecLin {
         if coeff == 0 {
             SpecLin.constant(0)
         } else {
@@ -49,7 +49,7 @@ impl SpecLin {
         }
     }
 
-    pure fn text_lt(a Text, b Text) Bool {
+    pure fn text_lt(a Text, b Text) bool {
         let na = a.len()
         let nb = b.len()
         let m = if na < nb { na } else { nb }
@@ -63,11 +63,11 @@ impl SpecLin {
         na < nb
     }
 
-    pure fn is_const(self) Bool {
+    pure fn is_const(self) bool {
         self.terms.len() == 0
     }
 
-    pure fn scale(self, k Int) Option[SpecLin] {
+    pure fn scale(self, k int) Option[SpecLin] {
         if k == 0 { return Some(SpecLin.constant(0)) }
         let nc = v_checked_mul(self.const_val, k) ?? return None
         var out List[SpecLinTerm] = []
@@ -126,12 +126,12 @@ impl SpecLin {
         self.add(neg)
     }
 
-    pure fn add_const(self, delta Int) Option[SpecLin] {
+    pure fn add_const(self, delta int) Option[SpecLin] {
         let nc = v_checked_add(self.const_val, delta) ?? return None
         Some(SpecLin { const_val = nc, terms = self.terms })
     }
 
-    pure fn same_terms(self, other SpecLin) Bool {
+    pure fn same_terms(self, other SpecLin) bool {
         if self.terms.len() != other.terms.len() { return false }
         var i = 0
         while i < self.terms.len() {
@@ -143,18 +143,18 @@ impl SpecLin {
         true
     }
 
-    pure fn exact_eq(self, other SpecLin) Bool {
+    pure fn exact_eq(self, other SpecLin) bool {
         self.const_val == other.const_val && self.same_terms(other)
     }
 
-    pure fn is_negation_of(self, other SpecLin) Bool {
+    pure fn is_negation_of(self, other SpecLin) bool {
         match self.negate() {
             Some(n) => n.exact_eq(other)
             None => false
         }
     }
 
-    pure fn coeff_of(self, var_name Text) Int {
+    pure fn coeff_of(self, var_name Text) int {
         var i = 0
         while i < self.terms.len() {
             if self.terms[i].name == var_name { return self.terms[i].coeff }
@@ -217,7 +217,7 @@ impl NormClause {
         }
     }
 
-    pure fn is_trivial_ensures(self) Bool {
+    pure fn is_trivial_ensures(self) bool {
         if self.kind.tag() == SpecAtomKind.AtomTrue.tag()
             || self.kind.tag() == SpecAtomKind.AtomReflEq.tag() {
             return true
@@ -239,7 +239,7 @@ impl NormClause {
         false
     }
 
-    pure fn is_vacuous_atom(self) Bool {
+    pure fn is_vacuous_atom(self) bool {
         if self.kind.tag() == SpecAtomKind.AtomFalse.tag()
             || self.kind.tag() == SpecAtomKind.AtomReflNe.tag() {
             return true
@@ -287,7 +287,7 @@ impl SpecClauseExtractor {
         b.finish().trim()
     }
 
-    pure fn unwrap_block(a syntax.AstArena, eid syntax.ExprId, depth Int) syntax.ExprId {
+    pure fn unwrap_block(a syntax.AstArena, eid syntax.ExprId, depth int) syntax.ExprId {
         if depth > 12 || !eid.is_some() { return eid }
         let Some(en) = arena_get_expr(a, eid) else { return eid }
         if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && en.stmts.len() == 1 {
@@ -306,7 +306,7 @@ impl SpecClauseExtractor {
         if self_repl.is_empty() { raw } else { SpecClauseExtractor.replace_ident_word(raw, "self", self_repl) }
     }
 
-    pure fn is_ident_byte(b Int) Bool {
+    pure fn is_ident_byte(b int) bool {
         (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95
     }
 
@@ -342,7 +342,7 @@ impl SpecClauseExtractor {
 
     /// Parses an integer/linear AST expression into canonical `SpecLin` (fail-closed -> `None`).
     @deny(wildcard_match)
-    pure fn extract_lin(a syntax.AstArena, eid syntax.ExprId, self_repl Text, depth Int) Option[SpecLin] {
+    pure fn extract_lin(a syntax.AstArena, eid syntax.ExprId, self_repl Text, depth int) Option[SpecLin] {
         if depth > 24 || !eid.is_some() { return None }
         let uid = SpecClauseExtractor.unwrap_block(a, eid, 0)
         let en = match arena_get_expr(a, uid) {
@@ -566,10 +566,10 @@ impl SpecClauseExtractor {
     pure fn collect_clauses(
         a syntax.AstArena,
         eid syntax.ExprId,
-        negated Bool,
+        negated bool,
         self_repl Text,
         inout out List[NormClause],
-        depth Int
+        depth int
     ) {
         if depth > 24 || !eid.is_some() { return }
         let uid = SpecClauseExtractor.unwrap_block(a, eid, 0)
@@ -646,10 +646,10 @@ impl SpecClauseExtractor {
 
 record VarBound {
     name   Text
-    has_lo Bool
-    lo     Int
-    has_hi Bool
-    hi     Int
+    has_lo bool
+    lo     int
+    has_hi bool
+    hi     int
 }
 
 record SpecProver {}
@@ -676,7 +676,7 @@ impl SpecProver {
     }
 
     /// Checks single-premise entailment: `L <= 0 ⟹ G <= 0` via exact match or positive integer scaling `k >= 1`.
-    pure fn lin_entails_single(prem SpecLin, goal SpecLin) Bool {
+    pure fn lin_entails_single(prem SpecLin, goal SpecLin) bool {
         if prem.terms.len() != goal.terms.len() { return false }
         if prem.terms.len() == 0 {
             return prem.const_val > 0 || goal.const_val <= prem.const_val
@@ -746,7 +746,7 @@ impl SpecProver {
         out
     }
 
-    pure fn add_unary_bound(inout bs List[VarBound], name Text, is_hi Bool, val Int) {
+    pure fn add_unary_bound(inout bs List[VarBound], name Text, is_hi bool, val int) {
         var i = 0
         while i < bs.len() {
             if bs[i].name == name {
@@ -797,7 +797,7 @@ impl SpecProver {
         bs
     }
 
-    pure fn eval_lin_upper_bound(goal SpecLin, bs List[VarBound]) Option[Int] {
+    pure fn eval_lin_upper_bound(goal SpecLin, bs List[VarBound]) Option[int] {
         var acc = goal.const_val
         var i = 0
         while i < goal.terms.len() {
@@ -882,7 +882,7 @@ impl SpecProver {
     }
 
     /// Checks whether `premises` is vacuous or jointly contradictory (fail-closed Refuto/ScopeAudit guard).
-    pure fn is_vacuous_or_contradictory(premises List[NormClause]) Bool {
+    pure fn is_vacuous_or_contradictory(premises List[NormClause]) bool {
         if premises.len() == 0 { return false }
         var i = 0
         while i < premises.len() {
@@ -924,7 +924,7 @@ impl SpecProver {
         false
     }
 
-    pure fn implies_lin_le(premises List[NormClause], all_lins List[SpecLin], bs List[VarBound], goal SpecLin) Bool {
+    pure fn implies_lin_le(premises List[NormClause], all_lins List[SpecLin], bs List[VarBound], goal SpecLin) bool {
         if goal.is_const() { return goal.const_val <= 0 }
         var i = 0
         while i < all_lins.len() {
@@ -955,7 +955,7 @@ impl SpecProver {
         false
     }
 
-    pure fn implies_goal(premises List[NormClause], all_lins List[SpecLin], bs List[VarBound], goal NormClause) Bool {
+    pure fn implies_goal(premises List[NormClause], all_lins List[SpecLin], bs List[VarBound], goal NormClause) bool {
         if goal.kind.tag() == SpecAtomKind.AtomTrue.tag() || goal.kind.tag() == SpecAtomKind.AtomReflEq.tag() {
             return true
         }

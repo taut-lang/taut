@@ -242,7 +242,7 @@ impl Set {
 """
 
 /// Deterministic lexicographical `<` comparison on ASCII/UTF-8 bytes of two `Text` strings.
-pure fn text_lex_lt(a Text, b Text) Bool {
+pure fn text_lex_lt(a Text, b Text) bool {
     let la = a.len()
     let lb = b.len()
     let n = if la < lb { la } else { lb }
@@ -259,9 +259,9 @@ pure fn text_lex_lt(a Text, b Text) Bool {
 }
 
 /// Returns a permutation of indices `[0..len(keys)-1]` sorted ascending by `keys[idx]`.
-pure fn sorted_text_indices(keys List[Text]) List[Int] {
+pure fn sorted_text_indices(keys List[Text]) List[int] {
     let n = len(keys)
-    var order List[Int] = []
+    var order List[int] = []
     var i = 0
     while i < n {
         order.push(i)
@@ -291,20 +291,20 @@ pure fn sorted_text_indices(keys List[Text]) List[Int] {
 
 pub record McValNode {
     pub kind         McValKind
-    pub int_val      Int
-    pub int_bits     Int
-    pub is_unsigned  Bool
-    pub is_ptr_width Bool
-    pub float_val    Float
-    pub is_f32       Bool
-    pub bool_val     Bool
+    pub int_val      int
+    pub int_bits     int
+    pub is_unsigned  bool
+    pub is_ptr_width bool
+    pub float_val    float
+    pub is_f32       bool
+    pub bool_val     bool
     pub text_val     Text
     pub pkg_name     Text
     pub type_name    Text
     pub variant_name Text
     pub field_names  List[Text]
     pub items        List[McValId]
-    pub bytes_val    List[Int]
+    pub bytes_val    List[int]
 }
 
 impl McValNode {
@@ -358,7 +358,7 @@ impl McValArena {
 
     /// Deep-copies a `CtValId` out of `ct.CtHeap` into `self` so `CtHeap` can be reset between steps.
     @deny(wildcard_match)
-    pure fn import_ct_val(inout self, heap ct.CtHeap, id ct.CtValId, depth Int) Result[McValId, Text] {
+    pure fn import_ct_val(inout self, heap ct.CtHeap, id ct.CtValId, depth int) Result[McValId, Text] {
         if depth > 64 {
             return Err("state/event value nesting depth exceeded 64")
         }
@@ -453,7 +453,7 @@ impl McValArena {
 
     /// Hydrates a stored `McValId` into a fresh `ct.CtHeap` for callback evaluation.
     @deny(wildcard_match)
-    pure fn export_to_ct_heap(self, id McValId, inout heap ct.CtHeap, depth Int) ct.CtValId {
+    pure fn export_to_ct_heap(self, id McValId, inout heap ct.CtHeap, depth int) ct.CtValId {
         if depth > 64 {
             return heap.alloc_unit()
         }
@@ -504,12 +504,12 @@ impl McValArena {
         }
     }
 
-    pure fn is_std_set(n McValNode) Bool {
+    pure fn is_std_set(n McValNode) bool {
         n.kind.tag() == McValKind.MvRecord.tag() && n.type_name == "Set" && len(n.field_names) == 1
             && n.field_names[0] == "elems" && len(n.items) == 1
     }
 
-    pure fn is_std_map(n McValNode) Bool {
+    pure fn is_std_map(n McValNode) bool {
         n.kind.tag() == McValKind.MvRecord.tag() && n.type_name == "Map" && len(n.field_names) == 2
             && n.field_names[0] == "keys" && n.field_names[1] == "vals" && len(n.items) == 2
     }
@@ -524,7 +524,7 @@ impl McValArena {
     }
 
     @deny(wildcard_match)
-    pure fn write_canonical_key(self, id McValId, tb text.TextBuilder, depth Int) {
+    pure fn write_canonical_key(self, id McValId, tb text.TextBuilder, depth int) {
         if depth > 64 {
             tb.push("<depth>")
             return
@@ -681,7 +681,7 @@ impl McValArena {
     }
 
     @deny(wildcard_match)
-    pure fn write_format_val(self, id McValId, tb text.TextBuilder, depth Int) {
+    pure fn write_format_val(self, id McValId, tb text.TextBuilder, depth int) {
         if depth > 64 {
             tb.push("...")
             return

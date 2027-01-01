@@ -18,13 +18,13 @@ pub enum DekBadRej {
 }
 
 pub record DekBadState {
-    w0 Bool
-    w1 Bool
-    sb0 Bool
-    sb1 Bool
-    pc0 Int
-    pc1 Int
-    where 0 <= pc0 && pc0 <= 2 && 0 <= pc1 && pc1 <= 2
+    w0 bool
+    w1 bool
+    sb0 bool
+    sb1 bool
+    pc0 int
+    pc1 int
+        where 0 <= pc0 && pc0 <= 2 && 0 <= pc1 && pc1 <= 2
 }
 
 pub pure fn init_dek_bad() DekBadState {
@@ -35,7 +35,7 @@ pub pure fn dek_bad_evs(_s DekBadState) List[DekBadEv] {
     [T0BufWant, T0Drain, T0Enter, T1BufWant, T1Drain, T1Enter]
 }
 
-pub pure fn inv_dek_bad_mutex(s DekBadState) Bool {
+pub pure fn inv_dek_bad_mutex(s DekBadState) bool {
     !(s.pc0 == 2 && s.pc1 == 2)
 }
 

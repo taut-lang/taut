@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut port of VerifyThis / Dijkstra Dutch National Flag specification.
 // License: MIT
 
-pub pure fn dutch_flag_partition(inout xs List[Int]) (Int, Int)
+pub pure fn dutch_flag_partition(inout xs List[int]) (int, int)
     requires len(xs) <= 100000
     ensures 0 <= result.0 && result.0 <= result.1 && result.1 <= len(xs)
 {
@@ -32,7 +32,7 @@ pub pure fn dutch_flag_partition(inout xs List[Int]) (Int, Int)
     (lo, hi)
 }
 
-pub fn main() Int {
+pub fn main() int {
     var xs = [2, 0, 1, 2, 0, 1, 0]
     let (lo, hi) = dutch_flag_partition(xs)
     assert lo == 3 && hi == 5

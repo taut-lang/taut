@@ -4,7 +4,7 @@
 
 import taut_python as py
 
-fn dummy_py_callback(_self Ptr[UInt8], _arg Ptr[UInt8]) Ptr[UInt8] {
+fn dummy_py_callback(_self Ptr[u8], _arg Ptr[u8]) Ptr[u8] {
     Ptr.null()
 }
 

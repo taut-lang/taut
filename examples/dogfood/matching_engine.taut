@@ -13,21 +13,21 @@ import std.text
 import taut_db.sqlite
 import std.mem
 
-pub alias Range[LO Int, HI Int] = Int where self >= LO && self <= HI
+pub alias Range[LO int, HI int] = int where self >= LO && self <= HI
 pub alias Price    = Range[1, 1000000]
 pub alias Qty      = Range[1, 100000]
 pub alias FeeBps   = Range[0, 500]
 pub alias SafePx   = Range[1, 500000]
 
 pub record Order {
-    id    Int
+    id    int
     price Price
     qty   Qty
 }
 
 pub record FillResult {
-    filled_qty    Int where self >= 1 && self <= 100000
-    remaining_qty Int where self >= 0 && self <= 100000
+    filled_qty    int where self >= 1 && self <= 100000
+    remaining_qty int where self >= 0 && self <= 100000
 }
 
 // Verified partial-fill rule: fill quantity must not exceed the order's remaining quantity
@@ -46,7 +46,7 @@ pub pure fn apply_partial_fill(o Order, fill_qty Qty) FillResult
 
 // `@mem.no_heap`: strictly register-only fee computation (proved overflow-free `nsw`!)
 @mem.no_heap
-pub pure fn calc_fee_notional(px Price, qty Qty, bps FeeBps) Int {
+pub pure fn calc_fee_notional(px Price, qty Qty, bps FeeBps) int {
     let notional = px * qty
     (notional * bps) / 10000
 }
@@ -71,12 +71,12 @@ pub pure fn promote_safe_price(px SafePx) Price {
 
 // Verified price-level book builder: Z3 proves EVERY level is strictly positive (`forall k in 0..n: bids[k] >= 1`)
 // and proves ALL index writes & reads in bounds -> LLVM eliminates every bounds check!
-pub fn build_and_score_book(n Int where self >= 1 && self <= 32, base_px Range[100, 10000]) Int {
-    var bids List[Int] = List.filled(n, base_px)
+pub fn build_and_score_book(n int where self >= 1 && self <= 32, base_px Range[100, 10000]) int {
+    var bids List[int] = List.filled(n, base_px)
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
-        invariant forall k in 0..i: bids[k] >= 1
+        invariant forall k in 0..i { bids[k] >= 1 }
         decreases n - i
     {
         bids[i] = base_px + i * 10
@@ -84,7 +84,7 @@ pub fn build_and_score_book(n Int where self >= 1 && self <= 32, base_px Range[1
     }
     ghost {
         assert i == n
-        assert forall k in 0..n: bids[k] >= 1
+        assert forall k in 0..n { bids[k] >= 1 }
     }
 
     var total_px = 0
@@ -99,7 +99,7 @@ pub fn build_and_score_book(n Int where self >= 1 && self <= 32, base_px Range[1
     total_px
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Order adjustment via `@mem.fip` + verified partial-fill rule + risk check via `refine_cast`
     let o0 = Order { id = 1, price = 42000, qty = 10 }
     let o1 = adjust_order_qty(o0, 15)

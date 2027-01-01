@@ -26,7 +26,7 @@ impl SyntaxFmt {
         if start >= n { "" } else { line[start..n] }
     }
 
-    pure fn sf_is_continuation_prefix(trimmed Text) Bool {
+    pure fn sf_is_continuation_prefix(trimmed Text) bool {
         trimmed.starts_with("requires ")
             || trimmed.starts_with("ensures ")
             || trimmed.starts_with("invariant ")
@@ -41,21 +41,21 @@ impl SyntaxFmt {
             || trimmed.starts_with("? ")
     }
 
-    pure fn sf_is_opener_byte(b Int) Bool {
+    pure fn sf_is_opener_byte(b int) bool {
         b.match(b'{' | b'(' | b'[')
     }
 
-    pure fn sf_is_closer_byte(b Int) Bool {
+    pure fn sf_is_closer_byte(b int) bool {
         b.match(b'}' | b')' | b']')
     }
 
-    pure fn sf_is_ident_byte(b Int) Bool {
+    pure fn sf_is_ident_byte(b int) bool {
         (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_'
     }
 
     /// Returns true iff `s[quote_pos]` (`"`) is immediately preceded by a standalone prefix
     /// letter `pfx` (such as `r` for `r"..."` or `f` for `f"..."`), not part of an identifier.
-    pure fn sf_is_prefixed_quote(s Text, quote_pos Int, pfx Int) Bool {
+    pure fn sf_is_prefixed_quote(s Text, quote_pos int, pfx int) bool {
         if quote_pos <= 0 || quote_pos >= s.len() {
             return false
         }
@@ -69,7 +69,7 @@ impl SyntaxFmt {
     }
 
     /// Returns true iff `s[pos..pos+3]` is `"""`.
-    pure fn sf_is_triple_at(s Text, pos Int) Bool {
+    pure fn sf_is_triple_at(s Text, pos int) bool {
         let n = s.len()
         if pos < 0 { return false }
         let p2 = step_inc(step_inc(pos))
@@ -80,7 +80,7 @@ impl SyntaxFmt {
     /// f-string (`f"..."` with nested `{ ... "..." ... }`), standard/byte/c-string (`"..."`),
     /// or char/byte literal (`'a'`, `'\n'`, `'\x41'`). Returns `next_pos > pos`, or `-1` if
     /// `s[pos]` is normal code (or starts `"""`, which callers handle explicitly).
-    pure fn sf_skip_protected_span(s Text, pos Int) Int {
+    pure fn sf_skip_protected_span(s Text, pos int) int {
         let n = s.len()
         if pos < 0 || pos >= n {
             return -1
@@ -201,7 +201,7 @@ impl SyntaxFmt {
 
     /// Returns index immediately after closing `'` if `s[pos]` starts a char/byte literal
     /// (`'a'`, `'\n'`, `'\x41'`), or `-1` if `'` introduces a loop label (`'outer`).
-    pure fn sf_char_lit_end(s Text, pos Int) Int {
+    pure fn sf_char_lit_end(s Text, pos int) int {
         let n = s.len()
         if pos < 0 || pos >= n || s.byte_at(pos) != b'\'' {
             return -1
@@ -236,7 +236,7 @@ impl SyntaxFmt {
     }
 
     /// Returns true iff `trimmed` contains a triple-quoted delimiter `"""` outside strings/comments.
-    pure fn sf_line_has_triple_delim(trimmed Text) Bool {
+    pure fn sf_line_has_triple_delim(trimmed Text) bool {
         let n = trimmed.len()
         var i = 0
         while i < n
@@ -285,7 +285,7 @@ impl SyntaxFmt {
     /// Returns true iff `code` contains a statement-level `;` outside strings (plain/raw/c/byte/f),
     /// char literals, block comments `/* ... */`, parentheses `(...)`, and brackets `[...]`
     /// (so `[0; 10]` and `[UInt8; 64]` return `false`).
-    pure fn sf_code_has_stmt_semi(code Text) Bool {
+    pure fn sf_code_has_stmt_semi(code Text) bool {
         let n = code.len()
         var i = 0
         var paren_d = 0
@@ -366,7 +366,7 @@ impl SyntaxFmt {
 
     /// Finds the first `{ ... }` span at `paren == 0 && brack == 0` whose interior contains
     /// a statement `;`. Returns `(open_pos, close_pos)` where `close_pos == -1` if unclosed.
-    pure fn sf_find_brace_with_semi(seg Text) (Int, Int) {
+    pure fn sf_find_brace_with_semi(seg Text) (int, int) {
         let n = seg.len()
         var i = 0
         var paren_d = 0
@@ -429,7 +429,7 @@ impl SyntaxFmt {
         (-1, -1)
     }
 
-    pure fn sf_rest_attaches_tight(rest Text) Bool {
+    pure fn sf_rest_attaches_tight(rest Text) bool {
         if rest.is_empty() {
             return false
         }
@@ -442,7 +442,7 @@ impl SyntaxFmt {
         rest.byte_at(0).match(b'.' | b')' | b']' | b',' | b'?')
     }
 
-    pure fn sf_rest_attaches_spaced(rest Text) Bool {
+    pure fn sf_rest_attaches_spaced(rest Text) bool {
         if rest.is_empty() {
             return false
         }
@@ -456,7 +456,7 @@ impl SyntaxFmt {
             b'^')
     }
 
-    pure fn sf_expand_seg_braces(seg Text, depth Int, inout out List[Text]) {
+    pure fn sf_expand_seg_braces(seg Text, depth int, inout out List[Text]) {
         if seg.is_empty() {
             return
         }
@@ -501,7 +501,7 @@ impl SyntaxFmt {
         }
     }
 
-    pure fn sf_expand_code_semis(code Text, depth Int, inout out List[Text]) {
+    pure fn sf_expand_code_semis(code Text, depth int, inout out List[Text]) {
         if code.is_empty() {
             return
         }
@@ -543,7 +543,7 @@ impl SyntaxFmt {
 
     /// Scans code characters of `trimmed` outside strings/comments/labels and returns
     /// `(leading_closers, net_delta, next_in_triple_str, next_block_comment_depth)`.
-    pure fn sf_scan_line_delims(trimmed Text, in_triple Bool, in_bc_depth Int) (Int, Int, Bool, Int) {
+    pure fn sf_scan_line_delims(trimmed Text, in_triple bool, in_bc_depth int) (int, int, bool, int) {
         let n = trimmed.len()
         var i = 0
         var leading_closers = 0
@@ -719,17 +719,28 @@ impl SyntaxFmt {
         let idx = did.raw() - 1
         if idx < 0 || idx >= arena.decls.len() { return }
         let d = arena.decls[idx]
-        b.push("{\"id\":"); b.push_int(d.id.raw())
-        b.push(",\"kind\":"); SyntaxFmt.push_json_str(b, d.kind.name())
-        b.push(",\"vis\":"); SyntaxFmt.push_json_str(b, d.vis.name())
-        b.push(",\"name\":"); SyntaxFmt.push_json_str(b, d.name)
-        b.push(",\"doc\":"); SyntaxFmt.push_json_str(b, d.doc)
-        b.push(",\"line\":"); b.push_int(d.span.line)
-        b.push(",\"col\":"); b.push_int(d.span.col)
-        b.push(",\"params\":"); b.push_int(d.params.len())
-        b.push(",\"fields\":"); b.push_int(d.fields.len())
-        b.push(",\"variants\":"); b.push_int(d.variants.len())
-        b.push(",\"methods\":"); b.push_int(d.methods.len())
+        b.push("{\"id\":")
+        b.push_int(d.id.raw())
+        b.push(",\"kind\":")
+        SyntaxFmt.push_json_str(b, d.kind.name())
+        b.push(",\"vis\":")
+        SyntaxFmt.push_json_str(b, d.vis.name())
+        b.push(",\"name\":")
+        SyntaxFmt.push_json_str(b, d.name)
+        b.push(",\"doc\":")
+        SyntaxFmt.push_json_str(b, d.doc)
+        b.push(",\"line\":")
+        b.push_int(d.span.line)
+        b.push(",\"col\":")
+        b.push_int(d.span.col)
+        b.push(",\"params\":")
+        b.push_int(d.params.len())
+        b.push(",\"fields\":")
+        b.push_int(d.fields.len())
+        b.push(",\"variants\":")
+        b.push_int(d.variants.len())
+        b.push(",\"methods\":")
+        b.push_int(d.methods.len())
         b.push("}")
     }
 
@@ -737,10 +748,20 @@ impl SyntaxFmt {
     pub pure fn to_hir_json(arena AstArena, prog ProgramNode) Text {
         let b = text.TextBuilder.new()
         b.push("{\"schema\":\"taut-compiler.syntax.hir.v1\",\"program_id\":")
-        b.push_int(prog.id.raw()); b.push(",\"nodes\":"); b.push_int(arena.node_count())
-        b.push(",\"decls\":"); b.push_int(arena.decl_count()); b.push(",\"stmts\":"); b.push_int(arena.stmt_count())
-        b.push(",\"exprs\":"); b.push_int(arena.expr_count()); b.push(",\"types\":"); b.push_int(arena.type_count())
-        b.push(",\"pats\":"); b.push_int(arena.pat_count()); b.push(",\"items\":[")
+        b.push_int(prog.id.raw())
+        b.push(",\"nodes\":")
+        b.push_int(arena.node_count())
+        b.push(",\"decls\":")
+        b.push_int(arena.decl_count())
+        b.push(",\"stmts\":")
+        b.push_int(arena.stmt_count())
+        b.push(",\"exprs\":")
+        b.push_int(arena.expr_count())
+        b.push(",\"types\":")
+        b.push_int(arena.type_count())
+        b.push(",\"pats\":")
+        b.push_int(arena.pat_count())
+        b.push(",\"items\":[")
         var i = 0
         while i < prog.decls.len() {
             if i > 0 { b.push(",") }

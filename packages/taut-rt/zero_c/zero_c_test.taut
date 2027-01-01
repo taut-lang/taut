@@ -14,32 +14,32 @@ import std.text
 extern "C" {
     fn raise(sig CInt) CInt
     fn pthread_create(
-        out_tid MutPtr[UInt64],
+        out_tid MutPtr[u64],
         attr Ptr[CVoid],
         start Ptr[CVoid],
         arg MutPtr[CVoid],
     ) CInt
-    fn pthread_join(tid UInt64, out_ret MutPtr[MutPtr[CVoid]]) CInt
+    fn pthread_join(tid u64, out_ret MutPtr[MutPtr[CVoid]]) CInt
 }
 
 @target(os = "linux")
 extern "C" {
     fn raise(sig CInt) CInt
     fn pthread_create(
-        out_tid MutPtr[UInt64],
+        out_tid MutPtr[u64],
         attr Ptr[CVoid],
         start Ptr[CVoid],
         arg MutPtr[CVoid],
     ) CInt
-    fn pthread_join(tid UInt64, out_ret MutPtr[MutPtr[CVoid]]) CInt
+    fn pthread_join(tid u64, out_ret MutPtr[MutPtr[CVoid]]) CInt
 }
 
 // Helper for reading a C-formatted ASCII byte slice from raw pointer into Text.
-fn ascii_bytes_match(buf Ptr[UInt8], len Int, expected CStr) Bool {
+fn ascii_bytes_match(buf Ptr[u8], len int, expected CStr) bool {
     if len < 0 {
         return false
     }
-    let exp_p = expected.as(Ptr[UInt8])
+    let exp_p = expected.as(Ptr[u8])
     var i = 0
     while i < len
         invariant 0 <= i && i <= len
@@ -76,8 +76,8 @@ fn test_zero_c_cov_math_hits_reset_and_file_flush() {
     cov.reset()
     cov.hit(-5)
     cov.hit(COV_MAX_SITES)
-    testing.assert_eq_int(cov.get(-5).wrapping_as(Int), 0, "negative get == 0")
-    testing.assert_eq_int(cov.get(COV_MAX_SITES).wrapping_as(Int), 0, "oob get == 0")
+    testing.assert_eq_int(cov.get(-5).wrapping_as(int), 0, "negative get == 0")
+    testing.assert_eq_int(cov.get(COV_MAX_SITES).wrapping_as(int), 0, "oob get == 0")
 
     cov.hit(0)
     zc_cov_hit(0)
@@ -93,10 +93,10 @@ fn test_zero_c_cov_math_hits_reset_and_file_flush() {
         k += 1
     }
 
-    testing.assert_eq_int(cov.get(0).wrapping_as(Int), 3, "site 0 hit 3x")
-    testing.assert_eq_int(zc_cov_get(42).wrapping_as(Int), 1, "site 42 hit 1x")
-    testing.assert_eq_int(cov.get(1024).wrapping_as(Int), 2, "site 1024 hit 2x")
-    testing.assert_eq_int(cov.get(5000).wrapping_as(Int), 5, "site 5000 hit 5x")
+    testing.assert_eq_int(cov.get(0).wrapping_as(int), 3, "site 0 hit 3x")
+    testing.assert_eq_int(zc_cov_get(42).wrapping_as(int), 1, "site 42 hit 1x")
+    testing.assert_eq_int(cov.get(1024).wrapping_as(int), 2, "site 1024 hit 2x")
+    testing.assert_eq_int(cov.get(5000).wrapping_as(int), 5, "site 5000 hit 5x")
     testing.assert_true(zc_cov_max_site() >= 5120, "max_site reflects chunk 4")
 
     // 3. Direct zero-stdio flush to temp file + readback verification
@@ -130,10 +130,10 @@ fn test_zero_c_cov_math_hits_reset_and_file_flush() {
 
     // 5. Reset zeroes every counter across all allocated chunks
     zc_cov_reset()
-    testing.assert_eq_int(cov.get(0).wrapping_as(Int), 0, "site 0 reset to 0")
-    testing.assert_eq_int(cov.get(42).wrapping_as(Int), 0, "site 42 reset to 0")
-    testing.assert_eq_int(cov.get(1024).wrapping_as(Int), 0, "site 1024 reset to 0")
-    testing.assert_eq_int(cov.get(5000).wrapping_as(Int), 0, "site 5000 reset to 0")
+    testing.assert_eq_int(cov.get(0).wrapping_as(int), 0, "site 0 reset to 0")
+    testing.assert_eq_int(cov.get(42).wrapping_as(int), 0, "site 42 reset to 0")
+    testing.assert_eq_int(cov.get(1024).wrapping_as(int), 0, "site 1024 reset to 0")
+    testing.assert_eq_int(cov.get(5000).wrapping_as(int), 0, "site 5000 reset to 0")
 }
 
 // =========================================================================
@@ -154,8 +154,8 @@ fn test_zero_c_trace_stack_and_jit_tls_isolation() {
     let tr = ThreadTrace.current()
     testing.assert_true(tr.is_valid(), "OS-TLS trace block allocated")
     testing.assert_eq_int(
-        tr.buf_ptr().raw().as(USize).wrapping_as(Int),
-        zc_rt_trace_buf_abi().raw().as(USize).wrapping_as(Int),
+        tr.buf_ptr().raw().as(usize).wrapping_as(int),
+        zc_rt_trace_buf_abi().raw().as(usize).wrapping_as(int),
         "OOP and C-ABI share identical TLS trace buffer",
     )
     while tr.depth() > 0 {
@@ -170,8 +170,8 @@ fn test_zero_c_trace_stack_and_jit_tls_isolation() {
 
     match tr.frame_at(1) {
         Some(f) => {
-            testing.assert_eq_int(f.fn_name_ptr.wrapping_as(Int), 0x1002, "frame 1 fn_name")
-            testing.assert_eq_int(f.file_ptr.wrapping_as(Int), 0x2002, "frame 1 file")
+            testing.assert_eq_int(f.fn_name_ptr.wrapping_as(int), 0x1002, "frame 1 fn_name")
+            testing.assert_eq_int(f.file_ptr.wrapping_as(int), 0x2002, "frame 1 file")
             testing.assert_eq_int(f.line, 22, "frame 1 line == 22")
         }
         None => testing.assert_true(false, "frame 1 must exist")
@@ -184,7 +184,7 @@ fn test_zero_c_trace_stack_and_jit_tls_isolation() {
         Some(p) => p
         None => {
             testing.assert_true(false, "slot 0 must be valid")
-            null_cvoid().as(MutPtr[Int])
+            null_cvoid().as(MutPtr[int])
         }
     }
     let s7_g1 = zc_jit_tls_slot_addr((1 << 8) | 7, 777)
@@ -192,19 +192,19 @@ fn test_zero_c_trace_stack_and_jit_tls_isolation() {
         Some(p) => p
         None => {
             testing.assert_true(false, "slot 255 must be valid")
-            null_cvoid().as(MutPtr[Int])
+            null_cvoid().as(MutPtr[int])
         }
     }
-    testing.assert_false((s7_g1.as(USize)) == 0usize, "slot 7 valid")
-    testing.assert_eq_int(unsafe { s0_g1.as(Ptr[Int]).read() }, 111, "slot 0 init == 111")
-    testing.assert_eq_int(unsafe { s7_g1.as(Ptr[Int]).read() }, 777, "slot 7 init == 777")
-    testing.assert_eq_int(unsafe { s255_g1.as(Ptr[Int]).read() }, 999, "slot 255 init == 999")
+    testing.assert_false((s7_g1.as(usize)) == 0usize, "slot 7 valid")
+    testing.assert_eq_int(unsafe { s0_g1.as(Ptr[int]).read() }, 111, "slot 0 init == 111")
+    testing.assert_eq_int(unsafe { s7_g1.as(Ptr[int]).read() }, 777, "slot 7 init == 777")
+    testing.assert_eq_int(unsafe { s255_g1.as(Ptr[int]).read() }, 999, "slot 255 init == 999")
 
     // Mutate slot 7, verify same generation keeps mutated value
     unsafe { s7_g1.write(424242) }
     let s7_again = zc_jit_tls_slot_addr((1 << 8) | 7, -1)
     testing.assert_eq_int(
-        unsafe { s7_again.as(Ptr[Int]).read() },
+        unsafe { s7_again.as(Ptr[int]).read() },
         424242,
         "same generation preserves mutation",
     )
@@ -212,17 +212,17 @@ fn test_zero_c_trace_stack_and_jit_tls_isolation() {
     // Bump generation on slot 7 -> re-initializes slot 7 ONLY, leaving slot 0 & 255 untouched!
     let s7_g2 = zc_jit_tls_slot_addr((2 << 8) | 7, 8888)
     testing.assert_eq_int(
-        unsafe { s7_g2.as(Ptr[Int]).read() },
+        unsafe { s7_g2.as(Ptr[int]).read() },
         8888,
         "new generation re-initializes slot 7",
     )
     testing.assert_eq_int(
-        unsafe { s0_g1.as(Ptr[Int]).read() },
+        unsafe { s0_g1.as(Ptr[int]).read() },
         111,
         "slot 0 untouched by slot 7 gen bump",
     )
     testing.assert_eq_int(
-        unsafe { s255_g1.as(Ptr[Int]).read() },
+        unsafe { s255_g1.as(Ptr[int]).read() },
         999,
         "slot 255 untouched by slot 7 gen bump",
     )
@@ -241,7 +241,7 @@ fn test_zero_c_trace_stack_and_jit_tls_isolation() {
     }
     testing.assert_eq_int(tr.depth(), 263, "depth tracks >256 pushes accurately")
     testing.assert_eq_int(
-        unsafe { s0_g1.as(Ptr[Int]).read() },
+        unsafe { s0_g1.as(Ptr[int]).read() },
         111,
         "trace overflow did NOT clobber JIT TLS slot 0",
     )
@@ -255,7 +255,7 @@ fn test_zero_c_trace_stack_and_jit_tls_isolation() {
     testing.assert_eq_int(tr.depth(), 0, "underflow pop clamps cleanly at 0")
 
     // 5. Non-exiting stderr ABI smoke test (0 bytes, mode = -1)
-    zc_rt_stderr_abi(c"".as(Ptr[UInt8]), 0, -1)
+    zc_rt_stderr_abi(c"".as(Ptr[u8]), 0, -1)
 }
 
 // =========================================================================
@@ -280,7 +280,7 @@ fn test_zero_c_posix_signals_and_target_abi_contracts() {
     testing.assert_true(p_wasm.freestanding_zero_os, "Wasm32 is freestanding zero-OS")
 
     // 2. Verify complete 10-syscall Linux x86_64 & aarch64 bijection
-    var tag_i UInt8 = 0u8
+    var tag_i u8 = 0u8
     while tag_i < 10u8
         invariant 0u8 <= tag_i && tag_i <= 10u8
     {
@@ -290,16 +290,16 @@ fn test_zero_c_posix_signals_and_target_abi_contracts() {
                 let a = op.nr_aarch64()
                 match LinuxSyscallOp.from_x86_64(x) {
                     Some(op_x) => testing.assert_eq_int(
-                        op_x.tag().as(Int),
-                        op.tag().as(Int),
+                        op_x.tag().as(int),
+                        op.tag().as(int),
                         "x86_64 syscall roundtrip",
                     )
                     None => testing.assert_true(false, "x86_64 decode failed")
                 }
                 match LinuxSyscallOp.from_aarch64(a) {
                     Some(op_a) => testing.assert_eq_int(
-                        op_a.tag().as(Int),
-                        op.tag().as(Int),
+                        op_a.tag().as(int),
+                        op.tag().as(int),
                         "aarch64 syscall roundtrip",
                     )
                     None => testing.assert_true(false, "aarch64 decode failed")
@@ -318,14 +318,14 @@ fn test_zero_c_posix_signals_and_target_abi_contracts() {
     testing.assert_eq_int(zc_sys_shutdown_requested(), 0, "C-ABI shutdown_requested == 0")
 
     let r_int = unsafe { raise(PosixSignal.SigInt.tag()) }
-    testing.assert_eq_int(r_int.as(Int), 0, "raise(SIGINT) delivered to Pure-Taut handler")
+    testing.assert_eq_int(r_int.as(int), 0, "raise(SIGINT) delivered to Pure-Taut handler")
     testing.assert_true(sigs.is_requested(), "SIGINT flipped shutdown flag to true")
     testing.assert_eq_int(zc_sys_shutdown_requested(), 1, "C-ABI sees SIGINT flag == 1")
     testing.assert_eq_int(zc_sys_reset_shutdown_flag(), 0, "C-ABI reset returns 0")
     testing.assert_false(sigs.is_requested(), "flag cleared after reset")
 
     let r_term = unsafe { raise(PosixSignal.SigTerm.tag()) }
-    testing.assert_eq_int(r_term.as(Int), 0, "raise(SIGTERM) delivered to Pure-Taut handler")
+    testing.assert_eq_int(r_term.as(int), 0, "raise(SIGTERM) delivered to Pure-Taut handler")
     testing.assert_true(sigs.is_requested(), "SIGTERM flipped shutdown flag to true")
     sigs.reset()
     testing.assert_false(sigs.is_requested(), "flag cleared cleanly before exit")
@@ -336,7 +336,7 @@ fn test_zero_c_posix_signals_and_target_abi_contracts() {
     match AppendFile.open(c"/tmp/taut_zc_linear_append_test.txt") {
         Some(af_init) => {
             var af = af_init
-            let wrote = af.write_all(c"zero_c\n".as(Ptr[UInt8]), 7usize)
+            let wrote = af.write_all(c"zero_c\n".as(Ptr[u8]), 7usize)
             af.close()
             testing.assert_true(wrote, "linear AppendFile.write_all succeeded")
         }
@@ -355,7 +355,7 @@ fn test_zero_c_posix_signals_and_target_abi_contracts() {
 
 @test
 fn test_zero_c_subword_atomics_all_offsets_and_mmio() {
-    var word UInt64 = 0x1122334455667788u64
+    var word u64 = 0x1122334455667788u64
     let base = VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(word).as(MutPtr[CVoid]) })
 
     // 1. Misalignment rejection
@@ -370,7 +370,7 @@ fn test_zero_c_subword_atomics_all_offsets_and_mmio() {
     {
         word = 0x1122334455667788u64
         let lane_addr = base.add_offset(off)
-        let sh = (off * 8).wrapping_as(UInt64)
+        let sh = (off * 8).wrapping_as(u64)
         let orig_byte = (0x1122334455667788u64 >> sh) & 0xFFu64
         match SubwordAtomic.at(lane_addr, SubwordWidth.W1) {
             Some(at) => {
@@ -401,16 +401,16 @@ fn test_zero_c_subword_atomics_all_offsets_and_mmio() {
     {
         word = 0x1122334455667788u64
         let lane_addr = base.add_offset(off2)
-        let sh = (off2 * 8).wrapping_as(UInt64)
+        let sh = (off2 * 8).wrapping_as(u64)
         let orig_u16 = (0x1122334455667788u64 >> sh) & 0xFFFFu64
-        let prev = zc_os_atomic_sub_cas_abi(lane_addr, 2, orig_u16.wrapping_as(Int), 0xBEEF)
-        testing.assert_true(prev.wrapping_as(UInt64) == orig_u16, "W2 C-ABI CAS returns old u16")
+        let prev = zc_os_atomic_sub_cas_abi(lane_addr, 2, orig_u16.wrapping_as(int), 0xBEEF)
+        testing.assert_true(prev.wrapping_as(u64) == orig_u16, "W2 C-ABI CAS returns old u16")
         let expected_w = (0x1122334455667788u64 & (~(0xFFFFu64 << sh))) | (0xBEEFu64 << sh)
         testing.assert_true(word == expected_w, "W2 CAS preserves all 6 adjacent bytes")
-        zc_os_atomic_sub_store_abi(lane_addr, 2, orig_u16.wrapping_as(Int))
+        zc_os_atomic_sub_store_abi(lane_addr, 2, orig_u16.wrapping_as(int))
         testing.assert_eq_int(
             zc_os_atomic_sub_load_abi(lane_addr, 2),
-            orig_u16.wrapping_as(Int),
+            orig_u16.wrapping_as(int),
             "W2 C-ABI load matches restored u16",
         )
         off2 += 2
@@ -423,10 +423,10 @@ fn test_zero_c_subword_atomics_all_offsets_and_mmio() {
     {
         word = 0x1122334455667788u64
         let lane_addr = base.add_offset(off4)
-        let sh = (off4 * 8).wrapping_as(UInt64)
+        let sh = (off4 * 8).wrapping_as(u64)
         let orig_u32 = (0x1122334455667788u64 >> sh) & 0xFFFFFFFFu64
-        let prev = zc_os_atomic_sub_cas_abi(lane_addr, 4, orig_u32.wrapping_as(Int), 0xCAFEBABE)
-        testing.assert_true(prev.wrapping_as(UInt64) == orig_u32, "W4 C-ABI CAS returns old u32")
+        let prev = zc_os_atomic_sub_cas_abi(lane_addr, 4, orig_u32.wrapping_as(int), 0xCAFEBABE)
+        testing.assert_true(prev.wrapping_as(u64) == orig_u32, "W4 C-ABI CAS returns old u32")
         let expected_w = (0x1122334455667788u64 & (~(0xFFFFFFFFu64 << sh))) | (0xCAFEBABEu64 << sh)
         testing.assert_true(word == expected_w, "W4 CAS preserves adjacent 32-bit half")
         off4 += 4
@@ -468,7 +468,7 @@ fn test_zero_c_subword_atomics_all_offsets_and_mmio() {
     zc_sched_set_preempt_flag_abi(0)
     testing.assert_false(pf.is_set(), "PreemptFlag cleared")
 
-    var mmio_slot Int = 0
+    var mmio_slot int = 0
     let mmio_addr = VirtAddr.from_mut_cvoid(unsafe { MutPtr.of(mmio_slot).as(MutPtr[CVoid]) })
     testing.assert_eq_int(zc_volatile_write(mmio_addr, -42, 1), 0, "mmio write i8")
     testing.assert_eq_int(zc_volatile_read(mmio_addr, -1), -42, "mmio read i8 signed")
@@ -521,17 +521,17 @@ fn test_zero_c_perceus_tls_slab_arena_rc_and_formatter() {
     testing.assert_true(br.is_valid(), "PerceusTlsBridge valid")
     testing.assert_true(br.owner_tid() > 0u32, "non-zero biased owner_tid")
     testing.assert_eq_int(
-        br.owner_tid().as(Int),
-        zc_tls_owner_tid_abi().as(Int),
+        br.owner_tid().as(int),
+        zc_tls_owner_tid_abi().as(int),
         "OOP & C-ABI owner_tid match",
     )
     testing.assert_false(
-        (zc_arena_state_ptr_abi().raw().as(USize)) == 0usize,
+        (zc_arena_state_ptr_abi().raw().as(usize)) == 0usize,
         "arena_state_ptr non-null",
     )
 
     let live_before = zc_rt_live_objects()
-    let obj1 = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 4, 4)
+    let obj1 = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 4, 4)
     let addr1 = VirtAddr.from_mut_cvoid(obj1.raw())
     testing.assert_false(addr1.is_null(), "slab object allocated")
     testing.assert_true(br.is_slab_ptr(obj1.raw()), "small object lives in 64 KiB L1 slab")
@@ -549,20 +549,20 @@ fn test_zero_c_perceus_tls_slab_arena_rc_and_formatter() {
     testing.assert_eq_int(zc_rt_live_objects(), live_before, "second rc_dec frees object")
 
     // Exact LIFO free-list recycling check: next same-class alloc returns identical pointer!
-    let obj2 = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 4, 4)
+    let obj2 = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(int), 4, 4)
     testing.assert_eq_int(
-        obj2.raw().as(USize).wrapping_as(Int),
-        addr1.raw().wrapping_as(Int),
+        obj2.raw().as(usize).wrapping_as(int),
+        addr1.raw().wrapping_as(int),
         "L1 slab LIFO recycled exact block address",
     )
     zc_rc_dec(obj2)
 
     // 4. 64-byte aligned flat SIMD allocation (tags 17 & 18) + large >2048B non-slab path
-    let simd17 = zc_rc_alloc_raw_abi(PerceusTag.Flat16.tag().as(Int), 8, 8)
-    let simd18 = zc_rc_alloc_raw_abi(PerceusTag.Flat32.tag().as(Int), 16, 16)
-    let large = zc_rc_alloc_raw_abi(PerceusTag.List.tag().as(Int), 512, 512)
-    testing.assert_eq_int((simd17.raw().as(USize) & 63usize).wrapping_as(Int), 0, "tag 17 64B aligned")
-    testing.assert_eq_int((simd18.raw().as(USize) & 63usize).wrapping_as(Int), 0, "tag 18 64B aligned")
+    let simd17 = zc_rc_alloc_raw_abi(PerceusTag.Flat16.tag().as(int), 8, 8)
+    let simd18 = zc_rc_alloc_raw_abi(PerceusTag.Flat32.tag().as(int), 16, 16)
+    let large = zc_rc_alloc_raw_abi(PerceusTag.List.tag().as(int), 512, 512)
+    testing.assert_eq_int((simd17.raw().as(usize) & 63usize).wrapping_as(int), 0, "tag 17 64B aligned")
+    testing.assert_eq_int((simd18.raw().as(usize) & 63usize).wrapping_as(int), 0, "tag 18 64B aligned")
     testing.assert_false(br.is_slab_ptr(large.raw()), "large >2048B bypasses L1 slab")
     zc_rc_dec(simd17)
     zc_rc_dec(simd18)
@@ -574,10 +574,10 @@ fn test_zero_c_perceus_tls_slab_arena_rc_and_formatter() {
     while n < 150
         invariant 0 <= n && n <= 150
     {
-        let node = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 1, 1)
+        let node = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 1, 1)
         let nv = VirtAddr.from_mut_cvoid(node.raw())
         nv.add_offset(TautObjHdr.type.offset_of(rc_mask)).write_u64(1u64)
-        nv.add_offset(OBJ_HDR_BYTES).write_i64(head.raw().as(USize).wrapping_as(Int))
+        nv.add_offset(OBJ_HDR_BYTES).write_i64(head.raw().as(usize).wrapping_as(int))
         head = node
         n += 1
     }
@@ -588,12 +588,12 @@ fn test_zero_c_perceus_tls_slab_arena_rc_and_formatter() {
     // 6. Arena active path: rc == -2 (immortal), zero heap live delta, 64B SIMD alignment
     let mark = br.arena_enter() ?? -1
     testing.assert_eq_int(mark, 0, "outer arena mark == 0")
-    let a_reg = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 2, 2)
-    let a_simd = br.rc_alloc_raw(PerceusTag.Flat16.tag().as(Int), 4, 4)
+    let a_reg = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 2, 2)
+    let a_simd = br.rc_alloc_raw(PerceusTag.Flat16.tag().as(int), 4, 4)
     let a_reg_v = VirtAddr.from_mut_cvoid(a_reg.raw())
     let a_simd_v = VirtAddr.from_mut_cvoid(a_simd.raw())
     testing.assert_eq_int(a_reg_v.read_i64(), -2, "arena object has rc == -2")
-    testing.assert_eq_int((a_simd_v.raw() & 63usize).wrapping_as(Int), 0, "arena SIMD 64B aligned")
+    testing.assert_eq_int((a_simd_v.raw() & 63usize).wrapping_as(int), 0, "arena SIMD 64B aligned")
     testing.assert_eq_int(zc_rt_live_objects(), live_before, "arena allocs do not increment live")
     br.arena_exit(mark)
 
@@ -613,14 +613,14 @@ fn test_zero_c_perceus_tls_slab_arena_rc_and_formatter() {
         w4 = 0u64,
         w5 = 0u64,
     }
-    let fp = unsafe { MutPtr.of(fbuf).as(MutPtr[UInt8]) }
+    let fp = unsafe { MutPtr.of(fbuf).as(MutPtr[u8]) }
     let n_nan = zc_float_fmt_large_abi(0x7FF8000000000000u64, 2, fp, 48usize)
-    testing.assert_true(ascii_bytes_match(fp.as(Ptr[UInt8]), n_nan, c"NaN"), "fmt NaN")
+    testing.assert_true(ascii_bytes_match(fp.as(Ptr[u8]), n_nan, c"NaN"), "fmt NaN")
     let n_inf = zc_float_fmt_large_abi(0xFFF0000000000000u64, 2, fp, 48usize)
-    testing.assert_true(ascii_bytes_match(fp.as(Ptr[UInt8]), n_inf, c"-inf"), "fmt -inf")
+    testing.assert_true(ascii_bytes_match(fp.as(Ptr[u8]), n_inf, c"-inf"), "fmt -inf")
     // -42.5 == 0xC045400000000000
     let n_f = zc_float_fmt_large_abi(0xC045400000000000u64, 2, fp, 48usize)
-    testing.assert_true(ascii_bytes_match(fp.as(Ptr[UInt8]), n_f, c"-42.50"), "fmt -42.50")
+    testing.assert_true(ascii_bytes_match(fp.as(Ptr[u8]), n_f, c"-42.50"), "fmt -42.50")
 
     testing.assert_eq_int(zc_rt_live_objects(), 0, "ZERO live objects at end of Perceus bridge test")
 }
@@ -640,27 +640,27 @@ fn zc_mt_tls_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
     if arg.is_null() {
         return null_cvoid()
     }
-    let tr_ptr = zc_rt_trace_buf_abi().raw().as(USize).wrapping_as(Int)
+    let tr_ptr = zc_rt_trace_buf_abi().raw().as(usize).wrapping_as(int)
     arg.add_offset(8).write_i64(tr_ptr)
 
     zc_trace_push(VirtAddr.from(0x7777usize), VirtAddr.from(0x8888usize), 99)
     let slot0 = zc_jit_tls_slot_addr((1 << 8) | 0, 5555)
-    let slot0_u = slot0.as(USize)
-    arg.add_offset(16).write_i64(slot0_u.wrapping_as(Int))
+    let slot0_u = slot0.as(usize)
+    arg.add_offset(16).write_i64(slot0_u.wrapping_as(int))
     var ok = 1
-    if slot0_u == 0usize || unsafe { slot0.as(Ptr[Int]).read() } != 5555 {
+    if slot0_u == 0usize || unsafe { slot0.as(Ptr[int]).read() } != 5555 {
         ok = 0
     }
     zc_trace_pop()
 
     let w_tid = zc_tls_owner_tid_abi()
-    arg.add_offset(24).write_i64(w_tid.as(Int))
+    arg.add_offset(24).write_i64(w_tid.as(int))
     if w_tid == 0u32 {
         ok = 0
     }
 
     // Remote-free the slab object allocated by the main thread (exercises lock-free thread_free CAS!)
-    let shared_obj = ObjPtr.from(arg.read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+    let shared_obj = ObjPtr.from(arg.read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
     zc_rc_dec(shared_obj)
 
     arg.add_offset(32).write_i64(ok)
@@ -669,16 +669,16 @@ fn zc_mt_tls_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
 
 @test
 fn test_zero_c_multithreaded_os_tls_and_remote_slab_free() {
-    let main_tr = zc_rt_trace_buf_abi().raw().as(USize).wrapping_as(Int)
+    let main_tr = zc_rt_trace_buf_abi().raw().as(usize).wrapping_as(int)
     let main_s0 = zc_jit_tls_slot_addr((1 << 8) | 0, 1234)
     unsafe { main_s0.write(98765) }
-    let main_tid = zc_tls_owner_tid_abi().as(Int)
+    let main_tid = zc_tls_owner_tid_abi().as(int)
 
-    let shared_obj = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 2, 2)
+    let shared_obj = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(int), 2, 2)
     testing.assert_eq_int(zc_slab_is_slab_ptr_abi(shared_obj.raw()), 1, "shared obj in L1 slab")
 
     var arg_buf = CovLineScratch48 {
-        w0 = shared_obj.raw().as(USize).wrapping_as(UInt64),
+        w0 = shared_obj.raw().as(usize).wrapping_as(u64),
         w1 = 0u64,
         w2 = 0u64,
         w3 = 0u64,
@@ -687,23 +687,23 @@ fn test_zero_c_multithreaded_os_tls_and_remote_slab_free() {
     }
     let arg_ptr = unsafe { MutPtr.of(arg_buf).as(MutPtr[CVoid]) }
     let entry = unsafe { c_fn_ptr(zc_mt_tls_worker) }
-    var tid UInt64 = 0u64
+    var tid u64 = 0u64
     let rc_create = unsafe { pthread_create(MutPtr.of(tid), null_const_cvoid(), entry, arg_ptr) }
-    testing.assert_eq_int(rc_create.as(Int), 0, "pthread_create succeeded")
+    testing.assert_eq_int(rc_create.as(int), 0, "pthread_create succeeded")
     var ret = null_cvoid()
     let rc_join = unsafe { pthread_join(tid, MutPtr.of(ret)) }
-    testing.assert_eq_int(rc_join.as(Int), 0, "pthread_join succeeded")
+    testing.assert_eq_int(rc_join.as(int), 0, "pthread_join succeeded")
 
     let av = VirtAddr.from_mut_cvoid(arg_ptr)
     testing.assert_eq_int(av.add_offset(32).read_i64(), 1, "worker passed all assertions")
     testing.assert_true(av.add_offset(8).read_i64() != main_tr, "worker had distinct OS-TLS trace buf")
     testing.assert_true(
-        av.add_offset(16).read_i64() != main_s0.as(USize).wrapping_as(Int),
+        av.add_offset(16).read_i64() != main_s0.as(usize).wrapping_as(int),
         "worker had distinct JIT TLS slot 0",
     )
     testing.assert_true(av.add_offset(24).read_i64() != main_tid, "worker had distinct Perceus owner_tid")
     testing.assert_eq_int(
-        unsafe { main_s0.as(Ptr[Int]).read() },
+        unsafe { main_s0.as(Ptr[int]).read() },
         98765,
         "main thread JIT TLS slot 0 uncorrupted",
     )
@@ -727,7 +727,7 @@ fn zc_worker_alloc_free_all(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
     while i < 16
         invariant 0 <= i && i <= 16
     {
-        let o = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 3, 3)
+        let o = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(int), 3, 3)
         if zc_slab_is_slab_ptr_abi(o.raw()) != 1 {
             ok = 0
         }
@@ -750,10 +750,10 @@ fn zc_worker_handoff_and_exit(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
     if arg.is_null() {
         return null_cvoid()
     }
-    let keep0 = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 4, 4)
-    let tmp0 = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 4, 4)
-    let keep1 = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 4, 4)
-    let tmp1 = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 4, 4)
+    let keep0 = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(int), 4, 4)
+    let tmp0 = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(int), 4, 4)
+    let keep1 = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(int), 4, 4)
+    let tmp1 = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(int), 4, 4)
 
     // Write sentinel payload words so main thread verifies zero corruption / zero UAF after worker exit.
     VirtAddr.from_mut_cvoid(keep0.raw()).add_offset(OBJ_HDR_BYTES).write_i64(0x1111222233334444)
@@ -761,8 +761,8 @@ fn zc_worker_handoff_and_exit(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
     zc_rc_dec(tmp0)
     zc_rc_dec(tmp1)
 
-    arg.write_i64(keep0.raw().as(USize).wrapping_as(Int))
-    arg.add_offset(8).write_i64(keep1.raw().as(USize).wrapping_as(Int))
+    arg.write_i64(keep0.raw().as(usize).wrapping_as(int))
+    arg.add_offset(8).write_i64(keep1.raw().as(usize).wrapping_as(int))
     let ok = if zc_slab_is_slab_ptr_abi(keep0.raw()) == 1 && zc_slab_is_slab_ptr_abi(keep1.raw()) == 1 {
         1
     } else {
@@ -779,14 +779,14 @@ fn test_zero_c_worker_exit_slab_reclamation_and_abandoned_free() {
     // (a) Empty worker exit: all worker-allocated OS slab pages immediately munmapped -> baseline restored!
     var arg_a = CovLineScratch48 { w0 = 0u64, w1 = 0u64, w2 = 0u64, w3 = 0u64, w4 = 0u64, w5 = 0u64 }
     let pa = unsafe { MutPtr.of(arg_a).as(MutPtr[CVoid]) }
-    var tid_a UInt64 = 0u64
+    var tid_a u64 = 0u64
     testing.assert_eq_int(
-        unsafe { pthread_create(MutPtr.of(tid_a), null_const_cvoid(), c_fn_ptr(zc_worker_alloc_free_all), pa) }.as(Int),
+        unsafe { pthread_create(MutPtr.of(tid_a), null_const_cvoid(), c_fn_ptr(zc_worker_alloc_free_all), pa) }.as(int),
         0,
         "spawn worker A",
     )
     var ret_a = null_cvoid()
-    testing.assert_eq_int(unsafe { pthread_join(tid_a, MutPtr.of(ret_a)) }.as(Int), 0, "join worker A")
+    testing.assert_eq_int(unsafe { pthread_join(tid_a, MutPtr.of(ret_a)) }.as(int), 0, "join worker A")
     let ava = VirtAddr.from_mut_cvoid(pa)
     testing.assert_eq_int(ava.add_offset(8).read_i64(), 1, "worker A alloc/free succeeded")
     testing.assert_true(ava.read_i64() > pages_base, "worker A allocated a fresh 64 KiB OS slab page")
@@ -800,14 +800,14 @@ fn test_zero_c_worker_exit_slab_reclamation_and_abandoned_free() {
     // (b) Abandoned worker exit + main-thread delayed free: zero UAF, final free reclaims OS page!
     var arg_b = CovLineScratch48 { w0 = 0u64, w1 = 0u64, w2 = 0u64, w3 = 0u64, w4 = 0u64, w5 = 0u64 }
     let pb = unsafe { MutPtr.of(arg_b).as(MutPtr[CVoid]) }
-    var tid_b UInt64 = 0u64
+    var tid_b u64 = 0u64
     testing.assert_eq_int(
-        unsafe { pthread_create(MutPtr.of(tid_b), null_const_cvoid(), c_fn_ptr(zc_worker_handoff_and_exit), pb) }.as(Int),
+        unsafe { pthread_create(MutPtr.of(tid_b), null_const_cvoid(), c_fn_ptr(zc_worker_handoff_and_exit), pb) }.as(int),
         0,
         "spawn worker B",
     )
     var ret_b = null_cvoid()
-    testing.assert_eq_int(unsafe { pthread_join(tid_b, MutPtr.of(ret_b)) }.as(Int), 0, "join worker B")
+    testing.assert_eq_int(unsafe { pthread_join(tid_b, MutPtr.of(ret_b)) }.as(int), 0, "join worker B")
     let avb = VirtAddr.from_mut_cvoid(pb)
     testing.assert_eq_int(avb.add_offset(16).read_i64(), 1, "worker B handoff succeeded")
     testing.assert_eq_int(zc_rt_live_objects(), 2, "2 handed-off objects still live after worker B exit")
@@ -817,8 +817,8 @@ fn test_zero_c_worker_exit_slab_reclamation_and_abandoned_free() {
         "abandoned slab page remains mapped while live objects exist",
     )
 
-    let keep0 = ObjPtr.from(avb.read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
-    let keep1 = ObjPtr.from(avb.add_offset(8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+    let keep0 = ObjPtr.from(avb.read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
+    let keep1 = ObjPtr.from(avb.add_offset(8).read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
     testing.assert_eq_int(
         VirtAddr.from_mut_cvoid(keep0.raw()).add_offset(OBJ_HDR_BYTES).read_i64(),
         0x1111222233334444,
@@ -853,8 +853,8 @@ fn zc_concurrent_drop_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
     if arg.is_null() {
         return null_cvoid()
     }
-    let objs = VirtAddr.from(arg.read_i64().wrapping_as(USize))
-    let ready_p = VirtAddr.from(arg.add_offset(8).read_i64().wrapping_as(USize)).as_mut_i64()
+    let objs = VirtAddr.from(arg.read_i64().wrapping_as(usize))
+    let ready_p = VirtAddr.from(arg.add_offset(8).read_i64().wrapping_as(usize)).as_mut_i64()
     let is_owner = arg.add_offset(16).read_i64() != 0
     let count = 2048
 
@@ -863,9 +863,9 @@ fn zc_concurrent_drop_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
         while i < count
             invariant 0 <= i && i <= count
         {
-            let o = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 0, 0)
+            let o = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(int), 0, 0)
             discard zc_rc_inc(o)
-            objs.add_offset(i * 8).write_i64(o.raw().as(USize).wrapping_as(Int))
+            objs.add_offset(i * 8).write_i64(o.raw().as(usize).wrapping_as(int))
             i += 1
         }
     }
@@ -880,7 +880,7 @@ fn zc_concurrent_drop_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
         unsafe { discard atomic_fetch_add_raw(ready_p, 1, 3) }
         let target = 4 + 2 * i
         while unsafe { atomic_load_raw(ready_p, 1) } < target {}
-        let p = ObjPtr.from(objs.add_offset(i * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+        let p = ObjPtr.from(objs.add_offset(i * 8).read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
         zc_rc_dec(p)
         i += 1
     }
@@ -893,60 +893,60 @@ fn test_zero_c_concurrent_rc_dec_and_mark_shared() {
     let pages_base = zc_slab_os_pages_live_abi()
 
     // 1. `taut_zc_rc_mark_shared` clears upper 32-bit `owner_tid` on parent & direct RC child
-    let child = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 0, 0)
-    let parent = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(Int), 1, 1)
+    let child = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(int), 0, 0)
+    let parent = zc_rc_alloc_raw_abi(PerceusTag.Record.tag().as(int), 1, 1)
     let pv = VirtAddr.from_mut_cvoid(parent.raw())
     let cv = VirtAddr.from_mut_cvoid(child.raw())
     pv.add_offset(TautObjHdr.type.offset_of(rc_mask)).write_u64(1u64)
-    pv.add_offset(OBJ_HDR_BYTES).write_i64(child.raw().as(USize).wrapping_as(Int))
+    pv.add_offset(OBJ_HDR_BYTES).write_i64(child.raw().as(usize).wrapping_as(int))
     testing.assert_true(rc_biased_owner(pv.read_i64()) != 0u32, "parent starts biased")
     testing.assert_true(rc_biased_owner(cv.read_i64()) != 0u32, "child starts biased")
     zc_rc_mark_shared(parent)
-    testing.assert_eq_int(rc_biased_owner(pv.read_i64()).as(Int), 0, "parent promoted to shared (owner=0)")
-    testing.assert_eq_int(rc_biased_owner(cv.read_i64()).as(Int), 0, "child promoted to shared (owner=0)")
-    testing.assert_eq_int(rc_biased_count(pv.read_i64()).as(Int), 1, "parent count preserved")
+    testing.assert_eq_int(rc_biased_owner(pv.read_i64()).as(int), 0, "parent promoted to shared (owner=0)")
+    testing.assert_eq_int(rc_biased_owner(cv.read_i64()).as(int), 0, "child promoted to shared (owner=0)")
+    testing.assert_eq_int(rc_biased_count(pv.read_i64()).as(int), 1, "parent count preserved")
     br.rc_dec(parent)
     testing.assert_eq_int(zc_rt_live_objects(), 0, "shared parent+child freed cleanly")
 
     // 2. 2,048 lock-step concurrent owner + non-owner `taut_zc_rc_dec` pairs WITHOUT `mark_shared`
     let objs_raw = pal_heap_calloc(2048usize, 8usize)
-    testing.assert_false((objs_raw.as(USize)) == 0usize, "alloc objs table")
-    var ready_val Int = 0
-    let ready_u = unsafe { MutPtr.of(ready_val).as(USize) }
+    testing.assert_false((objs_raw.as(usize)) == 0usize, "alloc objs table")
+    var ready_val int = 0
+    let ready_u = unsafe { MutPtr.of(ready_val).as(usize) }
 
     var arg_owner = CovLineScratch48 {
-        w0 = objs_raw.as(USize).wrapping_as(UInt64),
-        w1 = ready_u.wrapping_as(UInt64),
+        w0 = objs_raw.as(usize).wrapping_as(u64),
+        w1 = ready_u.wrapping_as(u64),
         w2 = 1u64,
         w3 = 0u64,
         w4 = 0u64,
         w5 = 0u64,
     }
     var arg_peer = CovLineScratch48 {
-        w0 = objs_raw.as(USize).wrapping_as(UInt64),
-        w1 = ready_u.wrapping_as(UInt64),
+        w0 = objs_raw.as(usize).wrapping_as(u64),
+        w1 = ready_u.wrapping_as(u64),
         w2 = 0u64,
         w3 = 0u64,
         w4 = 0u64,
         w5 = 0u64,
     }
-    var tid_a UInt64 = 0u64
-    var tid_b UInt64 = 0u64
+    var tid_a u64 = 0u64
+    var tid_b u64 = 0u64
     let entry = unsafe { c_fn_ptr(zc_concurrent_drop_worker) }
     testing.assert_eq_int(
-        unsafe { pthread_create(MutPtr.of(tid_a), null_const_cvoid(), entry, MutPtr.of(arg_owner).as(MutPtr[CVoid])) }.as(Int),
+        unsafe { pthread_create(MutPtr.of(tid_a), null_const_cvoid(), entry, MutPtr.of(arg_owner).as(MutPtr[CVoid])) }.as(int),
         0,
         "spawn concurrent owner thread",
     )
     testing.assert_eq_int(
-        unsafe { pthread_create(MutPtr.of(tid_b), null_const_cvoid(), entry, MutPtr.of(arg_peer).as(MutPtr[CVoid])) }.as(Int),
+        unsafe { pthread_create(MutPtr.of(tid_b), null_const_cvoid(), entry, MutPtr.of(arg_peer).as(MutPtr[CVoid])) }.as(int),
         0,
         "spawn concurrent peer thread",
     )
     var ret_a = null_cvoid()
     var ret_b = null_cvoid()
-    testing.assert_eq_int(unsafe { pthread_join(tid_a, MutPtr.of(ret_a)) }.as(Int), 0, "join owner thread")
-    testing.assert_eq_int(unsafe { pthread_join(tid_b, MutPtr.of(ret_b)) }.as(Int), 0, "join peer thread")
+    testing.assert_eq_int(unsafe { pthread_join(tid_a, MutPtr.of(ret_a)) }.as(int), 0, "join owner thread")
+    testing.assert_eq_int(unsafe { pthread_join(tid_b, MutPtr.of(ret_b)) }.as(int), 0, "join peer thread")
     pal_heap_free(objs_raw)
 
     testing.assert_eq_int(zc_rt_live_objects(), 0, "ZERO lost decrements across 2048 concurrent pairs")
@@ -993,13 +993,13 @@ fn zc_remote_free_batch_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
     if arg.is_null() {
         return null_cvoid()
     }
-    let objs = VirtAddr.from(arg.read_i64().wrapping_as(USize))
+    let objs = VirtAddr.from(arg.read_i64().wrapping_as(usize))
     let count = arg.add_offset(8).read_i64()
     var i = 0
     while i < count && i < 4096
         invariant 0 <= i && i <= 4096
     {
-        let p = ObjPtr.from(objs.add_offset(i * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+        let p = ObjPtr.from(objs.add_offset(i * 8).read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
         zc_rc_dec(p)
         i += 1
     }
@@ -1015,8 +1015,8 @@ fn test_zero_c_idle_thread_slab_reclamation_and_trim() {
     // (a) 4 rounds x 2,000 objects of ~1000B (class 17 = 1024B, 63 objs/slab -> 32 slabs = 2 MiB/round)
     //     on a single long-lived thread: MUST reclaim back to <= 1 hot slab after EVERY round!
     let n_burst = 2000
-    let ptrs_raw = pal_heap_calloc(n_burst.wrapping_as(USize), 8usize)
-    testing.assert_false((ptrs_raw.as(USize)) == 0usize, "alloc burst ptr table")
+    let ptrs_raw = pal_heap_calloc(n_burst.wrapping_as(usize), 8usize)
+    testing.assert_false((ptrs_raw.as(usize)) == 0usize, "alloc burst ptr table")
     let ptrs = VirtAddr.from_mut_cvoid(ptrs_raw)
 
     var round = 0
@@ -1027,11 +1027,11 @@ fn test_zero_c_idle_thread_slab_reclamation_and_trim() {
         while i < n_burst
             invariant 0 <= i && i <= n_burst
         {
-            let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 0, 120)
+            let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 0, 120)
             let ov = VirtAddr.from_mut_cvoid(o.raw())
             testing.assert_false(ov.is_null(), "burst slab alloc non-null")
             ov.add_offset(OBJ_HDR_BYTES).write_i64(round * 10000 + i)
-            ptrs.add_offset(i * 8).write_i64(o.raw().as(USize).wrapping_as(Int))
+            ptrs.add_offset(i * 8).write_i64(o.raw().as(usize).wrapping_as(int))
             i += 1
         }
         let pages_peak = zc_slab_os_pages_live_abi() - pages_base
@@ -1041,7 +1041,7 @@ fn test_zero_c_idle_thread_slab_reclamation_and_trim() {
         while j < n_burst
             invariant 0 <= j && j <= n_burst
         {
-            let p = ObjPtr.from(ptrs.add_offset(j * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+            let p = ObjPtr.from(ptrs.add_offset(j * 8).read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
             let pv = VirtAddr.from_mut_cvoid(p.raw())
             testing.assert_eq_int(
                 pv.add_offset(OBJ_HDR_BYTES).read_i64(),
@@ -1092,15 +1092,15 @@ fn test_zero_c_idle_thread_slab_reclamation_and_trim() {
         while k < caps_per_cls
             invariant 0 <= k && k <= caps_per_cls
         {
-            let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 0, cap)
-            ptrs.add_offset(k * 8).write_i64(o.raw().as(USize).wrapping_as(Int))
+            let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 0, cap)
+            ptrs.add_offset(k * 8).write_i64(o.raw().as(usize).wrapping_as(int))
             k += 1
         }
         var m = 0
         while m < caps_per_cls
             invariant 0 <= m && m <= caps_per_cls
         {
-            let p = ObjPtr.from(ptrs.add_offset(m * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+            let p = ObjPtr.from(ptrs.add_offset(m * 8).read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
             br.rc_dec(p)
             m += 1
         }
@@ -1129,8 +1129,8 @@ fn test_zero_c_idle_thread_slab_reclamation_and_trim() {
     while ri < n_remote
         invariant 0 <= ri && ri <= n_remote
     {
-        let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 0, 120)
-        ptrs.add_offset(ri * 8).write_i64(o.raw().as(USize).wrapping_as(Int))
+        let o = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 0, 120)
+        ptrs.add_offset(ri * 8).write_i64(o.raw().as(usize).wrapping_as(int))
         ri += 1
     }
     testing.assert_true(
@@ -1138,14 +1138,14 @@ fn test_zero_c_idle_thread_slab_reclamation_and_trim() {
         "300 x 1024B spans >= 4 slabs before remote free",
     )
     var w_arg = CovLineScratch48 {
-        w0 = ptrs_raw.as(USize).wrapping_as(UInt64),
-        w1 = n_remote.wrapping_as(UInt64),
+        w0 = ptrs_raw.as(usize).wrapping_as(u64),
+        w1 = n_remote.wrapping_as(u64),
         w2 = 0u64,
         w3 = 0u64,
         w4 = 0u64,
         w5 = 0u64,
     }
-    var w_tid UInt64 = 0u64
+    var w_tid u64 = 0u64
     testing.assert_eq_int(
         unsafe {
             pthread_create(
@@ -1154,12 +1154,12 @@ fn test_zero_c_idle_thread_slab_reclamation_and_trim() {
                 c_fn_ptr(zc_remote_free_batch_worker),
                 MutPtr.of(w_arg).as(MutPtr[CVoid]),
             )
-        }.as(Int),
+        }.as(int),
         0,
         "spawn remote-free batch worker",
     )
     var w_ret = null_cvoid()
-    testing.assert_eq_int(unsafe { pthread_join(w_tid, MutPtr.of(w_ret)) }.as(Int), 0, "join remote worker")
+    testing.assert_eq_int(unsafe { pthread_join(w_tid, MutPtr.of(w_ret)) }.as(int), 0, "join remote worker")
 
     // Owner trims -> drains remote frees across ALL 4+ slabs and unmaps every empty slab!
     let trimmed_remote = br.slab_trim()
@@ -1167,7 +1167,7 @@ fn test_zero_c_idle_thread_slab_reclamation_and_trim() {
     testing.assert_eq_int(zc_slab_os_pages_live_abi(), pages_base, "0 slabs after remote-free trim")
 
     // Subsequent allocation after trim works cleanly & recycles!
-    let fresh = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 0, 120)
+    let fresh = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 0, 120)
     testing.assert_true(br.is_slab_ptr(fresh.raw()), "post-trim allocation maps fresh L1 slab cleanly")
     br.rc_dec(fresh)
     discard br.slab_trim()
@@ -1191,14 +1191,14 @@ fn test_zero_c_wasi_env_table_scanner_edge_cases() {
     let raw_buf = pal_heap_calloc(64usize, 1usize)
     let raw_ptrs = pal_heap_calloc(5usize, 4usize)
     let out_raw = pal_heap_calloc(64usize, 1usize)
-    let bp = raw_buf.as(MutPtr[UInt8])
-    let pp = raw_ptrs.as(MutPtr[UInt32])
-    let op = out_raw.as(MutPtr[UInt8])
-    let e0 = c"BENCH_QUICKER=9".as(Ptr[UInt8])
-    let e1 = c"FOOBAR=1".as(Ptr[UInt8])
-    let e2 = c"MULTI=a=b=c".as(Ptr[UInt8])
-    let e3 = c"EMPTY=".as(Ptr[UInt8])
-    let e4 = c"BENCH_QUICK=1".as(Ptr[UInt8])
+    let bp = raw_buf.as(MutPtr[u8])
+    let pp = raw_ptrs.as(MutPtr[u32])
+    let op = out_raw.as(MutPtr[u8])
+    let e0 = c"BENCH_QUICKER=9".as(Ptr[u8])
+    let e1 = c"FOOBAR=1".as(Ptr[u8])
+    let e2 = c"MULTI=a=b=c".as(Ptr[u8])
+    let e3 = c"EMPTY=".as(Ptr[u8])
+    let e4 = c"BENCH_QUICK=1".as(Ptr[u8])
     pal_mem_copy(raw_buf, e0.as(Ptr[CVoid]), 16usize)
     pal_mem_copy(unsafe { bp.add(16) }.as(MutPtr[CVoid]), e1.as(Ptr[CVoid]), 9usize)
     pal_mem_copy(unsafe { bp.add(25) }.as(MutPtr[CVoid]), e2.as(Ptr[CVoid]), 12usize)
@@ -1211,44 +1211,44 @@ fn test_zero_c_wasi_env_table_scanner_edge_cases() {
         pp.add(3).write(37u32)
         pp.add(4).write(44u32)
     }
-    let base = bp.as(USize)
-    let ptbl = pp.as(Ptr[UInt32])
+    let base = bp.as(usize)
+    let ptbl = pp.as(Ptr[u32])
 
     // 1. Empty env (`count == 0`) -> miss (-1)
     testing.assert_eq_int(
-        wasi_env_lookup_into_buf(ptbl, 0usize, base, c"BENCH_QUICK", op, 64usize).wrapping_as(Int),
+        wasi_env_lookup_into_buf(ptbl, 0usize, base, c"BENCH_QUICK", op, 64usize).wrapping_as(int),
         -1,
         "count == 0 returns -1 miss",
     )
     // 2. Missing key & empty key -> miss (-1)
     testing.assert_eq_int(
-        wasi_env_lookup_into_buf(ptbl, 5usize, base, c"NO_SUCH_KEY", op, 64usize).wrapping_as(Int),
+        wasi_env_lookup_into_buf(ptbl, 5usize, base, c"NO_SUCH_KEY", op, 64usize).wrapping_as(int),
         -1,
         "missing key returns -1",
     )
     testing.assert_eq_int(
-        wasi_env_lookup_into_buf(ptbl, 5usize, base, c"", op, 64usize).wrapping_as(Int),
+        wasi_env_lookup_into_buf(ptbl, 5usize, base, c"", op, 64usize).wrapping_as(int),
         -1,
         "empty key returns -1",
     )
     // 3. Prefix trap: `FOO` MUST NOT match `FOOBAR=1`!
     testing.assert_eq_int(
-        wasi_env_lookup_into_buf(ptbl, 5usize, base, c"FOO", op, 64usize).wrapping_as(Int),
+        wasi_env_lookup_into_buf(ptbl, 5usize, base, c"FOO", op, 64usize).wrapping_as(int),
         -1,
         "FOO must not match FOOBAR=1",
     )
     // 4. Prefix trap + later match: `BENCH_QUICK` skips `BENCH_QUICKER=9` and matches `BENCH_QUICK=1`!
-    let n_bq = wasi_env_lookup_into_buf(ptbl, 5usize, base, c"BENCH_QUICK", op, 64usize).wrapping_as(Int)
+    let n_bq = wasi_env_lookup_into_buf(ptbl, 5usize, base, c"BENCH_QUICK", op, 64usize).wrapping_as(int)
     testing.assert_eq_int(n_bq, 1, "BENCH_QUICK value length == 1")
-    testing.assert_true(ascii_bytes_match(op.as(Ptr[UInt8]), n_bq, c"1"), "BENCH_QUICK == 1")
+    testing.assert_true(ascii_bytes_match(op.as(Ptr[u8]), n_bq, c"1"), "BENCH_QUICK == 1")
     // 5. Multiple `=` signs: `MULTI=a=b=c` -> `"a=b=c"`
-    let n_multi = wasi_env_lookup_into_buf(ptbl, 5usize, base, c"MULTI", op, 64usize).wrapping_as(Int)
+    let n_multi = wasi_env_lookup_into_buf(ptbl, 5usize, base, c"MULTI", op, 64usize).wrapping_as(int)
     testing.assert_eq_int(n_multi, 5, "MULTI value length == 5")
-    testing.assert_true(ascii_bytes_match(op.as(Ptr[UInt8]), n_multi, c"a=b=c"), "MULTI == a=b=c")
+    testing.assert_true(ascii_bytes_match(op.as(Ptr[u8]), n_multi, c"a=b=c"), "MULTI == a=b=c")
     // 6. Empty value: `EMPTY=` -> length 0 (`""`, NOT -1 miss!)
-    let n_emp = wasi_env_lookup_into_buf(ptbl, 5usize, base, c"EMPTY", op, 64usize).wrapping_as(Int)
+    let n_emp = wasi_env_lookup_into_buf(ptbl, 5usize, base, c"EMPTY", op, 64usize).wrapping_as(int)
     testing.assert_eq_int(n_emp, 0, "EMPTY= returns length 0")
-    testing.assert_true(ascii_bytes_match(op.as(Ptr[UInt8]), n_emp, c""), "EMPTY= copies empty CStr")
+    testing.assert_true(ascii_bytes_match(op.as(Ptr[u8]), n_emp, c""), "EMPTY= copies empty CStr")
 
     pal_heap_free(out_raw)
     pal_heap_free(raw_ptrs)
@@ -1277,7 +1277,7 @@ fn test_def304_def292_tls_key_fail_closed_and_distinct_keys() {
         "Win32 FLS_OUT_OF_INDEXES (0xFFFFFFFF) fails closed",
     )
     testing.assert_eq_int(
-        win32_pin_module_from_addr_flags().as(Int),
+        win32_pin_module_from_addr_flags().as(int),
         5,
         "GET_MODULE_HANDLE_EX_FLAG_PIN (1) | FROM_ADDRESS (4) == 5",
     )
@@ -1298,7 +1298,7 @@ fn test_def304_def292_tls_key_fail_closed_and_distinct_keys() {
         None => testing.assert_true(true, "failed key creation ignores stale out_key")
     }
     match tls_key_validate_created(true, 42u64) {
-        Some(k) => testing.assert_eq_int(k.raw().wrapping_as(Int), 42, "valid key preserved")
+        Some(k) => testing.assert_eq_int(k.raw().wrapping_as(int), 42, "valid key preserved")
         None => testing.assert_true(false, "valid key must return Some")
     }
 
@@ -1329,7 +1329,7 @@ fn test_def304_def292_tls_key_fail_closed_and_distinct_keys() {
 //   +32 out: reinit owner_tid (after explicit flush + re-init)
 //   +40 out: state_before_init (must be Uninit == 0)
 @ffi.export("taut_zc_test_foreign_ffi_entry")
-pub fn zc_test_foreign_ffi_entry(seed Int, out_handoff MutPtr[Int]) Int {
+pub fn zc_test_foreign_ffi_entry(seed int, out_handoff MutPtr[int]) int {
     // Allocate, mutate, link & drop 128 RC objects across multiple slab classes + 64B-aligned SIMD
     // + bump-arena scope inside a foreign-pthread-invoked `@ffi.export` function.
     let br = PerceusTlsBridge.current()
@@ -1350,15 +1350,15 @@ pub fn zc_test_foreign_ffi_entry(seed Int, out_handoff MutPtr[Int]) Int {
         } else {
             64
         }
-        let child = br.rc_alloc_raw(PerceusTag.Text.tag().as(Int), 16, 2)
-        let parent = br.rc_alloc_raw(PerceusTag.List.tag().as(Int), 1, cap)
+        let child = br.rc_alloc_raw(PerceusTag.Text.tag().as(int), 16, 2)
+        let parent = br.rc_alloc_raw(PerceusTag.List.tag().as(int), 1, cap)
         let pv = VirtAddr.from_mut_cvoid(parent.raw())
         let cv = VirtAddr.from_mut_cvoid(child.raw())
         cv.add_offset(OBJ_HDR_BYTES).write_i64(seed * 1000 + i)
         pv.add_offset(TautObjHdr.type.offset_of(rc_mask)).write_u64(1u64)
-        pv.add_offset(OBJ_HDR_BYTES).write_i64(child.raw().as(USize).wrapping_as(Int))
-        let simd = br.rc_alloc_raw(PerceusTag.Flat16.tag().as(Int), 4, 4)
-        if (simd.raw().as(USize) & 63usize) != 0usize {
+        pv.add_offset(OBJ_HDR_BYTES).write_i64(child.raw().as(usize).wrapping_as(int))
+        let simd = br.rc_alloc_raw(PerceusTag.Flat16.tag().as(int), 4, 4)
+        if (simd.raw().as(usize) & 63usize) != 0usize {
             br.rc_dec(simd)
             br.rc_dec(parent)
             return 0
@@ -1371,7 +1371,7 @@ pub fn zc_test_foreign_ffi_entry(seed Int, out_handoff MutPtr[Int]) Int {
     // Exercise bump-arena enter/alloc/exit inside foreign thread (0 heap live delta!)
     match br.arena_enter() {
         Some(mk) => {
-            let aobj = br.rc_alloc_raw(PerceusTag.Bytes.tag().as(Int), 32, 4)
+            let aobj = br.rc_alloc_raw(PerceusTag.Bytes.tag().as(int), 32, 4)
             if VirtAddr.from_mut_cvoid(aobj.raw()).read_i64() != -2 {
                 br.arena_exit(mk)
                 return 0
@@ -1381,10 +1381,10 @@ pub fn zc_test_foreign_ffi_entry(seed Int, out_handoff MutPtr[Int]) Int {
         None => return 0
     }
     // Allocate 1 live RC object to hand off across thread boundary (keeps abandoned slab mapped until main drops it)
-    let handoff = br.rc_alloc_raw(PerceusTag.Record.tag().as(Int), 2, 2)
+    let handoff = br.rc_alloc_raw(PerceusTag.Record.tag().as(int), 2, 2)
     let hv = VirtAddr.from_mut_cvoid(handoff.raw())
     hv.add_offset(OBJ_HDR_BYTES).write_i64(seed ^ 0x5A5A5A5A)
-    unsafe { out_handoff.write(handoff.raw().as(USize).wrapping_as(Int)) }
+    unsafe { out_handoff.write(handoff.raw().as(usize).wrapping_as(int)) }
     if acc != 0 { 1 } else { 1 }
 }
 
@@ -1396,17 +1396,17 @@ fn zc_foreign_lifecycle_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
     let seed = arg.read_i64()
     // 1. Fresh foreign pthread MUST start strictly in `Uninit(0)` without lazy allocation!
     let st0 = zc_tls_current_state_abi()
-    arg.add_offset(40).write_i64(st0.as(Int))
+    arg.add_offset(40).write_i64(st0.as(int))
     var ok = if st0 == PerceusTlsState.Uninit.tag() { 1 } else { 0 }
 
     // 2. First `@ffi.export` call lazily initializes TLS (`Uninit -> Active`) and allocates/drops 384+ RC objs
-    var handoff_raw Int = 0
+    var handoff_raw int = 0
     let r1 = zc_test_foreign_ffi_entry(seed, unsafe { MutPtr.of(handoff_raw) })
     if r1 != 1 || zc_tls_current_state_abi() != PerceusTlsState.Active.tag() {
         ok = 0
     }
     let tid1 = zc_tls_owner_tid_abi()
-    arg.add_offset(24).write_i64(tid1.as(Int))
+    arg.add_offset(24).write_i64(tid1.as(int))
     if tid1 == 0u32 {
         ok = 0
     }
@@ -1422,14 +1422,14 @@ fn zc_foreign_lifecycle_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
         // Re-initialize after explicit flush: allocate/drop another RC object, then let pthread_key dtor clean up!
         let br2 = PerceusTlsBridge.current()
         let tid2 = br2.owner_tid()
-        arg.add_offset(32).write_i64(tid2.as(Int))
+        arg.add_offset(32).write_i64(tid2.as(int))
         if !br2.is_valid() || br2.tls_state() != PerceusTlsState.Active || tid2 == 0u32 || tid2 == tid1 {
             ok = 0
         }
-        let tmp = br2.rc_alloc_raw(PerceusTag.Bytes.tag().as(Int), 24, 3)
+        let tmp = br2.rc_alloc_raw(PerceusTag.Bytes.tag().as(int), 24, 3)
         br2.rc_dec(tmp)
     } else {
-        arg.add_offset(32).write_i64(tid1.as(Int))
+        arg.add_offset(32).write_i64(tid1.as(int))
     }
 
     arg.add_offset(8).write_i64(handoff_raw)
@@ -1444,8 +1444,8 @@ fn test_zero_c_foreign_pthread_tls_lifecycle_and_48_thread_multi_wave_gate() {
     testing.assert_eq_int(TautMtCacheHdr.type.offset_of(owner_tid), 32, "owner_tid @ +32 (8B aligned)")
     testing.assert_eq_int(TautMtCacheHdr.type.offset_of(tls_state), 36, "tls_state @ +36")
     let packed = tls_pack_tid_state(42u32, PerceusTlsState.Destroying)
-    testing.assert_eq_int(tls_unpack_tid(packed).as(Int), 42, "unpack tid == 42")
-    testing.assert_eq_int(tls_unpack_state_raw(packed).as(Int), 2, "unpack state == Destroying(2)")
+    testing.assert_eq_int(tls_unpack_tid(packed).as(int), 42, "unpack tid == 42")
+    testing.assert_eq_int(tls_unpack_state_raw(packed).as(int), 2, "unpack state == Destroying(2)")
     testing.assert_true(tls_can_transition(PerceusTlsState.Uninit, PerceusTlsState.Active), "Uninit->Active")
     testing.assert_true(tls_can_transition(PerceusTlsState.Active, PerceusTlsState.Destroying), "Active->Destroying")
     testing.assert_true(tls_can_transition(PerceusTlsState.Destroying, PerceusTlsState.Reclaimed), "Destroying->Reclaimed")
@@ -1463,9 +1463,9 @@ fn test_zero_c_foreign_pthread_tls_lifecycle_and_48_thread_multi_wave_gate() {
 
     let waves = 4
     let per_wave = 12
-    let args_raw = pal_heap_calloc((per_wave * 6).wrapping_as(USize), 8usize)
-    let tids_raw = pal_heap_calloc(per_wave.wrapping_as(USize), 8usize)
-    testing.assert_false((args_raw.as(USize)) == 0usize || (tids_raw.as(USize)) == 0usize, "alloc wave tables")
+    let args_raw = pal_heap_calloc((per_wave * 6).wrapping_as(usize), 8usize)
+    let tids_raw = pal_heap_calloc(per_wave.wrapping_as(usize), 8usize)
+    testing.assert_false((args_raw.as(usize)) == 0usize || (tids_raw.as(usize)) == 0usize, "alloc wave tables")
     let args_base = VirtAddr.from_mut_cvoid(args_raw)
     let tids_base = VirtAddr.from_mut_cvoid(tids_raw)
     let entry = unsafe { c_fn_ptr(zc_foreign_lifecycle_worker) }
@@ -1486,11 +1486,11 @@ fn test_zero_c_foreign_pthread_tls_lifecycle_and_48_thread_multi_wave_gate() {
             cell.add_offset(24).write_i64(0)
             cell.add_offset(32).write_i64(0)
             cell.add_offset(40).write_i64(99)
-            var tid UInt64 = 0u64
+            var tid u64 = 0u64
             let rc = unsafe {
                 pthread_create(MutPtr.of(tid), null_const_cvoid(), entry, cell.as_mut_cvoid())
             }
-            testing.assert_eq_int(rc.as(Int), 0, "spawn foreign pthread in wave")
+            testing.assert_eq_int(rc.as(int), 0, "spawn foreign pthread in wave")
             tids_base.add_offset(k * 8).write_u64(tid)
             k += 1
         }
@@ -1513,7 +1513,7 @@ fn test_zero_c_foreign_pthread_tls_lifecycle_and_48_thread_multi_wave_gate() {
             let tid = tids_base.add_offset(j * 8).read_u64()
             var ret = null_cvoid()
             let rc_j = unsafe { pthread_join(tid, MutPtr.of(ret)) }
-            testing.assert_eq_int(rc_j.as(Int), 0, "join foreign pthread")
+            testing.assert_eq_int(rc_j.as(int), 0, "join foreign pthread")
 
             let cell = args_base.add_offset(j * 48)
             let seed = w * 100 + j + 1
@@ -1523,7 +1523,7 @@ fn test_zero_c_foreign_pthread_tls_lifecycle_and_48_thread_multi_wave_gate() {
             // Verify handed-off RC object survived exiting foreign thread's slab abandonment (0 UAF!)
             let ho_raw = cell.add_offset(8).read_i64()
             testing.assert_true(ho_raw != 0, "handed-off RC obj non-null")
-            let ho = ObjPtr.from(ho_raw.wrapping_as(USize).as(MutPtr[CVoid]))
+            let ho = ObjPtr.from(ho_raw.wrapping_as(usize).as(MutPtr[CVoid]))
             let payload = VirtAddr.from_mut_cvoid(ho.raw()).add_offset(OBJ_HDR_BYTES).read_i64()
             testing.assert_eq_int(payload, seed ^ 0x5A5A5A5A, "handed-off payload intact after foreign exit")
             zc_rc_dec(ho)

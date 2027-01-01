@@ -10,27 +10,27 @@ import std.ffi
 import std.text
 import taut_compiler_driver.spec
 
-pub const TAUTPKG_ABI_VER Int = 1
-pub const TAUTPKG_SECTION_COUNT Int = 3
-pub const TAUTPKG_MIN_FRAME_BYTES Int = 163
+pub const TAUTPKG_ABI_VER int = 1
+pub const TAUTPKG_SECTION_COUNT int = 3
+pub const TAUTPKG_MIN_FRAME_BYTES int = 163
 
-pub const TPKG_MAGIC_LEN Int = 5
-pub const TPKG_SEAL_LEN Int = 32
-pub const TPKG_SECTION_ENTRY_LEN Int = 42
+pub const TPKG_MAGIC_LEN int = 5
+pub const TPKG_SEAL_LEN int = 32
+pub const TPKG_SECTION_ENTRY_LEN int = 42
 
-pub const TPKG_LIM_MAX_SECTION_BYTES Int = 67108864
-pub const TPKG_LIM_MAX_STR_BYTES Int = 16777216
-pub const TPKG_LIM_MAX_LIST_LEN Int = 1048576
+pub const TPKG_LIM_MAX_SECTION_BYTES int = 67108864
+pub const TPKG_LIM_MAX_STR_BYTES int = 16777216
+pub const TPKG_LIM_MAX_LIST_LEN int = 1048576
 
 /// Checks exact `"TPKG\x01"` 5-byte magic header (`'T','P','K','G',1`).
-pub pure fn tpkg_has_magic(buf Bytes) Bool
+pub pure fn tpkg_has_magic(buf Bytes) bool
     ensures buf.len() < 5 => !result
 {
     if buf.len() < 5 { false } else { buf[0] == 84u8 && buf[1] == 80u8 && buf[2] == 75u8 && buf[3] == 71u8 && buf[4] == 1u8 }
 }
 
 /// Checks exact `"TIDX\x01"` 5-byte catalog magic header (`'T','I','D','X',1`).
-pub pure fn tidx_has_magic(buf Bytes) Bool
+pub pure fn tidx_has_magic(buf Bytes) bool
     ensures buf.len() < 5 => !result
 {
     if buf.len() < 5 { false } else { buf[0] == 84u8 && buf[1] == 73u8 && buf[2] == 68u8 && buf[3] == 88u8 && buf[4] == 1u8 }
@@ -40,14 +40,22 @@ pub pure fn tidx_has_magic(buf Bytes) Bool
 pub pure fn tpkg_push_magic(inout out Bytes)
     ensures out.len() >= 0
 {
-    out.push(84u8); out.push(80u8); out.push(75u8); out.push(71u8); out.push(1u8)
+    out.push(84u8)
+    out.push(80u8)
+    out.push(75u8)
+    out.push(71u8)
+    out.push(1u8)
 }
 
 /// Appends the 5-byte `"TIDX\x01"` catalog magic header.
 pub pure fn tidx_push_magic(inout out Bytes)
     ensures out.len() >= 0
 {
-    out.push(84u8); out.push(73u8); out.push(68u8); out.push(88u8); out.push(1u8)
+    out.push(84u8)
+    out.push(73u8)
+    out.push(68u8)
+    out.push(88u8)
+    out.push(1u8)
 }
 
 // ============================================================================
@@ -55,12 +63,12 @@ pub pure fn tidx_push_magic(inout out Bytes)
 // ============================================================================
 
 @derive(Eq, Ord, Hash, Display)
-pub type TautPkgAbiVer = Int where self >= 1 && self <= 65535
+pub type TautPkgAbiVer = int where self >= 1 && self <= 65535
 
 @derive(Eq, Ord, Hash, Display)
-pub type TautPkgSectionLen = Int where self >= 0 && self <= 67108864
+pub type TautPkgSectionLen = int where self >= 0 && self <= 67108864
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum TautPkgSectionId {
     SecPubSigs     = 1
@@ -69,7 +77,7 @@ pub enum TautPkgSectionId {
 }
 
 impl TautPkgSectionId {
-    pub pure fn from_u8(raw Int) Option[TautPkgSectionId]
+    pub pure fn from_u8(raw int) Option[TautPkgSectionId]
         ensures match result {
         Some(_) => raw >= 1 && raw <= 3
         None => true
@@ -99,7 +107,7 @@ impl TautPkgSectionId {
 /// Proof-coverage soundness tier sealed inside `SecPubSigs`.
 /// A cached `.tautpkg` MUST NEVER upgrade a dependency with `NeedsProofOrSpec` or `sorry`
 /// to `ProofProvedClean` or `ProofLocked100`.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum TautPkgProofStatus {
     ProofUnverified  = 0
@@ -109,7 +117,7 @@ pub enum TautPkgProofStatus {
 }
 
 impl TautPkgProofStatus {
-    pub pure fn from_u8(raw Int) Option[TautPkgProofStatus]
+    pub pure fn from_u8(raw int) Option[TautPkgProofStatus]
         ensures match result {
         Some(_) => raw >= 0 && raw <= 3
         None => true
@@ -129,7 +137,7 @@ impl TautPkgProofStatus {
     }
 
     @deny(wildcard_match)
-    pub pure fn allows_trusted_contracts(self) Bool {
+    pub pure fn allows_trusted_contracts(self) bool {
         match self {
             TautPkgProofStatus.ProofProvedClean | TautPkgProofStatus.ProofLocked100 => true
             TautPkgProofStatus.ProofUnverified | TautPkgProofStatus.ProofPartial => false
@@ -148,7 +156,7 @@ impl TautPkgProofStatus {
 }
 
 /// Closed fail-closed rejection taxonomy for `.tautpkg` v1 decoding and validation.
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum TautPkgVerifyError {
     ErrBadMagic            = 1
@@ -196,8 +204,8 @@ pub record TautPkgPolicy {
     pub compiler_ver    Text
     pub target_triple   Text
     pub opt_level       spec.OptLevel
-    pub strict_overflow Bool
-    pub no_runtime      Bool
+    pub strict_overflow bool
+    pub no_runtime      bool
 }
 
 impl TautPkgPolicy {
@@ -205,8 +213,8 @@ impl TautPkgPolicy {
         compiler_ver Text,
         target_triple Text,
         opt_level spec.OptLevel,
-        strict_overflow Bool,
-        no_runtime Bool
+        strict_overflow bool,
+        no_runtime bool
     ) TautPkgPolicy {
         TautPkgPolicy {
             abi_ver = TautPkgAbiVer.from(TAUTPKG_ABI_VER)
@@ -219,7 +227,7 @@ impl TautPkgPolicy {
     }
 
     /// Bijective packed policy bitfield (`so + 2*no_runtime + 4*opt_level in [0, 23]`).
-    pub pure fn packed_flags(self) Int
+    pub pure fn packed_flags(self) int
         ensures result >= 0 && result <= 23
     {
         let so = if self.strict_overflow { 1 } else { 0 }
@@ -238,18 +246,25 @@ impl TautPkgPolicy {
     /// Canonical policy key string binding every non-aliasing policy dimension.
     pub pure fn canonical_key_payload(self, pkg_name Text) Text {
         let b = text.TextBuilder.new()
-        b.push("tautpkg-v1|pkg="); b.push(pkg_name)
-        b.push("|abi="); b.push_int(self.abi_ver.raw())
-        b.push("|cver="); b.push(self.compiler_ver)
-        b.push("|tgt="); b.push(self.target_triple)
-        b.push("|opt="); b.push(self.opt_level.cli_name())
-        b.push("|so="); b.push(if self.strict_overflow { "1" } else { "0" })
-        b.push("|nrt="); b.push(if self.no_runtime { "1" } else { "0" })
+        b.push("tautpkg-v1|pkg=")
+        b.push(pkg_name)
+        b.push("|abi=")
+        b.push_int(self.abi_ver.raw())
+        b.push("|cver=")
+        b.push(self.compiler_ver)
+        b.push("|tgt=")
+        b.push(self.target_triple)
+        b.push("|opt=")
+        b.push(self.opt_level.cli_name())
+        b.push("|so=")
+        b.push(if self.strict_overflow { "1" } else { "0" })
+        b.push("|nrt=")
+        b.push(if self.no_runtime { "1" } else { "0" })
         b.finish()
     }
 
     /// Strict fail-closed policy comparison across all 6 dimensions.
-    pub pure fn verify_match(self, expected TautPkgPolicy) Result[Bool, TautPkgVerifyError]
+    pub pure fn verify_match(self, expected TautPkgPolicy) Result[bool, TautPkgVerifyError]
         ensures match result {
         Ok(_) => self.abi_ver.raw() == expected.abi_ver.raw()
         Err(_) => true
@@ -275,17 +290,17 @@ impl TautPkgPolicy {
 
 pub record TautPkgSectionEntry {
     pub id        TautPkgSectionId
-    pub flags     Int
-    pub offset    Int
-    pub length    Int
+    pub flags     int
+    pub offset    int
+    pub length    int
     pub sha256    Bytes
 }
 
 pub record TautPkgHeader {
     pub pkg_name             Text
     pub policy               TautPkgPolicy
-    pub has_kbc              Bool
-    pub has_obj              Bool
+    pub has_kbc              bool
+    pub has_obj              bool
     pub proof_status         TautPkgProofStatus
     pub source_tree_sha256   Text
     pub dep_closure_sha256   Text
@@ -301,7 +316,7 @@ impl TautPkgHeader {
         expected_policy TautPkgPolicy,
         expected_source_sha Text,
         expected_dep_closure_sha Text
-    ) Result[Bool, TautPkgVerifyError]
+    ) Result[bool, TautPkgVerifyError]
         ensures match result {
         Ok(_) => self.source_tree_sha256.len() == 64 && self.dep_closure_sha256.len() == 64
         Err(_) => true
@@ -340,23 +355,23 @@ impl TautPkgHeader {
 
 pub record TautPkgSymbolEntry {
     pub name     Text
-    pub decl_tag Int
-    pub w0       Int
-    pub w1       Int
-    pub w2       Int
-    pub w3       Int
+    pub decl_tag int
+    pub w0       int
+    pub w1       int
+    pub w2       int
+    pub w3       int
 }
 
 pub record TautPkgProofReceipt {
     pub status           TautPkgProofStatus
-    pub total_fns        Int
-    pub proved_fns_cnt   Int
-    pub needs_proof_cnt  Int
-    pub l0_proofs        Int
-    pub farkas_certified Int
-    pub bv_certified     Int
-    pub clauses_proved   Int
-    pub has_sorry        Bool
+    pub total_fns        int
+    pub proved_fns_cnt   int
+    pub needs_proof_cnt  int
+    pub l0_proofs        int
+    pub farkas_certified int
+    pub bv_certified     int
+    pub clauses_proved   int
+    pub has_sorry        bool
     pub receipt_sha256   Text
 }
 
@@ -383,9 +398,9 @@ impl TautPkgProofReceipt {
     ///   - Rejects ANY trusted `verified_ensures` or `proved_fns` when `!status.allows_trusted_contracts()`.
     pub pure fn is_sound(
         self,
-        trusted_ensures_cnt Int,
-        trusted_proved_cnt Int
-    ) Bool
+        trusted_ensures_cnt int,
+        trusted_proved_cnt int
+    ) bool
         ensures self.total_fns < 0 => !result
     {
         if self.total_fns < 0 {
@@ -422,12 +437,12 @@ pub record TautPkgDepEntry {
 
 pub record TpkgCursor {
     pub buf Bytes
-    pub pos Int
-    pub lim Int
+    pub pos int
+    pub lim int
 }
 
 impl TpkgCursor {
-    pub pure fn new(buf Bytes, start Int, lim Int) TpkgCursor
+    pub pure fn new(buf Bytes, start int, lim int) TpkgCursor
         ensures result.pos >= 0 && result.lim >= result.pos
     {
         let n = buf.len()
@@ -436,24 +451,24 @@ impl TpkgCursor {
         TpkgCursor { buf = buf, pos = s, lim = e }
     }
 
-    pub pure fn remaining(self) Int
+    pub pure fn remaining(self) int
         ensures result >= 0
     {
         if self.lim > self.pos && self.pos >= 0 { self.lim - self.pos } else { 0 }
     }
 
-    pub pure fn read_u8(inout self) Option[Int]
+    pub pure fn read_u8(inout self) Option[int]
         ensures match result { Some(v) => v >= 0 && v <= 255, None => true }
     {
         if self.pos < 0 || self.pos >= self.lim || self.pos >= self.buf.len() {
             return None
         }
-        let v = self.buf[self.pos].as(Int)
+        let v = self.buf[self.pos].as(int)
         self.pos = d_inc(self.pos)
         if v >= 0 && v <= 255 { Some(v) } else { None }
     }
 
-    pub pure fn read_u16_le(inout self) Option[Int]
+    pub pure fn read_u16_le(inout self) Option[int]
         ensures match result { Some(v) => v >= 0 && v <= 65535, None => true }
     {
         let b0 = self.read_u8() ?? return None
@@ -462,7 +477,7 @@ impl TpkgCursor {
         if v >= 0 && v <= 65535 { Some(v) } else { None }
     }
 
-    pub pure fn read_u32_le(inout self) Option[Int]
+    pub pure fn read_u32_le(inout self) Option[int]
         ensures match result { Some(v) => v >= 0, None => true }
     {
         let b0 = self.read_u8() ?? return None
@@ -473,7 +488,7 @@ impl TpkgCursor {
         if v >= 0 { Some(v) } else { None }
     }
 
-    pub pure fn read_i64_le(inout self) Option[Int]
+    pub pure fn read_i64_le(inout self) Option[int]
         ensures match result { Some(_) => self.pos >= 0, None => true }
     {
         if self.pos < 0 { return None }
@@ -485,13 +500,13 @@ impl TpkgCursor {
         let b5 = self.read_u8() ?? return None
         let b6 = self.read_u8() ?? return None
         let b7 = self.read_u8() ?? return None
-        let lo = b0.wrapping_as(UInt64) | (b1.wrapping_as(UInt64) << 8u64) | (b2.wrapping_as(UInt64) << 16u64) | (b3.wrapping_as(UInt64) << 24u64)
-        let hi = (b4.wrapping_as(UInt64) << 32u64) | (b5.wrapping_as(UInt64) << 40u64) | (b6.wrapping_as(UInt64) << 48u64) | (b7.wrapping_as(UInt64) << 56u64)
+        let lo = b0.wrapping_as(u64) | (b1.wrapping_as(u64) << 8u64) | (b2.wrapping_as(u64) << 16u64) | (b3.wrapping_as(u64) << 24u64)
+        let hi = (b4.wrapping_as(u64) << 32u64) | (b5.wrapping_as(u64) << 40u64) | (b6.wrapping_as(u64) << 48u64) | (b7.wrapping_as(u64) << 56u64)
         if self.pos < 0 { return None }
-        Some((lo | hi).wrapping_as(Int))
+        Some((lo | hi).wrapping_as(int))
     }
 
-    pub pure fn read_fixed_bytes(inout self, n Int) Option[Bytes]
+    pub pure fn read_fixed_bytes(inout self, n int) Option[Bytes]
         ensures match result { Some(_) => n >= 0 && n <= TPKG_LIM_MAX_SECTION_BYTES, None => true }
     {
         if n < 0 || n > TPKG_LIM_MAX_SECTION_BYTES || n > self.remaining() {
@@ -561,34 +576,34 @@ impl TpkgCursor {
 pub record TpkgWriter {}
 
 impl TpkgWriter {
-    pub pure fn push_u16_le(inout out Bytes, v Int)
+    pub pure fn push_u16_le(inout out Bytes, v int)
         ensures out.len() >= old(out.len())
     {
-        out.push((v & 255).wrapping_as(UInt8))
-        out.push(((v >> 8) & 255).wrapping_as(UInt8))
+        out.push((v & 255).wrapping_as(u8))
+        out.push(((v >> 8) & 255).wrapping_as(u8))
     }
 
-    pub pure fn push_u32_le(inout out Bytes, v Int)
+    pub pure fn push_u32_le(inout out Bytes, v int)
         ensures out.len() >= old(out.len())
     {
-        out.push((v & 255).wrapping_as(UInt8))
-        out.push(((v >> 8) & 255).wrapping_as(UInt8))
-        out.push(((v >> 16) & 255).wrapping_as(UInt8))
-        out.push(((v >> 24) & 255).wrapping_as(UInt8))
+        out.push((v & 255).wrapping_as(u8))
+        out.push(((v >> 8) & 255).wrapping_as(u8))
+        out.push(((v >> 16) & 255).wrapping_as(u8))
+        out.push(((v >> 24) & 255).wrapping_as(u8))
     }
 
-    pub pure fn push_i64_le(inout out Bytes, v Int)
+    pub pure fn push_i64_le(inout out Bytes, v int)
         ensures out.len() >= old(out.len())
     {
-        let u = v.wrapping_as(UInt64)
-        out.push((u & 255u64).wrapping_as(UInt8))
-        out.push(((u >> 8u64) & 255u64).wrapping_as(UInt8))
-        out.push(((u >> 16u64) & 255u64).wrapping_as(UInt8))
-        out.push(((u >> 24u64) & 255u64).wrapping_as(UInt8))
-        out.push(((u >> 32u64) & 255u64).wrapping_as(UInt8))
-        out.push(((u >> 40u64) & 255u64).wrapping_as(UInt8))
-        out.push(((u >> 48u64) & 255u64).wrapping_as(UInt8))
-        out.push(((u >> 56u64) & 255u64).wrapping_as(UInt8))
+        let u = v.wrapping_as(u64)
+        out.push((u & 255u64).wrapping_as(u8))
+        out.push(((u >> 8u64) & 255u64).wrapping_as(u8))
+        out.push(((u >> 16u64) & 255u64).wrapping_as(u8))
+        out.push(((u >> 24u64) & 255u64).wrapping_as(u8))
+        out.push(((u >> 32u64) & 255u64).wrapping_as(u8))
+        out.push(((u >> 40u64) & 255u64).wrapping_as(u8))
+        out.push(((u >> 48u64) & 255u64).wrapping_as(u8))
+        out.push(((u >> 56u64) & 255u64).wrapping_as(u8))
     }
 
     pub pure fn push_bytes_lp(inout out Bytes, bs Bytes)
@@ -623,9 +638,9 @@ impl TpkgWriter {
     /// contiguous, pairwise disjoint, non-overflowing, and span `[payload_start, payload_end)` exactly.
     pub pure fn validate_section_table_bounds(
         entries List[TautPkgSectionEntry],
-        payload_start Int,
-        payload_end Int
-    ) Result[Bool, TautPkgVerifyError]
+        payload_start int,
+        payload_end int
+    ) Result[bool, TautPkgVerifyError]
         ensures match result { Ok(_) => entries.len() == 3, Err(_) => true }
     {
         if entries.len() != 3 || payload_start < 0 || payload_end < payload_start {
@@ -703,7 +718,12 @@ impl TpkgWriter {
             invariant si >= 0
         {
             let d = sorted[si]
-            b.push("|"); b.push(d.pkg_name); b.push("="); b.push(d.pkg_sha256); b.push(":"); b.push(d.source_tree_sha256)
+            b.push("|")
+            b.push(d.pkg_name)
+            b.push("=")
+            b.push(d.pkg_sha256)
+            b.push(":")
+            b.push(d.source_tree_sha256)
             si = d_inc(si)
         }
         b.finish()
@@ -714,7 +734,7 @@ impl TpkgWriter {
 pub record TautPkgModelSelfTest {}
 
 impl TautPkgModelSelfTest {
-    pub pure fn verify(skip Bool = false) Bool
+    pub pure fn verify(skip bool = false) bool
         ensures skip => result
     {
         if skip {

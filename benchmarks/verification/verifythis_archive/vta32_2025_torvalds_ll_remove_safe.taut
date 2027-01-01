@@ -3,14 +3,14 @@
 // License: MIT
 
 pub record LlRemoveRes {
-    removed Int
-    next List[Int]
-    where removed == 0 || removed == 1
+    removed int
+    next List[int]
+        where removed == 0 || removed == 1
 }
 
 // Slot 0 acts as the indirect head pointer (`next[0] == head`), mirroring Torvalds' `**indirect = &head`
 // eliminating the special-case branch for removing the head node!
-pub pure fn torvalds_ll_remove(vals List[Int], next_in List[Int], target Int) LlRemoveRes
+pub pure fn torvalds_ll_remove(vals List[int], next_in List[int], target int) LlRemoveRes
     requires len(vals) >= 2 && len(vals) <= 1024 && len(next_in) == len(vals)
     ensures len(result.next) == len(next_in)
 {
@@ -38,7 +38,7 @@ pub pure fn torvalds_ll_remove(vals List[Int], next_in List[Int], target Int) Ll
     LlRemoveRes { removed = 0, next = next }
 }
 
-pub fn main() Int {
+pub fn main() int {
     // Sentinel 0 -> 1(10) -> 2(20) -> 3(30) -> -1
     let r1 = torvalds_ll_remove([0, 10, 20, 30], [1, 2, 3, -1], 10)
     assert r1.removed == 1 && r1.next[0] == 2

@@ -53,7 +53,7 @@ impl ManifestParser {
     }
 
     /// Returns `true` iff `dir` is a Git repository or worktree root (`.git` dir or `.git` file).
-    pub fn is_repo_root(dir Text) Bool
+    pub fn is_repo_root(dir Text) bool
         ensures dir.len() == 0 => !result
     {
         let dn = dir.len()
@@ -327,7 +327,7 @@ impl DepResolver {
     }
 
     /// Parses boolean environment flag strings (`1`, `true`, `TRUE`, `yes`, `YES`).
-    pub pure fn is_truthy_env_flag(v Text) Bool
+    pub pure fn is_truthy_env_flag(v Text) bool
         ensures v.len() == 0 => !result
     {
         if v.len() == 0 {
@@ -556,8 +556,8 @@ impl DepResolver {
                     LoaderErrKind.ErrManifest,
                     norm_root,
                     "missing git dependency `" ++ dep.name ++ "` (`" ++ dep.git
-                    ++ "`): not cached at `" ++ expected
-                    ++ "` (run `taut pkg sync` or vendor into `.taut/deps/" ++ dep.name ++ "`)"
+                        ++ "`): not cached at `" ++ expected
+                        ++ "` (run `taut pkg sync` or vendor into `.taut/deps/" ++ dep.name ++ "`)"
                 )
             )
         }
@@ -605,7 +605,7 @@ impl DepResolver {
                     LoaderErrKind.ErrManifest,
                     norm_root,
                     "missing registry dependency `" ++ dep.name ++ "` (`" ++ dep.version
-                    ++ "`): not cached in `" ++ cache_reg ++ "`"
+                        ++ "`): not cached in `" ++ cache_reg ++ "`"
                 )
             )
         }
@@ -770,7 +770,7 @@ impl DepResolver {
 }
 
 pub record StdDiscovery {
-    pub probe_depth Int
+    pub probe_depth int
 }
 
 impl StdDiscovery {
@@ -779,7 +779,7 @@ impl StdDiscovery {
     }
 
     /// Checks whether `candidate` is a valid Taut `std/` directory.
-    pub fn is_valid_std_dir(candidate Text) Bool
+    pub fn is_valid_std_dir(candidate Text) bool
         ensures candidate.len() == 0 => !result
     {
         let cn = candidate.len()

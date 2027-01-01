@@ -44,7 +44,7 @@ pub attr view()
 @builtin_attr("mem.borrows")
 pub attr borrows(...args Any)
 
-comptime fn _mem_contains(xs List[Text], target Text) Bool {
+comptime fn _mem_contains(xs List[Text], target Text) bool {
     for x in xs {
         if x == target { return true }
     }
@@ -132,27 +132,27 @@ pub comptime fn verify_mem_contracts() {
 }
 
 /// Allocates `size` raw bytes on the system heap (requires `unsafe`).
-pub unsafe fn alloc(size Int) MutPtr[UInt8] {
+pub unsafe fn alloc(size int) MutPtr[u8] {
     raw_alloc(size)
 }
 
 /// Frees `size` raw bytes previously allocated by `mem.alloc` (requires `unsafe`).
-pub unsafe fn free(ptr MutPtr[UInt8], size Int) {
+pub unsafe fn free(ptr MutPtr[u8], size int) {
     discard raw_free(ptr, size)
 }
 
 /// Copies `count` bytes from `src` to `dst` (requires `unsafe`).
-pub unsafe fn memcpy(dst MutPtr[UInt8], src Ptr[UInt8], count Int) MutPtr[UInt8] {
+pub unsafe fn memcpy(dst MutPtr[u8], src Ptr[u8], count int) MutPtr[u8] {
     raw_memcpy(dst, src, count)
 }
 
 /// Fills `count` bytes starting at `dst` with byte value `val` (requires `unsafe`).
-pub unsafe fn memset(dst MutPtr[UInt8], val Int, count Int) MutPtr[UInt8] {
+pub unsafe fn memset(dst MutPtr[u8], val int, count int) MutPtr[u8] {
     raw_memset(dst, val, count)
 }
 
 /// Lexicographically compares `count` bytes at `a` and `b` (requires `unsafe`).
-pub unsafe fn memcmp(a Ptr[UInt8], b Ptr[UInt8], count Int) Int {
+pub unsafe fn memcmp(a Ptr[u8], b Ptr[u8], count int) int {
     raw_memcmp(a, b, count)
 }
 
@@ -160,12 +160,12 @@ pub unsafe fn memcmp(a Ptr[UInt8], b Ptr[UInt8], count Int) Int {
 // Runtime Perceus CoW & Immortal Observability
 // =========================================================================
 
-extern "C" fn taut_cow_count() Int
+extern "C" fn taut_cow_count() int
 extern "C" fn taut_reset_cow_count()
-extern "C" fn taut_rc_immortal_count() Int
+extern "C" fn taut_rc_immortal_count() int
 
 /// Returns the process-wide count of Perceus Copy-on-Write clones since start or last reset.
-pub fn cow_count() Int {
+pub fn cow_count() int {
     unsafe { taut_cow_count() }
 }
 
@@ -175,7 +175,7 @@ pub fn reset_cow_count() {
 }
 
 /// Returns the number of objects transitioned to zero-contention immortal storage (`rc == -3`).
-pub fn immortal_count() Int {
+pub fn immortal_count() int {
     unsafe { taut_rc_immortal_count() }
 }
 
@@ -203,8 +203,8 @@ pub fn swap[T](inout a T, inout b T) {
 
 /// Relative byte slice `(off, len)` inside a `ScratchArena` (stays valid across arena growth).
 pub record ArenaSlice {
-    pub off Int
-    pub len Int
+    pub off int
+    pub len int
 }
 
 /// High-throughput scoped linear bump allocator (pure Taut, zero extra C runtime).
@@ -213,12 +213,12 @@ pub record ArenaSlice {
 @mem.thread_local
 @linear
 pub record ScratchArena {
-    buf  Int
-    cap  Int
-    used Int
+    buf  int
+    cap  int
+    used int
 }
 
-pure fn _arena_next_cap(cur_cap Int, need Int) Int
+pure fn _arena_next_cap(cur_cap int, need int) int
     requires need >= 0 && need <= 2147483656
     ensures result >= need && result >= 64
 {
@@ -243,7 +243,7 @@ pure fn _arena_next_cap(cur_cap Int, need Int) Int
 
 impl ScratchArena {
     /// Allocates a scratch arena backed by at least `cap` bytes (clamped to >= 64).
-    pub fn with_capacity(cap Int) ScratchArena
+    pub fn with_capacity(cap int) ScratchArena
         ensures result.cap >= 64 && result.used == 0
     {
         let c = if cap < 64 { 64 } else { cap }
@@ -253,13 +253,13 @@ impl ScratchArena {
 
     /// Returns the base address of the arena's backing buffer (for explicit `unsafe` span construction).
     @borrow
-    pub pure fn base_addr(self) Int {
+    pub pure fn base_addr(self) int {
         self.buf
     }
 
     /// 8-byte-aligned bump allocation; grows the backing buffer geometrically when needed.
     /// Preserves existing buffer untouched without NULL dereference if OS allocation fails.
-    pub fn alloc(inout self, n Int) ArenaSlice
+    pub fn alloc(inout self, n int) ArenaSlice
         ensures result.off >= 0 && result.len >= 0
     {
         let req = if n < 0 { 0 } else if n > 1073741824 { 1073741824 } else { n }
@@ -281,7 +281,7 @@ impl ScratchArena {
     }
 
     /// Allocates an 8-byte-aligned zero-initialized slice of `n` bytes.
-    pub fn alloc_zeroed(inout self, n Int) ArenaSlice
+    pub fn alloc_zeroed(inout self, n int) ArenaSlice
         ensures result.off >= 0 && result.len >= 0
     {
         let sl = self.alloc(n)
@@ -292,14 +292,14 @@ impl ScratchArena {
     }
 
     @borrow
-    pub pure fn used(self) Int
+    pub pure fn used(self) int
         ensures result >= 0
     {
         if self.used >= 0 { self.used } else { 0 }
     }
 
     @borrow
-    pub pure fn capacity(self) Int
+    pub pure fn capacity(self) int
         ensures result >= 0
     {
         if self.cap >= 0 { self.cap } else { 0 }
@@ -314,7 +314,7 @@ impl ScratchArena {
 
     /// Bounds-checked unsigned byte read (`0..=255`), or `-1` if out of bounds.
     @borrow
-    pub fn read_u8(self, off Int) Int
+    pub fn read_u8(self, off int) int
         ensures -1 <= result && result <= 255
     {
         if self.buf == 0 || off < 0 || off >= self.used {
@@ -324,7 +324,7 @@ impl ScratchArena {
     }
 
     /// Bounds-checked byte write. Returns `false` if out of bounds.
-    pub fn write_u8(inout self, off Int, val Int) Bool
+    pub fn write_u8(inout self, off int, val int) bool
         ensures !result || (off >= 0 && off < self.used)
     {
         if self.buf == 0 || off < 0 || off >= self.used {
@@ -336,7 +336,7 @@ impl ScratchArena {
 
     /// Bounds-checked little-endian 32-bit unsigned read (`0..=4294967295`), or `-1` if out of bounds.
     @borrow
-    pub fn read_u32_le(self, off Int) Int
+    pub fn read_u32_le(self, off int) int
         ensures result >= -1
     {
         if self.buf == 0 || off < 0 || self.used < 4 || off > self.used - 4 {
@@ -351,7 +351,7 @@ impl ScratchArena {
     }
 
     /// Bounds-checked little-endian 32-bit write. Returns `false` if out of bounds.
-    pub fn write_u32_le(inout self, off Int, val Int) Bool
+    pub fn write_u32_le(inout self, off int, val int) bool
         ensures !result || (off >= 0 && self.used >= 4 && off <= self.used - 4)
     {
         if self.buf == 0 || off < 0 || self.used < 4 || off > self.used - 4 {
@@ -366,7 +366,7 @@ impl ScratchArena {
 
     /// Bounds-checked little-endian 64-bit read, or `0` if out of bounds.
     @borrow
-    pub fn read_u64_le(self, off Int) Int
+    pub fn read_u64_le(self, off int) int
         ensures (self.buf != 0 && off >= 0 && self.used >= 8 && off <= self.used - 8) || result == 0
     {
         if self.buf == 0 || off < 0 || self.used < 8 || off > self.used - 8 {
@@ -385,7 +385,7 @@ impl ScratchArena {
     }
 
     /// Bounds-checked little-endian 64-bit write. Returns `false` if out of bounds.
-    pub fn write_u64_le(inout self, off Int, val Int) Bool
+    pub fn write_u64_le(inout self, off int, val int) bool
         ensures !result || (off >= 0 && self.used >= 8 && off <= self.used - 8)
     {
         if self.buf == 0 || off < 0 || self.used < 8 || off > self.used - 8 {
@@ -402,7 +402,7 @@ impl ScratchArena {
     }
 
     /// Copies up to `min(s.len, len(src))` bytes from `src` into arena slice `s`.
-    pub fn copy_from_bytes(inout self, s ArenaSlice, src Bytes) Int
+    pub fn copy_from_bytes(inout self, s ArenaSlice, src Bytes) int
         ensures result >= 0 && result <= src.len()
     {
         if self.buf == 0 || self.used <= 0 || s.off < 0 || s.len <= 0 || s.off >= self.used {
@@ -439,7 +439,7 @@ impl ScratchArena {
     pub fn release(self) {
         if self.buf != 0 && self.cap > 0 {
             unsafe {
-                discard raw_free(self.buf.as(MutPtr[UInt8]), self.cap)
+                discard raw_free(self.buf.as(MutPtr[u8]), self.cap)
             }
         }
     }

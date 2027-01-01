@@ -15,7 +15,7 @@ import std.text
 /// into a 4-lane SIMD main loop (`N >= 4`, `k < N - 3`, step `+4`) followed by the original exact scalar
 /// remainder tail (`k < N`). Preserves exact IEEE-754 order on `Float32` sum reductions and fails closed
 /// on any unproved bounds access, potential aliasing, or overflow risk (`N <= 0` / `N = I64_MAX`).
-pure fn mir_try_vectorize_dynamic_f32_loop(inout f MirFunc, hdr_bi Int, preds List[Int]) Bool {
+pure fn mir_try_vectorize_dynamic_f32_loop(inout f MirFunc, hdr_bi int, preds List[int]) bool {
     let (ok_loop, pre_bi, body_bi, exit_bi) = mir_match_clean_2blk_loop(f, hdr_bi, preds)
     if !ok_loop || pre_bi < 0 || pre_bi >= f.blocks.len()
         || hdr_bi < 0 || hdr_bi >= f.blocks.len()
@@ -157,7 +157,11 @@ pure fn mir_try_vectorize_dynamic_f32_loop(inout f MirFunc, hdr_bi Int, preds Li
                 if red_lid >= 0 && red_lid != lid { return false }
                 let (rok, rld, radd, rst, rtv) = mir_match_f32_sum_red(f, bblk, body_end, body_bi, lid, def_b, def_i)
                 if !rok { return false }
-                red_lid = lid; red_ld_ii = rld; red_add_ii = radd; red_st_ii = rst; red_term_v = rtv
+                red_lid = lid
+                red_ld_ii = rld
+                red_add_ii = radd
+                red_st_ii = rst
+                red_term_v = rtv
             }
             if lid >= 0 && lid < nl { loc_stored_in_body[lid] = true }
         }
@@ -167,10 +171,10 @@ pure fn mir_try_vectorize_dynamic_f32_loop(inout f MirFunc, hdr_bi Int, preds Li
     // 4. Validate body ops & collect read/write accesses (fail-closed on unproved bounds or unsupported ops)
     var rd_list List[MirValId] = []
     var rd_base List[MirValId] = []
-    var rd_off List[Int] = []
+    var rd_off List[int] = []
     var wr_list List[MirValId] = []
     var wr_base List[MirValId] = []
-    var wr_off List[Int] = []
+    var wr_off List[int] = []
     var any_k_mem = false
     let orig_cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
     var inv_base_need = List.filled(orig_cap, false)
@@ -194,7 +198,9 @@ pure fn mir_try_vectorize_dynamic_f32_loop(inout f MirFunc, hdr_bi Int, preds Li
                 if bv.is_some() && vec_int_at(def_b, bv.raw(), -1) == body_bi {
                     vec_bool_set(inv_base_need, bv.raw(), true)
                 }
-                rd_list.push(ins.a0); rd_base.push(bv); rd_off.push(co)
+                rd_list.push(ins.a0)
+                rd_base.push(bv)
+                rd_off.push(co)
                 any_k_mem = true
             }
             MirOpKind.OpListSet => {
@@ -213,7 +219,9 @@ pure fn mir_try_vectorize_dynamic_f32_loop(inout f MirFunc, hdr_bi Int, preds Li
                 if bv.is_some() && vec_int_at(def_b, bv.raw(), -1) == body_bi {
                     vec_bool_set(inv_base_need, bv.raw(), true)
                 }
-                wr_list.push(ins.a0); wr_base.push(bv); wr_off.push(co)
+                wr_list.push(ins.a0)
+                wr_base.push(bv)
+                wr_off.push(co)
                 any_k_mem = true
             }
             MirOpKind.OpAdd | MirOpKind.OpAddOvf | MirOpKind.OpSub | MirOpKind.OpSubOvf
@@ -236,7 +244,7 @@ pure fn mir_try_vectorize_dynamic_f32_loop(inout f MirFunc, hdr_bi Int, preds Li
                 if !ins.ty.is_float32() || ins.imm_str.is_empty() { return false }
             }
             MirOpKind.OpIntrin => {
-                if ins.imm_int != MirIntrinKind.MiF32SelectGt.tag().as(Int) { return false }
+                if ins.imm_int != MirIntrinKind.MiF32SelectGt.tag().as(int) { return false }
             }
             MirOpKind.OpConstInt | MirOpKind.OpConstStr | MirOpKind.OpConstUnit | MirOpKind.OpConstBool
                 | MirOpKind.OpCopy | MirOpKind.OpLocalLoad | MirOpKind.OpLocalStore
@@ -350,11 +358,13 @@ pure fn mir_try_vectorize_dynamic_f32_loop(inout f MirFunc, hdr_bi Int, preds Li
             if ins.dst.is_some() && ins.dst.raw() < orig_cap && inv_base_need[ins.dst.raw()] {
                 if ins.a0.is_some() && ins.a0.raw() < def_b.len() && def_b[ins.a0.raw()] == body_bi
                     && ins.a0.raw() < orig_cap && !inv_base_need[ins.a0.raw()] {
-                    inv_base_need[ins.a0.raw()] = true; dep_chg = true
+                    inv_base_need[ins.a0.raw()] = true
+                    dep_chg = true
                 }
                 if ins.a1.is_some() && ins.a1.raw() < def_b.len() && def_b[ins.a1.raw()] == body_bi
                     && ins.a1.raw() < orig_cap && !inv_base_need[ins.a1.raw()] {
-                    inv_base_need[ins.a1.raw()] = true; dep_chg = true
+                    inv_base_need[ins.a1.raw()] = true
+                    dep_chg = true
                 }
             }
             di0 = mir_inc(di0)
@@ -513,7 +523,7 @@ pure fn mir_vectorize_dynamic_f32_loops(inout f MirFunc) {
 }
 
 /// Returns true iff SSA value `v` has signed 64-bit `MirTypeKind.MtInt` in `f`.
-pure fn mir_val_is_signed_i64(f MirFunc, v MirValId, def_b List[Int], def_i List[Int]) Bool {
+pure fn mir_val_is_signed_i64(f MirFunc, v MirValId, def_b List[int], def_i List[int]) bool {
     if !v.is_some() { return false }
     let vr = v.raw()
     if vr >= 0 && vr < def_b.len() && def_b[vr] >= 0 {
@@ -667,14 +677,14 @@ pure fn mir_vec_get_i32x4(
     inout f MirFunc,
     inout out_insts List[MirInst],
     v MirValId,
-    inout vec_of List[Int],
-    inout vec_is_i32 List[Bool],
-    l0 List[Int],
-    l1 List[Int],
-    l2 List[Int],
-    l3 List[Int],
-    inv_splat List[Int],
-    inv_splat_is_i32 List[Bool]
+    inout vec_of List[int],
+    inout vec_is_i32 List[bool],
+    l0 List[int],
+    l1 List[int],
+    l2 List[int],
+    l3 List[int],
+    inv_splat List[int],
+    inv_splat_is_i32 List[bool]
 ) MirValId {
     let vr = v.raw()
     if vr >= 0 && vr < vec_of.len() && vec_of[vr] > 0 && vec_bool_at(vec_is_i32, vr) {
@@ -728,8 +738,8 @@ pure fn mir_emit_vec_chunk_idx(
     inout f MirFunc,
     inout out_insts List[MirInst],
     mapped_base MirValId,
-    coff Int,
-    lane_base Int,
+    coff int,
+    lane_base int,
     lane_base_v MirValId
 ) MirValId {
     if !lane_base_v.is_some() {
@@ -748,7 +758,7 @@ pure fn mir_emit_vec_chunk_idx(
     av
 }
 
-pure fn mir_val_list_has(vs List[MirValId], needle MirValId) Bool {
+pure fn mir_val_list_has(vs List[MirValId], needle MirValId) bool {
     var i = 0
     while i < vs.len() {
         if vs[i].raw() == needle.raw() { return true }
@@ -762,14 +772,14 @@ pure fn mir_val_list_has(vs List[MirValId], needle MirValId) Bool {
 pure fn mir_hoist_outer_f32_splats(
     inout f MirFunc,
     bblk MirBlock,
-    body_end Int,
-    body_bi Int,
-    pre_bi Int,
-    red_add_ii Int,
-    orig_cap Int,
-    def_b List[Int],
-    idom List[Int],
-    inout inv_splat List[Int],
+    body_end int,
+    body_bi int,
+    pre_bi int,
+    red_add_ii int,
+    orig_cap int,
+    def_b List[int],
+    idom List[int],
+    inout inv_splat List[int],
     inout pre_insts List[MirInst]
 ) {
     var ii = 0
@@ -782,12 +792,12 @@ pure fn mir_hoist_outer_f32_splats(
         var cands List[MirValId] = []
         if ins.ty.is_float32() && ins.op.match(
             MirOpKind.OpAdd | MirOpKind.OpAddOvf | MirOpKind.OpSub | MirOpKind.OpSubOvf
-            | MirOpKind.OpMul | MirOpKind.OpMulOvf | MirOpKind.OpDiv
+                | MirOpKind.OpMul | MirOpKind.OpMulOvf | MirOpKind.OpDiv
         ) {
             if ins.a0.is_some() { cands.push(ins.a0) }
             if ins.a1.is_some() { cands.push(ins.a1) }
         } else if ins.op.tag() == MirOpKind.OpIntrin.tag()
-            && ins.imm_int == MirIntrinKind.MiF32SelectGt.tag().as(Int) {
+            && ins.imm_int == MirIntrinKind.MiF32SelectGt.tag().as(int) {
             var ai = 0
             while ai < ins.args.len() {
                 if ins.args[ai].is_some() { cands.push(ins.args[ai]) }
@@ -827,12 +837,12 @@ pure fn mir_hoist_outer_f32_splats(
 pure fn mir_match_f32_sum_red(
     f MirFunc,
     bblk MirBlock,
-    body_end Int,
-    body_bi Int,
-    lid Int,
-    def_b List[Int],
-    def_i List[Int]
-) (Bool, Int, Int, Int, MirValId) {
+    body_end int,
+    body_bi int,
+    lid int,
+    def_b List[int],
+    def_i List[int]
+) (bool, int, int, int, MirValId) {
     if lid < 0 || lid >= f.locals.len() || f.locals[lid].is_inout || !f.locals[lid].ty.is_float32() {
         return (false, -1, -1, -1, MirValId.none())
     }
@@ -856,9 +866,11 @@ pure fn mir_match_f32_sum_red(
     while ii < body_end && ii < bblk.insts.len() {
         let ins = bblk.insts[ii]
         if ins.op.tag() == MirOpKind.OpLocalLoad.tag() && ins.local_id.raw() == lid {
-            ld_ii = ii; ld_cnt = mir_inc(ld_cnt)
+            ld_ii = ii
+            ld_cnt = mir_inc(ld_cnt)
         } else if ins.op.tag() == MirOpKind.OpLocalStore.tag() && ins.local_id.raw() == lid {
-            st_ii = ii; st_cnt = mir_inc(st_cnt)
+            st_ii = ii
+            st_cnt = mir_inc(st_cnt)
         }
         ii = mir_inc(ii)
     }
@@ -945,9 +957,9 @@ pure fn mir_same_local_or_val(
     f MirFunc,
     v0 MirValId,
     v1 MirValId,
-    def_b List[Int],
-    def_i List[Int]
-) Bool {
+    def_b List[int],
+    def_i List[int]
+) bool {
     if !v0.is_some() || !v1.is_some() { return false }
     if v0.raw() == v1.raw() { return true }
     vec_same_local_load(f, def_b, def_i, v0.raw(), v1.raw())
@@ -957,12 +969,12 @@ pure fn mir_same_local_or_val(
 pure fn mir_parse_base_plus_small_const(
     f MirFunc,
     idx_v MirValId,
-    blk_bi Int,
-    const_has List[Bool],
-    const_vals List[Int],
-    def_b List[Int],
-    def_i List[Int]
-) (MirValId, Int) {
+    blk_bi int,
+    const_has List[bool],
+    const_vals List[int],
+    def_b List[int],
+    def_i List[int]
+) (MirValId, int) {
     if !idx_v.is_some() { return (MirValId.none(), -1) }
     let vr = idx_v.raw()
     if vec_int_at(def_b, vr, -1) == blk_bi {
@@ -994,13 +1006,13 @@ pure fn mir_parse_base_plus_small_const(
 /// Matches `l_j = l_j + w[col + j] * sc` at `OpLocalStore` instruction `st_idx` in `body_bi`.
 pure fn mir_match_slp_accum_store(
     f MirFunc,
-    body_bi Int,
-    st_idx Int,
-    const_has List[Bool],
-    const_vals List[Int],
-    def_b List[Int],
-    def_i List[Int]
-) (Bool, Int, MirValId, MirValId, Int, MirValId, Int, Int, Int, Int) {
+    body_bi int,
+    st_idx int,
+    const_has List[bool],
+    const_vals List[int],
+    def_b List[int],
+    def_i List[int]
+) (bool, int, MirValId, MirValId, int, MirValId, int, int, int, int) {
     if body_bi < 0 || body_bi >= f.blocks.len() {
         return (false, -1, MirValId.none(), MirValId.none(), -1, MirValId.none(), -1, -1, -1, -1)
     }

@@ -1,0 +1,807 @@
+// packages/taut-compiler/mir/lower_composite.taut
+// Cohesive MIR lowering for composite container/pointer type keys, erased ghost pre-scan,
+// pointer utility methods, and record/tuple/cast lowering (`H15`/`S062` modularity).
+
+import std.text
+import taut_compiler.syntax
+
+impl AstLowerer {
+    /// Resolves parameterized container type keys (`Map[V]`, `Set[T]`, `Frozen[T]`, `Channel[T]`),
+    /// preserving `elem_name` across `Result`/`Option`/`List`/`Tuple` wrapping (`tautc-next-v2`).
+    pure fn try_resolve_container_type_name(self, tname Text) Option[MirType] {
+        if tname.starts_with("Map[") && tname.ends_with("]") && tname.len() > 5 {
+            let inner = tname[4..tname.len() - 1]
+            var br_depth = 0
+            var split = -1
+            var mi = 0
+            while mi < inner.len() {
+                let ch = inner.byte_at(mi)
+                if ch == b'[' { br_depth = mir_inc(br_depth) }
+                else if ch == b']' && br_depth > 0 { br_depth = br_depth - 1 }
+                else if ch == b',' && br_depth == 0 {
+                    split = mi
+                    break
+                }
+                mi = mir_inc(mi)
+            }
+            let val_k = if split >= 0 && mir_inc(split) < inner.len() {
+                inner[mir_inc(split)..inner.len()].trim()
+            } else {
+                inner.trim()
+            }
+            var mty = MirType.record_ty("Map", 7)
+            mty.elem_name = val_k
+            return Some(mty)
+        }
+        if tname.starts_with("Set[") && tname.ends_with("]") && tname.len() > 5 {
+            var sty = MirType.record_ty("Set", 1)
+            sty.elem_name = tname[4..tname.len() - 1].trim()
+            return Some(sty)
+        }
+        if tname.starts_with("Frozen[") && tname.ends_with("]") && tname.len() > 8 {
+            var fty = MirType.record_ty("Frozen", 3)
+            fty.elem_name = tname[7..tname.len() - 1].trim()
+            return Some(fty)
+        }
+        if tname.starts_with("Channel[") && tname.ends_with("]") && tname.len() > 9 {
+            var cty = MirType.record_ty("Channel", 4)
+            cty.elem_name = tname[8..tname.len() - 1].trim()
+            return Some(cty)
+        }
+        None
+    }
+
+    pub pure fn mir_type_key(t MirType) Text
+        ensures t.name.len() > 0 => result.len() > 0
+    {
+        if t.kind.tag() == MirTypeKind.MtList.tag() && !t.elem_name.is_empty() {
+            return "List[" ++ t.elem_name ++ "]"
+        }
+        if t.name == "Option" && !t.elem_name.is_empty() {
+            return "Option[" ++ t.elem_name ++ "]"
+        }
+        if t.name == "Result" && (!t.elem_name.is_empty() || !t.err_name.is_empty()) {
+            return "Result[" ++ t.elem_name ++ "," ++ t.err_name ++ "]"
+        }
+        if t.kind.tag() == MirTypeKind.MtTuple.tag() && !t.elem_name.is_empty() {
+            return "Tuple[" ++ t.elem_name ++ "]"
+        }
+        if t.name.match("Map" | "Set" | "Frozen" | "Channel" | "Ptr" | "MutPtr" | "Span" | "MutSpan")
+            && !t.elem_name.is_empty() {
+            return t.name ++ "[" ++ t.elem_name ++ "]"
+        }
+        t.name
+    }
+
+    /// Pre-scans `self.arena.decls` for erased ghost records (`GhostEraser` strips them from `prog.decls`).
+    pure fn prescan_erased_ghost_records(inout self)
+        ensures self.ghost_record_names.len() >= 0
+    {
+        var gi0 = 0
+        while gi0 < self.arena.decls.len()
+            invariant gi0 >= 0
+        {
+            let gd = self.arena.decls[gi0]
+            if gd.kind.tag() == syntax.DeclKind.DkRecord.tag() && gd.is_ghost && !gd.name.is_empty() {
+                if !self.is_ghost_record_name(gd.name) {
+                    self.ghost_record_names.push(gd.name)
+                }
+            }
+            gi0 = mir_inc(gi0)
+        }
+    }
+
+    /// Resolves generic `Ptr[T]` / `MutPtr[T]` / `Span[T]` / `MutSpan[T]` AST type nodes.
+    pure fn try_resolve_ptr_or_span_type_node(self, tn syntax.TypeNode, depth int) Option[MirType] {
+        let base_p = if tn.name.ends_with(".Ptr") {
+            "Ptr"
+        } else if tn.name.ends_with(".MutPtr") {
+            "MutPtr"
+        } else if tn.name.ends_with(".Span") {
+            "Span"
+        } else if tn.name.ends_with(".MutSpan") {
+            "MutSpan"
+        } else {
+            tn.name
+        }
+        if (base_p == "Ptr" || base_p == "MutPtr") && tn.args.len() > 0 {
+            let inner = self.resolve_type_id(tn.args[0], mir_inc(depth))
+            return Some(MirType {
+                    kind = MirTypeKind.MtPtr
+                    name = base_p
+                    word_len = 1
+                    elem_name = AstLowerer.mir_type_key(inner)
+                    err_name = ""
+            })
+        }
+        if (base_p == "Span" || base_p == "MutSpan") && tn.args.len() > 0 {
+            let inner = self.resolve_type_id(tn.args[0], mir_inc(depth))
+            return Some(MirType {
+                    kind = MirTypeKind.MtRecord
+                    name = "Span"
+                    word_len = 2
+                    elem_name = AstLowerer.mir_type_key(inner)
+                    err_name = ""
+            })
+        }
+        None
+    }
+
+    /// Lowers non-MMIO `Ptr[T]` / `MutPtr[T]` utility methods (`is_null`, `addr`, `as_usize`, `as_ptr`, `add`, `offset`).
+    pure fn try_lower_ptr_utility_method(
+        inout self,
+        recv MirValId,
+        rty MirType,
+        method_name Text,
+        arg_vals List[MirValId]
+    ) MirValId {
+        if method_name == "is_null" && arg_vals.len() == 0 {
+            let uty = MirType.usize_ty(self.ptr_bits)
+            let p_int = self.fresh_val(uty)
+            var ic = MirInst.make(p_int, MirOpKind.OpIntCast, uty)
+            ic.a0 = recv
+            self.emit_inst(ic)
+            let z = self.emit_const_int_typed(0, uty)
+            let dst = self.fresh_val(MirType.bool_ty())
+            var cmp = MirInst.make_int_cmp(dst, MirOpKind.OpEq, uty)
+            cmp.a0 = p_int
+            cmp.a1 = z
+            self.emit_inst(cmp)
+            return dst
+        }
+        if (method_name == "addr" || method_name == "as_usize") && arg_vals.len() == 0 {
+            let aty = if method_name == "as_usize" { MirType.usize_ty(self.ptr_bits) } else { MirType.int64() }
+            let dst = self.fresh_val(aty)
+            var ic = MirInst.make(dst, MirOpKind.OpIntCast, aty)
+            ic.a0 = recv
+            self.emit_inst(ic)
+            return dst
+        }
+        if method_name == "as_ptr" && arg_vals.len() == 0 {
+            let pty = MirType { kind = MirTypeKind.MtPtr, name = "Ptr", word_len = 1, elem_name = rty.elem_name, err_name = "" }
+            let dst = self.fresh_val(pty)
+            var cp = MirInst.make(dst, MirOpKind.OpCopy, pty)
+            cp.a0 = recv
+            self.emit_inst(cp)
+            return dst
+        }
+        if (method_name == "add" || method_name == "offset") && arg_vals.len() == 1 {
+            let uty = MirType.usize_ty(self.ptr_bits)
+            let p_int = self.fresh_val(uty)
+            var ic0 = MirInst.make(p_int, MirOpKind.OpIntCast, uty)
+            ic0.a0 = recv
+            self.emit_inst(ic0)
+            let off_u = self.coerce_mir_int(arg_vals[0], uty)
+            var raw_elem_s = rty.elem_name
+            let sdidx = self.module.find_distinct(raw_elem_s)
+            if sdidx >= 0 && sdidx < self.module.distincts.len() {
+                raw_elem_s = AstLowerer.mir_type_key(self.module.distincts[sdidx].base_ty)
+            }
+            let celem_s = mir_canonical_prim_name(raw_elem_s)
+            let is_ptr_s = celem_s.match("Ptr" | "MutPtr" | "CStr") || raw_elem_s.starts_with("Ptr[")
+                || raw_elem_s.starts_with("MutPtr[")
+            let stride = if celem_s.match("UInt64" | "Int64" | "Int" | "Float64" | "Float")
+                || (self.ptr_bits == 64 && (is_ptr_s || celem_s.match("USize" | "ISize"))) {
+                8
+            } else if celem_s.match("UInt32" | "Int32" | "CInt" | "CUInt" | "Float32" | "Char")
+                || (self.ptr_bits == 32 && (is_ptr_s || celem_s.match("USize" | "ISize"))) {
+                4
+            } else if celem_s.match("UInt16" | "Int16" | "CShort" | "CUShort") {
+                2
+            } else {
+                1
+            }
+            let byte_off = if stride > 1 {
+                let sv = self.emit_const_int_typed(stride, uty)
+                let prod = self.fresh_val(uty)
+                var mul = MirInst.make(prod, MirOpKind.OpMul, uty)
+                mul.a0 = off_u
+                mul.a1 = sv
+                self.emit_inst(mul)
+                prod
+            } else {
+                off_u
+            }
+            let sum_u = self.fresh_val(uty)
+            var add = MirInst.make(sum_u, MirOpKind.OpAdd, uty)
+            add.a0 = p_int
+            add.a1 = byte_off
+            self.emit_inst(add)
+            let dst = self.fresh_val(rty)
+            var ic1 = MirInst.make(dst, MirOpKind.OpIntCast, rty)
+            ic1.a0 = sum_u
+            self.emit_inst(ic1)
+            return dst
+        }
+        MirValId.none()
+    }
+
+    pure fn lower_cast_expr(inout self, eid syntax.ExprId, e syntax.ExprNode, depth int) Result[MirValId, Text] {
+        discard self.validate_type_id_supported(e.ty)?
+        let src_v = self.lower_expr(e.lhs, mir_inc(depth))?
+        let dst_ty = self.resolve_type_id(e.ty, 0)
+        let src_ty = self.val_type(src_v)
+        let dst_is_scalar = dst_ty.kind.is_int()
+            || dst_ty.kind.tag() == MirTypeKind.MtBool.tag()
+            || dst_ty.kind.tag() == MirTypeKind.MtFloat.tag()
+            || dst_ty.kind.tag() == MirTypeKind.MtPtr.tag()
+        if e.text == ".as?" {
+            match self.try_lower_non_scalar_try_cast(src_v, src_ty, dst_ty)? {
+                Some(v) => { return Ok(v) }
+                None => {}
+            }
+            if !dst_is_scalar {
+                return Err("unsupported `.as?` cast target `" ++ dst_ty.name ++ "` in MIR lowerer")
+            }
+            return self.lower_try_cast_expr(src_v, src_ty, dst_ty)
+        }
+        if !dst_is_scalar {
+            if dst_ty.kind.tag() == MirTypeKind.MtDyn.tag() {
+                if src_ty.kind.tag() == MirTypeKind.MtDyn.tag() && src_ty.name == dst_ty.name {
+                    return Ok(src_v)
+                }
+                return self.lower_dyn_pack(src_v, src_ty, dst_ty.name)
+            }
+            if src_ty.kind.tag() == dst_ty.kind.tag() && src_ty.name == dst_ty.name {
+                return Ok(src_v)
+            }
+            return Err("unsupported cast target `" ++ dst_ty.name ++ "` in MIR lowerer")
+        }
+        if e.text == ".wrapping_as" {
+            if !dst_ty.kind.is_int() || !src_ty.kind.is_int() {
+                return Err("`.wrapping_as` requires integer source and target types")
+            }
+            let dst = self.fresh_val(dst_ty)
+            var ins = MirInst.make(dst, MirOpKind.OpIntCast, dst_ty)
+            ins.a0 = src_v
+            self.emit_inst(ins)
+            return Ok(dst)
+        }
+        if e.text == ".as!" {
+            let dst = self.fresh_val(dst_ty)
+            var ins = MirInst.make(dst, MirOpKind.OpIntCastChecked, dst_ty)
+            ins.a0 = src_v
+            self.apply_proved_cast_mode(eid, ins)
+            self.emit_inst(ins)
+            return Ok(dst)
+        }
+        let dst = self.fresh_val(dst_ty)
+        var ins = MirInst.make(dst, MirOpKind.OpIntCast, dst_ty)
+        ins.a0 = src_v
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    pure fn lower_record_lit_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
+        discard self.validate_record_lit_qualifier(e)?
+        var rname = e.text
+        if rname.is_empty() && e.lhs.is_some() {
+            let lidx = e.lhs.raw() - 1
+            if lidx >= 0 && lidx < self.arena.exprs.len() {
+                rname = self.arena.exprs[lidx].text
+            }
+        }
+        if self.is_ghost_record_name(rname) {
+            return Ok(self.emit_ghost_erased_val())
+        }
+        match self.try_lower_bitfield_lit(rname, e, depth)? { Some(v) => { return Ok(v) }, None => {} }
+        let has_base = e.rhs.is_some()
+        let base_v = if has_base { self.lower_expr(e.rhs, mir_inc(depth))? } else { MirValId.none() }
+        var raw_vals List[MirValId] = []
+        var i = 0
+        while i < e.args.len() {
+            raw_vals.push(self.lower_expr(e.args[i], mir_inc(depth))?)
+            i = mir_inc(i)
+        }
+        let vals = self.reorder_record_lit_fields(rname, e.arg_names, raw_vals, has_base, base_v, depth)?
+        let rty = self.resolve_type_name(rname, 0)
+        let dst = self.fresh_val(rty)
+        var ins = MirInst.make(dst, MirOpKind.OpAllocRecord, rty)
+        ins.imm_str = rname
+        ins.imm_int = if vals.len() < 1 { 1 } else { vals.len() }
+        ins.args = vals
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    pure fn lower_tuple_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
+        if e.args.len() == 0 {
+            return Ok(self.emit_const_unit())
+        }
+        var vals List[MirValId] = []
+        var i = 0
+        while i < e.args.len() {
+            vals.push(self.lower_expr(e.args[i], mir_inc(depth))?)
+            i = mir_inc(i)
+        }
+        let tb = text.TextBuilder.new()
+        var ti = 0
+        while ti < vals.len() {
+            if ti > 0 { tb.push(";") }
+            tb.push(AstLowerer.mir_type_key(self.val_type(vals[ti])))
+            ti = mir_inc(ti)
+        }
+        var tty = MirType.tuple_ty(vals.len())
+        tty.elem_name = tb.finish()
+        let dst = self.fresh_val(tty)
+        var ins = MirInst.make(dst, MirOpKind.OpAllocRecord, tty)
+        ins.imm_str = "Tuple"
+        ins.imm_int = vals.len()
+        ins.args = vals
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    /// Ensures a C-ABI `extern "C"` declaration exists in `self.module.funcs` (reusing any
+    /// existing matching extern declaration without duplicating symbols).
+    pure fn ensure_libc_extern_fn(
+        inout self,
+        name Text,
+        param_tys List[MirType],
+        ret_ty MirType
+    ) Text {
+        let existing = self.module.find_func(name)
+        if existing >= 0 && existing < self.module.funcs.len() {
+            return name
+        }
+        let fid = MirFuncId.from(self.module.funcs.len())
+        var lf = MirFunc.new(fid, name, ret_ty, true)
+        var pi = 0
+        while pi < param_tys.len() {
+            let pv = lf.alloc_val()
+            lf.params.push(MirParam {
+                    name = "p" ++ text.from_int(pi)
+                    ty = param_tys[pi]
+                    val = pv
+                    is_inout = false
+            })
+            pi = mir_inc(pi)
+        }
+        self.module.funcs.push(lf)
+        name
+    }
+
+    /// Lowers qualified `std.mem.*` calls (`mem.alloc`, `mem.free`, `mem.memcpy`, `mem.memset`,
+    /// `mem.memcmp`, `mem.take`, `mem.swap`, `mem.{cow_count,reset_cow_count,immortal_count}`)
+    /// BEFORE local-function lookup so local `extern "C" fn free`/`memset`/`memcpy` never shadows `mem.*`!
+    pure fn try_lower_std_mem_qual_call(
+        inout self,
+        eff_qual Text,
+        raw_qual Text,
+        fn_name Text,
+        arg_eids List[syntax.ExprId],
+        depth int
+    ) Result[Option[MirValId], Text] {
+        if eff_qual != "mem" && !self.import_alias_is_mod(raw_qual, "std.mem") {
+            return Ok(None)
+        }
+        let u8_mptr = MirType { kind = MirTypeKind.MtPtr, name = "MutPtr", word_len = 1, elem_name = "UInt8", err_name = "" }
+        let usize_ty = MirType.usize_ty(self.ptr_bits)
+        if fn_name == "alloc" && arg_eids.len() == 1 {
+            let sz_v = self.coerce_mir_int(self.lower_expr(arg_eids[0], mir_inc(depth))?, usize_ty)
+            let callee = self.ensure_libc_extern_fn("malloc", [usize_ty], u8_mptr)
+            let raw_p = self.emit_direct_call(callee, [sz_v])?
+            let dst = self.fresh_val(u8_mptr)
+            var cp = MirInst.make(dst, MirOpKind.OpCopy, u8_mptr)
+            cp.a0 = raw_p
+            self.emit_inst(cp)
+            return Ok(Some(dst))
+        }
+        if fn_name == "free" && arg_eids.len() == 2 {
+            let ptr_v = self.lower_expr(arg_eids[0], mir_inc(depth))?
+            discard self.lower_expr(arg_eids[1], mir_inc(depth))?
+            let callee = self.ensure_libc_extern_fn("free", [MirType.ptr_ty()], MirType.unit())
+            discard self.emit_direct_call(callee, [ptr_v])?
+            return Ok(Some(self.emit_const_unit()))
+        }
+        if fn_name == "memset" && arg_eids.len() == 3 {
+            let dst_v = self.lower_expr(arg_eids[0], mir_inc(depth))?
+            let val_v = self.coerce_mir_int(self.lower_expr(arg_eids[1], mir_inc(depth))?, MirType.int32())
+            let cnt_v = self.coerce_mir_int(self.lower_expr(arg_eids[2], mir_inc(depth))?, usize_ty)
+            let callee = self.ensure_libc_extern_fn("memset", [MirType.ptr_ty(), MirType.int32(), usize_ty], u8_mptr)
+            let raw_p = self.emit_direct_call(callee, [dst_v, val_v, cnt_v])?
+            let dst = self.fresh_val(u8_mptr)
+            var cp = MirInst.make(dst, MirOpKind.OpCopy, u8_mptr)
+            cp.a0 = raw_p
+            self.emit_inst(cp)
+            return Ok(Some(dst))
+        }
+        if fn_name == "memcpy" && arg_eids.len() == 3 {
+            let dst_v = self.lower_expr(arg_eids[0], mir_inc(depth))?
+            let src_v = self.lower_expr(arg_eids[1], mir_inc(depth))?
+            let cnt_v = self.coerce_mir_int(self.lower_expr(arg_eids[2], mir_inc(depth))?, usize_ty)
+            let callee = self.ensure_libc_extern_fn("memcpy", [MirType.ptr_ty(), MirType.ptr_ty(), usize_ty], u8_mptr)
+            let raw_p = self.emit_direct_call(callee, [dst_v, src_v, cnt_v])?
+            let dst = self.fresh_val(u8_mptr)
+            var cp = MirInst.make(dst, MirOpKind.OpCopy, u8_mptr)
+            cp.a0 = raw_p
+            self.emit_inst(cp)
+            return Ok(Some(dst))
+        }
+        if fn_name == "memcmp" && arg_eids.len() == 3 {
+            let a_v = self.lower_expr(arg_eids[0], mir_inc(depth))?
+            let b_v = self.lower_expr(arg_eids[1], mir_inc(depth))?
+            let cnt_v = self.coerce_mir_int(self.lower_expr(arg_eids[2], mir_inc(depth))?, usize_ty)
+            let callee = self.ensure_libc_extern_fn("memcmp", [MirType.ptr_ty(), MirType.ptr_ty(), usize_ty], MirType.int32())
+            let r32 = self.emit_direct_call(callee, [a_v, b_v, cnt_v])?
+            return Ok(Some(self.coerce_mir_int(r32, MirType.int64())))
+        }
+        if fn_name == "take" && arg_eids.len() == 2 {
+            let prev = self.lower_expr(arg_eids[0], mir_inc(depth))?
+            let fb = self.lower_expr(arg_eids[1], mir_inc(depth))?
+            discard self.lower_assign_val_to_place(arg_eids[0], fb, syntax.AssignOpKind.AssignEq, mir_inc(depth))?
+            return Ok(Some(prev))
+        }
+        if fn_name == "swap" && arg_eids.len() == 2 {
+            let va = self.lower_expr(arg_eids[0], mir_inc(depth))?
+            let vb = self.lower_expr(arg_eids[1], mir_inc(depth))?
+            discard self.lower_assign_val_to_place(arg_eids[0], vb, syntax.AssignOpKind.AssignEq, mir_inc(depth))?
+            discard self.lower_assign_val_to_place(arg_eids[1], va, syntax.AssignOpKind.AssignEq, mir_inc(depth))?
+            return Ok(Some(self.emit_const_unit()))
+        }
+        if fn_name == "cow_count" && arg_eids.len() == 0 {
+            let callee = self.ensure_libc_extern_fn("taut_cow_count", [], MirType.int64())
+            return Ok(Some(self.emit_direct_call(callee, [])?))
+        }
+        if fn_name == "reset_cow_count" && arg_eids.len() == 0 {
+            let callee = self.ensure_libc_extern_fn("taut_reset_cow_count", [], MirType.unit())
+            discard self.emit_direct_call(callee, [])?
+            return Ok(Some(self.emit_const_unit()))
+        }
+        if fn_name == "immortal_count" && arg_eids.len() == 0 {
+            let callee = self.ensure_libc_extern_fn("taut_rc_immortal_count", [], MirType.int64())
+            return Ok(Some(self.emit_direct_call(callee, [])?))
+        }
+        Ok(None)
+    }
+
+    /// Wraps an optional-chaining (`??.` / `??[`) body result into `Option[U]` (flat-mapping if already `Option`).
+    pure fn finish_opt_chain(
+        inout self,
+        res_v MirValId,
+        none_bb MirBlockId,
+        merge_bb MirBlockId
+    ) MirValId {
+        let res_ty = self.val_type(res_v)
+        let already_opt = res_ty.kind.tag() == MirTypeKind.MtEnum.tag() && res_ty.name == "Option"
+        let out_opt_ty = if already_opt {
+            res_ty
+        } else {
+            MirType.enum_of("Option", AstLowerer.mir_type_key(res_ty))
+        }
+        let res_p = self.cur_fn.add_block_param(merge_bb, out_opt_ty)
+        while self.val_tys.len() <= res_p.raw() {
+            self.val_tys.push(out_opt_ty)
+        }
+        self.val_tys[res_p.raw()] = out_opt_ty
+        let some_out = if already_opt {
+            res_v
+        } else {
+            let sv = self.fresh_val(out_opt_ty)
+            var si = MirInst.make(sv, MirOpKind.OpEnumNew, out_opt_ty)
+            si.imm_int = 1
+            si.imm_str = "Option"
+            si.args = [res_v]
+            self.emit_inst(si)
+            sv
+        }
+        self.emit_term(MirTerm.jump(merge_bb, [some_out]))
+
+        self.cur_bb = none_bb
+        let nv = self.fresh_val(out_opt_ty)
+        var ni = MirInst.make(nv, MirOpKind.OpEnumNew, out_opt_ty)
+        ni.imm_int = 0
+        ni.imm_str = "Option"
+        self.emit_inst(ni)
+        self.emit_term(MirTerm.jump(merge_bb, [nv]))
+
+        self.cur_bb = merge_bb
+        res_p
+    }
+
+    /// Evaluates the `Option[T]` receiver of `??.` / `??[` and enters the `some_bb` with unpacked payload.
+    pure fn begin_opt_chain(
+        inout self,
+        lhs_eid syntax.ExprId,
+        depth int
+    ) Result[(MirValId, MirBlockId, MirBlockId), Text] {
+        let opt_v = self.lower_expr(lhs_eid, mir_inc(depth))?
+        let opt_ty = self.val_type(opt_v)
+        if opt_ty.kind.tag() != MirTypeKind.MtEnum.tag() || opt_ty.name != "Option" {
+            return Err("`??.` / `??[` requires `Option`, got `" ++ opt_ty.name ++ "`")
+        }
+        let inner_ty = if !opt_ty.elem_name.is_empty() {
+            self.resolve_type_name(opt_ty.elem_name, 0)
+        } else {
+            MirType.int64()
+        }
+        let tag_v = self.fresh_val(MirType.int64())
+        var tg = MirInst.make(tag_v, MirOpKind.OpEnumTag, MirType.int64())
+        tg.a0 = opt_v
+        self.emit_inst(tg)
+        let z = self.emit_const_int(0)
+        let is_some = self.fresh_val(MirType.bool_ty())
+        var cmp = MirInst.make_int_cmp(is_some, MirOpKind.OpNe, MirType.int64())
+        cmp.a0 = tag_v
+        cmp.a1 = z
+        self.emit_inst(cmp)
+
+        let some_bb = self.fresh_block("opt_chain_some")
+        let none_bb = self.fresh_block("opt_chain_none")
+        let merge_bb = self.fresh_block("opt_chain_merge")
+        self.emit_term(MirTerm.branch(is_some, some_bb, [], none_bb, []))
+
+        self.cur_bb = some_bb
+        let inner_v = self.fresh_val(inner_ty)
+        var pg = MirInst.make(inner_v, MirOpKind.OpEnumPayload, inner_ty)
+        pg.a0 = opt_v
+        pg.imm_int = 0
+        self.emit_inst(pg)
+        Ok((inner_v, none_bb, merge_bb))
+    }
+
+    pure fn lower_opt_chain_method(inout self, eid syntax.ExprId, e syntax.ExprNode, depth int) Result[MirValId, Text] {
+        let (inner_v, none_bb, merge_bb) = self.begin_opt_chain(e.lhs, depth)?
+        let res_v = self.lower_instance_method_on_val(eid, inner_v, e, depth)?
+        Ok(self.finish_opt_chain(res_v, none_bb, merge_bb))
+    }
+
+    pure fn lower_opt_chain_field(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
+        let (inner_v, none_bb, merge_bb) = self.begin_opt_chain(e.lhs, depth)?
+        let rty = self.val_type(inner_v)
+        let res_v = if self.is_ghost_record_name(rty.name) {
+            self.emit_ghost_erased_val()
+        } else {
+            match self.try_lower_bitfield_field_get(inner_v, e.text) {
+                Some(bv) => bv
+                None => {
+                    let foff = self.record_field_index(rty.name, e.text)
+                    if foff < 0 {
+                        return Err("unknown field `" ++ e.text ++ "` on type `" ++ rty.name ++ "`")
+                    }
+                    let fty = self.record_field_type(rty.name, foff)
+                    let dst = self.fresh_val(fty)
+                    var ins = MirInst.make(dst, MirOpKind.OpFieldGet, fty)
+                    ins.a0 = inner_v
+                    ins.imm_int = foff
+                    ins.imm_str = e.text
+                    self.emit_inst(ins)
+                    dst
+                }
+            }
+        }
+        Ok(self.finish_opt_chain(res_v, none_bb, merge_bb))
+    }
+
+    pure fn lower_opt_chain_tuple_idx(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
+        let (inner_v, none_bb, merge_bb) = self.begin_opt_chain(e.lhs, depth)?
+        let foff = AstLowerer.parse_int_literal(e.text)
+        let idx = if foff < 0 { 0 } else { foff }
+        let ety = self.tuple_elem_type(self.val_type(inner_v), idx)
+        let dst = self.fresh_val(ety)
+        var ins = MirInst.make(dst, MirOpKind.OpFieldGet, ety)
+        ins.a0 = inner_v
+        ins.imm_int = idx
+        ins.imm_str = e.text
+        self.emit_inst(ins)
+        Ok(self.finish_opt_chain(dst, none_bb, merge_bb))
+    }
+
+    pure fn lower_opt_chain_index(inout self, eid syntax.ExprId, e syntax.ExprNode, depth int) Result[MirValId, Text] {
+        let (inner_v, none_bb, merge_bb) = self.begin_opt_chain(e.lhs, depth)?
+        let bty = self.val_type(inner_v)
+        let idx = self.lower_expr(e.rhs, mir_inc(depth))?
+        let res_v = match self.try_lower_span_index(eid, inner_v, idx)? {
+            Some(sv) => sv
+            None => if bty.kind.tag() == MirTypeKind.MtBytes.tag() {
+                let dst = self.fresh_val(MirType.uint8())
+                var ins = MirInst.make(dst, MirOpKind.OpBytesGet, MirType.uint8())
+                ins.a0 = inner_v
+                ins.a1 = idx
+                self.emit_inst(ins)
+                dst
+            } else if bty.kind.tag() == MirTypeKind.MtText.tag() {
+                let dst = self.fresh_val(MirType.int64())
+                var ins = MirInst.make(dst, MirOpKind.OpTextByteAt, MirType.int64())
+                ins.a0 = inner_v
+                ins.a1 = idx
+                self.emit_inst(ins)
+                dst
+            } else {
+                let ety = if !bty.elem_name.is_empty() { self.resolve_type_name(bty.elem_name, 0) } else { MirType.int64() }
+                let dst = self.fresh_val(ety)
+                var ins = MirInst.make(dst, MirOpKind.OpListGet, ety)
+                ins.a0 = inner_v
+                ins.a1 = idx
+                self.emit_inst(ins)
+                dst
+            }
+        }
+        Ok(self.finish_opt_chain(res_v, none_bb, merge_bb))
+    }
+
+    pure fn lower_container_slice_by_ty(
+        inout self,
+        base MirValId,
+        bty MirType,
+        lo_v MirValId,
+        hi_v MirValId
+    ) MirValId {
+        if bty.kind.tag() == MirTypeKind.MtList.tag() {
+            return self.lower_list_slice(base, bty, lo_v, hi_v)
+        }
+        if bty.kind.tag() == MirTypeKind.MtBytes.tag() {
+            return self.lower_bytes_slice(base, lo_v, hi_v)
+        }
+        let dst = self.fresh_val(MirType.text_ty())
+        var sins = MirInst.make(dst, MirOpKind.OpTextSlice, MirType.text_ty())
+        sins.a0 = base
+        sins.a1 = lo_v
+        sins.args = [hi_v]
+        self.emit_inst(sins)
+        dst
+    }
+
+    pure fn lower_if_head_and_then(
+        inout self,
+        e syntax.ExprNode,
+        depth int
+    ) Result[(MirBlockId, MirBlockId, MirBlockId, MirValId, bool, MirBlockId), Text] {
+        let then_bb = self.fresh_block("if_then")
+        let else_bb = self.fresh_block("if_else")
+        let merge_bb = self.fresh_block("if_merge")
+        var if_let_scrut = MirValId.none()
+        var if_let_sty = MirType.int64()
+        if e.pat.is_some() {
+            if_let_scrut = self.lower_expr(e.cond, mir_inc(depth))?
+            if_let_sty = self.val_type(if_let_scrut)
+            let is_enum = if_let_sty.kind.tag() == MirTypeKind.MtEnum.tag()
+            var tag_val = if_let_scrut
+            if is_enum {
+                tag_val = self.fresh_val(MirType.int64())
+                var ti = MirInst.make(tag_val, MirOpKind.OpEnumTag, MirType.int64())
+                ti.a0 = if_let_scrut
+                self.emit_inst(ti)
+            }
+            let pat_cond = self.lower_pat_test(e.pat, if_let_sty, if_let_scrut, tag_val, is_enum, 0)?
+            self.emit_term(MirTerm.branch(pat_cond, then_bb, [], else_bb, []))
+        } else {
+            let cond_v = self.lower_expr(e.cond, mir_inc(depth))?
+            self.record_branch_pair(self.cur_bb, cond_v, then_bb, else_bb, e.cond, e.span, e.id, false)
+            self.emit_term(MirTerm.branch(cond_v, then_bb, [], else_bb, []))
+        }
+        self.cur_bb = then_bb
+        let then_scope = self.scope_env.len()
+        if e.pat.is_some() {
+            match self.lower_pat_bind(e.pat, if_let_sty, if_let_scrut, false, 0) {
+                Ok(_) => {}
+                Err(err) => {
+                    self.restore_scope(then_scope)
+                    return Err(err)
+                }
+            }
+        }
+        let then_val = match self.lower_block_stmts_val(e.stmts, mir_inc(depth)) {
+            Ok(v) => v
+            Err(err) => {
+                self.restore_scope(then_scope)
+                return Err(err)
+            }
+        }
+        self.restore_scope(then_scope)
+        Ok((then_bb, else_bb, merge_bb, then_val, !self.cur_block_terminated(), self.cur_bb))
+    }
+
+    /// Lowers `pack_bits[T](hi..lo: val, bit: val, ...)` with strict fail-closed range & disjointness checks.
+    pure fn lower_pack_bits_expr(
+        inout self,
+        e syntax.ExprNode,
+        depth int
+    ) Result[MirValId, Text] {
+        let rty = self.resolve_type_id(e.ty, 0)
+        let target_bits = rty.kind.int_bits()
+        if !rty.kind.is_int() || target_bits <= 0 {
+            return Err("pack_bits requires fixed-width integer target type")
+        }
+        let nargs = e.args.len()
+        if nargs < 2 || nargs % 2 != 0 {
+            return Err("pack_bits requires at least one `range: value` field")
+        }
+        var seen_lo List[int] = []
+        var seen_hi List[int] = []
+        var acc = self.emit_const_int_typed(0, rty)
+        var ai = 0
+        while ai < nargs {
+            let ni = mir_inc(ai)
+            if ni >= nargs {
+                break
+            }
+            let r_eid = e.args[ai]
+            let v_eid = e.args[ni]
+            if !r_eid.is_some() || r_eid.raw() - 1 < 0 || r_eid.raw() - 1 >= self.arena.exprs.len() {
+                return Err("pack_bits invalid bit-range expression")
+            }
+            let rn = self.arena.exprs[r_eid.raw() - 1]
+            var hi = -1
+            var lo = -1
+            if rn.kind.tag() == syntax.ExprKind.ExRange.tag() {
+                if !rn.lhs.is_some() || rn.lhs.raw() - 1 < 0 || rn.lhs.raw() - 1 >= self.arena.exprs.len()
+                    || !rn.rhs.is_some() || rn.rhs.raw() - 1 < 0 || rn.rhs.raw() - 1 >= self.arena.exprs.len() {
+                    return Err("pack_bits range endpoints must be constant integers")
+                }
+                hi = match self.eval_const_int_expr(self.arena.exprs[rn.lhs.raw() - 1]) {
+                    Some(v) => v
+                    None => { return Err("pack_bits high bit must be a constant integer") }
+                }
+                lo = match self.eval_const_int_expr(self.arena.exprs[rn.rhs.raw() - 1]) {
+                    Some(v) => v
+                    None => { return Err("pack_bits low bit must be a constant integer") }
+                }
+            } else {
+                let b = match self.eval_const_int_expr(rn) {
+                    Some(v) => v
+                    None => { return Err("pack_bits bit index must be a constant integer") }
+                }
+                hi = b
+                lo = b
+            }
+            if lo < 0 || hi < lo || hi >= target_bits {
+                return Err("pack_bits bit range out of bounds for target width")
+            }
+            var ki = 0
+            while ki < seen_lo.len() && ki < seen_hi.len() {
+                if !(hi < seen_lo[ki] || seen_hi[ki] < lo) {
+                    return Err("pack_bits overlapping bit ranges")
+                }
+                ki = mir_inc(ki)
+            }
+            seen_lo.push(lo)
+            seen_hi.push(hi)
+            let w = (hi - lo) + 1
+            let mask = if w >= 64 {
+                -1
+            } else if w == 63 {
+                9223372036854775807
+            } else {
+                wrapping { (1 << w) - 1 }
+            }
+            let fv_raw = self.lower_expr(v_eid, mir_inc(depth))?
+            let fv_ty = self.val_type(fv_raw)
+            let fv = if fv_ty.kind.tag() == MirTypeKind.MtBool.tag() {
+                let cast_v = self.fresh_val(rty)
+                var ci = MirInst.make(cast_v, MirOpKind.OpIntCast, rty)
+                ci.a0 = fv_raw
+                self.emit_inst(ci)
+                cast_v
+            } else {
+                self.coerce_mir_int(fv_raw, rty)
+            }
+            let mask_v = self.emit_const_int_typed(mask, rty)
+            let masked = self.fresh_val(rty)
+            var and_i = MirInst.make(masked, MirOpKind.OpBitAnd, rty)
+            and_i.a0 = fv
+            and_i.a1 = mask_v
+            self.emit_inst(and_i)
+            let shifted = if lo > 0 {
+                let sh_v = self.emit_const_int_typed(lo, rty)
+                let sv = self.fresh_val(rty)
+                var sh_i = MirInst.make(sv, MirOpKind.OpShl, rty)
+                sh_i.a0 = masked
+                sh_i.a1 = sh_v
+                sh_i.proved_safe = true
+                self.emit_inst(sh_i)
+                sv
+            } else {
+                masked
+            }
+            let nxt = self.fresh_val(rty)
+            var or_i = MirInst.make(nxt, MirOpKind.OpBitOr, rty)
+            or_i.a0 = acc
+            or_i.a1 = shifted
+            self.emit_inst(or_i)
+            acc = nxt
+            ai = mir_inc(ni)
+        }
+        Ok(acc)
+    }
+}

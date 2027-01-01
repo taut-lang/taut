@@ -31,21 +31,21 @@ enum OpKind {
 
 record TapeNode {
     op      OpKind
-    rows    Int
-    cols    Int
-    lhs     Int
-    rhs     Int
-    aux     Float
-    data    List[Float]
-    grad    List[Float]
-    targets List[Int]
+    rows    int
+    cols    int
+    lhs     int
+    rhs     int
+    aux     float
+    data    List[float]
+    grad    List[float]
+    targets List[int]
 }
 
 record AutogradTape {
     nodes List[TapeNode]
 }
 
-pure fn ag_zeros_f64(n Int) List[Float]
+pure fn ag_zeros_f64(n int) List[float]
     ensures n >= 0 => result.len() == n
 {
     if n > 0 { list_filled(n, 0.0) } else { [] }
@@ -55,7 +55,7 @@ pure fn tape_new() AutogradTape {
     AutogradTape { nodes = [] }
 }
 
-pure fn tape_leaf(inout tape AutogradTape, rows Int, cols Int, data List[Float]) Int {
+pure fn tape_leaf(inout tape AutogradTape, rows int, cols int, data List[float]) int {
     let id = tape.nodes.len()
     tape.nodes.push(TapeNode {
             op = OpLeaf,
@@ -71,15 +71,15 @@ pure fn tape_leaf(inout tape AutogradTape, rows Int, cols Int, data List[Float])
     id
 }
 
-pure fn tape_data(tape AutogradTape, id Int) List[Float] {
+pure fn tape_data(tape AutogradTape, id int) List[float] {
     if id >= 0 && id < tape.nodes.len() { tape.nodes[id].data } else { [] }
 }
 
-pure fn tape_grad(tape AutogradTape, id Int) List[Float] {
+pure fn tape_grad(tape AutogradTape, id int) List[float] {
     if id >= 0 && id < tape.nodes.len() { tape.nodes[id].grad } else { [] }
 }
 
-pure fn tape_scalar(tape AutogradTape, id Int) Float {
+pure fn tape_scalar(tape AutogradTape, id int) float {
     if id >= 0 && id < tape.nodes.len() && tape.nodes[id].data.len() > 0 {
         tape.nodes[id].data[0]
     } else {
@@ -87,7 +87,7 @@ pure fn tape_scalar(tape AutogradTape, id Int) Float {
     }
 }
 
-pure fn tape_matmul(inout tape AutogradTape, a_id Int, b_id Int) Int {
+pure fn tape_matmul(inout tape AutogradTape, a_id int, b_id int) int {
     if a_id < 0 || a_id >= tape.nodes.len() || b_id < 0 || b_id >= tape.nodes.len() { return -1 }
     let a = tape.nodes[a_id]
     let b = tape.nodes[b_id]
@@ -137,7 +137,7 @@ pure fn tape_matmul(inout tape AutogradTape, a_id Int, b_id Int) Int {
     id
 }
 
-pure fn tape_add(inout tape AutogradTape, a_id Int, b_id Int) Int {
+pure fn tape_add(inout tape AutogradTape, a_id int, b_id int) int {
     if a_id < 0 || a_id >= tape.nodes.len() || b_id < 0 || b_id >= tape.nodes.len() { return -1 }
     let a = tape.nodes[a_id]
     let b = tape.nodes[b_id]
@@ -163,7 +163,7 @@ pure fn tape_add(inout tape AutogradTape, a_id Int, b_id Int) Int {
     id
 }
 
-pure fn tape_sub(inout tape AutogradTape, a_id Int, b_id Int) Int {
+pure fn tape_sub(inout tape AutogradTape, a_id int, b_id int) int {
     if a_id < 0 || a_id >= tape.nodes.len() || b_id < 0 || b_id >= tape.nodes.len() { return -1 }
     let a = tape.nodes[a_id]
     let b = tape.nodes[b_id]
@@ -189,7 +189,7 @@ pure fn tape_sub(inout tape AutogradTape, a_id Int, b_id Int) Int {
     id
 }
 
-pure fn tape_mul(inout tape AutogradTape, a_id Int, b_id Int) Int {
+pure fn tape_mul(inout tape AutogradTape, a_id int, b_id int) int {
     if a_id < 0 || a_id >= tape.nodes.len() || b_id < 0 || b_id >= tape.nodes.len() { return -1 }
     let a = tape.nodes[a_id]
     let b = tape.nodes[b_id]
@@ -215,7 +215,7 @@ pure fn tape_mul(inout tape AutogradTape, a_id Int, b_id Int) Int {
     id
 }
 
-pure fn tape_div(inout tape AutogradTape, a_id Int, b_id Int) Int {
+pure fn tape_div(inout tape AutogradTape, a_id int, b_id int) int {
     if a_id < 0 || a_id >= tape.nodes.len() || b_id < 0 || b_id >= tape.nodes.len() { return -1 }
     let a = tape.nodes[a_id]
     let b = tape.nodes[b_id]
@@ -242,7 +242,7 @@ pure fn tape_div(inout tape AutogradTape, a_id Int, b_id Int) Int {
     id
 }
 
-pure fn tape_add_bias(inout tape AutogradTape, x_id Int, bias_id Int) Int {
+pure fn tape_add_bias(inout tape AutogradTape, x_id int, bias_id int) int {
     if x_id < 0 || x_id >= tape.nodes.len() || bias_id < 0 || bias_id >= tape.nodes.len() { return -1 }
     let x = tape.nodes[x_id]
     let b = tape.nodes[bias_id]
@@ -278,7 +278,7 @@ pure fn tape_add_bias(inout tape AutogradTape, x_id Int, bias_id Int) Int {
     id
 }
 
-pure fn tape_scale(inout tape AutogradTape, x_id Int, factor Float) Int {
+pure fn tape_scale(inout tape AutogradTape, x_id int, factor float) int {
     if x_id < 0 || x_id >= tape.nodes.len() { return -1 }
     let x = tape.nodes[x_id]
     let sz = x.data.len()
@@ -300,7 +300,7 @@ pure fn tape_scale(inout tape AutogradTape, x_id Int, factor Float) Int {
     id
 }
 
-pure fn tape_transpose(inout tape AutogradTape, x_id Int) Int {
+pure fn tape_transpose(inout tape AutogradTape, x_id int) int {
     if x_id < 0 || x_id >= tape.nodes.len() { return -1 }
     let x = tape.nodes[x_id]
     let sz = if x.rows > 0 && x.cols > 0 && x.rows <= 65536 && x.cols <= 65536 { x.rows * x.cols } else { 0 }
@@ -337,7 +337,7 @@ pure fn tape_transpose(inout tape AutogradTape, x_id Int) Int {
     id
 }
 
-pure fn tape_relu(inout tape AutogradTape, x_id Int) Int {
+pure fn tape_relu(inout tape AutogradTape, x_id int) int {
     if x_id < 0 || x_id >= tape.nodes.len() { return -1 }
     let x = tape.nodes[x_id]
     let sz = x.data.len()
@@ -362,7 +362,7 @@ pure fn tape_relu(inout tape AutogradTape, x_id Int) Int {
     id
 }
 
-pure fn tape_gelu(inout tape AutogradTape, x_id Int) Int {
+pure fn tape_gelu(inout tape AutogradTape, x_id int) int {
     if x_id < 0 || x_id >= tape.nodes.len() { return -1 }
     let x = tape.nodes[x_id]
     let sz = x.data.len()
@@ -389,7 +389,7 @@ pure fn tape_gelu(inout tape AutogradTape, x_id Int) Int {
     id
 }
 
-pure fn tape_softmax(inout tape AutogradTape, x_id Int) Int {
+pure fn tape_softmax(inout tape AutogradTape, x_id int) int {
     if x_id < 0 || x_id >= tape.nodes.len() { return -1 }
     let x = tape.nodes[x_id]
     let sz = x.data.len()
@@ -442,12 +442,12 @@ pure fn tape_softmax(inout tape AutogradTape, x_id Int) Int {
     id
 }
 
-pure fn tape_layer_norm(inout tape AutogradTape, x_id Int, eps PosFloat) Int {
+pure fn tape_layer_norm(inout tape AutogradTape, x_id int, eps PosFloat) int {
     if x_id < 0 || x_id >= tape.nodes.len() { return -1 }
     let x = tape.nodes[x_id]
     let sz = x.data.len()
     var out = ag_zeros_f64(sz)
-    let d_f = if x.cols > 0 { (x.cols.as(Float)) } else { 1.0 }
+    let d_f = if x.cols > 0 { (x.cols.as(float)) } else { 1.0 }
     var r = 0
     while r < x.rows {
         var mean = 0.0
@@ -493,7 +493,7 @@ pure fn tape_layer_norm(inout tape AutogradTape, x_id Int, eps PosFloat) Int {
     id
 }
 
-pure fn tape_cross_entropy(inout tape AutogradTape, logits_id Int, targets List[Int]) Int {
+pure fn tape_cross_entropy(inout tape AutogradTape, logits_id int, targets List[int]) int {
     if logits_id < 0 || logits_id >= tape.nodes.len() { return -1 }
     let lg = tape.nodes[logits_id]
     let rows = lg.rows
@@ -526,7 +526,7 @@ pure fn tape_cross_entropy(inout tape AutogradTape, logits_id Int, targets List[
         }
         r += 1
     }
-    let denom = if rows > 0 { (rows.as(Float)) } else { 1.0 }
+    let denom = if rows > 0 { (rows.as(float)) } else { 1.0 }
     let loss = loss_sum / denom
     let id = tape.nodes.len()
     tape.nodes.push(TapeNode {
@@ -543,7 +543,7 @@ pure fn tape_cross_entropy(inout tape AutogradTape, logits_id Int, targets List[
     id
 }
 
-pure fn tape_mse_loss(inout tape AutogradTape, pred_id Int, target_id Int) Int {
+pure fn tape_mse_loss(inout tape AutogradTape, pred_id int, target_id int) int {
     if pred_id < 0 || pred_id >= tape.nodes.len() || target_id < 0 || target_id >= tape.nodes.len() { return -1 }
     let p = tape.nodes[pred_id]
     let t = tape.nodes[target_id]
@@ -555,7 +555,7 @@ pure fn tape_mse_loss(inout tape AutogradTape, pred_id Int, target_id Int) Int {
         acc += d * d
         i += 1
     }
-    let denom = if sz > 0 { (sz.as(Float)) } else { 1.0 }
+    let denom = if sz > 0 { (sz.as(float)) } else { 1.0 }
     let id = tape.nodes.len()
     tape.nodes.push(TapeNode {
             op = OpMSE,
@@ -571,7 +571,7 @@ pure fn tape_mse_loss(inout tape AutogradTape, pred_id Int, target_id Int) Int {
     id
 }
 
-pure fn tape_accum_grad(inout tape AutogradTape, nid Int, delta List[Float]) {
+pure fn tape_accum_grad(inout tape AutogradTape, nid int, delta List[float]) {
     if nid < 0 || nid >= tape.nodes.len() { return }
     var nd = tape.nodes[nid]
     var i = 0
@@ -590,29 +590,29 @@ pure fn tape_accum_grad(inout tape AutogradTape, nid Int, delta List[Float]) {
 // =========================================================================
 
 record ParamBinding {
-    node_id Int
+    node_id int
     param   Parameter
 }
 
 record AutogradGraph {
     tape        AutogradTape
     bindings    List[ParamBinding]
-    merge_probe Int
+    merge_probe int
 }
 
 /// Differentiable 2D tensor with compile-time verified `rows`/`cols: Dim` and acyclic Perceus autograd graph.
 pub record GradTensor {
     rows          Dim
     cols          Dim
-    id            Int
-    leaf_data     List[Float]
-    use_leaf_data Bool
+    id            int
+    leaf_data     List[float]
+    use_leaf_data bool
     param         Option[Parameter]
     graph         Option[Mutex[AutogradGraph]]
 }
 
 /// Compile-time shape-refined autograd tensor (`nn.Tensor[R, C]`).
-pub alias Tensor[R Int, C Int] = GradTensor where self.rows == R && self.cols == C
+pub alias Tensor[R int, C int] = GradTensor where self.rows == R && self.cols == C
 
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
 fn ag_new_graph() Mutex[AutogradGraph] {
@@ -624,7 +624,7 @@ fn ag_new_graph() Mutex[AutogradGraph] {
 }
 
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
-fn ag_same_graph(g1 Mutex[AutogradGraph], g2 Mutex[AutogradGraph]) Bool {
+fn ag_same_graph(g1 Mutex[AutogradGraph], g2 Mutex[AutogradGraph]) bool {
     var a1 = mutex_get(g1)
     a1.merge_probe = 1
     mutex_set(g1, a1)
@@ -637,7 +637,7 @@ fn ag_same_graph(g1 Mutex[AutogradGraph], g2 Mutex[AutogradGraph]) Bool {
 }
 
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
-fn ag_attach(g_cell Mutex[AutogradGraph], t GradTensor) Int {
+fn ag_attach(g_cell Mutex[AutogradGraph], t GradTensor) int {
     match t.graph {
         None => {
             var ag = mutex_get(g_cell)
@@ -694,7 +694,7 @@ fn ag_attach(g_cell Mutex[AutogradGraph], t GradTensor) Int {
 }
 
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
-fn ag_ensure_unary(a GradTensor) (Mutex[AutogradGraph], Int) {
+fn ag_ensure_unary(a GradTensor) (Mutex[AutogradGraph], int) {
     match a.graph {
         Some(g) => (g, a.id)
         None => {
@@ -706,14 +706,14 @@ fn ag_ensure_unary(a GradTensor) (Mutex[AutogradGraph], Int) {
 }
 
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
-fn ag_ensure_pair(a GradTensor, b GradTensor) (Mutex[AutogradGraph], Int, Int) {
+fn ag_ensure_pair(a GradTensor, b GradTensor) (Mutex[AutogradGraph], int, int) {
     let g = a.graph ?? (b.graph ?? ag_new_graph())
     let aid = ag_attach(g, a)
     let bid = ag_attach(g, b)
     (g, aid, bid)
 }
 
-fn ag_make_node(g Mutex[AutogradGraph], id Int, rows Dim, cols Dim) GradTensor
+fn ag_make_node(g Mutex[AutogradGraph], id int, rows Dim, cols Dim) GradTensor
     ensures result.rows == rows && result.cols == cols
 {
     GradTensor {
@@ -800,7 +800,7 @@ impl GradTensor {
     }
 
     /// Differentiable scalar multiplication (`x.scale(factor)`).
-    pub fn scale(self, factor Float) GradTensor
+    pub fn scale(self, factor float) GradTensor
         ensures result.rows == self.rows && result.cols == self.cols
     {
         let (g, aid) = ag_ensure_unary(self)
@@ -869,7 +869,7 @@ impl GradTensor {
     }
 
     /// Statically verifies `len(targets) == self.rows` (batch/sequence length match) at compile time!
-    pub fn cross_entropy(self, targets List[Int]) GradTensor
+    pub fn cross_entropy(self, targets List[int]) GradTensor
         requires targets.len() == self.rows
         ensures result.rows == 1 && result.cols == 1
     {
@@ -894,7 +894,7 @@ impl GradTensor {
 
     /// Returns scalar loss/value (`loss.item()`).
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
-    pub fn item(self) Float {
+    pub fn item(self) float {
         match self.graph {
             Some(g) => {
                 let ag = mutex_get(g)
@@ -918,7 +918,7 @@ impl GradTensor {
 
     /// Returns underlying row-major `List[Float]` values.
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
-    pub fn data(self) List[Float] {
+    pub fn data(self) List[float] {
         match self.graph {
             Some(g) => {
                 let ag = mutex_get(g)
@@ -937,7 +937,7 @@ impl GradTensor {
 
     /// Returns gradient `List[Float]` after `backward()`.
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_autograd_graph_contract")
-    pub fn grad(self) List[Float] {
+    pub fn grad(self) List[float] {
         match self.param {
             Some(p) => mutex_get(p.cell).grad
             None => match self.graph {
@@ -987,7 +987,7 @@ impl GradTensor {
 // =========================================================================
 
 /// Overloaded 1D row-vector constructor `nn.tensor([1.0, 2.0, 3.0])` -> `Tensor[1, N]`.
-pub fn tensor(data List[Float]) GradTensor
+pub fn tensor(data List[float]) GradTensor
     requires data.len() >= 1
     ensures result.rows == 1 && result.cols == data.len()
 {
@@ -1003,7 +1003,7 @@ pub fn tensor(data List[Float]) GradTensor
 }
 
 /// Overloaded 2D tensor constructor `nn.tensor(rows, cols, data)` -> `Tensor[rows, cols]`.
-pub fn tensor(rows Dim, cols Dim, data List[Float]) GradTensor
+pub fn tensor(rows Dim, cols Dim, data List[float]) GradTensor
     ensures result.rows == rows && result.cols == cols
 {
     GradTensor {
@@ -1017,13 +1017,13 @@ pub fn tensor(rows Dim, cols Dim, data List[Float]) GradTensor
     }
 }
 
-pub fn parameter(rows Dim, cols Dim, data List[Float]) Parameter
+pub fn parameter(rows Dim, cols Dim, data List[float]) Parameter
     ensures result.rows == rows && result.cols == cols
 {
     Parameter.new(rows, cols, data)
 }
 
-pub fn cross_entropy(logits GradTensor, targets List[Int]) GradTensor
+pub fn cross_entropy(logits GradTensor, targets List[int]) GradTensor
     requires targets.len() == logits.rows
     ensures result.rows == 1 && result.cols == 1
 {

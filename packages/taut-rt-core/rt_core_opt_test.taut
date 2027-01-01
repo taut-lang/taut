@@ -12,7 +12,7 @@ import std.mem
 // =========================================================================
 
 @mem.no_heap
-pure fn ref_orig_ring_batch_take(avail Int, is_steal Int, max_batch Int, priv_count Int) Int
+pure fn ref_orig_ring_batch_take(avail int, is_steal int, max_batch int, priv_count int) int
     requires 1 <= avail && avail <= 65536
     requires 1 <= max_batch && max_batch <= 256
     requires 0 <= priv_count && priv_count <= max_batch
@@ -40,7 +40,7 @@ pure fn ref_orig_ring_batch_take(avail Int, is_steal Int, max_batch Int, priv_co
 
 /// Narrow-domain (`max_batch <= 32`) variant matching `packages/taut-rt/sync/rt_sync_abi.taut::sync_sched_batch_take`.
 @mem.no_heap
-pure fn ref_narrow_ring_batch_take(avail Int, is_steal Int, max_batch Int, priv_count Int) Int
+pure fn ref_narrow_ring_batch_take(avail int, is_steal int, max_batch int, priv_count int) int
     requires 1 <= avail && avail <= 65536
     requires 1 <= max_batch && max_batch <= 256
     requires 0 <= priv_count && priv_count <= max_batch
@@ -63,7 +63,7 @@ pure fn ref_narrow_ring_batch_take(avail Int, is_steal Int, max_batch Int, priv_
 }
 
 @mem.no_heap
-pure fn ref_orig_arena_align_up(used Int, align_mask Int) Int
+pure fn ref_orig_arena_align_up(used int, align_mask int) int
     requires 0 <= used && used <= 1073741824
     requires align_mask == 7 || align_mask == 15 || align_mask == 31 || align_mask == 63
 {
@@ -83,7 +83,7 @@ pure fn ref_orig_arena_align_up(used Int, align_mask Int) Int
 }
 
 @mem.no_heap
-pure fn ref_orig_list_shrink_cap(old_len Int, old_cap Int) Int
+pure fn ref_orig_list_shrink_cap(old_len int, old_cap int) int
     requires 0 <= old_len && old_len <= 268435456
     requires old_len <= old_cap && old_cap <= 268435456
 {
@@ -96,7 +96,7 @@ pure fn ref_orig_list_shrink_cap(old_len Int, old_cap Int) Int
 }
 
 @mem.no_heap
-pure fn ref_orig_checked_alloc_bytes(header_bytes Int, count Int, elem_size Int) Int
+pure fn ref_orig_checked_alloc_bytes(header_bytes int, count int, elem_size int) int
     requires 0 <= header_bytes && header_bytes <= 1024
     requires 1 <= elem_size && elem_size <= 64
 {
@@ -110,7 +110,7 @@ pure fn ref_orig_checked_alloc_bytes(header_bytes Int, count Int, elem_size Int)
 }
 
 @mem.no_heap
-pure fn ref_orig_next_list_cap(cur_cap Int, min_needed Int) Int
+pure fn ref_orig_next_list_cap(cur_cap int, min_needed int) int
     requires 0 <= cur_cap && cur_cap <= 268435456
     requires 1 <= min_needed && min_needed <= 268435456
 {
@@ -125,32 +125,32 @@ pure fn ref_orig_next_list_cap(cur_cap Int, min_needed Int) Int
 
 @mem.no_heap
 @verify.checkfree
-pure fn prove_ring_batch_take_wide_equiv(avail Int, is_steal Int, max_batch Int, priv_count Int) Bool
+pure fn prove_ring_batch_take_wide_equiv(avail int, is_steal int, max_batch int, priv_count int) bool
     requires 1 <= avail && avail <= 65536
     requires 1 <= max_batch && max_batch <= 256
     requires 0 <= priv_count && priv_count <= max_batch
     ensures result == true
 {
     taut_rt_core_ring_batch_take(avail, is_steal, max_batch, priv_count)
-    == ref_orig_ring_batch_take(avail, is_steal, max_batch, priv_count)
+        == ref_orig_ring_batch_take(avail, is_steal, max_batch, priv_count)
 }
 
 @mem.no_heap
 @verify.checkfree
-pure fn prove_ring_batch_take_narrow_equiv(avail Int, is_steal Int, max_batch Int, priv_count Int) Bool
+pure fn prove_ring_batch_take_narrow_equiv(avail int, is_steal int, max_batch int, priv_count int) bool
     requires 1 <= avail && avail <= 65536
     requires 1 <= max_batch && max_batch <= 32
     requires 0 <= priv_count && priv_count <= max_batch
     ensures result == true
 {
     ref_narrow_ring_batch_take(avail, is_steal, max_batch, priv_count)
-    == taut_rt_core_ring_batch_take(avail, is_steal, max_batch, priv_count)
+        == taut_rt_core_ring_batch_take(avail, is_steal, max_batch, priv_count)
 }
 
 @mem.no_heap
 @verify.checkfree
 @verify.unique_result
-pure fn prove_arena_align_up_bitmask_spec(used Int, align_mask Int) Int
+pure fn prove_arena_align_up_bitmask_spec(used int, align_mask int) int
     requires 0 <= used && used <= 1073741824
     requires align_mask == 7 || align_mask == 15 || align_mask == 31 || align_mask == 63
     ensures used <= result && result <= used + align_mask
@@ -162,7 +162,7 @@ pure fn prove_arena_align_up_bitmask_spec(used Int, align_mask Int) Int
 @mem.no_heap
 @verify.checkfree
 @verify.unique_result
-pure fn prove_list_shrink_cap_div2_spec(old_len Int, old_cap Int) Int
+pure fn prove_list_shrink_cap_div2_spec(old_len int, old_cap int) int
     requires 0 <= old_len && old_len <= 268435456
     requires old_len <= old_cap && old_cap <= 268435456
     ensures (old_cap > 32 && old_len * 4 < old_cap) => result == old_cap / 2
@@ -173,7 +173,7 @@ pure fn prove_list_shrink_cap_div2_spec(old_len Int, old_cap Int) Int
 
 @mem.no_heap
 @verify.checkfree
-pure fn prove_list_shrink_cap_equiv(old_len Int, old_cap Int) Bool
+pure fn prove_list_shrink_cap_equiv(old_len int, old_cap int) bool
     requires 0 <= old_len && old_len <= 268435456
     requires old_len <= old_cap && old_cap <= 268435456
     ensures result == true
@@ -183,18 +183,18 @@ pure fn prove_list_shrink_cap_equiv(old_len Int, old_cap Int) Bool
 
 @mem.no_heap
 @verify.checkfree
-pure fn prove_checked_alloc_bytes_equiv(header_bytes Int, count Int, elem_size Int) Bool
+pure fn prove_checked_alloc_bytes_equiv(header_bytes int, count int, elem_size int) bool
     requires 0 <= header_bytes && header_bytes <= 1024
     requires 1 <= elem_size && elem_size <= 64
     ensures result == true
 {
     taut_rt_core_checked_alloc_bytes(header_bytes, count, elem_size)
-    == ref_orig_checked_alloc_bytes(header_bytes, count, elem_size)
+        == ref_orig_checked_alloc_bytes(header_bytes, count, elem_size)
 }
 
 @mem.no_heap
 @verify.checkfree
-pure fn prove_next_list_cap_equiv(cur_cap Int, min_needed Int) Bool
+pure fn prove_next_list_cap_equiv(cur_cap int, min_needed int) bool
     requires 0 <= cur_cap && cur_cap <= 268435456
     requires 1 <= min_needed && min_needed <= 268435456
     ensures result == true
@@ -205,7 +205,7 @@ pure fn prove_next_list_cap_equiv(cur_cap Int, min_needed Int) Bool
 @mem.no_heap
 @verify.checkfree
 @verify.unique_result
-pure fn prove_ring_slot_exact(idx Int) Int
+pure fn prove_ring_slot_exact(idx int) int
     ensures result == (idx & 4095)
 {
     taut_rt_core_ring_slot(idx)
@@ -215,7 +215,7 @@ pure fn prove_ring_slot_exact(idx Int) Int
 // 3. Runtime Unit, Boundary & Negative-Control Witness Tests
 // =========================================================================
 
-fn check_ring_batch_for_mb(mb Int)
+fn check_ring_batch_for_mb(mb int)
     requires 1 <= mb && mb <= 256
 {
     let p1 = if mb > 1 { 1 } else { 0 }
@@ -261,7 +261,7 @@ fn check_ring_batch_for_mb(mb Int)
     }
 }
 
-fn check_arena_align_for_mask(m Int)
+fn check_arena_align_for_mask(m int)
     requires m == 7 || m == 15 || m == 31 || m == 63
 {
     let align = m + 1

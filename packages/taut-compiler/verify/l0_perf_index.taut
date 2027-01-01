@@ -9,7 +9,7 @@ import taut_compiler.syntax
 impl TypeTable {
     /// Exact exhaustive check returning `true` iff `tid` may represent an IEEE-754 float value
     /// (including `TyFloat`, `TyFloat32`, float-backed `TyDistinct`, or unresolved `TyUnknown`/`TyError`).
-    pure fn sem_ty_may_be_float(self, tid SemTypeId, depth Int) Bool {
+    pure fn sem_ty_may_be_float(self, tid SemTypeId, depth int) bool {
         if depth > 4 || tid.raw() <= 0 {
             return true
         }
@@ -34,9 +34,9 @@ impl TypeTable {
 ///   - `const_expr_idx` -> `const_exprs`: O(1) `const` initializer `ExprId` lookup
 ///   - `pure_bool_idx`: O(1) lookup for precomputed unique pure-`Bool` helper declarations
 pub record L0MethodDeclIndex {
-    pub indexed            Bool
+    pub indexed            bool
     pub by_name            StrIndex
-    pub buckets            List[List[Int]]
+    pub buckets            List[List[int]]
     pub by_qual            StrIndex
     pub std_import_aliases List[Text]
     pub const_expr_idx     StrIndex
@@ -58,7 +58,7 @@ impl L0MethodDeclIndex {
         }
     }
 
-    pure fn add_decl_entry(inout self, name Text, decl_idx Int) {
+    pure fn add_decl_entry(inout self, name Text, decl_idx int) {
         if name.is_empty() || decl_idx < 0 {
             return
         }
@@ -72,7 +72,7 @@ impl L0MethodDeclIndex {
         }
     }
 
-    pure fn build(arena syntax.AstArena, pure_bool_decls List[Int]) L0MethodDeclIndex {
+    pure fn build(arena syntax.AstArena, pure_bool_decls List[int]) L0MethodDeclIndex {
         var out = L0MethodDeclIndex {
             indexed = true
             by_name = StrIndex.with_capacity(arena.decls.len())
@@ -153,7 +153,7 @@ impl L0MethodDeclIndex {
         out
     }
 
-    pure fn decl_indices_for_name(self, name Text) List[Int] {
+    pure fn decl_indices_for_name(self, name Text) List[int] {
         let b = self.by_name.get(name)
         if b >= 0 && b < self.buckets.len() {
             return self.buckets[b]
@@ -172,7 +172,7 @@ impl L0MethodDeclIndex {
 
 impl L0Verifier {
     /// Returns `true` iff expression `eid` may evaluate to an IEEE-754 float (fail-closed `true` on unknown HIR type).
-    pure fn expr_may_be_float(self, eid syntax.ExprId, types TypeTable) Bool {
+    pure fn expr_may_be_float(self, eid syntax.ExprId, types TypeTable) bool {
         let raw = eid.raw()
         if raw <= 0 || raw >= self.hir_expr_tys.len() {
             return true
@@ -196,7 +196,7 @@ impl L0Verifier {
         self.verified_ensures_idx.insert_if_absent(qn, idx)
     }
 
-    pure fn has_verified_ensures(self, qn Text) Bool {
+    pure fn has_verified_ensures(self, qn Text) bool {
         if self.verified_ensures_fns.len() == 0 {
             return false
         }
@@ -218,7 +218,7 @@ impl L0Verifier {
         self.failed_ensures_idx.insert_if_absent(qn, idx)
     }
 
-    pure fn has_failed_ensures(self, qn Text) Bool {
+    pure fn has_failed_ensures(self, qn Text) bool {
         if self.failed_ensures_fns.len() == 0 {
             return false
         }
@@ -229,7 +229,7 @@ impl L0Verifier {
     }
 
     /// O(1) indexed lookup for `is_std_import_alias` (falling back to linear scan when unindexed).
-    pure fn is_std_import_alias_fast(self, arena syntax.AstArena, alias_name Text) Bool {
+    pure fn is_std_import_alias_fast(self, arena syntax.AstArena, alias_name Text) bool {
         if alias_name.is_empty() {
             return false
         }
@@ -252,7 +252,7 @@ impl L0Verifier {
     }
 
     /// Returns the unique `arena.decls` index of a `DkFn` named `name`, or `-1` if 0 or >1 match.
-    pure fn find_unique_fn_decl_idx(self, arena syntax.AstArena, name Text) Int {
+    pure fn find_unique_fn_decl_idx(self, arena syntax.AstArena, name Text) int {
         var match_cnt = 0
         var matched_idx = -1
         if self.method_decl_idx.indexed {
@@ -313,8 +313,8 @@ pure fn resolve_fn_type_param_inouts_indexed(
     arena syntax.AstArena,
     tid syntax.TypeId,
     types TypeTable,
-    depth Int
-) List[Bool] {
+    depth int
+) List[bool] {
     if depth > 8 || !tid.is_some() {
         return []
     }
@@ -381,7 +381,7 @@ pure fn bitfield_record_repr_name_indexed(arena syntax.AstArena, types TypeTable
     bitfield_record_repr_name(arena, rec_name)
 }
 
-pure fn text_list_hits_key(vars List[Text], target Text) Bool {
+pure fn text_list_hits_key(vars List[Text], target Text) bool {
     var i = 0
     while i < vars.len() {
         if env_key_overlaps(vars[i], target) {
@@ -392,7 +392,7 @@ pure fn text_list_hits_key(vars List[Text], target Text) Bool {
     false
 }
 
-pure fn assumed_disj_eq(a AssumedDisj, b AssumedDisj) Bool {
+pure fn assumed_disj_eq(a AssumedDisj, b AssumedDisj) bool {
     if a.has_unknown || b.has_unknown || a.expr.raw() != b.expr.raw() || a.polarity != b.polarity
         || a.self_var != b.self_var {
         return false
@@ -419,7 +419,7 @@ pure fn assumed_disj_eq(a AssumedDisj, b AssumedDisj) Bool {
     true
 }
 
-pure fn text_list_hits_any(vars List[Text], targets List[Text]) Bool {
+pure fn text_list_hits_any(vars List[Text], targets List[Text]) bool {
     var i = 0
     while i < targets.len() {
         if text_list_hits_key(vars, targets[i]) {
@@ -430,7 +430,7 @@ pure fn text_list_hits_any(vars List[Text], targets List[Text]) Bool {
     false
 }
 
-pure fn text_lists_eq_fast(a List[Text], b List[Text]) Bool {
+pure fn text_lists_eq_fast(a List[Text], b List[Text]) bool {
     if a.len() != b.len() {
         return false
     }
@@ -466,7 +466,7 @@ pure fn merge_text_list_fast(a List[Text], b List[Text]) List[Text] {
 
 /// Zero-allocation test: true iff `key` is strictly nested under `target` (`target.*` or `target[...]`)
 /// or indexes a container by `target` (`arr[target]`, `arr[target.*]`, `arr[target[...]]`).
-pure fn env_key_is_strict_under(key Text, target Text) Bool {
+pure fn env_key_is_strict_under(key Text, target Text) bool {
     let klen = key.len()
     let tlen = target.len()
     if klen > tlen {
@@ -479,7 +479,7 @@ pure fn env_key_is_strict_under(key Text, target Text) Bool {
 }
 
 /// Zero-allocation test: true iff `key` is strictly dotted under `target` (`target.*`).
-pure fn env_key_is_dotted_under(key Text, target Text) Bool {
+pure fn env_key_is_dotted_under(key Text, target Text) bool {
     let klen = key.len()
     let tlen = target.len()
     if klen <= tlen {
@@ -489,7 +489,7 @@ pure fn env_key_is_dotted_under(key Text, target Text) Bool {
 }
 
 /// Splits a synthetic `#eqlen:<k1>:<k2>` witness token into `(k1, k2)`.
-pure fn split_eqlen_token(tok Text) (Bool, Text, Text) {
+pure fn split_eqlen_token(tok Text) (bool, Text, Text) {
     if !tok.starts_with("#eqlen:") || tok.len() <= 7 {
         return (false, "", "")
     }
@@ -506,26 +506,26 @@ pure fn split_eqlen_token(tok Text) (Bool, Text, Text) {
     (false, "", "")
 }
 
-pure fn eqlen_token_mentions_or_under(tok Text, target Text) Bool {
+pure fn eqlen_token_mentions_or_under(tok Text, target Text) bool {
     let (ok, k1, k2) = split_eqlen_token(tok)
     if !ok { return false }
     env_key_is_or_under(k1, target) || env_key_is_or_under(k2, target)
 }
 
-pure fn eqlen_token_mentions_strict_under(tok Text, base Text) Bool {
+pure fn eqlen_token_mentions_strict_under(tok Text, base Text) bool {
     let (ok, k1, k2) = split_eqlen_token(tok)
     if !ok { return false }
     env_key_is_strict_under(k1, base) || env_key_is_strict_under(k2, base)
 }
 
-pure fn eqlen_token_mentions_any_root(tok Text, names List[Text]) Bool {
+pure fn eqlen_token_mentions_any_root(tok Text, names List[Text]) bool {
     let (ok, k1, k2) = split_eqlen_token(tok)
     if !ok { return false }
     list_has_text(names, key_root_ident(k1)) || list_has_text(names, key_root_ident(k2))
 }
 
 /// Zero-allocation single-root test for `#eqlen:<k1>:<k2>` witness tokens.
-pure fn eqlen_token_mentions_root(tok Text, root Text) Bool {
+pure fn eqlen_token_mentions_root(tok Text, root Text) bool {
     let (ok, k1, k2) = split_eqlen_token(tok)
     if !ok {
         return false
@@ -558,7 +558,7 @@ impl L0Env {
     }
 
     /// Core mutation marker with optional `clear_ext` (coalesced inside `commit_block_scope` to avoid double scrubs).
-    pure fn mark_mutated_core(inout self, name Text, clear_ext Bool) {
+    pure fn mark_mutated_core(inout self, name Text, clear_ext bool) {
         if !self.is_mutated(name) {
             self.mutated_vars.push(name)
         }
@@ -607,7 +607,7 @@ impl L0Env {
     }
 
     /// Fast direct check: true iff `self.rel_le` already contains `lhs - rhs <= d` with `d <= max_diff`.
-    pure fn has_direct_rel_le_le(self, lhs Text, rhs Text, max_diff Int) Bool {
+    pure fn has_direct_rel_le_le(self, lhs Text, rhs Text, max_diff int) bool {
         var i = 0
         while i < self.rel_le.len() {
             let r = self.rel_le[i]
@@ -620,7 +620,7 @@ impl L0Env {
     }
 
     /// Fast direct check: true iff `self.ext.local_rel_le` already contains `lhs - rhs <= d` with `d <= max_diff`.
-    pure fn has_local_rel_le_le(self, lhs Text, rhs Text, max_diff Int) Bool {
+    pure fn has_local_rel_le_le(self, lhs Text, rhs Text, max_diff int) bool {
         var i = 0
         while i < self.ext.local_rel_le.len() {
             let r = self.ext.local_rel_le[i]
@@ -692,7 +692,7 @@ impl L0Env {
 }
 
 /// Zero-allocation check: true iff `key` contains a bracketed index referencing `target` (`src[pos]`, `a[s.pos]`).
-pure fn env_key_depends_on_index(key Text, target Text) Bool {
+pure fn env_key_depends_on_index(key Text, target Text) bool {
     let tlen = target.len()
     let klen = key.len()
     if tlen == 0 || target.byte_at(0) == b'#' || klen < tlen + 2 {
@@ -788,14 +788,14 @@ pure fn intersect_text_lists(a List[Text], b List[Text]) List[Text] {
 }
 
 impl L0Verifier {
-    pure fn callee_defers_checks(self, qname Text) Bool {
+    pure fn callee_defers_checks(self, qname Text) bool {
         match self.find_private_summary(qname) {
             Some(ps) => ps.defers_preconds_to_callers()
             None => false
         }
     }
 
-    pure fn is_shadowed_callee(self, name Text, env L0Env) Bool {
+    pure fn is_shadowed_callee(self, name Text, env L0Env) bool {
         list_has_text(self.active_all_params, name) || env.has_binding(name)
     }
 
@@ -969,7 +969,7 @@ pure fn where_expr_to_prefixed_lin(
     eid syntax.ExprId,
     prefix Text,
     rec_fields List[Text],
-    depth Int
+    depth int
 ) Option[LinExpr] {
     if depth > 8 || !eid.is_some() {
         return None
@@ -1025,11 +1025,11 @@ pure fn refine_record_where_linear_len(
     arena syntax.AstArena,
     lhs syntax.ExprId,
     rhs syntax.ExprId,
-    op_tag UInt8,
+    op_tag u8,
     prefix Text,
     rec_fields List[Text],
     inout env L0Env,
-    depth Int
+    depth int
 ) {
     refine_record_where_eq_and_or(arena, lhs, rhs, op_tag, prefix, rec_fields, env, depth)
     let is_le = op_tag == syntax.BinOpKind.BinLe.tag()
@@ -1077,7 +1077,7 @@ pure fn refine_record_where_linear_len(
 }
 
 /// Zero-allocation byte-range helpers for `#len:` / `#call:` invalidation predicates.
-pure fn env_slice_eq_text(s Text, off Int, other Text) Bool {
+pure fn env_slice_eq_text(s Text, off int, other Text) bool {
     let slen = s.len() - off
     if off < 0 || slen != other.len() { return false }
     var i = 0
@@ -1088,7 +1088,7 @@ pure fn env_slice_eq_text(s Text, off Int, other Text) Bool {
     true
 }
 
-pure fn env_slice_starts_with_text(s Text, off Int, pref Text) Bool {
+pure fn env_slice_starts_with_text(s Text, off int, pref Text) bool {
     let plen = pref.len()
     if off < 0 || s.len() - off < plen { return false }
     var i = 0
@@ -1099,7 +1099,7 @@ pure fn env_slice_starts_with_text(s Text, off Int, pref Text) Bool {
     true
 }
 
-pure fn env_slice_depends_on_index(s Text, off Int, target Text) Bool {
+pure fn env_slice_depends_on_index(s Text, off int, target Text) bool {
     let tlen = target.len()
     let n = s.len()
     if off < 0 || tlen == 0 || target.byte_at(0) == b'#' || n - off < tlen + 2 { return false }
@@ -1126,7 +1126,7 @@ pure fn env_slice_depends_on_index(s Text, off Int, target Text) Bool {
     false
 }
 
-pure fn env_slice_is_strict_under(s Text, off Int, target Text) Bool {
+pure fn env_slice_is_strict_under(s Text, off int, target Text) bool {
     let slen = s.len() - off
     let tlen = target.len()
     if off < 0 || slen <= 0 { return false }
@@ -1137,7 +1137,7 @@ pure fn env_slice_is_strict_under(s Text, off Int, target Text) Bool {
     env_slice_depends_on_index(s, off, target)
 }
 
-pure fn env_key_depends_on_index_slice(key Text, s Text, off Int) Bool {
+pure fn env_key_depends_on_index_slice(key Text, s Text, off int) bool {
     let slen = s.len() - off
     let klen = key.len()
     if off < 0 || slen <= 0 || s.byte_at(off) == b'#' || klen < slen + 2 { return false }
@@ -1164,7 +1164,7 @@ pure fn env_key_depends_on_index_slice(key Text, s Text, off Int) Bool {
     false
 }
 
-pure fn env_key_is_strict_under_slice(key Text, s Text, off Int) Bool {
+pure fn env_key_is_strict_under_slice(key Text, s Text, off int) bool {
     let klen = key.len()
     let slen = s.len() - off
     if off < 0 || slen <= 0 { return false }
@@ -1187,16 +1187,16 @@ pure fn env_key_is_strict_under_slice(key Text, s Text, off Int) Bool {
 }
 
 /// Zero-allocation overlap check between `s[off..]` and `other` (identical to `env_key_is_or_under` both ways).
-pure fn env_slice_overlaps_text(s Text, off Int, other Text) Bool {
+pure fn env_slice_overlaps_text(s Text, off int, other Text) bool {
     env_slice_eq_text(s, off, other)
         || env_slice_is_strict_under(s, off, other)
         || env_key_is_strict_under_slice(other, s, off)
 }
 
 /// Zero-allocation check for `#call:...` containing `|<root>|` or `|<root>.` where `<root>` is prefix of `path` before `.`.
-pure fn env_call_key_mentions_root(call_key Text, path Text) Bool {
+pure fn env_call_key_mentions_root(call_key Text, path Text) bool {
     let plen = path.len()
-    var rlen Int = plen
+    var rlen int = plen
     var pi = 0
     while pi < plen
         invariant pi >= 0

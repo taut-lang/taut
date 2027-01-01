@@ -19,7 +19,7 @@ pub record ProofStepGate {}
 impl ProofStepGate {
     /// Returns true iff a statement inside `assert P by { ... }` uses a Layer-3 proof step/tactic
     /// (as opposed to Layer-2 empty `by {}` or pure ghost `assert Q` / `let` / `reveal` hints).
-    pure fn stmt_uses_layer3_tactic(arena syntax.AstArena, sid syntax.StmtId, depth Int) Bool {
+    pure fn stmt_uses_layer3_tactic(arena syntax.AstArena, sid syntax.StmtId, depth int) bool {
         if !sid.is_some() || depth > 24 {
             return false
         }
@@ -67,7 +67,7 @@ impl ProofStepGate {
         arena syntax.AstArena,
         eid syntax.ExprId,
         inout diags List[Diag],
-        depth Int
+        depth int
     ) {
         if !eid.is_some() || depth > 40 {
             return
@@ -99,7 +99,7 @@ impl ProofStepGate {
         arena syntax.AstArena,
         stmts List[syntax.StmtId],
         inout diags List[Diag],
-        depth Int
+        depth int
     ) {
         if depth > 40 {
             return
@@ -205,7 +205,7 @@ record P2ByContext {
     pub euf_eqs      List[(Text, Text)]
     pub snapshots    List[ProofGoalStepSnapshot]
     pub calc_edges   List[CalcEdgeOutcome]
-    pub has_sorry    Bool
+    pub has_sorry    bool
 }
 
 impl P2ByContext {
@@ -310,7 +310,7 @@ impl L0Verifier {
         rhs_eid syntax.ExprId,
         env L0Env,
         types TypeTable
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         let l_txt = syntax.SyntaxFmt.expr_to_text(arena, lhs_eid)
         let r_txt = syntax.SyntaxFmt.expr_to_text(arena, rhs_eid)
         let l_is_flt = lhs_eid.is_some() && self.is_float_expr(arena, lhs_eid, types, 0)
@@ -321,7 +321,7 @@ impl L0Verifier {
             if !l_nn || !r_nn {
                 return Err(
                     "IEEE-754 float equality `" ++ l_txt ++ " == " ++ r_txt
-                    ++ "` is NOT reflexive (`NaN == NaN` is false, D-80); require `!x.is_nan()` or `Finite[Float]`"
+                        ++ "` is NOT reflexive (`NaN == NaN` is false, D-80); require `!x.is_nan()` or `Finite[Float]`"
                 )
             }
         }
@@ -330,7 +330,7 @@ impl L0Verifier {
         if l_nr || r_nr {
             return Err(
                 "equality `" ++ l_txt ++ " == " ++ r_txt
-                ++ "` is not reflexive for IEEE-754 Float (`NaN == NaN` is false) or non-`Eq` `PartialEq` type (D-80)"
+                    ++ "` is not reflexive for IEEE-754 Float (`NaN == NaN` is false) or non-`Eq` `PartialEq` type (D-80)"
             )
         }
         Ok(true)
@@ -343,7 +343,7 @@ impl L0Verifier {
         lhs_eid syntax.ExprId,
         rhs_eid syntax.ExprId,
         types TypeTable
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         let lt = types.get(self.infer_l0_ty_id(arena, lhs_eid, types, 0))
         let rt = types.get(self.infer_l0_ty_id(arena, rhs_eid, types, 0))
         if lt.kind.tag() == TyKind.TyUnknown.tag() || rt.kind.tag() == TyKind.TyUnknown.tag()
@@ -384,7 +384,7 @@ impl L0Verifier {
         eid syntax.ExprId,
         revealed_fns List[Text],
         inout unfold_eqs List[(Text, Text)],
-        depth Int
+        depth int
     ) Text {
         if !eid.is_some() || depth > 8 {
             return p2_expr_to_euf(arena, eid, 0)
@@ -461,7 +461,7 @@ impl L0Verifier {
         eid syntax.ExprId,
         env L0Env,
         revealed_fns List[Text],
-        depth Int
+        depth int
     ) Option[LinExpr] {
         if !eid.is_some() || depth > 16 {
             return None
@@ -545,14 +545,14 @@ impl L0Verifier {
 
     /// Synthesizes a genuine `FarkasUnsat` certificate refuting `neg_lin <= neg_rhs` using
     pure fn p2_eliminate_one_lin_eq_var(
-        ci Int,
+        ci int,
         eq_defs List[P2LinEqEntry],
         inout cur_vars List[Text],
-        inout cur_coeffs List[Int],
+        inout cur_coeffs List[int],
         inout rows List[KernelFarkasRowSpec],
-        inout weights List[Int],
-        inout rhs_sum Int
-    ) Option[Bool] {
+        inout weights List[int],
+        inout rhs_sum int
+    ) Option[bool] {
         if ci < 0 || ci >= cur_vars.len() || ci >= cur_coeffs.len() {
             return Some(false)
         }
@@ -618,7 +618,7 @@ impl L0Verifier {
     pure fn p2_build_farkas_const_cert(
         lhs_lin LinExpr,
         rhs_lin LinExpr,
-        strict_lt Bool
+        strict_lt bool
     ) Option[KernelStepSpec] {
         var r0_terms List[KernelFarkasTermSpec] = [KernelFarkasTermSpec { var_name = "$lhs", coeff = 1 }]
         var r1_terms List[KernelFarkasTermSpec] = [KernelFarkasTermSpec { var_name = "$rhs", coeff = -1 }]
@@ -669,7 +669,7 @@ impl L0Verifier {
         arena syntax.AstArena,
         lhs_lin LinExpr,
         rhs_lin LinExpr,
-        strict_lt Bool,
+        strict_lt bool,
         bctx P2ByContext
     ) Option[KernelStepSpec] {
         let diff = match lhs_lin.sub(rhs_lin) {
@@ -683,7 +683,7 @@ impl L0Verifier {
         }
         var neg_terms List[KernelFarkasTermSpec] = []
         var cur_vars List[Text] = []
-        var cur_coeffs List[Int] = []
+        var cur_coeffs List[int] = []
         var ti = 0
         while ti < diff.terms.len() {
             let t = diff.terms[ti]
@@ -730,7 +730,7 @@ impl L0Verifier {
         }
 
         var rows List[KernelFarkasRowSpec] = [KernelFarkasRowSpec { terms = neg_terms, rhs = neg_rhs_0 }]
-        var weights List[Int] = [1]
+        var weights List[int] = [1]
         var rhs_sum = neg_rhs_0
 
         var elim_round = 0
@@ -761,7 +761,7 @@ impl L0Verifier {
 
         // Cancel remaining variables using direct relational diff bounds (`u - v <= d`) or interval bounds (`v <= hi` / `-v <= -lo`)
         // First try 2-var exact diff bound if exactly two variables remain with opposite equal coefficients!
-        var rem_idx List[Int] = []
+        var rem_idx List[int] = []
         var ri0 = 0
         while ri0 < cur_coeffs.len() {
             if cur_coeffs[ri0] != 0 { rem_idx.push(ri0) }
@@ -862,7 +862,7 @@ impl L0Verifier {
         bctx P2ByContext,
         types TypeTable,
         inout out_steps List[KernelStepSpec]
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         if self.is_float_expr(arena, lhs_eid, types, 0) || self.is_float_expr(arena, rhs_eid, types, 0) {
             return Err("`omega()` supports integer linear arithmetic only; IEEE-754 float expressions are rejected")
         }
@@ -895,8 +895,8 @@ impl L0Verifier {
         bctx P2ByContext,
         types TypeTable,
         inout out_steps List[KernelStepSpec],
-        depth Int
-    ) Result[Bool, Text] {
+        depth int
+    ) Result[bool, Text] {
         if !goal_eid.is_some() || depth > 12 {
             return Err("invalid or deeply nested goal for `omega()`")
         }
@@ -967,8 +967,8 @@ impl L0Verifier {
         bctx P2ByContext,
         types TypeTable,
         inout out_steps List[KernelStepSpec],
-        depth Int
-    ) Result[Bool, Text] {
+        depth int
+    ) Result[bool, Text] {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
             return Err("bitvector proof recursion depth limit exceeded")
         }
@@ -986,8 +986,8 @@ impl L0Verifier {
         bctx P2ByContext,
         types TypeTable,
         inout out_steps List[KernelStepSpec],
-        depth Int
-    ) Result[Bool, Text] {
+        depth int
+    ) Result[bool, Text] {
         if !goal_eid.is_some() || depth > 12 {
             return Err("invalid or deeply nested goal for `bv()`")
         }
@@ -1010,13 +1010,13 @@ impl L0Verifier {
     pure fn p2_try_bv_rel(
         inout self,
         arena syntax.AstArena,
-        op UInt8,
+        op u8,
         lhs_eid syntax.ExprId,
         rhs_eid syntax.ExprId,
         bctx P2ByContext,
         types TypeTable,
         inout out_steps List[KernelStepSpec]
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         if self.is_float_expr(arena, lhs_eid, types, 0) || self.is_float_expr(arena, rhs_eid, types, 0) {
             return Err("`bv()` supports integer bitvectors only; float expressions are rejected")
         }
@@ -1106,8 +1106,8 @@ impl L0Verifier {
         }
         Err(
             "`bv()` could not build a bitvector bounds certificate for `"
-            ++ syntax.SyntaxFmt.expr_to_text(arena, lhs_eid) ++ " == "
-            ++ syntax.SyntaxFmt.expr_to_text(arena, rhs_eid) ++ "`"
+                ++ syntax.SyntaxFmt.expr_to_text(arena, lhs_eid) ++ " == "
+                ++ syntax.SyntaxFmt.expr_to_text(arena, rhs_eid) ++ "`"
         )
     }
 
@@ -1180,7 +1180,7 @@ impl L0Verifier {
                 if rchk.status.tag() != ClauseStatus.Proved.tag() {
                     return Err(
                         "lemma `" ++ cname ++ "` precondition `"
-                        ++ syntax.SyntaxFmt.expr_to_text(arena, fd.clauses[ci]) ++ "` not proved at call site"
+                            ++ syntax.SyntaxFmt.expr_to_text(arena, fd.clauses[ci]) ++ "` not proved at call site"
                     )
                 }
             }

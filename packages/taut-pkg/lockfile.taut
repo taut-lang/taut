@@ -10,9 +10,9 @@ import std.text
 import std.verify
 
 @derive(Eq, Ord, Hash, Display)
-pub type LockEntryIdx = Int where self >= 0
+pub type LockEntryIdx = int where self >= 0
 
-pub const LOCKFILE_VERSION Int = 1
+pub const LOCKFILE_VERSION int = 1
 
 pub record LockedPkg {
     pub idx          LockEntryIdx
@@ -46,7 +46,7 @@ pub record ActualPkgDigest {
 }
 
 pub record Lockfile {
-    pub format_version Int
+    pub format_version int
     pub packages       List[LockedPkg]
 }
 
@@ -54,7 +54,7 @@ pub record Lockfile {
 // 1. Deterministic Package-Tree SHA-256 Content Hashing (`hash_package_dir`)
 // =========================================================================
 
-pure fn pkg_is_hex_sha256(s Text) Bool {
+pure fn pkg_is_hex_sha256(s Text) bool {
     let n = s.len()
     if n != 64 {
         return false
@@ -74,7 +74,7 @@ pure fn pkg_is_hex_sha256(s Text) Bool {
 }
 
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_pkg_is_asset_file_contract")
-pure fn pkg_is_asset_file(fname Text) Bool {
+pure fn pkg_is_asset_file(fname Text) bool {
     if fname.len() == 0 {
         false
     } else if fname.match("taut.toml" | "README.md" | "LICENSE") {
@@ -84,8 +84,8 @@ pure fn pkg_is_asset_file(fname Text) Bool {
             None => false
             Some(ext) => ext.match(
                 "taut" | "c" | "h" | "cc" | "cpp" | "hpp" | "m" | "mm"
-                | "metal" | "wgsl" | "cu" | "cuh" | "glsl" | "vert" | "frag" | "comp"
-                | "py" | "pyi" | "ts" | "js"
+                    | "metal" | "wgsl" | "cu" | "cuh" | "glsl" | "vert" | "frag" | "comp"
+                    | "py" | "pyi" | "ts" | "js"
             )
         }
     }
@@ -109,7 +109,7 @@ pure fn pkg_sort_text_list(xs List[Text]) List[Text] {
 }
 
 @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_pkg_collect_rel_assets_contract")
-fn pkg_collect_rel_assets(root Text, rel_prefix Text, depth Int, inout out List[Text]) Result[Bool, Text] {
+fn pkg_collect_rel_assets(root Text, rel_prefix Text, depth int, inout out List[Text]) Result[bool, Text] {
     if depth > 32 {
         return Err("package directory nesting exceeds safety limit (32)")
     }
@@ -136,7 +136,7 @@ fn pkg_collect_rel_assets(root Text, rel_prefix Text, depth Int, inout out List[
     Ok(true)
 }
 
-pure fn pkg_cmp_rel_path(a Text, b Text) Int
+pure fn pkg_cmp_rel_path(a Text, b Text) int
     ensures result == -1 || result == 0 || result == 1
 {
     let al = a.len()
@@ -413,7 +413,7 @@ impl Lockfile {
     }
 
     /// Verifies every locked package entry against `actual` digests fail-closed.
-    pub pure fn verify_integrity(self, actual List[ActualPkgDigest]) Result[Int, Text]
+    pub pure fn verify_integrity(self, actual List[ActualPkgDigest]) Result[int, Text]
         ensures match result { Ok(cnt) => cnt == self.packages.len(), Err(_) => true }
     {
         var issues List[Text] = []
@@ -431,22 +431,22 @@ impl Lockfile {
                     if act.sha256.to_ascii_lower() != locked.sha256.to_ascii_lower() {
                         issues.push(
                             "SHA-256 mismatch for package `"
-                            ++ locked.name
-                            ++ "` (locked="
-                            ++ locked.sha256
-                            ++ " vs actual="
-                            ++ act.sha256
-                            ++ ")"
+                                ++ locked.name
+                                ++ "` (locked="
+                                ++ locked.sha256
+                                ++ " vs actual="
+                                ++ act.sha256
+                                ++ ")"
                         )
                     } else if !locked.version.is_empty() && !act.version.is_empty() && act.version != locked.version {
                         issues.push(
                             "version mismatch for package `"
-                            ++ locked.name
-                            ++ "` (locked="
-                            ++ locked.version
-                            ++ " vs actual="
-                            ++ act.version
-                            ++ ")"
+                                ++ locked.name
+                                ++ "` (locked="
+                                ++ locked.version
+                                ++ " vs actual="
+                                ++ act.version
+                                ++ ")"
                         )
                     }
                     break

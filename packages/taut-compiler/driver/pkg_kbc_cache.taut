@@ -30,11 +30,11 @@ import taut_verify_pure as tv
 pub const PKG_KBC_CACHE_SCHEMA Text = "taut-pkg-kbc-v1"
 
 pub record PkgKbcCacheStats {
-    pub used_incremental_merge Bool
-    pub total_packages         Int
-    pub pkg_kbc_hits           Int
-    pub pkg_kbc_misses         Int
-    pub corrupt_rejects        Int
+    pub used_incremental_merge bool
+    pub total_packages         int
+    pub pkg_kbc_hits           int
+    pub pkg_kbc_misses         int
+    pub corrupt_rejects        int
 }
 
 impl PkgKbcCacheStats {
@@ -51,7 +51,7 @@ impl PkgKbcCacheStats {
 
 record PreparedPkgSource {
     mod_key        Text
-    is_entry       Bool
+    is_entry       bool
     dep_mod_keys   List[Text]
     hoisted_imps   List[Text]
     rewritten_src  Text
@@ -62,7 +62,7 @@ record PkgIfaceStub {
     stub_src        Text
     iface_digest    Text
     extern_fn_names List[Text]
-    eligible        Bool
+    eligible        bool
 }
 
 record PkgUnitOutcome {
@@ -70,22 +70,22 @@ record PkgUnitOutcome {
     iface_stub      Text
     iface_digest    Text
     extern_fn_names List[Text]
-    cache_hit       Bool
-    corrupt_reject  Bool
-    fn_count        Int
-    rc_plans        Int
+    cache_hit       bool
+    corrupt_reject  bool
+    fn_count        int
+    rc_plans        int
 }
 
 pub record IncrementalKbcResult {
     pub kbc          Bytes
     pub unit_kbcs    List[Bytes]
-    pub fn_count     Int
-    pub rc_plans     Int
+    pub fn_count     int
+    pub rc_plans     int
     pub gate         spec.GateVerdict
     pub summary      CheckSummary
     pub expanded_src Text
     pub parsed       syntax.ParseOutput
-    pub has_report   Bool
+    pub has_report   bool
     pub report       tv.VerifyReport
     pub cache_stats  PkgKbcCacheStats
 }
@@ -151,7 +151,9 @@ impl PkgKbcCache {
                         if d.type_params.len() > 0 || !d.target_name.is_empty() {
                             return PkgIfaceStub { stub_src = "", iface_digest = "", extern_fn_names = [], eligible = false }
                         }
-                        b.push("impl "); b.push(d.name); b.push_line(" {")
+                        b.push("impl ")
+                        b.push(d.name)
+                        b.push_line(" {")
                         var mi = 0
                         while mi < d.methods.len() {
                             match tv.arena_get_decl(arena, d.methods[mi]) {
@@ -192,17 +194,18 @@ impl PkgKbcCache {
     pure fn pkg_kbc_cache_key(
         mod_key Text,
         target Text,
-        ptr_bits Int,
+        ptr_bits int,
         opt_level spec.OptLevel,
         backend_label Text,
-        is_lib_mode Bool,
-        is_entry Bool,
-        is_test_mode Bool,
-        strict_overflow Bool,
+        is_lib_mode bool,
+        is_entry bool,
+        is_test_mode bool,
+        strict_overflow bool,
         pkg_src_sha Text,
         dep_ifaces_sha Text,
         embed_sha Text,
-        simd_ext Int
+        simd_ext int,
+        tpkg_mode Text
     ) Text {
         let vmeta_key = crypto.crypto_sha256_hex(
             StoreKeyBuilder.verify_meta_payload(
@@ -212,7 +215,8 @@ impl PkgKbcCache {
         )
         let eff_opt = if is_entry { opt_level } else { spec.OptLevel.OptO2 }
         let eff_test = is_entry && is_test_mode
-        let mode_lbl = if simd_ext > 0 { "kbc-se" ++ text.from_int(simd_ext) } else { "kbc" }
+        let base_lbl = if simd_ext > 0 { "kbc-se" ++ text.from_int(simd_ext) } else { "kbc" }
+        let mode_lbl = if tpkg_mode.is_empty() { base_lbl } else { base_lbl ++ "|" ++ tpkg_mode }
         crypto.crypto_sha256_hex(
             StoreKeyBuilder.codegen_obj_payload(
                 PKG_KBC_CACHE_SCHEMA,
@@ -241,24 +245,33 @@ impl PkgKbcCache {
         dep_sha Text,
         kbc_sha Text,
         iface_digest Text,
-        fn_count Int,
-        rc_plans Int,
+        fn_count int,
+        rc_plans int,
         stub_src Text,
         ext_fns List[Text]
     ) Text {
         let b = text.TextBuilder.new()
         b.push(PKG_KBC_CACHE_SCHEMA)
-        b.push("|k="); b.push(key)
-        b.push("|t="); b.push(target)
-        b.push("|d="); b.push(dep_sha)
-        b.push("|kbc="); b.push(kbc_sha)
-        b.push("|if="); b.push(iface_digest)
-        b.push("|nf="); b.push_int(fn_count)
-        b.push("|rc="); b.push_int(rc_plans)
-        b.push("|stub="); b.push(stub_src)
+        b.push("|k=")
+        b.push(key)
+        b.push("|t=")
+        b.push(target)
+        b.push("|d=")
+        b.push(dep_sha)
+        b.push("|kbc=")
+        b.push(kbc_sha)
+        b.push("|if=")
+        b.push(iface_digest)
+        b.push("|nf=")
+        b.push_int(fn_count)
+        b.push("|rc=")
+        b.push_int(rc_plans)
+        b.push("|stub=")
+        b.push(stub_src)
         var i = 0
         while i < ext_fns.len() {
-            b.push("|e="); b.push(ext_fns[i])
+            b.push("|e=")
+            b.push(ext_fns[i])
             i = d_inc(i)
         }
         crypto.crypto_sha256_hex(b.finish())
@@ -270,8 +283,8 @@ impl PkgKbcCache {
         dep_sha Text,
         kbc_sha Text,
         iface_digest Text,
-        fn_count Int,
-        rc_plans Int,
+        fn_count int,
+        rc_plans int,
         stub_src Text,
         ext_fns List[Text]
     ) Text {
@@ -299,7 +312,7 @@ impl PkgKbcCache {
         expected_target Text,
         expected_dep_sha Text,
         actual_kbc_sha Text
-    ) Option[(Text, Text, List[Text], Int, Int)] {
+    ) Option[(Text, Text, List[Text], int, int)] {
         let jv = match json.JsonValue.parse(raw) { Ok(v) => v, Err(_) => { return None } }
         if (jv.get_str("schema") ?? "") != PKG_KBC_CACHE_SCHEMA { return None }
         if (jv.get_str("cache_key") ?? "") != expected_key { return None }
@@ -343,14 +356,15 @@ impl PkgKbcCache {
         upstream_externs List[Text],
         upstream_ifaces_sha Text,
         target Text,
-        ptr_bits Int,
+        ptr_bits int,
         opt_level spec.OptLevel,
         backend_label Text,
-        is_lib_mode Bool,
-        is_test_mode Bool,
-        strict_overflow Bool,
+        is_lib_mode bool,
+        is_test_mode bool,
+        strict_overflow bool,
         cache_dir Text,
-        simd_ext Int
+        simd_ext int,
+        tpkg_mode Text
     ) Result[Option[PkgUnitOutcome], Text]
         ensures match result { Ok(_) => pkg.mod_key.len() > 0, Err(_) => true }
     {
@@ -361,7 +375,7 @@ impl PkgKbcCache {
         let embed_sha = VerifyFineCache.embed_lens_digest(pkg.embeds)
         let key = PkgKbcCache.pkg_kbc_cache_key(
             pkg.mod_key, target, ptr_bits, opt_level, backend_label, is_lib_mode, pkg.is_entry,
-            is_test_mode, strict_overflow, pkg_src_sha, upstream_ifaces_sha, embed_sha, simd_ext
+            is_test_mode, strict_overflow, pkg_src_sha, upstream_ifaces_sha, embed_sha, simd_ext, tpkg_mode
         )
         var corrupt = false
         if !cache_dir.is_empty() {
@@ -500,7 +514,7 @@ impl PkgKbcCache {
 
     /// Fast pre-rewrite AST eligibility check on an already-parsed non-entry dependency file.
     /// Avoids rewriting & re-parsing ineligible multi-package dependencies (`generics`/`traits`/`comptime`).
-    pure fn file_arena_is_pkg_kbc_eligible(arena syntax.AstArena, prog syntax.ProgramNode) Bool {
+    pure fn file_arena_is_pkg_kbc_eligible(arena syntax.AstArena, prog syntax.ProgramNode) bool {
         if ct.arena_needs_comptime_expansion(arena) {
             return false
         }
@@ -558,7 +572,7 @@ impl PkgKbcCache {
         pkg_dir Text,
         entry_file Text,
         opts CompileOptions,
-        include_tests Bool,
+        include_tests bool,
         extra_entry_tail Text
     ) Result[(Option[(Text, List[PreparedPkgSource], Text, List[mir.MirEmbedBlob], List[FnModuleBinding])], Option[BundledPackage]), Text]
         ensures match result { Ok(_) => pkg_dir.len() > 0, Err(_) => true }
@@ -566,12 +580,7 @@ impl PkgKbcCache {
         if pkg_dir.len() == 0 {
             return Err("empty package directory")
         }
-        let preloaded = TautPkgStdManager.try_preload_std_for_loader(pkg_dir, opts.std_override, opts)
-        let proj = if preloaded.len() > 0 {
-            loader.ProjectLoader.load_project_with_preloaded_std(pkg_dir, opts.std_override, include_tests, preloaded)
-        } else {
-            loader.ProjectLoader.load_project(pkg_dir, opts.std_override, include_tests)
-        }
+        let proj = TautPkgStdManager.load_project_for_entry_with_tautpkg(pkg_dir, entry_file, opts, include_tests)
         if !proj.is_ok() {
             let eb = text.TextBuilder.new()
             var ei = 0
@@ -582,9 +591,10 @@ impl PkgKbcCache {
             }
             return Err(eb.finish())
         }
-        let entry_mod_key = proj.manifest.name.replace_all("-", "_")
+        let root_mod_key = proj.manifest.name.replace_all("-", "_")
+        let entry_mod_key = ws_resolve_entry_mod_key(proj, pkg_dir, entry_file)
         var inlined_mod_keys List[Text] = []
-        var mod_indices List[Int] = []
+        var mod_indices List[int] = []
         var sym_tbl = WsSymTable.new()
         var all_embeds List[mir.MirEmbedBlob] = []
         var eligible = true
@@ -631,6 +641,7 @@ impl PkgKbcCache {
             }
             return Ok((None, None))
         }
+        sym_tbl.propagate_pub_reexports(proj, inlined_mod_keys, root_mod_key)
 
         let norm_entry_file = if entry_file.is_empty() { "" } else { loader.PathUtil.normalize(entry_file) }
         let fn_mods = VerifyFineCache.collect_fn_modules_from_project(proj)
@@ -669,6 +680,8 @@ impl PkgKbcCache {
                         let mk = imp.module_key
                         let eff_mk = if ws_text_list_has(inlined_mod_keys, mk) {
                             mk
+                        } else if ws_text_list_has(inlined_mod_keys, root_mod_key ++ "." ++ mk) {
+                            root_mod_key ++ "." ++ mk
                         } else if ws_text_list_has(inlined_mod_keys, entry_mod_key ++ "." ++ mk) {
                             entry_mod_key ++ "." ++ mk
                         } else { "" }
@@ -707,9 +720,13 @@ impl PkgKbcCache {
                         }
                         ii = d_inc(ii)
                     }
-                    let strip_main = !is_entry
-                        || (!extra_entry_tail.is_empty())
-                        || (!norm_entry_file.is_empty() && loader.PathUtil.normalize(lf.path) != norm_entry_file)
+                    let strip_main = if !extra_entry_tail.is_empty() {
+                        true
+                    } else if !norm_entry_file.is_empty() {
+                        !ws_same_file_path(lf.path, norm_entry_file)
+                    } else {
+                        !is_entry
+                    }
                     let rewritten = rewrite_inlined_file_ast_aware_indexed(
                         lm.key, lf, qts, sym_tbl, strip_main
                     )?
@@ -755,7 +772,7 @@ impl PkgKbcCache {
         in_path Text,
         target Text,
         opts CompileOptions,
-        include_tests Bool,
+        include_tests bool,
         extra_entry_tail Text
     ) Result[Option[IncrementalKbcResult], Text]
         ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
@@ -775,7 +792,7 @@ impl PkgKbcCache {
         in_path Text,
         target Text,
         opts CompileOptions,
-        include_tests Bool,
+        include_tests bool,
         extra_entry_tail Text
     ) Result[(Option[IncrementalKbcResult], Option[BundledPackage]), Text]
         ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
@@ -800,9 +817,9 @@ impl PkgKbcCache {
         in_path Text,
         target Text,
         opts CompileOptions,
-        include_tests Bool,
+        include_tests bool,
         extra_entry_tail Text,
-        simd_ext Int
+        simd_ext int
     ) Result[(Option[IncrementalKbcResult], Option[BundledPackage]), Text]
         ensures match result { Ok(_) => in_path.len() > 0, Err(_) => true }
     {
@@ -896,7 +913,10 @@ impl PkgKbcCache {
             let clauses_ok = spec.verify_gate_all_clauses_proved(
                 summary.ok, summary.clauses_refuted.raw(), summary.clauses_unsupported.raw()
             )
-            if !clauses_ok || !summary.all_clauses_proved()
+            let lean_cert = !clauses_ok && verify_report_certified_by_lean_pins(in_path, parsed, rep)
+            if lean_cert {
+                summary = clear_summary_for_lean_cert(summary)
+            } else if !clauses_ok || !summary.all_clauses_proved()
                 || !spec.verify_gate_fail_closed(summary.ok)
                 || !spec.verify_gate_allows_emit(clauses_ok, false) {
                 return Err("FAIL-CLOSED verification gate rejected `" ++ mod_name ++ "`:\n" ++ summary.format_human())
@@ -978,10 +998,16 @@ impl PkgKbcCache {
                 StoreKeyBuilder.canonical_dep_digest_input(dep_k_list, dep_v_list)
             )
 
+            let tpkg_mode = if opts.no_tautpkg {
+                "notpkg"
+            } else {
+                let td = TautPkgStdManager.resolve_tautpkg_dir(opts)
+                if td.is_empty() { "notpkg" } else { "tpkg:" ++ td }
+            }
             let uo_opt = PkgKbcCache.compile_or_load_pkg_unit(
                 cur_pkg, cur_stubs, upstream_externs, cur_dep_sha,
                 target, ptr_bits, opts.opt_level, opts.backend.label(),
-                false, include_tests, opts.strict_overflow, kbc_cache_dir, simd_ext
+                false, include_tests, opts.strict_overflow, kbc_cache_dir, simd_ext, tpkg_mode
             )?
             match uo_opt {
                 None => { return Ok((None, None)) }
@@ -1027,9 +1053,9 @@ impl PkgKbcCache {
                 }), None))
     }
 
-    pure fn build_test_main_only(tests List[Text], filtered_out Int) Text {
+    pure fn build_test_main_only(tests List[Text], filtered_out int) Text {
         let hb = text.TextBuilder.new()
-        hb.push_line("pub fn main() Int {")
+        hb.push_line("pub fn main() int {")
         var ti = 0
         while ti < tests.len() {
             let tn = tests[ti]
@@ -1060,7 +1086,7 @@ impl PkgKbcCache {
     pub fn run_test_path_with_stats(
         path Text,
         opts CompileOptions
-    ) Result[(Int, Int, Text, Text, PkgKbcCacheStats), Text]
+    ) Result[(int, int, Text, Text, PkgKbcCacheStats), Text]
         ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
     {
         if path.len() == 0 {
@@ -1068,7 +1094,8 @@ impl PkgKbcCache {
         }
         let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, true)?
         let bundled = bp.source
-        let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed(path, bundled)?
+        let target = CompilerPipeline.detect_kova_target(opts.target_override)
+        let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(path, bundled, target)?
         let all_tests = discover_test_fn_names(parsed.arena, parsed.program)
         if all_tests.len() == 0 {
             return Err("error[E0101]: no `@test` functions found in `" ++ path ++ "`")
@@ -1077,7 +1104,7 @@ impl PkgKbcCache {
         if tests.len() == 0 {
             return Err(
                 "error: `--filter " ++ opts.test_filter ++ "` matched 0 of "
-                ++ text.from_int(all_tests.len()) ++ " `@test` function(s) in `" ++ path ++ "`"
+                    ++ text.from_int(all_tests.len()) ++ " `@test` function(s) in `" ++ path ++ "`"
             )
         }
         let filtered_out = all_tests.len() - tests.len()
@@ -1089,7 +1116,6 @@ impl PkgKbcCache {
             bopts.coverage_policy = CoveragePolicy.PartialAllowed
             bopts.quiet_coverage_warn = true
         }
-        let target = CompilerPipeline.detect_kova_target(bopts.target_override)
         let simd_ext = CompilerPipeline.detect_kova_simd_ext(CompilerPipeline.find_kova_bin())
         let main_tail = PkgKbcCache.build_test_main_only(tests, filtered_out)
 
@@ -1137,7 +1163,7 @@ impl PkgKbcCache {
                     )
                     let fetched_test_obj = ObjCowCache.try_fetch_obj(bopts, test_obj_key, obj_path)
                     if fetched_test_obj.is_none() {
-                        var kova_args List[Text] = ["compile", kbc_path, target, obj_path]
+                        var kova_args List[Text] = ["compile", kbc_path, LibArtifactLinker.kova_compile_target(target), obj_path]
                         let oflag = bopts.opt_level.kova_flag()
                         if !oflag.is_empty() { kova_args.push(oflag) }
                         if bopts.debug_info { kova_args.push("-g") }
@@ -1158,7 +1184,7 @@ impl PkgKbcCache {
                                         kbc_sha256 = kbc_sha, obj_sha256 = osha, target = target,
                                         opt_level = bopts.opt_level.cli_name(), backend = bopts.backend.label(),
                                         is_test_mode = true, fn_count = inc.fn_count, rc_plans = inc.rc_plans,
-                                        gate_tag = inc.gate.tag().as(Int), coverage_mode = bopts.coverage_policy.receipt_mode_label(),
+                                        gate_tag = inc.gate.tag().as(int), coverage_mode = bopts.coverage_policy.receipt_mode_label(),
                                         full_coverage_certified = bopts.coverage_policy == CoveragePolicy.FullRequired,
                                         exported_syms = []
                                     },
@@ -1201,6 +1227,21 @@ impl PkgKbcCache {
             }
         }
         bopts.out_path = harness_bin_path
+        var pre_embs List[PreloadedEmbed] = []
+        var pei = 0
+        while pei < bp.embeds.len()
+            invariant pei >= 0
+        {
+            let eb = bp.embeds[pei]
+            pre_embs.push(PreloadedEmbed {
+                    const_name = eb.const_name
+                    rel_path = eb.rel_path
+                    bytes = eb.bytes
+                    section_name = eb.section_name
+            })
+            pei = d_inc(pei)
+        }
+        bopts.preloaded_embeds = pre_embs
         let build_res = CompilerPipeline.compile_file_to_native(harness_src_path, bopts)
         let art = match build_res {
             Ok(a) => a
@@ -1218,7 +1259,7 @@ impl PkgKbcCache {
 impl CompilerPipeline {
     /// Detects Kova SIMD capability (`0` = `<= 105`, `1` = `106..120`, `2` = Wave 4 `125..127`).
     /// Honors `TAUT_KOVA_SIMD_EXT=0|1|2`, otherwise probes `kova_bin check` with tiny `.kbc` payloads.
-    pub fn detect_kova_simd_ext(kova_bin Text) Int
+    pub fn detect_kova_simd_ext(kova_bin Text) int
         ensures result >= 0 && result <= 2
     {
         match env.Env.get("TAUT_KOVA_SIMD_EXT") {

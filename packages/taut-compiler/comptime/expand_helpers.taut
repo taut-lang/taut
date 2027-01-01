@@ -70,7 +70,7 @@ impl ComptimeExpander {
         inout ev ComptimeEvaluator,
         m ExpandedModule,
         gargs List[syntax.GenericArgNode],
-        depth Int
+        depth int
     ) Result[List[syntax.GenericArgNode], ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("generic-arg expansion depth exceeded", syntax.Span.zero()))
@@ -105,7 +105,7 @@ impl ComptimeExpander {
         inout ev ComptimeEvaluator,
         m ExpandedModule,
         tid syntax.TypeId,
-        depth Int
+        depth int
     ) Result[syntax.TypeId, ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("type expansion depth exceeded", syntax.Span.zero()))
@@ -142,7 +142,7 @@ impl ComptimeExpander {
         inout ev ComptimeEvaluator,
         m ExpandedModule,
         attrs List[syntax.AttrNode],
-        depth Int
+        depth int
     ) Result[List[syntax.AttrNode], ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("attribute expansion depth exceeded", syntax.Span.zero()))
@@ -174,7 +174,7 @@ impl ComptimeExpander {
     pure fn expand_record_enum_splices(
         inout ctx ComptimeContext,
         modules List[ExpandedModule]
-    ) Bool {
+    ) bool {
         var changed = false
         var mr = 0
         while mr < modules.len() {
@@ -312,7 +312,7 @@ impl ComptimeExpander {
         inout ev ComptimeEvaluator,
         m ExpandedModule,
         raw_params List[syntax.ParamNode],
-        depth Int
+        depth int
     ) Result[List[syntax.ParamNode], ComptimeError] {
         var nparams List[syntax.ParamNode] = []
         var pi = 0
@@ -352,7 +352,7 @@ impl ComptimeExpander {
         var i = 0
         while i < tps.len() {
             let raw = tps[i].trim()
-            var end Int = raw.len()
+            var end int = raw.len()
             var ci = 0
             while ci < raw.len() {
                 let ch = raw.byte_at(ci)
@@ -375,7 +375,7 @@ impl ComptimeExpander {
     /// full defining-module import/attr scope isolation and cleared caller `runtime_locals` (`#19`).
     pure fn eval_macro_stmts_isolated(
         inout ev ComptimeEvaluator,
-        is_ct_fn Bool,
+        is_ct_fn bool,
         mref IndexedDecl,
         stmts List[syntax.StmtId],
         inout menv CtEnv,
@@ -420,7 +420,7 @@ impl ComptimeExpander {
     /// (for `comptime fn`) defining-module scope isolation and cleared caller `runtime_locals` (`#19`).
     pure fn extract_macro_decls_isolated(
         inout ev ComptimeEvaluator,
-        is_ct_fn Bool,
+        is_ct_fn bool,
         mref IndexedDecl,
         stmts List[syntax.StmtId],
         inout menv CtEnv,
@@ -469,8 +469,8 @@ impl ExpandFmt {
         arena syntax.AstArena,
         s syntax.StmtNode,
         b text.TextBuilder,
-        indent Int,
-        depth Int
+        indent int,
+        depth int
     ) {
         b.push("calc {\n")
         let inner = ct_step_inc(indent)
@@ -656,7 +656,7 @@ impl ComptimeEvaluator {
         inout self,
         decls List[syntax.DeclId],
         inout env CtEnv,
-        depth Int
+        depth int
     ) Result[List[syntax.DeclId], ComptimeError] {
         if depth > MAX_AST_DEPTH {
             return Err(ComptimeError.budget_exceeded("quote item instantiation depth exceeded", syntax.Span.zero()))
@@ -715,9 +715,9 @@ impl ComptimeExpander {
     pure fn expand_stage1_module(
         inout ctx ComptimeContext,
         inout cur_mod ExpandedModule,
-        m1 Int,
+        m1 int,
         inout deferred List[DeferredComptimeItem]
-    ) Bool {
+    ) bool {
         ctx.active_pkg = cur_mod.pkg_name
         ctx.active_file = cur_mod.file_path
         ctx.active_imports = cur_mod.imports
@@ -823,7 +823,7 @@ impl ComptimeExpander {
         inout ctx ComptimeContext,
         inout cur_mod2 ExpandedModule,
         deferred List[DeferredComptimeItem]
-    ) Result[(Bool, Int, Option[ComptimeError]), ComptimeError] {
+    ) Result[(bool, int, Option[ComptimeError]), ComptimeError] {
         ctx.active_pkg = cur_mod2.pkg_name
         ctx.active_file = cur_mod2.file_path
         ctx.active_imports = cur_mod2.imports
@@ -939,7 +939,7 @@ impl ComptimeExpander {
     pure fn expand_derive_impls_module(
         inout ctx ComptimeContext,
         inout cur_mod3 ExpandedModule
-    ) Result[Bool, ComptimeError] {
+    ) Result[bool, ComptimeError] {
         ctx.active_pkg = cur_mod3.pkg_name
         ctx.active_file = cur_mod3.file_path
         ctx.active_imports = cur_mod3.imports
@@ -1015,7 +1015,7 @@ impl ComptimeExpander {
                         || (d.kind.tag() == syntax.DeclKind.DkRecord.tag() && d.is_comptime)
                         || (d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.is_comptime)
                         || (d.kind.tag() == syntax.DeclKind.DkImpl.tag()
-                        && ctx.is_comptime_record_exact(cur_mod5.pkg_name, d.name))
+                            && ctx.is_comptime_record_exact(cur_mod5.pkg_name, d.name))
                     if is_erased {
                         cur_mod5.erased_comptime_decls.push(did)
                     } else {
@@ -1060,7 +1060,7 @@ pure fn collect_generic_param_names(base List[Text], tps List[Text]) List[Text] 
     var i = 0
     while i < tps.len() {
         let raw = tps[i].trim()
-        var end Int = raw.len()
+        var end int = raw.len()
         var ci = 0
         while ci < raw.len() {
             let ch = raw.byte_at(ci)
@@ -1080,7 +1080,7 @@ pure fn collect_generic_param_names(base List[Text], tps List[Text]) List[Text] 
 }
 
 /// Returns `true` iff expression `eid` references any identifier in `names` (e.g. generic type parameter `DType`).
-pure fn ct_expr_mentions_any_ident(arena syntax.AstArena, eid syntax.ExprId, names List[Text], depth Int) Bool {
+pure fn ct_expr_mentions_any_ident(arena syntax.AstArena, eid syntax.ExprId, names List[Text], depth int) bool {
     if !eid.is_some() || names.len() == 0 || depth > 32 {
         return false
     }
@@ -1111,7 +1111,7 @@ pub pure fn comptime_if_depends_on_generic_params(
     arena syntax.AstArena,
     e syntax.ExprNode,
     gparams List[Text]
-) Bool
+) bool
     ensures gparams.len() == 0 => !result
 {
     if gparams.len() == 0 {
@@ -1161,9 +1161,9 @@ pure fn alloc_comptime_block_expr(
 pure fn should_fold_comptime_stmt_expr(
     arena syntax.AstArena,
     ee syntax.ExprNode,
-    in_quote Bool,
+    in_quote bool,
     gparams List[Text]
-) Bool {
+) bool {
     ee.kind.tag() == syntax.ExprKind.ExComptime.tag()
         && (ee.text == "comptime_if" || ee.text == "comptime_match")
         && (in_quote || !comptime_if_depends_on_generic_params(arena, ee, gparams))
@@ -1173,7 +1173,7 @@ pure fn comptime_if_depends_on_generic_params_scan(
     arena syntax.AstArena,
     e syntax.ExprNode,
     gparams List[Text]
-) Bool {
+) bool {
     if e.kind.tag() != syntax.ExprKind.ExComptime.tag()
         || e.text != "comptime_if" || !e.lhs.is_some() {
         return false

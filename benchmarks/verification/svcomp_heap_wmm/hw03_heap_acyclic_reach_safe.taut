@@ -2,11 +2,11 @@
 // Provenance: Clean-room MIT Taut model of acyclic pointer reachability with strict depth ranking.
 // License: MIT
 
-pub pure fn heap_chain_len(next List[Int], head Int) Int
+pub pure fn heap_chain_len(next List[int], head int) int
     requires 1 <= len(next) && len(next) <= 2048
     requires 0 <= head && head < len(next)
-    // Acyclic forward-index heap invariant: every next pointer strictly advances index or is -1
-    requires forall i in 0..len(next): next[i] == -1 || (i < next[i] && next[i] < len(next))
+// Acyclic forward-index heap invariant: every next pointer strictly advances index or is -1
+    requires forall i in 0..len(next) { next[i] == -1 || (i < next[i] && next[i] < len(next)) }
     ensures 1 <= result && result <= len(next)
 {
     let n = len(next)
@@ -25,16 +25,16 @@ pub pure fn heap_chain_len(next List[Int], head Int) Int
     steps
 }
 
-pub pure fn build_acyclic_chain(n Int) List[Int]
+pub pure fn build_acyclic_chain(n int) List[int]
     requires 1 <= n && n <= 2048
     ensures len(result) == n
-    ensures forall i in 0..len(result): result[i] == -1 || (i < result[i] && result[i] < len(result))
+    ensures forall i in 0..len(result) { result[i] == -1 || (i < result[i] && result[i] < len(result)) }
 {
-    var next List[Int] = []
+    var next List[int] = []
     var i = 0
     while i < n
         invariant 0 <= i && i <= n && len(next) == i
-        invariant forall k in 0..i: next[k] == -1 || (k < next[k] && next[k] < n)
+        invariant forall k in 0..i { next[k] == -1 || (k < next[k] && next[k] < n) }
         decreases n - i
     {
         let nxt = if i + 1 < n { i + 1 } else { -1 }
@@ -44,7 +44,7 @@ pub pure fn build_acyclic_chain(n Int) List[Int]
     next
 }
 
-pub fn main() Int {
+pub fn main() int {
     let chain = build_acyclic_chain(4)
     assert heap_chain_len(chain, 0) == 4
     0

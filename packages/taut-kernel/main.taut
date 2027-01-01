@@ -54,7 +54,7 @@ impl KernelCli {
 
     /// Runs built-in positive + adversarial verification checks across all 4 kernel engines
     /// (also wiring every `@verify.lean` pure kernel predicate onto the live execution path).
-    pub pure fn run_self_test(self) Result[Int, KernelErr]
+    pub pure fn run_self_test(self) Result[int, KernelErr]
         ensures match result {
         Ok(n) => n == 6
         Err(_) => true
@@ -262,7 +262,7 @@ impl KernelCli {
         Ok(passed)
     }
 
-    pub fn run(self, argv List[Text]) Int
+    pub fn run(self, argv List[Text]) int
         ensures result >= 0 && result <= 2
     {
         let parsed = args.parse_args(argv, ["file", "max-per-fn", "allow-axiom"])
@@ -329,9 +329,9 @@ impl KernelCli {
             } else if res.ok {
                 io.println(
                     "VERIFIED [taut-lean-pkg-v1] " ++ res.pkg_name ++ "@" ++ res.pkg_version
-                    ++ " (" ++ text.from_int(res.theorems.len()) ++ " theorem(s), bundle_sha256="
-                    ++ res.bundle_sha256 ++ ", dep_replayed="
-                    ++ (if res.dep_replayed { "true" } else { "false" }) ++ ")"
+                        ++ " (" ++ text.from_int(res.theorems.len()) ++ " theorem(s), bundle_sha256="
+                        ++ res.bundle_sha256 ++ ", dep_replayed="
+                        ++ (if res.dep_replayed { "true" } else { "false" }) ++ ")"
                 )
             } else {
                 io.eprintln("FAILED [taut-lean-pkg-v1] " ++ res.error)
@@ -421,8 +421,8 @@ impl KernelCli {
         } else if report.result.is_verified() {
             io.println(
                 "VERIFIED [" ++ report.format ++ "] "
-                ++ text.from_int(report.verified) ++ "/" ++ text.from_int(report.total)
-                ++ " certificate(s) checked (zero-Z3 Pure-Taut kernel)"
+                    ++ text.from_int(report.verified) ++ "/" ++ text.from_int(report.total)
+                    ++ " certificate(s) checked (zero-Z3 Pure-Taut kernel)"
             )
         } else {
             io.eprintln("FAILED [" ++ report.format ++ "] " ++ report.result.err_message())
@@ -437,7 +437,7 @@ impl KernelCli {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let cli = KernelCli.new()
     cli.run(args.program_args())
 }

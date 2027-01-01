@@ -9,7 +9,7 @@ import "../../syntax/ast.taut"
 import "../../syntax/lexer_simd.taut"
 import "../../syntax/lexer.taut"
 
-pure fn check_token_stream(src Text) Result[Int, Text] {
+pure fn check_token_stream(src Text) Result[int, Text] {
     let toks = match Lexer.tokenize(src) {
         Ok(ts) => ts
         Err(se) => { return Err(se.format("sample.taut")) }
@@ -37,7 +37,7 @@ pure fn check_token_stream(src Text) Result[Int, Text] {
     Ok(len(toks))
 }
 
-pub fn main() Int {
+pub fn main() int {
     let sample = "pub pure fn demo(x Int) Int {\n    let s = \"hi\\n\"\n    let n = 0x2A\n    x + n\n}\n"
     let tok_n = match check_token_stream(sample) {
         Ok(n) => n

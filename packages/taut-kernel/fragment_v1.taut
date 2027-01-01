@@ -10,13 +10,13 @@ import std.ffi
 import std.os.fs
 import std.text
 
-pub const FRAG_V1_SCHEMA_VERSION Int = 1
+pub const FRAG_V1_SCHEMA_VERSION int = 1
 
 // =========================================================================
 // 1. Closed `@ffi.repr(UInt8)` Error & Expected Verdict Enums (`D-60`)
 // =========================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum FragErrKind {
     FragIoError            = 0
@@ -31,7 +31,7 @@ pub enum FragErrKind {
     FragParityMismatch     = 9
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum FragExpected {
     ExpUnspecified = 0
@@ -60,7 +60,7 @@ impl FragExpected {
     }
 
     @deny(wildcard_match)
-    pub pure fn matches_verdict(self, accepted Bool) Bool
+    pub pure fn matches_verdict(self, accepted bool) bool
         ensures self == FragExpected.ExpUnspecified => result
     {
         match self {
@@ -103,7 +103,7 @@ impl FragError {
 // =========================================================================
 
 pub record FragCheckOptions {
-    pub strict_no_sorry Bool
+    pub strict_no_sorry bool
     pub allow_axioms    List[Text]
 }
 
@@ -123,13 +123,13 @@ impl FragCheckOptions {
 }
 
 pub record FragVerifySummary {
-    pub decls_checked      Int
-    pub inductives_checked Int
-    pub defs_checked       Int
-    pub theorems_checked   Int
-    pub axioms_checked     Int
+    pub decls_checked      int
+    pub inductives_checked int
+    pub defs_checked       int
+    pub theorems_checked   int
+    pub axioms_checked     int
     pub transitive_axioms  List[Text]
-    where decls_checked >= 0 && inductives_checked >= 0 && defs_checked >= 0
+        where decls_checked >= 0 && inductives_checked >= 0 && defs_checked >= 0
         && theorems_checked >= 0 && axioms_checked >= 0
 }
 
@@ -137,18 +137,18 @@ pub record FragFileReport {
     pub path               Text
     pub fixture_id         Text
     pub format             Text
-    pub schema_version     Int
+    pub schema_version     int
     pub category           Text
     pub expected           FragExpected
-    pub accepted           Bool
-    pub parity_ok          Bool
+    pub accepted           bool
+    pub parity_ok          bool
     pub error_kind         Text
     pub error              Text
-    pub decls_checked      Int
-    pub inductives_checked Int
-    pub defs_checked       Int
-    pub theorems_checked   Int
-    pub axioms_checked     Int
+    pub decls_checked      int
+    pub inductives_checked int
+    pub defs_checked       int
+    pub theorems_checked   int
+    pub axioms_checked     int
     pub bundle_sha256      Text
 }
 
@@ -157,7 +157,7 @@ impl FragFileReport {
         path Text,
         fixture_id Text,
         format Text,
-        schema_version Int,
+        schema_version int,
         category Text,
         expected FragExpected,
         e FragError,
@@ -227,19 +227,19 @@ impl FragFileReport {
 
 pub record FragBatchReport {
     pub target            Text
-    pub is_dir            Bool
-    pub total             Int
-    pub accepted          Int
-    pub rejected          Int
-    pub expected_accept   Int
-    pub expected_reject   Int
-    pub parity_matched    Int
-    pub parity_mismatched Int
+    pub is_dir            bool
+    pub total             int
+    pub accepted          int
+    pub rejected          int
+    pub expected_accept   int
+    pub expected_reject   int
+    pub parity_matched    int
+    pub parity_mismatched int
     pub results           List[FragFileReport]
 }
 
 impl FragBatchReport {
-    pub pure fn all_parity_ok(self) Bool {
+    pub pure fn all_parity_ok(self) bool {
         self.total > 0 && self.parity_mismatched == 0
     }
 
@@ -271,18 +271,18 @@ impl FragBatchReport {
         .stringify()
     }
 
-    pub pure fn render_human(self, verbose Bool) Text
+    pub pure fn render_human(self, verbose bool) Text
         ensures result.len() >= 0
     {
         var b = text.TextBuilder.new()
         if self.is_dir {
             b.push(
                 "taut-kernel verify-fragment [" ++ CIC_FRAGMENT_FORMAT ++ "] "
-                ++ text.from_int(self.total) ++ " fixture(s): "
-                ++ text.from_int(self.accepted) ++ " ACCEPTED, "
-                ++ text.from_int(self.rejected) ++ " REJECTED | parity="
-                ++ text.from_int(self.parity_matched) ++ "/" ++ text.from_int(self.total)
-                ++ (if self.all_parity_ok() { " PASS\n" } else { " FAIL\n" })
+                    ++ text.from_int(self.total) ++ " fixture(s): "
+                    ++ text.from_int(self.accepted) ++ " ACCEPTED, "
+                    ++ text.from_int(self.rejected) ++ " REJECTED | parity="
+                    ++ text.from_int(self.parity_matched) ++ "/" ++ text.from_int(self.total)
+                    ++ (if self.all_parity_ok() { " PASS\n" } else { " FAIL\n" })
             )
         }
         var i = 0
@@ -297,7 +297,7 @@ impl FragBatchReport {
         b.finish()
     }
 
-    pub pure fn format_summary(self, verbose Bool) Text
+    pub pure fn format_summary(self, verbose bool) Text
         ensures result.len() >= 0
     {
         let tb = text.TextBuilder.new()
@@ -402,7 +402,7 @@ pure fn frag_parse_str_list(v json.JsonValue, label Text) Result[List[Text], Fra
     Ok(out)
 }
 
-pure fn frag_parse_level(inout kernel DepKernel, v json.JsonValue, depth Int) Result[LevelId, FragError]
+pure fn frag_parse_level(inout kernel DepKernel, v json.JsonValue, depth int) Result[LevelId, FragError]
     ensures match result { Ok(_) => depth <= 64, Err(_) => true }
 {
     if depth > 64 {
@@ -452,7 +452,7 @@ pure fn frag_parse_level(inout kernel DepKernel, v json.JsonValue, depth Int) Re
     Err(FragError.new(FragErrKind.FragOutOfFragment, "out-of-fragment Level construct `" ++ tag ++ "`"))
 }
 
-pure fn frag_parse_term(inout kernel DepKernel, v json.JsonValue, depth Int) Result[TermId, FragError]
+pure fn frag_parse_term(inout kernel DepKernel, v json.JsonValue, depth int) Result[TermId, FragError]
     ensures match result { Ok(_) => depth <= 128, Err(_) => true }
 {
     if depth > 128 {
@@ -562,7 +562,7 @@ pure fn frag_reject_reflexive_or_nested_field(
     ctx LocalCtx,
     ind_name Text,
     fdom TermId
-) Result[Bool, FragError] {
+) Result[bool, FragError] {
     if !kernel.terms.contains_const(fdom, ind_name, 0) {
         return Ok(true)
     }
@@ -602,7 +602,7 @@ pure fn frag_reject_reflexive_or_nested_field(
                     return Err(FragError.new(
                             FragErrKind.FragOutOfFragment,
                             "reflexive (higher-order recursive) inductive `" ++ ind_name
-                            ++ "` is outside taut-cic-fragment-v1"
+                                ++ "` is outside taut-cic-fragment-v1"
                     ))
                 }
             }
@@ -620,7 +620,7 @@ pure fn frag_reject_reflexive_or_nested_field(
                             return Err(FragError.new(
                                     FragErrKind.FragOutOfFragment,
                                     "nested inductive `" ++ ind_name ++ "` under `" ++ hnm
-                                    ++ "` is outside taut-cic-fragment-v1"
+                                        ++ "` is outside taut-cic-fragment-v1"
                             ))
                         }
                     }
@@ -636,7 +636,7 @@ pure fn frag_reject_reflexive_or_nested_field(
 pure fn frag_check_inductive_in_fragment(
     inout kernel DepKernel,
     decl DepIndInput
-) Result[Bool, FragError] {
+) Result[bool, FragError] {
     let fuel = if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
     var ci = 0
     while ci < decl.ctors.len() {
@@ -710,7 +710,7 @@ pure fn frag_parse_ctor(inout kernel DepKernel, v json.JsonValue) Result[DepCtor
 pure fn frag_replay_inductive(
     inout kernel DepKernel,
     body json.JsonValue
-) Result[Int, FragError]
+) Result[int, FragError]
     ensures match result { Ok(k) => k == 1, Err(_) => true }
 {
     let entries = frag_as_entries(body) ?? return Err(
@@ -773,8 +773,8 @@ pure fn frag_replay_inductive(
 pure fn frag_replay_def(
     inout kernel DepKernel,
     body json.JsonValue,
-    is_fragment_v1 Bool
-) Result[Int, FragError]
+    is_fragment_v1 bool
+) Result[int, FragError]
     ensures match result { Ok(k) => k >= 0 && k <= 1, Err(_) => true }
 {
     let entries = frag_as_entries(body) ?? return Err(
@@ -828,7 +828,7 @@ pure fn frag_replay_axiom(
     body json.JsonValue,
     policy DepAxiomPolicy,
     inout used_axioms List[Text]
-) Result[Int, FragError]
+) Result[int, FragError]
     ensures match result { Ok(k) => k == 1, Err(_) => true }
 {
     let entries = frag_as_entries(body) ?? return Err(
@@ -881,7 +881,7 @@ pure fn frag_replay_axiom(
 
 record FragEnvelopeMeta {
     pub fmt            Text
-    pub schema_version Int
+    pub schema_version int
     pub fixture_id     Text
     pub expected       FragExpected
     pub category       Text
@@ -1009,7 +1009,7 @@ pure fn frag_peek_meta(raw Text) (Text, Text, Text, FragExpected) {
     }
 }
 
-fn frag_collect_json_files_rec(dir Text, depth Int, inout out List[Text]) Result[Bool, FragError]
+fn frag_collect_json_files_rec(dir Text, depth int, inout out List[Text]) Result[bool, FragError]
     ensures match result { Ok(_) => depth <= 16, Err(_) => true }
 {
     if depth > 16 {
@@ -1052,7 +1052,7 @@ impl FragV1Checker {
     pure fn replay_decls(
         self,
         decls_val json.JsonValue,
-        is_fragment_v1 Bool
+        is_fragment_v1 bool
     ) Result[FragVerifySummary, FragError]
         ensures match result { Ok(s) => s.decls_checked >= 0, Err(_) => true }
     {

@@ -3,9 +3,9 @@
 // License: MIT
 
 pub record BrokenRingBuf {
-    cap Int
-    head Int
-    count Int
+    cap int
+    head int
+    count int
 } where cap >= 1 && cap <= 65536 && 0 <= head && head < cap && 0 <= count && count <= cap
 
 impl BrokenRingBuf {

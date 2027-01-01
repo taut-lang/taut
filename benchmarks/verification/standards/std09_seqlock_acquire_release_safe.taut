@@ -25,16 +25,16 @@ pub enum SeqRej {
 }
 
 pub record SeqlockState {
-    seq Int
-    payload_a Int
-    payload_b Int
-    w_pc Int
-    r_pc Int
-    r_start Int
-    r_a Int
-    r_b Int
-    r_committed Bool
-    where 0 <= seq && seq <= 6
+    seq int
+    payload_a int
+    payload_b int
+    w_pc int
+    r_pc int
+    r_start int
+    r_a int
+    r_b int
+    r_committed bool
+        where 0 <= seq && seq <= 6
         && 0 <= payload_a && payload_a <= 3
         && 0 <= payload_b && payload_b <= 3
         && 0 <= w_pc && w_pc <= 3
@@ -72,11 +72,11 @@ pub pure fn seqlock_evs(s SeqlockState) List[SeqEv] {
     ]
 }
 
-pub pure fn inv_no_torn_committed_read(s SeqlockState) Bool {
+pub pure fn inv_no_torn_committed_read(s SeqlockState) bool {
     !s.r_committed || s.r_a == s.r_b
 }
 
-pub pure fn inv_even_seq_means_consistent_payload(s SeqlockState) Bool {
+pub pure fn inv_even_seq_means_consistent_payload(s SeqlockState) bool {
     (s.seq % 2 != 0) || s.payload_a == s.payload_b
 }
 
@@ -215,7 +215,7 @@ impl StateMachine for SeqlockState {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let s0 = init_seqlock()
     let s1 = match s0.step(ReaderSnap) { Ok(v) => v, Err(_) => s0 }
     let s2 = match s1.step(ReaderReadA) { Ok(v) => v, Err(_) => s1 }

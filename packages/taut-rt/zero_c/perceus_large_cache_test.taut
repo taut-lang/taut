@@ -84,7 +84,7 @@ fn test_large_cache_all_5_bins_64b_alignment_lifo_reuse_and_boundaries() {
     let slab_base = zc_slab_os_pages_live_abi()
 
     // Boundary 1: 2048B (`40 + 251 * 8 = 2048`) -> L1 slab (`IS_SLAB == 1`), NOT large cache!
-    let obj_2048 = br.rc_alloc_raw(PerceusTag.Bytes.tag().as(Int), 2008, 251)
+    let obj_2048 = br.rc_alloc_raw(PerceusTag.Bytes.tag().as(int), 2008, 251)
     testing.assert_true(br.is_slab_obj(obj_2048), "2048B obj lands in L1 slab (bit 62 == 1)")
     br.rc_dec_owner_local(obj_2048)
     testing.assert_eq_int(br.large_cached_bytes(), 0, "2048B free does not enter large cache")
@@ -111,7 +111,7 @@ fn test_large_cache_all_5_bins_64b_alignment_lifo_reuse_and_boundaries() {
         let misses0 = br.large_cache_misses()
 
         // First alloc: cold miss -> allocates fresh 64B-aligned OS chunk
-        let p1 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), c * 8, c)
+        let p1 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), c * 8, c)
         let a1 = VirtAddr.from_mut_cvoid(p1.raw()).raw()
         testing.assert_false(a1 == 0usize, "medium/large alloc non-null")
         testing.assert_false(br.is_slab_obj(p1), "medium/large chunk keeps 1-bit IS_SLAB == 0")
@@ -129,7 +129,7 @@ fn test_large_cache_all_5_bins_64b_alignment_lifo_reuse_and_boundaries() {
         testing.assert_eq_int(PerceusTlsBridge.large_os_chunks_live(), os_base + 1, "OS chunk retained in cache")
 
         // Second alloc -> LIFO hot hit! EXACT SAME address, 0 OS calls, 0 misses!
-        let p2 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), c * 8, c)
+        let p2 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), c * 8, c)
         let a2 = VirtAddr.from_mut_cvoid(p2.raw()).raw()
         testing.assert_true(a2 == a1, "LIFO pop reuses exact same chunk address (0 libc/OS calls!)")
         testing.assert_eq_int(br.large_cache_hits(), hits0 + 1, "hot reuse increments hits")
@@ -147,7 +147,7 @@ fn test_large_cache_all_5_bins_64b_alignment_lifo_reuse_and_boundaries() {
     }
 
     // Boundary 3: > 65536B (`cap = 8188` -> `40 + 8188 * 8 = 65544 B`) bypasses BOTH slab & large cache!
-    let huge = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), 65504, 8188)
+    let huge = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), 65504, 8188)
     let huge_a = VirtAddr.from_mut_cvoid(huge.raw()).raw()
     testing.assert_false(huge_a == 0usize, "huge >64K alloc succeeds")
     testing.assert_false(br.is_slab_obj(huge), "huge >64K has IS_SLAB == 0")
@@ -176,12 +176,12 @@ fn test_large_cache_per_bin_cap_and_512kib_byte_ceiling_eviction() {
     // Part A: Per-bin slot cap on Bin 4 (64 KiB, max_slots = 4).
     // Allocate 6 live 64 KiB chunks simultaneously, then free all 6.
     // First 4 cache (256 KiB <= 512 KiB); 5th & 6th strictly evict to OS!
-    let p0 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), 65000, 8187)
-    let p1 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), 65000, 8187)
-    let p2 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), 65000, 8187)
-    let p3 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), 65000, 8187)
-    let p4 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), 65000, 8187)
-    let p5 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), 65000, 8187)
+    let p0 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), 65000, 8187)
+    let p1 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), 65000, 8187)
+    let p2 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), 65000, 8187)
+    let p3 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), 65000, 8187)
+    let p4 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), 65000, 8187)
+    let p5 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), 65000, 8187)
     testing.assert_eq_int(PerceusTlsBridge.large_os_chunks_live(), os_base + 6, "6 live 64K OS chunks")
 
     br.rc_dec_owner_local(p0)
@@ -202,29 +202,29 @@ fn test_large_cache_per_bin_cap_and_512kib_byte_ceiling_eviction() {
     // Part B: Global 512 KiB per-thread byte ceiling (`LARGE_CACHE_MAX_CACHED_BYTES = 524,288`).
     // Already have 4 * 64K = 256 KiB cached. Add 6 * 32K (192 KiB) + 4 * 16K (64 KiB) -> EXACT 512 KiB!
     let tbl_raw = pal_heap_calloc(10usize, 8usize)
-    testing.assert_false((tbl_raw.as(USize)) == 0usize, "alloc temp table")
+    testing.assert_false((tbl_raw.as(usize)) == 0usize, "alloc temp table")
     let tbl = VirtAddr.from_mut_cvoid(tbl_raw)
     var i = 0
     while i < 6
         invariant 0 <= i && i <= 6
     {
-        let o = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), 32000, 4091)
-        tbl.add_offset(i * 8).write_i64(o.raw().as(USize).wrapping_as(Int))
+        let o = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), 32000, 4091)
+        tbl.add_offset(i * 8).write_i64(o.raw().as(usize).wrapping_as(int))
         i += 1
     }
     var j = 0
     while j < 4
         invariant 0 <= j && j <= 4
     {
-        let o = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), 16000, 2043)
-        tbl.add_offset((6 + j) * 8).write_i64(o.raw().as(USize).wrapping_as(Int))
+        let o = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), 16000, 2043)
+        tbl.add_offset((6 + j) * 8).write_i64(o.raw().as(usize).wrapping_as(int))
         j += 1
     }
     var k = 0
     while k < 10
         invariant 0 <= k && k <= 10
     {
-        let o = ObjPtr.from(tbl.add_offset(k * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+        let o = ObjPtr.from(tbl.add_offset(k * 8).read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
         br.rc_dec_owner_local(o)
         k += 1
     }
@@ -237,7 +237,7 @@ fn test_large_cache_per_bin_cap_and_512kib_byte_ceiling_eviction() {
     // Now allocate & free a 4 KiB chunk: even though Bin 0 has 0 < 16 slots, `512K + 4K > 512K`,
     // so it MUST evict directly to OS and NEVER exceed `LARGE_CACHE_MAX_CACHED_BYTES`!
     let ev_before_4k = br.large_cache_evicts()
-    let extra_4k = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), 4000, 507)
+    let extra_4k = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), 4000, 507)
     br.rc_dec_owner_local(extra_4k)
     testing.assert_eq_int(br.large_cached_bytes(), LARGE_CACHE_MAX_CACHED_BYTES, "never exceeds 512 KiB ceiling")
     testing.assert_eq_int(br.large_bin_count(LargeBinIdx.from(0)), 0, "Bin 0 stayed 0 due to byte ceiling")
@@ -260,10 +260,10 @@ fn test_alloc_uninit_header_safety_and_nonzero_rc_mask_negative_control() {
     let br = PerceusTlsBridge.current()
     discard br.large_cache_trim()
     let os_base = PerceusTlsBridge.large_os_chunks_live()
-    let poison UInt64 = 0xDEADBEEFCAFEBABEu64
+    let poison u64 = 0xDEADBEEFCAFEBABEu64
 
     // 1. Seed a 16 KiB chunk with non-zero stale poison in payload words 0 and 2042, then free into cache.
-    let seed = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), 16000, 2043)
+    let seed = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), 16000, 2043)
     let sv = VirtAddr.from_mut_cvoid(seed.raw())
     sv.add_offset(OBJ_HDR_BYTES).write_u64(poison)
     sv.add_offset(OBJ_HDR_BYTES + 2042 * 8).write_u64(poison)
@@ -272,17 +272,17 @@ fn test_alloc_uninit_header_safety_and_nonzero_rc_mask_negative_control() {
 
     // 2. Re-allocate via `taut_zc_rc_alloc_uninit_abi` -> exact same pointer, full 40B header initialized,
     //    `IS_SLAB == 0`, `rc_mask == 0`, payload bytes UNZEROED (still holds poison)!
-    let uobj = zc_rc_alloc_uninit_abi(PerceusTag.Bytes.tag().as(Int), 12345, 2043)
+    let uobj = zc_rc_alloc_uninit_abi(PerceusTag.Bytes.tag().as(int), 12345, 2043)
     let uv = VirtAddr.from_mut_cvoid(uobj.raw())
     testing.assert_true(uv == sv, "alloc_uninit recycled cached 16K chunk directly")
     let rc_w = uv.add_offset(TautObjHdr.type.offset_of(rc)).read_i64()
     testing.assert_true(rc_w > 0, "alloc_uninit rc word strictly positive")
     testing.assert_false(rc_is_slab_word(rc_w), "alloc_uninit medium/large IS_SLAB == 0")
-    testing.assert_eq_int(rc_biased_owner(rc_w).as(Int), br.owner_tid().as(Int), "valid owner_tid initialized")
-    testing.assert_eq_int(rc_biased_count(rc_w).as(Int), 1, "rc count == 1")
+    testing.assert_eq_int(rc_biased_owner(rc_w).as(int), br.owner_tid().as(int), "valid owner_tid initialized")
+    testing.assert_eq_int(rc_biased_count(rc_w).as(int), 1, "rc count == 1")
     testing.assert_eq_int(
         uv.add_offset(TautObjHdr.type.offset_of(tag)).read_i64(),
-        PerceusTag.Bytes.tag().as(Int),
+        PerceusTag.Bytes.tag().as(int),
         "tag initialized",
     )
     testing.assert_eq_int(uv.add_offset(TautObjHdr.type.offset_of(len)).read_i64(), 12345, "len initialized")
@@ -305,7 +305,7 @@ fn test_alloc_uninit_header_safety_and_nonzero_rc_mask_negative_control() {
     testing.assert_eq_int(zc_rt_live_objects(), 0, "dropping uninit poisoned obj safe because rc_mask == 0")
 
     // 3. Re-allocate SAME poisoned cached chunk via default `taut_zc_rc_alloc_raw_abi` -> MUST be 100% zeroed!
-    let zobj = zc_rc_alloc_raw_abi(PerceusTag.Bytes.tag().as(Int), 16000, 2043)
+    let zobj = zc_rc_alloc_raw_abi(PerceusTag.Bytes.tag().as(int), 16000, 2043)
     let zv = VirtAddr.from_mut_cvoid(zobj.raw())
     testing.assert_true(zv == sv, "default alloc_raw also reuses cached 16K chunk")
     testing.assert_true(zv.add_offset(OBJ_HDR_BYTES).read_u64() == 0u64, "alloc_raw zeroed payload word 0")
@@ -321,9 +321,9 @@ fn test_alloc_uninit_header_safety_and_nonzero_rc_mask_negative_control() {
     testing.assert_false(rc_uninit_mask_allowed(0xFFFFFFFFFFFFFFFFu64), "all-RC mask forbidden")
     testing.assert_false(rc_uninit_mask_allowed(0xFFFFFFFFFFFFFFFEu64), "bitmap-RC mask forbidden")
 
-    let bad1 = br.rc_alloc_uninit_checked(PerceusTag.Record.tag().as(Int), 4, 512, 1u64)
-    let bad2 = zc_rc_alloc_uninit_checked_abi(PerceusTag.List.tag().as(Int), 4, 512, 0xFFFFFFFFFFFFFFFFu64)
-    let bad3 = zc_rc_alloc_uninit_checked_abi(PerceusTag.Record.tag().as(Int), 4, 512, 0xFFFFFFFFFFFFFFFEu64)
+    let bad1 = br.rc_alloc_uninit_checked(PerceusTag.Record.tag().as(int), 4, 512, 1u64)
+    let bad2 = zc_rc_alloc_uninit_checked_abi(PerceusTag.List.tag().as(int), 4, 512, 0xFFFFFFFFFFFFFFFFu64)
+    let bad3 = zc_rc_alloc_uninit_checked_abi(PerceusTag.Record.tag().as(int), 4, 512, 0xFFFFFFFFFFFFFFFEu64)
     testing.assert_true(VirtAddr.from_mut_cvoid(bad1.raw()).is_null(), "rc_mask=1 rejected fail-closed (null)")
     testing.assert_true(VirtAddr.from_mut_cvoid(bad2.raw()).is_null(), "rc_mask=ALL rejected fail-closed (null)")
     testing.assert_true(VirtAddr.from_mut_cvoid(bad3.raw()).is_null(), "rc_mask=BM rejected fail-closed (null)")
@@ -354,25 +354,25 @@ fn test_alloc_aligned_uninit_16b_32b_64b_and_invalid_align_negative_control() {
     testing.assert_false(large_cache_valid_align(8), "8 invalid")
     testing.assert_false(large_cache_valid_align(128), "128 invalid")
     testing.assert_true(
-        VirtAddr.from_mut_cvoid(zc_rc_alloc_aligned_uninit_abi(PerceusTag.Flat16.tag().as(Int), 64, 512, 0).raw()).is_null(),
+        VirtAddr.from_mut_cvoid(zc_rc_alloc_aligned_uninit_abi(PerceusTag.Flat16.tag().as(int), 64, 512, 0).raw()).is_null(),
         "align=0 rejected fail-closed",
     )
     testing.assert_true(
-        VirtAddr.from_mut_cvoid(br.rc_alloc_aligned_uninit(PerceusTag.Flat32.tag().as(Int), 64, 512, 8).raw()).is_null(),
+        VirtAddr.from_mut_cvoid(br.rc_alloc_aligned_uninit(PerceusTag.Flat32.tag().as(int), 64, 512, 8).raw()).is_null(),
         "align=8 rejected fail-closed",
     )
     testing.assert_true(
-        VirtAddr.from_mut_cvoid(br.rc_alloc_aligned_uninit(PerceusTag.CStructAligned.tag().as(Int), 64, 512, 128).raw()).is_null(),
+        VirtAddr.from_mut_cvoid(br.rc_alloc_aligned_uninit(PerceusTag.CStructAligned.tag().as(int), 64, 512, 128).raw()).is_null(),
         "align=128 rejected fail-closed",
     )
 
     // Medium/large SIMD/tensor buffers (`Flat16`, `Flat32`, `CStructAligned`, `FlatPod`) across 16B/32B/64B
     // Hot loop of 200 reuse iterations must produce 1 miss + 199 cache hits (0 calloc/free on reuse!).
     let tags = [
-        PerceusTag.Flat16.tag().as(Int),
-        PerceusTag.Flat32.tag().as(Int),
-        PerceusTag.CStructAligned.tag().as(Int),
-        PerceusTag.FlatPod.tag().as(Int),
+        PerceusTag.Flat16.tag().as(int),
+        PerceusTag.Flat32.tag().as(int),
+        PerceusTag.CStructAligned.tag().as(int),
+        PerceusTag.FlatPod.tag().as(int),
     ]
     let aligns = [16, 32, 64, 64]
     var ti = 0
@@ -384,7 +384,7 @@ fn test_alloc_aligned_uninit_16b_32b_64b_and_invalid_align_negative_control() {
         let al = aligns[ti]
         let hits0 = br.large_cache_hits()
         let misses0 = br.large_cache_misses()
-        var first_addr USize = 0usize
+        var first_addr usize = 0usize
         var it = 0
         while it < 200
             invariant 0 <= it && it <= 200
@@ -413,10 +413,10 @@ fn test_alloc_aligned_uninit_16b_32b_64b_and_invalid_align_negative_control() {
     }
 
     // Small (`<= 2048B`) & huge (`> 65536B`) aligned_uninit paths
-    let sm_flat = br.rc_alloc_aligned_uninit(PerceusTag.Flat16.tag().as(Int), 8, 8, 64)
-    let sm_csa = br.rc_alloc_aligned_uninit(PerceusTag.CStructAligned.tag().as(Int), 128, 24, 32)
-    let sm_bytes = br.rc_alloc_aligned_uninit(PerceusTag.Bytes.tag().as(Int), 80, 10, 64)
-    let huge_simd = br.rc_alloc_aligned_uninit(PerceusTag.Flat32.tag().as(Int), 10000, 10000, 64)
+    let sm_flat = br.rc_alloc_aligned_uninit(PerceusTag.Flat16.tag().as(int), 8, 8, 64)
+    let sm_csa = br.rc_alloc_aligned_uninit(PerceusTag.CStructAligned.tag().as(int), 128, 24, 32)
+    let sm_bytes = br.rc_alloc_aligned_uninit(PerceusTag.Bytes.tag().as(int), 80, 10, 64)
+    let huge_simd = br.rc_alloc_aligned_uninit(PerceusTag.Flat32.tag().as(int), 10000, 10000, 64)
     testing.assert_true((VirtAddr.from_mut_cvoid(sm_flat.raw()).raw() & 63usize) == 0usize, "small Flat16 64B aligned")
     testing.assert_false(br.is_slab_obj(sm_flat), "small Flat16 IS_SLAB == 0")
     testing.assert_true((VirtAddr.from_mut_cvoid(sm_csa.raw()).raw() & 63usize) == 0usize, "small CStructAligned 64B aligned")
@@ -448,11 +448,11 @@ fn zc_rc5_exit_drain_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
     var ok = if br.is_valid() { 1 } else { 0 }
 
     // Populate ALL 5 bins (`4K, 8K, 16K, 32K, 64K`) without calling trim!
-    let p4 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), 4000, 507)
-    let p8 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), 8000, 1019)
-    let p16 = br.rc_alloc_aligned_uninit(PerceusTag.Flat16.tag().as(Int), 2000, 2000, 64)
-    let p32 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), 32000, 4091)
-    let p64 = br.rc_alloc_aligned_uninit(PerceusTag.CStructAligned.tag().as(Int), 64000, 8187, 64)
+    let p4 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), 4000, 507)
+    let p8 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), 8000, 1019)
+    let p16 = br.rc_alloc_aligned_uninit(PerceusTag.Flat16.tag().as(int), 2000, 2000, 64)
+    let p32 = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), 32000, 4091)
+    let p64 = br.rc_alloc_aligned_uninit(PerceusTag.CStructAligned.tag().as(int), 64000, 8187, 64)
     br.rc_dec_owner_local(p4)
     br.rc_dec_owner_local(p8)
     br.rc_dec_owner_local(p16)
@@ -488,8 +488,8 @@ fn zc_rc5_16_thread_stress_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
         return null_cvoid()
     }
     let wid = arg.read_i64()
-    let shared_tbl = VirtAddr.from(arg.add_offset(8).read_i64().wrapping_as(USize))
-    let bar_p = VirtAddr.from(arg.add_offset(16).read_i64().wrapping_as(USize)).as_mut_i64()
+    let shared_tbl = VirtAddr.from(arg.add_offset(8).read_i64().wrapping_as(usize))
+    let bar_p = VirtAddr.from(arg.add_offset(16).read_i64().wrapping_as(usize)).as_mut_i64()
 
     let br = PerceusTlsBridge.current()
     var ok = if br.is_valid() { 1 } else { 0 }
@@ -512,9 +512,9 @@ fn zc_rc5_16_thread_stress_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
             8187
         }
         let o = if (i & 1) == 0 {
-            br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), cap * 8, cap)
+            br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), cap * 8, cap)
         } else {
-            br.rc_alloc_aligned_uninit(PerceusTag.Flat16.tag().as(Int), cap - 3, cap - 3, 64)
+            br.rc_alloc_aligned_uninit(PerceusTag.Flat16.tag().as(int), cap - 3, cap - 3, 64)
         }
         let ov = VirtAddr.from_mut_cvoid(o.raw())
         let addr = ov.raw()
@@ -540,7 +540,7 @@ fn zc_rc5_16_thread_stress_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
         invariant 0 <= m && m <= 16
     {
         let cap = if (m % 3) == 0 { 507 } else if (m % 3) == 1 { 2043 } else { 8187 }
-        let o = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(Int), cap * 8, cap)
+        let o = br.rc_alloc_uninit(PerceusTag.Bytes.tag().as(int), cap * 8, cap)
         let ov = VirtAddr.from_mut_cvoid(o.raw())
         ov.add_offset(OBJ_HDR_BYTES).write_i64(0x55000000 + wid * 100 + m)
         discard br.rc_inc_owner_local(o)
@@ -548,7 +548,7 @@ fn zc_rc5_16_thread_stress_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
         if br.is_slab_obj(o) {
             ok = 0
         }
-        shared_tbl.add_offset((wid * 16 + m) * 8).write_i64(o.raw().as(USize).wrapping_as(Int))
+        shared_tbl.add_offset((wid * 16 + m) * 8).write_i64(o.raw().as(usize).wrapping_as(int))
         m += 1
     }
 
@@ -561,8 +561,8 @@ fn zc_rc5_16_thread_stress_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
     while k < 16
         invariant 0 <= k && k <= 16
     {
-        let own_o = ObjPtr.from(shared_tbl.add_offset((wid * 16 + k) * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
-        let peer_o = ObjPtr.from(shared_tbl.add_offset((peer * 16 + k) * 8).read_i64().wrapping_as(USize).as(MutPtr[CVoid]))
+        let own_o = ObjPtr.from(shared_tbl.add_offset((wid * 16 + k) * 8).read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
+        let peer_o = ObjPtr.from(shared_tbl.add_offset((peer * 16 + k) * 8).read_i64().wrapping_as(usize).as(MutPtr[CVoid]))
         let pv = VirtAddr.from_mut_cvoid(peer_o.raw())
         if pv.add_offset(OBJ_HDR_BYTES).read_i64() != 0x55000000 + peer * 100 + k || br.is_slab_obj(peer_o) {
             ok = 0
@@ -601,14 +601,14 @@ fn test_large_cache_thread_exit_drain_and_16_thread_stress() {
         let wv = VirtAddr.from_mut_cvoid(wp)
         wv.write_i64(mode)
         wv.add_offset(8).write_i64(0)
-        var tid UInt64 = 0u64
+        var tid u64 = 0u64
         testing.assert_eq_int(
-            unsafe { pthread_create(MutPtr.of(tid), null_const_cvoid(), c_fn_ptr(zc_rc5_exit_drain_worker), wp) }.as(Int),
+            unsafe { pthread_create(MutPtr.of(tid), null_const_cvoid(), c_fn_ptr(zc_rc5_exit_drain_worker), wp) }.as(int),
             0,
             "spawn exit-drain worker",
         )
         var ret = null_cvoid()
-        testing.assert_eq_int(unsafe { pthread_join(tid, MutPtr.of(ret)) }.as(Int), 0, "join exit-drain worker")
+        testing.assert_eq_int(unsafe { pthread_join(tid, MutPtr.of(ret)) }.as(int), 0, "join exit-drain worker")
         testing.assert_eq_int(wv.add_offset(8).read_i64(), 1, "exit-drain worker passed")
         testing.assert_eq_int(
             PerceusTlsBridge.large_os_chunks_live(),
@@ -622,16 +622,16 @@ fn test_large_cache_thread_exit_drain_and_16_thread_stress() {
 
     // 2. 16-Thread Concurrent Large-Cache + Cross-Thread Handoff Stress
     let n_threads = 16
-    let shared_raw = pal_heap_calloc((n_threads * 16).wrapping_as(USize), 8usize)
-    let args_raw = pal_heap_calloc((n_threads * 4).wrapping_as(USize), 8usize)
-    let tids_raw = pal_heap_calloc(n_threads.wrapping_as(USize), 8usize)
+    let shared_raw = pal_heap_calloc((n_threads * 16).wrapping_as(usize), 8usize)
+    let args_raw = pal_heap_calloc((n_threads * 4).wrapping_as(usize), 8usize)
+    let tids_raw = pal_heap_calloc(n_threads.wrapping_as(usize), 8usize)
     testing.assert_false(
-        (shared_raw.as(USize)) == 0usize || (args_raw.as(USize)) == 0usize || (tids_raw.as(USize)) == 0usize,
+        (shared_raw.as(usize)) == 0usize || (args_raw.as(usize)) == 0usize || (tids_raw.as(usize)) == 0usize,
         "alloc 16-thread large-cache stress tables",
     )
 
-    var bar Int = 0
-    let bar_u = unsafe { MutPtr.of(bar).as(USize) }
+    var bar int = 0
+    let bar_u = unsafe { MutPtr.of(bar).as(usize) }
     let args_base = VirtAddr.from_mut_cvoid(args_raw)
     let tids_base = VirtAddr.from_mut_cvoid(tids_raw)
     let entry = unsafe { c_fn_ptr(zc_rc5_16_thread_stress_worker) }
@@ -642,12 +642,12 @@ fn test_large_cache_thread_exit_drain_and_16_thread_stress() {
     {
         let cell = args_base.add_offset(t * 32)
         cell.write_i64(t)
-        cell.add_offset(8).write_i64(shared_raw.as(USize).wrapping_as(Int))
-        cell.add_offset(16).write_i64(bar_u.wrapping_as(Int))
+        cell.add_offset(8).write_i64(shared_raw.as(usize).wrapping_as(int))
+        cell.add_offset(16).write_i64(bar_u.wrapping_as(int))
         cell.add_offset(24).write_i64(0)
-        var tid UInt64 = 0u64
+        var tid u64 = 0u64
         let rc = unsafe { pthread_create(MutPtr.of(tid), null_const_cvoid(), entry, cell.as_mut_cvoid()) }
-        testing.assert_eq_int(rc.as(Int), 0, "spawn 16-thread large-cache worker")
+        testing.assert_eq_int(rc.as(int), 0, "spawn 16-thread large-cache worker")
         tids_base.add_offset(t * 8).write_u64(tid)
         t += 1
     }
@@ -658,7 +658,7 @@ fn test_large_cache_thread_exit_drain_and_16_thread_stress() {
     {
         let tid = tids_base.add_offset(j * 8).read_u64()
         var ret = null_cvoid()
-        testing.assert_eq_int(unsafe { pthread_join(tid, MutPtr.of(ret)) }.as(Int), 0, "join large-cache worker")
+        testing.assert_eq_int(unsafe { pthread_join(tid, MutPtr.of(ret)) }.as(int), 0, "join large-cache worker")
         testing.assert_eq_int(args_base.add_offset(j * 32 + 24).read_i64(), 1, "16-thread worker passed all checks")
         j += 1
     }

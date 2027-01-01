@@ -19,7 +19,7 @@ record CtorFieldInfo {
     pub fv     FVarId
     pub name   Text
     pub ty     TermId
-    pub is_rec Bool
+    pub is_rec bool
 }
 
 record ParsedCtor {
@@ -32,8 +32,8 @@ record ParsedIndHeader {
     pub param_fvs          List[ParamBinder]
     pub index_fvs          List[ParamBinder]
     pub sort_level         LevelId
-    pub is_definitely_prop Bool
-    pub may_be_prop        Bool
+    pub is_definitely_prop bool
+    pub may_be_prop        bool
 }
 
 record PeeledCtor {
@@ -58,7 +58,7 @@ pure fn pick_fresh_elim_param(lps List[Text]) Text {
     "u_elim_fresh"
 }
 
-pure fn text_list_contains(xs List[Text], target Text) Bool {
+pure fn text_list_contains(xs List[Text], target Text) bool {
     let n = xs.len()
     var i = 0
     while i < n {
@@ -75,7 +75,7 @@ pure fn text_list_contains(xs List[Text], target Text) Bool {
 // =========================================================================
 
 pub record DepIndVerifier {
-    pub strict Bool
+    pub strict bool
 }
 
 impl DepIndVerifier {
@@ -90,8 +90,8 @@ impl DepIndVerifier {
         ctx LocalCtx,
         ind_name Text,
         field_ty TermId,
-        depth Int
-    ) Result[Bool, KernelErr]
+        depth int
+    ) Result[bool, KernelErr]
         ensures match result {
         Ok(_) => depth <= 128
         Err(_) => true
@@ -157,7 +157,7 @@ impl DepIndVerifier {
         ctx LocalCtx,
         ind_name Text,
         field_ty TermId
-    ) Bool
+    ) bool
         ensures ind_name.len() == 0 => !result
     {
         if ind_name.len() == 0 {
@@ -197,7 +197,7 @@ impl DepIndVerifier {
     pure fn validate_inductive_names_and_levels(
         kernel DepKernel,
         decl DepIndInput
-    ) Result[Bool, KernelErr] {
+    ) Result[bool, KernelErr] {
         if decl.name.len() == 0 {
             return Err(KernelErr.new(KernelErrCode.InvalidInput, "empty inductive declaration name"))
         }
@@ -307,8 +307,8 @@ impl DepIndVerifier {
         ind_name Text,
         lps List[Text],
         field_ty TermId,
-        depth Int
-    ) Result[Bool, KernelErr] {
+        depth int
+    ) Result[bool, KernelErr] {
         if depth > 128 {
             return Err(KernelErr.new(FuelExhausted, "recursive field level check depth exceeded"))
         }
@@ -424,8 +424,8 @@ impl DepIndVerifier {
         hdr ParsedIndHeader,
         ctor_name Text,
         peeled PeeledCtor,
-        clen Int
-    ) Result[(ParsedCtor, Int), KernelErr] {
+        clen int
+    ) Result[(ParsedCtor, int), KernelErr] {
         let fuel = if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
         let ret_w = kernel.whnf(peeled.cctx, peeled.ret_ty, fuel)?
         let (rhead, rargs) = kernel.terms.split_app(ret_w)
@@ -496,7 +496,7 @@ impl DepIndVerifier {
         cctx LocalCtx,
         fields List[CtorFieldInfo],
         ret_indices List[TermId]
-    ) Result[Int, KernelErr]
+    ) Result[int, KernelErr]
         ensures match result {
         Ok(n) => n >= 0
         Err(_) => true
@@ -583,7 +583,7 @@ impl DepIndVerifier {
     pub pure fn add_inductive(
         inout kernel DepKernel,
         decl DepIndInput
-    ) Result[Bool, KernelErr]
+    ) Result[bool, KernelErr]
         ensures match result {
         Ok(_) => kernel.entries.len() >= 1
         Err(_) => true
@@ -695,8 +695,8 @@ impl DepIndVerifier {
         ctx LocalCtx,
         index TermId,
         target_fv FVarId,
-        depth Int
-    ) Result[Bool, KernelErr]
+        depth int
+    ) Result[bool, KernelErr]
         ensures match result {
         Ok(_) => target_fv.raw() >= 0
         Err(_) => true
@@ -810,7 +810,7 @@ impl DepIndVerifier {
             var minor_body = kernel.terms.mk_apps(motive_head, pc.ret_indices)
             minor_body = kernel.terms.mk_app(minor_body, ctor_term)
 
-            var rec_positions List[Int] = []
+            var rec_positions List[int] = []
             var ih_fvs List[ParamBinder] = []
             var fp = 0
             while fp < pc.fields.len() {
@@ -899,7 +899,7 @@ impl DepIndVerifier {
         param_fvs List[ParamBinder],
         index_fvs List[ParamBinder],
         parsed_ctors List[ParsedCtor],
-        can_large_elim Bool
+        can_large_elim bool
     ) DepEnvEntry
         ensures result.num_fields == 0 && !result.is_theorem && !result.is_subsingleton_prop
     {
@@ -1021,7 +1021,7 @@ impl DepIndVerifier {
     // 3. Standard Prelude (`Nat`, `Eq`, `False`, `True`, `And`, `Or`)
     // =========================================================================
 
-    pub pure fn add_std_prelude(inout kernel DepKernel) Result[Bool, KernelErr]
+    pub pure fn add_std_prelude(inout kernel DepKernel) Result[bool, KernelErr]
         ensures match result {
         Ok(_) => kernel.entries.len() >= 1
         Err(_) => true

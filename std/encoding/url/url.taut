@@ -3,21 +3,21 @@
 import std.text
 import std.text as builder
 
-pure fn is_unreserved_url_byte(b Int) Bool {
+pure fn is_unreserved_url_byte(b int) bool {
     (b >= b'A' && b <= b'Z') ||
     (b >= b'a' && b <= b'z') ||
     (b >= b'0' && b <= b'9') ||
     b == b'-' || b == b'.' || b == b'_' || b == b'~'
 }
 
-pure fn upper_hex(n Int) Int
+pure fn upper_hex(n int) int
     requires 0 <= n && n <= 15
     ensures (48 <= result && result <= 57) || (65 <= result && result <= 70)
 {
     if n < 10 { 48 + n } else { 55 + n }
 }
 
-pure fn url_hex_nibble(c Int) Int
+pure fn url_hex_nibble(c int) int
     ensures -1 <= result && result <= 15
 {
     if c >= b'0' && c <= b'9' { return c - 48 }
@@ -63,7 +63,7 @@ pub pure fn url_encode(s Text) Text
 }
 
 /// Decodes RFC 3986 `%XX` sequences (and `+` as space when `plus_as_space` is true).
-pub pure fn url_decode(s Text, plus_as_space Bool) Result[Text, Text]
+pub pure fn url_decode(s Text, plus_as_space bool) Result[Text, Text]
     ensures match result { Ok(_) => true, Err(_) => len(s) > 0 }
 {
     let n = len(s)

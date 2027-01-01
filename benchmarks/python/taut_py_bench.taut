@@ -4,7 +4,7 @@
 import std.ffi
 
 @ffi.export
-pub pure fn splitmix_work(seed Int, iters Int) Int
+pub pure fn splitmix_work(seed int, iters int) int
     requires iters >= 0
 {
     var x = seed
@@ -20,7 +20,7 @@ pub pure fn splitmix_work(seed Int, iters Int) Int
 }
 
 @ffi.export
-pub pure fn dot_f64(a List[Float], b List[Float]) Float {
+pub pure fn dot_f64(a List[float], b List[float]) float {
     let na = len(a)
     let nb = len(b)
     let n = if na < nb { na } else { nb }
@@ -34,14 +34,14 @@ pub pure fn dot_f64(a List[Float], b List[Float]) Float {
 }
 
 @ffi.export
-pub pure fn dot_f32(a List[Float32], b List[Float32]) Float {
+pub pure fn dot_f32(a List[f32], b List[f32]) float {
     let na = len(a)
     let nb = len(b)
     let n = if na < nb { na } else { nb }
     var acc = 0.0
     var i = 0
     while i < n {
-        acc += (a[i].as(Float)) * (b[i].as(Float))
+        acc += (a[i].as(float)) * (b[i].as(float))
         i += 1
     }
     acc
@@ -49,13 +49,13 @@ pub pure fn dot_f32(a List[Float32], b List[Float32]) Float {
 
 @ffi.export
 pub record Portfolio {
-    cash   Float
-    shares Int
+    cash   float
+    shares int
     label  Text
 }
 
 impl Portfolio {
-    pub pure fn valuation(self, price Float) Float {
-        self.cash + (self.shares.as(Float)) * price
+    pub pure fn valuation(self, price float) float {
+        self.cash + (self.shares.as(float)) * price
     }
 }

@@ -13,16 +13,16 @@ import std.mem
 import std.verify
 
 @mem.no_heap
-extern "C" fn malloc(n USize) MutPtr[CVoid]
+extern "C" fn malloc(n usize) MutPtr[CVoid]
 @mem.no_heap
-extern "C" fn calloc(nmemb USize, size USize) MutPtr[CVoid]
+extern "C" fn calloc(nmemb usize, size usize) MutPtr[CVoid]
 @mem.no_heap
 extern "C" fn free(p MutPtr[CVoid])
 
 @mem.no_heap
-extern "C" fn taut_rc_alloc(tag Int, len ISize) SyncObjPtr
+extern "C" fn taut_rc_alloc(tag int, len isize) SyncObjPtr
 @mem.no_heap
-extern "C" fn taut_rc_alloc_raw_abi(tag Int, len ISize, cap_words Int) SyncObjPtr
+extern "C" fn taut_rc_alloc_raw_abi(tag int, len isize, cap_words int) SyncObjPtr
 @mem.no_heap
 extern "C" fn taut_rc_inc(ptr SyncObjPtr) SyncObjPtr
 @mem.no_heap
@@ -31,31 +31,31 @@ extern "C" fn taut_rc_dec(ptr SyncObjPtr)
 extern "C" fn taut_rc_make_shared(ptr SyncObjPtr)
 @mem.no_heap
 extern "C" fn taut_rc_mark_shared(ptr SyncObjPtr)
-extern "C" fn taut_async_poll_frame(frame SyncObjPtr) Int
-extern "C" fn taut_async_take_result(frame SyncObjPtr) Int
-extern "C" fn taut_async_wait_hint(frame SyncObjPtr) Int
+extern "C" fn taut_async_poll_frame(frame SyncObjPtr) int
+extern "C" fn taut_async_take_result(frame SyncObjPtr) int
+extern "C" fn taut_async_wait_hint(frame SyncObjPtr) int
 // Minimal atomic leaf hooks in `taut_sync.c` (~22 active LOC total).
 @mem.no_heap
-extern "C" fn taut_sched_set_preempt_flag_abi(val Int)
+extern "C" fn taut_sched_set_preempt_flag_abi(val int)
 @mem.no_heap
-extern "C" fn taut_os_atomic_sub_load_abi(addr SyncAddr, width Int) Int
+extern "C" fn taut_os_atomic_sub_load_abi(addr SyncAddr, width int) int
 @mem.no_heap
-extern "C" fn taut_os_atomic_sub_store_abi(addr SyncAddr, width Int, val Int)
+extern "C" fn taut_os_atomic_sub_store_abi(addr SyncAddr, width int, val int)
 @mem.no_heap
-extern "C" fn taut_os_atomic_sub_cas_abi(addr SyncAddr, width Int, expected Int, desired Int) Int
+extern "C" fn taut_os_atomic_sub_cas_abi(addr SyncAddr, width int, expected int, desired int) int
 // Cross-OS PAL clock, reactor, hw_concurrency & DNS hooks in `packages/taut-rt/{pal_*,net_pal,sync_pal}.taut`.
 @mem.no_heap
-extern "C" fn taut_time_now_ns() Int
+extern "C" fn taut_time_now_ns() int
 @mem.no_heap
-extern "C" fn taut_thread_hw_concurrency() Int
+extern "C" fn taut_thread_hw_concurrency() int
 @mem.no_heap
-extern "C" fn taut_reactor_new() Int
+extern "C" fn taut_reactor_new() int
 @mem.no_heap
-extern "C" fn taut_reactor_add(rfd Int, fd Int, mask Int, token Int) Int
+extern "C" fn taut_reactor_add(rfd int, fd int, mask int, token int) int
 @mem.no_heap
-extern "C" fn taut_reactor_del(rfd Int, fd Int) Int
+extern "C" fn taut_reactor_del(rfd int, fd int) int
 @mem.no_heap
-extern "C" fn taut_reactor_wait_raw_abi(rfd Int, out_ptr SyncAddr, cap ISize, timeout_ms Int) Int
+extern "C" fn taut_reactor_wait_raw_abi(rfd int, out_ptr SyncAddr, cap isize, timeout_ms int) int
 @mem.no_heap
 extern "C" fn taut_net_dns_lookup(host_text SyncObjPtr) SyncObjPtr
 
@@ -67,7 +67,7 @@ extern "C" fn taut_os_mu_free(mu OsMutexPtr)
 @mem.no_heap
 extern "C" fn taut_os_mu_lock(mu OsMutexPtr)
 @mem.no_heap
-extern "C" fn taut_os_mu_trylock(mu OsMutexPtr) Int
+extern "C" fn taut_os_mu_trylock(mu OsMutexPtr) int
 @mem.no_heap
 extern "C" fn taut_os_mu_unlock(mu OsMutexPtr)
 @mem.no_heap
@@ -81,13 +81,13 @@ extern "C" fn taut_os_cv_broadcast(cv OsCondvarPtr)
 @mem.no_heap
 extern "C" fn taut_os_cv_wait(cv OsCondvarPtr, mu OsMutexPtr)
 @mem.no_heap
-extern "C" fn taut_os_cv_timedwait_ns(cv OsCondvarPtr, mu OsMutexPtr, timeout_ns Int) Int
+extern "C" fn taut_os_cv_timedwait_ns(cv OsCondvarPtr, mu OsMutexPtr, timeout_ns int) int
 @mem.no_heap
-extern "C" fn taut_os_cv_timedwait_dl_ms(cv OsCondvarPtr, mu OsMutexPtr, deadline_ms Int) Int
+extern "C" fn taut_os_cv_timedwait_dl_ms(cv OsCondvarPtr, mu OsMutexPtr, deadline_ms int) int
 @mem.no_heap
-extern "C" fn taut_os_deadline_now_plus_ms(timeout_ms Int) Int
+extern "C" fn taut_os_deadline_now_plus_ms(timeout_ms int) int
 @mem.no_heap
-extern "C" fn taut_os_spawn_detached_abi(fn_ptr OsFnPtr, arg SyncAddr) Int
+extern "C" fn taut_os_spawn_detached_abi(fn_ptr OsFnPtr, arg SyncAddr) int
 @mem.no_heap
 extern "C" fn taut_os_thread_spawn_joinable_abi(fn_ptr OsFnPtr, arg SyncAddr) OsThreadHandle
 @mem.no_heap
@@ -95,26 +95,26 @@ extern "C" fn taut_os_thread_join_abi(handle OsThreadHandle)
 @mem.no_heap
 extern "C" fn taut_os_yield_abi()
 @mem.no_heap
-extern "C" fn taut_os_sleep_ms_abi(ms Int)
+extern "C" fn taut_os_sleep_ms_abi(ms int)
 
-const SYNC_OFF_MASK Int = 32
-const SYNC_OFF_FIELDS Int = 40
-const SYNC_TAG_NONE Int = 2
-const SYNC_TAG_SOME Int = 3
-const SYNC_TAG_MUTEX Int = 14
-const SYNC_TAG_CHANNEL Int = 15
+const SYNC_OFF_MASK int = 32
+const SYNC_OFF_FIELDS int = 40
+const SYNC_TAG_NONE int = 2
+const SYNC_TAG_SOME int = 3
+const SYNC_TAG_MUTEX int = 14
+const SYNC_TAG_CHANNEL int = 15
 
 // --- Verified Pure Sync Index & Capacity Helpers ---
 
 @mem.no_heap
-pub pure fn sync_bounded_cap(req Int) Int
+pub pure fn sync_bounded_cap(req int) int
     ensures 1 <= result && result <= 1073741824
 {
     if req < 1 { 1 } else if req > 1073741824 { 1073741824 } else { req }
 }
 
 @mem.no_heap
-pub pure fn sync_select_slot(start Int, k Int, n Int) Int
+pub pure fn sync_select_slot(start int, k int, n int) int
     requires 1 <= n && n <= 65536
     requires 0 <= start && start < n
     requires 0 <= k && k < n
@@ -125,7 +125,7 @@ pub pure fn sync_select_slot(start Int, k Int, n Int) Int
 }
 
 @mem.no_heap
-pure fn sync_futex_bucket(addr SyncAddr) Int
+pure fn sync_futex_bucket(addr SyncAddr) int
     ensures 0 <= result && result <= 63
 {
     let a = addr.raw()
@@ -133,7 +133,7 @@ pure fn sync_futex_bucket(addr SyncAddr) Int
 }
 
 @mem.no_heap
-pub pure fn sync_blk_q_next(idx Int) Int
+pub pure fn sync_blk_q_next(idx int) int
     requires 0 <= idx && idx <= 4095
     ensures 0 <= result && result <= 4095
 {
@@ -143,7 +143,7 @@ pub pure fn sync_blk_q_next(idx Int) Int
 // --- Verified M:N Scheduler Ring, Sharding & Budget Math (Mirrored in Lean 4 Gate 2c) ---
 
 @mem.no_heap
-pub pure fn sync_sched_ring_slot(idx Int) Int
+pub pure fn sync_sched_ring_slot(idx int) int
     ensures 0 <= result && result <= 4095
 {
     idx & 4095
@@ -158,7 +158,7 @@ pub pure fn sync_sched_ring_slot(idx Int) Int
 @mem.no_heap
 @verify.checkfree
 @verify.unique_result
-pub pure fn sync_sched_batch_take(avail Int, is_steal Int, max_batch Int, priv_count Int) Int
+pub pure fn sync_sched_batch_take(avail int, is_steal int, max_batch int, priv_count int) int
     requires 1 <= avail && avail <= 65536
     requires 1 <= max_batch && max_batch <= 32
     requires 0 <= priv_count && priv_count <= max_batch
@@ -170,7 +170,7 @@ pub pure fn sync_sched_batch_take(avail Int, is_steal Int, max_batch Int, priv_c
             if 8 <= (max_batch - priv_count + 1) { 8 } else { max_batch - priv_count + 1 }
     })
 )
-ensures (is_steal == 0 || avail >= 32) => (
+    ensures (is_steal == 0 || avail >= 32) => (
     result == (if avail <= max_batch {
             if avail <= (max_batch - priv_count + 1) { avail } else { max_batch - priv_count + 1 }
         } else {
@@ -196,35 +196,35 @@ ensures (is_steal == 0 || avail >= 32) => (
 }
 
 @mem.no_heap
-pure fn sync_sched_join_shard(task_addr TaskPtr) Int
+pure fn sync_sched_join_shard(task_addr TaskPtr) int
     ensures 0 <= result && result <= 15
 {
     (task_addr.raw() >> 6) & 15
 }
 
 @mem.no_heap
-pub pure fn sync_sched_task_slot_main(cursor Int) Int
+pub pure fn sync_sched_task_slot_main(cursor int) int
     ensures 0 <= result && result <= 32767
 {
     cursor & 32767
 }
 
 @mem.no_heap
-pub pure fn sync_sched_task_slot_worker(cursor Int) Int
+pub pure fn sync_sched_task_slot_worker(cursor int) int
     ensures 32768 <= result && result <= 65535
 {
     32768 + (cursor & 32767)
 }
 
 @mem.no_heap
-pub pure fn sync_sched_inj_shard(seq Int) Int
+pub pure fn sync_sched_inj_shard(seq int) int
     ensures 0 <= result && result <= 7
 {
     (seq >> 4) & 7
 }
 
 @mem.no_heap
-pub pure fn sync_sched_probe_shard(base Int, k Int) Int
+pub pure fn sync_sched_probe_shard(base int, k int) int
     requires 0 <= base && base <= 64
     requires 0 <= k && k < 8
     ensures 0 <= result && result <= 7
@@ -233,7 +233,7 @@ pub pure fn sync_sched_probe_shard(base Int, k Int) Int
 }
 
 @mem.no_heap
-pub pure fn sync_sched_peer_victim(start Int, offset Int, num_workers Int) Int
+pub pure fn sync_sched_peer_victim(start int, offset int, num_workers int) int
     requires 1 <= num_workers && num_workers <= 64
     requires 0 <= start && start <= num_workers
     requires 0 <= offset && offset < num_workers
@@ -244,14 +244,14 @@ pub pure fn sync_sched_peer_victim(start Int, offset Int, num_workers Int) Int
 }
 
 @mem.no_heap
-pub pure fn sync_sched_deque_has_room(tail Int, cached_head Int) Bool
+pub pure fn sync_sched_deque_has_room(tail int, cached_head int) bool
     ensures result == (tail - cached_head < 4032)
 {
     tail - cached_head < 4032
 }
 
 @mem.no_heap
-pub pure fn sync_sched_poll_budget_next(budget Int) Int
+pub pure fn sync_sched_poll_budget_next(budget int) int
     requires budget > 0
     ensures result == budget - 1 && result >= 0
 {
@@ -261,14 +261,14 @@ pub pure fn sync_sched_poll_budget_next(budget Int) Int
 /// Unified `TautTask` state-word predicates (`0=FREE, 1=RUNNING, 2=PARKED, 3=DONE, 4=DETACHED`).
 /// Mirrored in `proofs/lean4/RtSchedVelocitySoundness.lean`.
 @mem.no_heap
-pub pure fn sync_sched_task_is_done(state Int) Bool
+pub pure fn sync_sched_task_is_done(state int) bool
     ensures result == (state == 3)
 {
     state == 3
 }
 
 @mem.no_heap
-pub pure fn sync_sched_done_wake_needed(prev_state Int) Bool
+pub pure fn sync_sched_done_wake_needed(prev_state int) bool
     ensures result == (prev_state == 2)
 {
     prev_state == 2
@@ -276,7 +276,7 @@ pub pure fn sync_sched_done_wake_needed(prev_state Int) Bool
 
 /// Bounded 64-hop direct chaining guard (`proofs/lean4/RtSchedVelocitySoundness.lean`).
 @mem.no_heap
-pub pure fn sync_sched_chain_can_continue(hops Int, max_hops Int, preempt_flag Int, has_fair_global Bool) Bool
+pub pure fn sync_sched_chain_can_continue(hops int, max_hops int, preempt_flag int, has_fair_global bool) bool
     requires 0 <= hops && 1 <= max_hops && max_hops <= 64
     ensures result == (hops < max_hops && preempt_flag == 0 && !has_fair_global)
 {
@@ -288,19 +288,19 @@ pub pure fn sync_sched_chain_can_continue(hops Int, max_hops Int, preempt_flag I
 /// are all simultaneously empty/clear (`proofs/lean4/RtSchedVelocitySoundness.lean`).
 @mem.no_heap
 pub pure fn sync_sched_solo_yield_fast(
-    local_runnext Int,
-    priv_count Int,
-    head Int,
-    tail Int,
-    main_runnext Int,
-    main_enq Int,
-    main_deq Int,
-    ext_runnable Int,
-    preempt_flag Int
-) Bool
+    local_runnext int,
+    priv_count int,
+    head int,
+    tail int,
+    main_runnext int,
+    main_enq int,
+    main_deq int,
+    ext_runnable int,
+    preempt_flag int
+) bool
     ensures result == (
     local_runnext == 0 && priv_count <= 0 && head >= tail
-    && main_runnext == 0 && main_enq == main_deq && ext_runnable <= 0 && preempt_flag == 0
+        && main_runnext == 0 && main_enq == main_deq && ext_runnable <= 0 && preempt_flag == 0
 )
 {
     local_runnext == 0 && priv_count <= 0 && head >= tail
@@ -308,7 +308,7 @@ pub pure fn sync_sched_solo_yield_fast(
 }
 
 @mem.no_heap
-pub pure fn sync_sched_is_inj_shard_id(vid Int, nw Int) Bool
+pub pure fn sync_sched_is_inj_shard_id(vid int, nw int) bool
     requires 1 <= nw && nw <= 64
     ensures result == (vid >= nw && vid < nw + 8)
 {
@@ -316,14 +316,14 @@ pub pure fn sync_sched_is_inj_shard_id(vid Int, nw Int) Bool
 }
 
 @mem.no_heap
-pub pure fn sync_sched_is_ext_q_id(vid Int, nw Int) Bool
+pub pure fn sync_sched_is_ext_q_id(vid int, nw int) bool
     requires 1 <= nw && nw <= 64
     ensures result == (vid == nw + 8)
 {
     vid == nw + 8
 }
 
-pub pure fn rt_sync_abi_version() Int
+pub pure fn rt_sync_abi_version() int
     ensures result == 44
 {
     44

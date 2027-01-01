@@ -11,10 +11,10 @@ impl LinExpr {
     pure fn hit_by_clear(
         self,
         target Text,
-        reset_own_binding Bool,
-        reset_own_len Bool,
-        reset_nested Bool
-    ) Bool {
+        reset_own_binding bool,
+        reset_own_len bool,
+        reset_nested bool
+    ) bool {
         var i = 0
         while i < self.terms.len() {
             if ext_key_hit_by_clear(
@@ -28,7 +28,7 @@ impl LinExpr {
     }
 
     /// True iff `self` and `other` have identical normalized linear variable terms (modulo `const_val`).
-    pub pure fn same_terms(self, other LinExpr) Bool {
+    pub pure fn same_terms(self, other LinExpr) bool {
         match self.sub(other) {
             Some(d) => d.is_const()
             None => false
@@ -41,7 +41,7 @@ impl LinExpr {
         LinExpr.eval_term_interval_d(name, env, 0)
     }
 
-    pure fn eval_term_interval_d(name Text, env L0Env, depth Int) Interval {
+    pure fn eval_term_interval_d(name Text, env L0Env, depth int) Interval {
         if depth > 16 { return Interval.top() }
         if name.starts_with("#mul:") {
             return eval_mul_sym_interval_d(name, env, v_inc(depth))
@@ -88,7 +88,7 @@ impl LinExpr {
         lin_env L0Env,
         all_params List[Text],
         inout_params List[Text]
-    ) Bool {
+    ) bool {
         discard inout_params
         var i = 0
         while i < self.terms.len() {
@@ -112,7 +112,7 @@ pub pure fn extract_var_or_field_plus_const(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env
-) Option[(Text, Int)] {
+) Option[(Text, int)] {
     match extract_var_plus_const(arena, eid, env) {
         Some(v) => { return Some(v) }
         None => {}
@@ -166,7 +166,7 @@ pub pure fn record_span_len_field(dst_key Text, iv Interval, sl_opt Option[LinEx
 
 impl L0Env {
     /// True iff `self` records `key` as non-int OR (`key` is not tagged int-scalar AND `root` is non-int).
-    pure fn field_is_non_int(self, key Text, root Text) Bool {
+    pure fn field_is_non_int(self, key Text, root Text) bool {
         list_has_text(self.ext.non_int_vars, key)
             || (!list_has_text(self.ext.int_scalar_vars, key) && list_has_text(self.ext.non_int_vars, root))
     }
@@ -225,7 +225,7 @@ impl L0Env {
     pure fn sym_exec_leaf_diff_cmp(
         self,
         diff LinExpr,
-        op_tag UInt8
+        op_tag u8
     ) Option[AtomicCheckRes] {
         let ndiff = diff.normalize_unmut_old_terms(self)
         let dr = eval_diff_against_zero(ndiff.eval_interval(self), op_tag)
@@ -262,7 +262,7 @@ impl L0Env {
 
     /// Proves a 2-variable difference comparison `dp.lhs - dp.rhs + dp.offset <op> 0` via 3-hop
     /// `rel_le ∪ local_rel_le` (plus `eq_len` target substitution).
-    pure fn check_rel_diff_pair_3hop(self, dp DiffPair, op_tag UInt8) Option[AtomicCheckRes] {
+    pure fn check_rel_diff_pair_3hop(self, dp DiffPair, op_tag u8) Option[AtomicCheckRes] {
         let le_ok = match best_rel_le_3hop_eq_len(self, dp.lhs, dp.rhs) {
             Some(d) => match v_checked_add(d, dp.offset) { Some(s) => s <= 0, None => false }
             None => false
@@ -391,8 +391,8 @@ pure fn expr_to_cur_state_lin(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    allow_result Bool,
-    depth Int
+    allow_result bool,
+    depth int
 ) Option[LinExpr] {
     if depth > 16 || !eid.is_some() { return None }
     match extract_len_target_name_in_env(arena, eid, env) {
@@ -495,7 +495,7 @@ pure fn expr_to_cur_state_lin(
 
 /// True iff `lin` contains any mutated non-`#len:` scalar or field term (disallowed in `ensures`
 /// because `l0_contracts.taut` binds entry-state parameter symbols via `active_entry_env`).
-pure fn lin_has_mutated_scalar_term(lin LinExpr, env L0Env) Bool {
+pure fn lin_has_mutated_scalar_term(lin LinExpr, env L0Env) bool {
     var i = 0
     while i < lin.terms.len() {
         let nm = lin.terms[i].name
@@ -518,7 +518,7 @@ pure fn expr_to_lin_for_contract(
     eid syntax.ExprId,
     lin_env L0Env,
     ret_lin_opt Option[LinExpr],
-    allow_result Bool
+    allow_result bool
 ) Option[LinExpr] {
     match expr_to_lin(arena, eid, lin_env, ret_lin_opt, allow_result, 0) {
         Some(v) => Some(v)
@@ -554,7 +554,7 @@ pure fn rewrite_lin_result_keys(
     diff LinExpr,
     arena syntax.AstArena,
     ret_eid syntax.ExprId,
-    allow_result Bool,
+    allow_result bool,
     env L0Env
 ) LinExpr {
     if !allow_result { return diff }
@@ -579,7 +579,7 @@ pure fn rewrite_lin_result_keys(
 
 /// Tightest upper bound on `lhs - rhs` via 3-hop `rel_le ∪ local_rel_le` plus `eq_len` target aliasing
 /// (if `rhs == "#len:<arr>"` and `eq_len(v, arr)`, `lhs - v` is mathematically identical to `lhs - #len:<arr>`).
-pure fn best_rel_le_3hop_eq_len(env L0Env, lhs Text, rhs Text) Option[Int] {
+pure fn best_rel_le_3hop_eq_len(env L0Env, lhs Text, rhs Text) Option[int] {
     var best = env.best_rel_le_3hop(lhs, rhs)
     if rhs.starts_with("#len:") && rhs.len() > 5 {
         let arr = rhs[5..rhs.len()]
@@ -625,10 +625,10 @@ pure fn best_rel_le_3hop_eq_len(env L0Env, lhs Text, rhs Text) Option[Int] {
 pure fn check_lin_fact_cmp(
     arena syntax.AstArena,
     ret_eid syntax.ExprId,
-    allow_result Bool,
+    allow_result bool,
     env L0Env,
     diff LinExpr,
-    op_tag UInt8
+    op_tag u8
 ) Option[AtomicCheckRes] {
     let rdiff = rewrite_lin_result_keys(diff, arena, ret_eid, allow_result, env)
     let ndiff = rdiff.normalize_unmut_old_terms(env)
@@ -721,7 +721,7 @@ pure fn refine_subst_or_cur_lin_cmp(
     rhs_eid syntax.ExprId,
     eff_snames List[Text],
     eff_sexprs List[syntax.ExprId],
-    op_tag UInt8,
+    op_tag u8,
     inout env L0Env
 ) {
     let ll_opt = if eff_snames.len() == 0 {
@@ -783,7 +783,7 @@ pure fn refine_subst_or_cur_lin_cmp(
 pub pure fn check_len_pair_ne_pred(
     arena syntax.AstArena,
     en syntax.ExprNode,
-    op_tag UInt8,
+    op_tag u8,
     env L0Env
 ) Option[AtomicCheckRes] {
     if op_tag != syntax.BinOpKind.BinEq.tag() && op_tag != syntax.BinOpKind.BinNe.tag() { return None }
@@ -804,8 +804,8 @@ pure fn collect_forall_var_deps(
     arena syntax.AstArena,
     en syntax.ExprNode,
     inout out List[Text],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if en.args.len() != 1 || !en.lhs.is_some() { return true }
     let u1 = collect_expr_var_deps(arena, en.args[0], out, v_inc(depth))
     var sub List[Text] = []
@@ -826,8 +826,8 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         en syntax.ExprNode,
-        op_tag UInt8,
-        allow_result Bool,
+        op_tag u8,
+        allow_result bool,
         types TypeTable
     ) Option[AtomicCheckRes] {
         let lhs_rf = !expr_is_ident_named(arena, en.lhs, "result") && expr_is_result_or_field(arena, en.lhs)

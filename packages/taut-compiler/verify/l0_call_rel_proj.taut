@@ -6,7 +6,7 @@
 import std.text
 import taut_compiler.syntax
 
-pure fn key_mentions_src_var(k Text, src_var Text) Bool {
+pure fn key_mentions_src_var(k Text, src_var Text) bool {
     if k == src_var { return true }
     let pfx = src_var ++ "."
     if k.starts_with(pfx) && k.len() > pfx.len() { return true }
@@ -31,7 +31,7 @@ pure fn rename_src_var_key(k Text, src_var Text, target_var Text) Text {
     k
 }
 
-pure fn rename_lin_src_var(lin LinExpr, src_var Text, target_var Text) (Bool, LinExpr) {
+pure fn rename_lin_src_var(lin LinExpr, src_var Text, target_var Text) (bool, LinExpr) {
     var acc = LinExpr.constant(lin.const_val)
     var hit = false
     var i = 0
@@ -53,7 +53,7 @@ pure fn term_preserved_by_self_ensures(
     base_key Text,
     saved_sc_paths List[Text],
     saved_paths List[Text]
-) Bool {
+) bool {
     term_preserved_by_self_ensures_d(raw_t, base_key, saved_sc_paths, saved_paths, 0)
 }
 
@@ -62,8 +62,8 @@ pure fn term_preserved_by_self_ensures_d(
     base_key Text,
     saved_sc_paths List[Text],
     saved_paths List[Text],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 16 { return false }
     if raw_t.starts_with("#old_len:") { return true }
     let (is_mul, ma, mb) = split_mul_sym_key(raw_t)
@@ -246,8 +246,8 @@ pure fn subst_req_clause_holds(
     snames List[Text],
     sexprs List[syntax.ExprId],
     env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 12 || !cid.is_some() {
         return false
     }
@@ -379,7 +379,7 @@ pure fn refine_ensures_non_old_conjuncts(
     arena syntax.AstArena,
     cid syntax.ExprId,
     inout req_env L0Env,
-    depth Int
+    depth int
 ) {
     if depth > 32 || !cid.is_some() { return }
     match arena_get_expr(arena, cid) {
@@ -403,7 +403,7 @@ pure fn refine_ensures_non_old_conjuncts_subst(
     post_n List[Text],
     post_e List[syntax.ExprId],
     inout tmp_env L0Env,
-    depth Int
+    depth int
 ) {
     if depth > 32 || !cid.is_some() { return }
     match arena_get_expr(arena, cid) {
@@ -491,8 +491,7 @@ impl L0Verifier {
         let rhead = if !rhead_tid.is_empty() { rhead_tid } else { self.ast_type_head_name(arena, md.ret_ty) }
         let is_int = rty.is_int_scalar() || rty.is_repr_unit_enum(types)
             || is_scalar_int_type_head(rhead, types)
-        let is_i64 = rty.kind.match(TyKind.TyInt | TyKind.TyInt64)
-            || canonical_prim_type_name(rhead).match("Int" | "Int64")
+        let is_i64 = rty.kind.match(TyKind.TyInt | TyKind.TyInt64) || canonical_prim_type_name(rhead).match("Int" | "Int64")
         let is_non_int = rty.kind.is_float_scalar()
         if is_int || is_non_int {
             tmp_env.record_var_type_tags("result", is_int, is_i64, false, is_non_int)
@@ -624,9 +623,9 @@ pure fn expr_is_proven_int_for_lin(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    ret_is_int_dom Bool,
-    depth Int
-) Bool {
+    ret_is_int_dom bool,
+    depth int
+) bool {
     if depth > 12 || !eid.is_some() {
         return false
     }
@@ -660,9 +659,9 @@ pure fn expr_is_proven_int_for_lin(
                 && expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth))
             syntax.ExprKind.ExBinary => en.bin_op.match(
                 syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
-                | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
-                | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
-                | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+                    | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                    | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                    | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
             ) && expr_is_proven_int_for_lin(arena, en.lhs, env, ret_is_int_dom, v_inc(depth))
                 && expr_is_proven_int_for_lin(arena, en.rhs, env, ret_is_int_dom, v_inc(depth))
             syntax.ExprKind.ExMethodCall => {
@@ -792,7 +791,7 @@ pure fn pure_bool_call_key(
 
 /// Extracts immutable upper-bound field name from `depth > self.<field>` / `depth >= self.<field>`
 /// (disjunction-only, e.g. `if depth > self.max_depth || ... { return ... }`).
-pure fn extract_rec_self_field_guard(a syntax.AstArena, cond syntax.ExprId, pnm Text, d Int) Option[Text] {
+pure fn extract_rec_self_field_guard(a syntax.AstArena, cond syntax.ExprId, pnm Text, d int) Option[Text] {
     if d > 8 || !cond.is_some() { return None }
     let en = match arena_get_expr(a, cond) { Some(v) => v, None => { return None } }
     if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return None }
@@ -869,7 +868,7 @@ pure fn unwrap_int_cast_or_raw(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    depth Int
+    depth int
 ) syntax.ExprId {
     if depth > 8 {
         return eid
@@ -901,7 +900,7 @@ pure fn ag_stmts_collect_callees(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
     inout out List[Text],
-    depth Int
+    depth int
 ) {
     if depth > 14 { return }
     var i = 0

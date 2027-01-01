@@ -6,19 +6,19 @@ import std.text as builder
 import std.crypto
 pub import std.encoding.base64.{base64_encode}
 
-pub const WS_OP_CONT   Int = 0
-pub const WS_OP_TEXT   Int = 1
-pub const WS_OP_BINARY Int = 2
-pub const WS_OP_CLOSE  Int = 8
-pub const WS_OP_PING   Int = 9
-pub const WS_OP_PONG   Int = 10
+pub const WS_OP_CONT   int = 0
+pub const WS_OP_TEXT   int = 1
+pub const WS_OP_BINARY int = 2
+pub const WS_OP_CLOSE  int = 8
+pub const WS_OP_PING   int = 9
+pub const WS_OP_PONG   int = 10
 
 pub record WsFrame {
-    pub fin      Bool
-    pub opcode   Int
-    pub masked   Bool
+    pub fin      bool
+    pub opcode   int
+    pub masked   bool
     pub payload  Text
-    pub consumed Int
+    pub consumed int
 }
 
 /// Pure Taut RFC 3174 SHA-1 returning 20-byte `Bytes` digest (delegates to `std.crypto`).
@@ -53,7 +53,7 @@ pub pure fn ws_upgrade_response(client_key Text) Text {
     "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " ++ accept ++ "\r\n\r\n"
 }
 
-pure fn _ws_encode_frame_impl(opcode Int, payload Text, masked Bool, mask_key Int) Bytes {
+pure fn _ws_encode_frame_impl(opcode int, payload Text, masked bool, mask_key int) Bytes {
     let pbytes = text_to_bytes(payload)
     let plen = pbytes.len()
     let init_cap = if plen > 9223372036854775807 - 16 { plen } else { plen + 16 }
@@ -91,7 +91,7 @@ pure fn _ws_encode_frame_impl(opcode Int, payload Text, masked Bool, mask_key In
     while i < plen
         invariant 0 <= i && i <= plen && len(mask_arr) == 4
     {
-        let raw_b = bytes_get(pbytes, i).as(Int)
+        let raw_b = bytes_get(pbytes, i).as(int)
         let b = if masked { raw_b ^ mask_arr[i & 3] } else { raw_b }
         out = bytes_push(out, b)
         i += 1
@@ -100,12 +100,12 @@ pure fn _ws_encode_frame_impl(opcode Int, payload Text, masked Bool, mask_key In
 }
 
 /// Encodes an RFC 6455 WebSocket frame. Pass `masked = true` for client->server frames.
-pub pure fn ws_encode_frame(opcode Int, payload Text, masked Bool, mask_key Int) Bytes {
+pub pure fn ws_encode_frame(opcode int, payload Text, masked bool, mask_key int) Bytes {
     _ws_encode_frame_impl(opcode, payload, masked, mask_key)
 }
 
 /// Decodes an RFC 6455 WebSocket frame from `buf` starting at byte offset `start`.
-pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text]
+pub pure fn ws_decode_frame(buf Bytes, start int) Result[WsFrame, Text]
     ensures match result {
     Ok(f) => start >= 0 && f.opcode >= 0 && f.opcode <= 15 && f.consumed >= 2 && f.consumed <= len(buf)
     Err(_) => true
@@ -115,8 +115,8 @@ pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text]
     if start < 0 || start > blen || blen - start < 2 {
         return Err("incomplete websocket frame header")
     }
-    let b0 = bytes_get(buf, start).as(Int)
-    let b1 = bytes_get(buf, start + 1).as(Int)
+    let b0 = bytes_get(buf, start).as(int)
+    let b1 = bytes_get(buf, start + 1).as(int)
     let fin = (b0 & 128) != 0
     let opcode = b0 & 15
     let masked = (b1 & 128) != 0
@@ -126,13 +126,13 @@ pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text]
         if blen - pos < 2 {
             return Err("incomplete 16-bit websocket length")
         }
-        plen = ((bytes_get(buf, pos).as(Int)) << 8) | (bytes_get(buf, pos + 1).as(Int))
+        plen = ((bytes_get(buf, pos).as(int)) << 8) | (bytes_get(buf, pos + 1).as(int))
         pos += 2
     } else if plen == 127 {
         if blen - pos < 8 {
             return Err("incomplete 64-bit websocket length")
         }
-        let msb = bytes_get(buf, pos).as(Int)
+        let msb = bytes_get(buf, pos).as(int)
         if msb >= 128 {
             return Err("invalid negative websocket payload length")
         }
@@ -141,7 +141,7 @@ pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text]
         while k < 8
             invariant 1 <= k && k <= 8 && pos >= start + 2 && blen - pos >= 8 && blen == buf.len()
         {
-            plen = wrapping { (plen << 8) | (bytes_get(buf, pos + k).as(Int)) }
+            plen = wrapping { (plen << 8) | (bytes_get(buf, pos + k).as(int)) }
             k += 1
         }
         if plen < 0 {
@@ -157,10 +157,10 @@ pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text]
         if blen - pos < 4 {
             return Err("incomplete websocket mask key")
         }
-        mask_arr[0] = bytes_get(buf, pos).as(Int)
-        mask_arr[1] = bytes_get(buf, pos + 1).as(Int)
-        mask_arr[2] = bytes_get(buf, pos + 2).as(Int)
-        mask_arr[3] = bytes_get(buf, pos + 3).as(Int)
+        mask_arr[0] = bytes_get(buf, pos).as(int)
+        mask_arr[1] = bytes_get(buf, pos + 1).as(int)
+        mask_arr[2] = bytes_get(buf, pos + 2).as(int)
+        mask_arr[3] = bytes_get(buf, pos + 3).as(int)
         pos += 4
     }
     if pos < start + 2 || pos > blen || plen < 0 || blen - pos < plen {
@@ -172,7 +172,7 @@ pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text]
         invariant 0 <= i && i <= plen && len(mask_arr) == 4
         invariant pos >= start + 2 && pos <= blen && plen <= blen - pos && blen == buf.len()
     {
-        let rb = bytes_get(buf, pos + i).as(Int)
+        let rb = bytes_get(buf, pos + i).as(int)
         let b = if masked { rb ^ mask_arr[i & 3] } else { rb }
         out = bytes_push(out, b)
         i += 1

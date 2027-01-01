@@ -18,14 +18,16 @@
   ]);
 
   const TAUT_BUILTIN_TYPES = new Set([
-    "Int", "Int8", "Int16", "Int32", "Int64", "UInt8",
-    "UInt16", "UInt32", "UInt64", "USize", "Float", "Float16",
-    "Float32", "Float64", "BFloat16", "Float32x4", "Float32x8", "Float64x4",
-    "Int32x4", "Int64x4", "UInt8x16", "Bool", "Text", "Bytes",
-    "Unit", "Any", "Self", "List", "Map", "Set",
-    "OrderedMap", "OrderedSet", "Deque", "Heap", "Store", "Handle",
-    "CyclicGraph", "Option", "Result", "Future", "AsyncIterator", "Matrix",
-    "Tensor", "StateMachine", "Ptr", "MutPtr", "CVoid"
+    "int", "i8", "i16", "i32", "i64", "isize",
+    "u8", "byte", "u16", "u32", "u64", "usize",
+    "float", "f16", "bf16", "f32", "f64", "bool",
+    "char", "Nat", "Int", "Rat", "Real", "Prop",
+    "Float32x4", "Float32x8", "Float64x4", "Int32x4", "Int64x4", "UInt8x16",
+    "Text", "Bytes", "Unit", "Any", "Self", "List",
+    "Map", "Set", "OrderedMap", "OrderedSet", "Deque", "Heap",
+    "Store", "Handle", "CyclicGraph", "Option", "Result", "Future",
+    "AsyncIterator", "Matrix", "Tensor", "StateMachine", "Ptr", "MutPtr",
+    "CVoid"
   ]);
 /* END AUTO-GENERATED:TAUT_LEXER */
 

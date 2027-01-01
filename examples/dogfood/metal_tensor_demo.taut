@@ -15,44 +15,44 @@ import taut_gpu.metal as gpu
 
 @gpu.struct("std430")
 pub record MatMulDims {
-    m    UInt32
-    n    UInt32
-    k    UInt32
-    _pad UInt32
+    m    u32
+    n    u32
+    k    u32
+    _pad u32
 }
 
 @gpu.kernel
 pub fn matmul_kernel(
-    a List[Float32],
-    b List[Float32],
-    inout c List[Float32],
+    a List[f32],
+    b List[f32],
+    inout c List[f32],
     dims MatMulDims,
 ) {
     let row = gpu_global_id_y()
     let col = gpu_global_id_x()
-    if row < (dims.m.as(Int)) && col < (dims.n.as(Int)) {
-        var acc Float32 = 0.0
+    if row < (dims.m.as(int)) && col < (dims.n.as(int)) {
+        var acc f32 = 0.0
         var p = 0
-        while p < (dims.k.as(Int)) {
-            acc = acc + a[row * (dims.k.as(Int)) + p] * b[p * (dims.n.as(Int)) + col]
+        while p < (dims.k.as(int)) {
+            acc = acc + a[row * (dims.k.as(int)) + p] * b[p * (dims.n.as(int)) + col]
             p += 1
         }
-        c[row * (dims.n.as(Int)) + col] = acc
+        c[row * (dims.n.as(int)) + col] = acc
     }
 }
 
 @gpu.kernel("elementwise")
-pub fn add_bias(x List[Float32], bias List[Float32], inout out List[Float32], total UInt32) {
+pub fn add_bias(x List[f32], bias List[f32], inout out List[f32], total u32) {
     let i = gpu_global_id_x()
-    if i < (total.as(Int)) {
+    if i < (total.as(int)) {
         out[i] = x[i] + bias[i]
     }
 }
 
 @gpu.kernel("elementwise")
-pub fn relu_act(x List[Float32], inout out List[Float32], total UInt32) {
+pub fn relu_act(x List[f32], inout out List[f32], total u32) {
     let i = gpu_global_id_x()
-    if i < (total.as(Int)) {
+    if i < (total.as(int)) {
         let v = x[i]
         out[i] = if v > 0.0f32 { v } else { 0.0 }
     }
@@ -62,22 +62,22 @@ pub fn relu_act(x List[Float32], inout out List[Float32], total UInt32) {
 /// aliases transient VRAM buffers, and fuses `add_bias + relu_act` into a single MSL/WGSL kernel!
 @gpu.graph
 pub fn mlp_layer_graph(
-    a List[Float32],
-    b List[Float32],
-    bias List[Float32],
+    a List[f32],
+    b List[f32],
+    bias List[f32],
     dims MatMulDims,
-    total UInt32,
-) List[Float32] {
-    var mm List[Float32] = List.filled(16, 0.0)
-    var biased List[Float32] = List.filled(16, 0.0)
-    var act List[Float32] = List.filled(16, 0.0)
+    total u32,
+) List[f32] {
+    var mm List[f32] = List.filled(16, 0.0)
+    var biased List[f32] = List.filled(16, 0.0)
+    var act List[f32] = List.filled(16, 0.0)
     matmul_kernel(a, b, mm, dims)
     add_bias(mm, bias, biased, total)
     relu_act(biased, act, total)
     act
 }
 
-pure fn pack_u32_le_bytes(v0 Int, v1 Int, v2 Int, v3 Int) Bytes {
+pure fn pack_u32_le_bytes(v0 int, v1 int, v2 int, v3 int) Bytes {
     var bs = Bytes.filled(16, 0)
     bs.write_u32_le(0, v0)
     bs.write_u32_le(4, v1)
@@ -86,7 +86,7 @@ pure fn pack_u32_le_bytes(v0 Int, v1 Int, v2 Int, v3 Int) Bytes {
     bs
 }
 
-pub fn main() Int {
+pub fn main() int {
     let ok_init = gpu.gpu_init()
     if !ok_init {
         io.println("ERROR: Metal GPU device unavailable")
@@ -96,16 +96,16 @@ pub fn main() Int {
     io.println("Metal GPU Device : " ++ gpu.gpu_device_name())
 
     // Build 4x4 matrices A, B and bias (with negative values to test fused ReLU)
-    let zero Float32 = 0.0
-    var a_data List[Float32] = List.filled(16, zero)
-    var b_data List[Float32] = List.filled(16, zero)
-    var bias_data List[Float32] = List.filled(16, zero)
+    let zero f32 = 0.0
+    var a_data List[f32] = List.filled(16, zero)
+    var b_data List[f32] = List.filled(16, zero)
+    var bias_data List[f32] = List.filled(16, zero)
     var idx = 0
     while idx < 16 {
-        a_data[idx] = ((idx + 1).as(Float)).as!(Float32)
-        b_data[idx] = (((idx % 4) + 1).as(Float)).as!(Float32)
+        a_data[idx] = ((idx + 1).as(float)).as!(f32)
+        b_data[idx] = (((idx % 4) + 1).as(float)).as!(f32)
         let bv = if idx % 3 == 0 { -500 } else { 10 }
-        bias_data[idx] = (bv.as(Float)).as!(Float32)
+        bias_data[idx] = (bv.as(float)).as!(f32)
         idx += 1
     }
 
@@ -138,7 +138,7 @@ pub fn main() Int {
     let ok1 = pipe_mm.dispatch4(buf_a, buf_b, buf_mm, buf_dims, 4, 4, 1)
     let ok2 = pipe_fused.dispatch4(buf_mm, buf_bias, buf_out, buf_total, 16, 1, 1)
 
-    var gpu_out List[Float32] = List.filled(16, 0.0)
+    var gpu_out List[f32] = List.filled(16, 0.0)
     let read_bytes = buf_out.read_into_f32(gpu_out)
 
     // Linear typestate cleanup (statically verified zero VRAM leaks!)
@@ -161,8 +161,8 @@ pub fn main() Int {
     var matches = 0
     var i = 0
     while i < 16 {
-        let cv = ((cpu_out.data[i].as(Float)).as!(Int))
-        let gv = ((gpu_out[i].as(Float)).as!(Int))
+        let cv = ((cpu_out.data[i].as(float)).as!(int))
+        let gv = ((gpu_out[i].as(float)).as!(int))
         if cv != gv {
             io.println("MISMATCH at " ++ text.from_int(i) ++ ": cpu=" ++ text.from_int(cv) ++ " gpu=" ++ text.from_int(gv))
             return 3
@@ -171,6 +171,6 @@ pub fn main() Int {
         i += 1
     }
     io.println("Dispatched       : matmul_kernel (4x4) + fused add_bias__fused__relu_act (16 threads)")
-    io.println("CPU == Metal GPU : " ++ text.from_int(matches) ++ "/16 elements bit-exact! [0]=" ++ text.from_int(((gpu_out[0].as(Float)).as!(Int))) ++ ", [1]=" ++ text.from_int(((gpu_out[1].as(Float)).as!(Int))) ++ ", [15]=" ++ text.from_int(((gpu_out[15].as(Float)).as!(Int))))
+    io.println("CPU == Metal GPU : " ++ text.from_int(matches) ++ "/16 elements bit-exact! [0]=" ++ text.from_int(((gpu_out[0].as(float)).as!(int))) ++ ", [1]=" ++ text.from_int(((gpu_out[1].as(float)).as!(int))) ++ ", [15]=" ++ text.from_int(((gpu_out[15].as(float)).as!(int))))
     0
 }

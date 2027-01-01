@@ -6,7 +6,7 @@ import std.text
 import std.verify
 import taut_gpu.tile
 
-pure fn gg_stage_to_tile_kernel(idx Int, st FusedStage) tile.TileKernelSpec
+pure fn gg_stage_to_tile_kernel(idx int, st FusedStage) tile.TileKernelSpec
     requires idx >= 0
 {
     let tid = tile.TileOpId.from(idx)
@@ -114,7 +114,7 @@ pure fn gg_stage_to_tile_kernel(idx Int, st FusedStage) tile.TileKernelSpec
     }
 }
 
-pure fn gg_emit_extra_msl_ops(b text.TextBuilder, g GraphModule, st FusedStage) Bool {
+pure fn gg_emit_extra_msl_ops(b text.TextBuilder, g GraphModule, st FusedStage) bool {
     match st.kind {
         FsSingle => {
             let kn = tile.tile_sanitize_ident(st.entry_name)
@@ -252,7 +252,7 @@ impl CompiledGraph {
 
     /// Emits verified Apple Metal MSL kernel bodies (`start_row_arg=true` for non-tile `--emit-msl`).
     @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
-    pub pure fn emit_msl_body_ex(self, start_row_arg Bool) Result[Text, Text] {
+    pub pure fn emit_msl_body_ex(self, start_row_arg bool) Result[Text, Text] {
         let tm = self.to_tile_module()
         let rep = tile.TileVerifier.default_verifier().verify_module(tm, tile.TtMsl)
         if !rep.ok {
@@ -312,7 +312,7 @@ impl CompiledGraph {
 
     /// Emits verified NVIDIA CUDA or AMD HIP kernel bodies without headers.
     @verify.lean("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_codegen_emit_contract")
-    pub pure fn emit_cuda_body_ex(self, target tile.TileTarget, start_row_arg Bool) Result[Text, Text] {
+    pub pure fn emit_cuda_body_ex(self, target tile.TileTarget, start_row_arg bool) Result[Text, Text] {
         let tm = self.to_tile_module()
         let rep = tile.TileVerifier.default_verifier().verify_module(tm, target)
         if !rep.ok {

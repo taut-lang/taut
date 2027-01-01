@@ -11,39 +11,39 @@ import std.math.fft
 import std.mem
 import std.verify
 
-pub const DEFAULT_ROPE_BASE Float = 10000.0
-pub const DEFAULT_RMS_EPS Float32 = 1e-5f32
-pub const DEFAULT_LOGIT_SOFTCAP Float32 = 30.0f32
+pub const DEFAULT_ROPE_BASE float = 10000.0
+pub const DEFAULT_RMS_EPS f32 = 1e-5f32
+pub const DEFAULT_LOGIT_SOFTCAP f32 = 30.0f32
 
-const LN2_F64 Float = 0.6931471805599453
-const SQRT2_F64 Float = 1.4142135623730951
-const INV_SQRT2_F64 Float = 0.7071067811865476
-const LN2_F32 Float32 = 0.69314718f32
-const MAX_BUF_ELEMS Int = 4194304
-const MAX_ROPE_POS Int = 4096
-const MAX_HEAD_DIM Int = 256
-const MAX_NORM_DIM Int = 512
+const LN2_F64 float = 0.6931471805599453
+const SQRT2_F64 float = 1.4142135623730951
+const INV_SQRT2_F64 float = 0.7071067811865476
+const LN2_F32 f32 = 0.69314718f32
+const MAX_BUF_ELEMS int = 4194304
+const MAX_ROPE_POS int = 4096
+const MAX_HEAD_DIM int = 256
+const MAX_NORM_DIM int = 512
 
 // =========================================================================
 // 1. Strongly-Typed Nominal Domain Types
 // =========================================================================
 
 @derive(Eq, Ord, Hash)
-pub type HeadDim = Int where self >= 2 && self <= 256 && (self % 2) == 0
+pub type HeadDim = int where self >= 2 && self <= 256 && (self % 2) == 0
 
 @derive(Eq, Ord, Hash)
-pub type SeqPos = Int where self >= 0 && self <= 4096
+pub type SeqPos = int where self >= 0 && self <= 4096
 
 // =========================================================================
 // 2. Contract-Bearing Buffer & Vector Kernels (`@verify.checkfree`)
 // =========================================================================
 
 @verify.checkfree
-pub pure fn zeros_f32(n Int) List[Float32]
+pub pure fn zeros_f32(n int) List[f32]
     requires n >= 0 && n <= MAX_BUF_ELEMS
     ensures result.len() == n
 {
-    var out List[Float32] = []
+    var out List[f32] = []
     var i = 0
     while i < n
         invariant i >= 0 && i <= n && out.len() == i
@@ -55,11 +55,11 @@ pub pure fn zeros_f32(n Int) List[Float32]
 }
 
 @verify.checkfree
-pub pure fn zeros_int(n Int) List[Int]
+pub pure fn zeros_int(n int) List[int]
     requires n >= 0 && n <= MAX_BUF_ELEMS
     ensures result.len() == n
 {
-    var out List[Int] = []
+    var out List[int] = []
     var i = 0
     while i < n
         invariant i >= 0 && i <= n && out.len() == i
@@ -71,7 +71,7 @@ pub pure fn zeros_int(n Int) List[Int]
 }
 
 @verify.checkfree
-pub pure fn fill_zero_f32(inout buf List[Float32])
+pub pure fn fill_zero_f32(inout buf List[f32])
     requires buf.len() <= MAX_BUF_ELEMS
     ensures buf.len() == old(buf.len())
 {
@@ -86,7 +86,7 @@ pub pure fn fill_zero_f32(inout buf List[Float32])
 }
 
 @verify.checkfree
-pub pure fn all_finite_f32(xs List[Float32]) Bool
+pub pure fn all_finite_f32(xs List[f32]) bool
     requires xs.len() <= MAX_BUF_ELEMS
     ensures xs.len() > 0 || result
 {
@@ -95,7 +95,7 @@ pub pure fn all_finite_f32(xs List[Float32]) Bool
     while i < n
         invariant i >= 0 && i <= n
     {
-        if !xs[i].as(Float).is_finite() {
+        if !xs[i].as(float).is_finite() {
             return false
         }
         i += 1
@@ -107,18 +107,18 @@ pub pure fn all_finite_f32(xs List[Float32]) Bool
 @verify.checkfree
 @verify.lean("proofs/lean4/TautAiDosaMuonSoundness.lean#thm_dot_slice_contract")
 pub pure fn dot_slice(
-    a List[Float32],
-    ai Int,
-    b List[Float32],
-    bi Int,
-    n Int,
-) Float32
+    a List[f32],
+    ai int,
+    b List[f32],
+    bi int,
+    n int,
+) f32
     requires ai >= 0 && ai <= MAX_BUF_ELEMS && bi >= 0 && bi <= MAX_BUF_ELEMS
     requires n >= 1 && n <= MAX_NORM_DIM
     requires ai + n <= a.len() && bi + n <= b.len()
 {
-    var acc0 Float32 = 0.0f32
-    var acc1 Float32 = 0.0f32
+    var acc0 f32 = 0.0f32
+    var acc1 f32 = 0.0f32
     var i = 0
     while i + 4 <= n
         invariant i >= 0 && i <= n
@@ -127,7 +127,7 @@ pub pure fn dot_slice(
         acc1 = acc1 + a[ai + i + 2] * b[bi + i + 2] + a[ai + i + 3] * b[bi + i + 3]
         i += 4
     }
-    var sum Float32 = acc0 + acc1
+    var sum f32 = acc0 + acc1
     while i < n
         invariant i >= 0 && i <= n
     {
@@ -140,12 +140,12 @@ pub pure fn dot_slice(
 /// 4-wide unrolled AXPY (`y[y_off + i] += scale * x[x_off + i]`) with zero traps.
 @verify.checkfree
 pub pure fn axpy_slice(
-    inout y List[Float32],
-    y_off Int,
-    scale Float32,
-    x List[Float32],
-    x_off Int,
-    n Int,
+    inout y List[f32],
+    y_off int,
+    scale f32,
+    x List[f32],
+    x_off int,
+    n int,
 )
     requires y_off >= 0 && y_off <= MAX_BUF_ELEMS && x_off >= 0 && x_off <= MAX_BUF_ELEMS
     requires n >= 1 && n <= MAX_NORM_DIM
@@ -177,11 +177,11 @@ pub pure fn axpy_slice(
 
 @mem.no_heap
 @verify.checkfree
-pub pure fn abs_f32(x Float32) Float32
+pub pure fn abs_f32(x f32) f32
     ensures result >= 0.0f32
 {
     if x < 0.0f32 {
-        let neg Float32 = 0.0f32 - x
+        let neg f32 = 0.0f32 - x
         if neg >= 0.0f32 { neg } else { 0.0f32 }
     } else if x >= 0.0f32 {
         x
@@ -193,14 +193,14 @@ pub pure fn abs_f32(x Float32) Float32
 /// Pure-Taut `@verify.checkfree` IEEE-754 binary32 square root (range reduction + 6 Newton iterations).
 @mem.no_heap
 @verify.checkfree
-pub pure fn sqrt_f32(x Float32) Float32
+pub pure fn sqrt_f32(x f32) f32
     ensures result >= 0.0f32
 {
     if !(x > 0.0f32 && x <= 3.4028235e38f32) {
         return 0.0f32
     }
-    var s Float32 = x
-    var scale Float32 = 1.0f32
+    var s f32 = x
+    var scale f32 = 1.0f32
     var hi_it = 0
     while s > 4.0f32 && hi_it < 64
         invariant hi_it >= 0 && hi_it <= 64
@@ -217,7 +217,7 @@ pub pure fn sqrt_f32(x Float32) Float32
         scale = scale * 0.5f32
         lo_it += 1
     }
-    var g Float32 = 0.5f32 * (s + 1.0f32)
+    var g f32 = 0.5f32 * (s + 1.0f32)
     var it = 0
     while it < 6
         invariant it >= 0 && it <= 6
@@ -227,7 +227,7 @@ pub pure fn sqrt_f32(x Float32) Float32
         }
         it += 1
     }
-    let res Float32 = g * scale
+    let res f32 = g * scale
     if res >= 0.0f32 { res } else { 0.0f32 }
 }
 
@@ -235,7 +235,7 @@ pub pure fn sqrt_f32(x Float32) Float32
 /// Zero narrowing cast traps: pure binary32 range reduction + `Float32.from_bits`.
 @mem.no_heap
 @verify.checkfree
-pub pure fn strict_exp_f32(x Float32) Float32
+pub pure fn strict_exp_f32(x f32) f32
     ensures result >= 0.0f32
 {
     if !(x >= -87.33654f32) {
@@ -245,10 +245,10 @@ pub pure fn strict_exp_f32(x Float32) Float32
         return 3.4028235e38f32
     }
     var k = 0
-    var rem Float32 = x
+    var rem f32 = x
     if rem >= 0.0f32 {
         var step = 64
-        var thresh Float32 = 64.0f32 * LN2_F32
+        var thresh f32 = 64.0f32 * LN2_F32
         while step >= 1
             invariant step >= 0 && step <= 64 && k >= 0 && k <= 127
         {
@@ -266,7 +266,7 @@ pub pure fn strict_exp_f32(x Float32) Float32
     } else {
         var step = 64
         var nk = 0
-        var thresh Float32 = 64.0f32 * LN2_F32
+        var thresh f32 = 64.0f32 * LN2_F32
         while step >= 1
             invariant step >= 0 && step <= 64 && nk >= 0 && nk <= 126
         {
@@ -283,8 +283,8 @@ pub pure fn strict_exp_f32(x Float32) Float32
         }
         k = 0 - nk
     }
-    let r Float32 = rem
-    var p Float32 = 1.0f32 + r * (1.0f32 / 6.0f32)
+    let r f32 = rem
+    var p f32 = 1.0f32 + r * (1.0f32 / 6.0f32)
     p = 1.0f32 + r * p * 0.2f32
     p = 1.0f32 + r * p * 0.25f32
     p = 1.0f32 + r * p * (1.0f32 / 3.0f32)
@@ -297,8 +297,8 @@ pub pure fn strict_exp_f32(x Float32) Float32
     if k_safe > 127 {
         k_safe = 127
     }
-    let exp_bits = ((k_safe + 127) * 8388608).wrapping_as(UInt32)
-    let res Float32 = p * Float32.from_bits(exp_bits)
+    let exp_bits = ((k_safe + 127) * 8388608).wrapping_as(u32)
+    let res f32 = p * f32.from_bits(exp_bits)
     if res >= 0.0f32 { res } else { 0.0f32 }
 }
 
@@ -306,17 +306,17 @@ pub pure fn strict_exp_f32(x Float32) Float32
 /// Fail-safe against NaN and +Inf (clamped to `[1e-300, 1e308]`, strictly finite output in `[-720, 720]`).
 @mem.no_heap
 @verify.checkfree
-pub pure fn ln_f64(x Float) Float
+pub pure fn ln_f64(x float) float
     ensures result >= -720.0 && result <= 720.0
 {
-    let xc Float = if !(x >= 1e-300) {
+    let xc float = if !(x >= 1e-300) {
         1e-300
     } else if x > 1e308 {
         1e308
     } else {
         x
     }
-    var m Float = xc
+    var m float = xc
     var k = 0
     while m > SQRT2_F64 && k < 1024
         invariant k >= 0 && k <= 1024
@@ -330,10 +330,10 @@ pub pure fn ln_f64(x Float) Float
         m = m * 2.0
         k -= 1
     }
-    let y Float = (m - 1.0) / (m + 1.0)
-    let y2 Float = y * y
-    var term Float = y
-    var sum Float = y
+    let y float = (m - 1.0) / (m + 1.0)
+    let y2 float = y * y
+    var term float = y
+    var sum float = y
     term = term * y2
     sum = sum + term / 3.0
     term = term * y2
@@ -350,7 +350,7 @@ pub pure fn ln_f64(x Float) Float
     sum = sum + term / 15.0
     term = term * y2
     sum = sum + term / 17.0
-    let res Float = 2.0 * sum + (k.as(Float)) * LN2_F64
+    let res float = 2.0 * sum + (k.as(float)) * LN2_F64
     if res < -720.0 {
         -720.0
     } else if res > 720.0 {
@@ -366,10 +366,10 @@ pub pure fn ln_f64(x Float) Float
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/TautAiDosaMuonSoundness.lean#thm_pow_pos_f64_contract")
-pub pure fn pow_pos_f64(base Float, exp Positive[Int]) Float {
-    var acc Float = 1.0
-    var b Float = base
-    var e Int = exp
+pub pure fn pow_pos_f64(base float, exp Positive[int]) float {
+    var acc float = 1.0
+    var b float = base
+    var e int = exp
     while e > 0
         invariant e >= 0
     {
@@ -387,7 +387,7 @@ pub pure fn pow_pos_f64(base Float, exp Positive[Int]) Float {
 /// Overflow-free bounded hyperbolic tangent (`tanh(x) in [-1.0, 1.0]`, strictly finite).
 @mem.no_heap
 @verify.checkfree
-pub pure fn tanh_f32(x Float32) Float32
+pub pure fn tanh_f32(x f32) f32
     ensures result >= -1.0f32 && result <= 1.0f32
 {
     if !(x >= -1e30f32 && x <= 1e30f32) {
@@ -399,11 +399,11 @@ pub pure fn tanh_f32(x Float32) Float32
         }
         return 0.0f32
     }
-    let raw Float32 = if x >= 0.0f32 {
-        let e Float32 = strict_exp_f32(-2.0f32 * x)
+    let raw f32 = if x >= 0.0f32 {
+        let e f32 = strict_exp_f32(-2.0f32 * x)
         (1.0f32 - e) / (1.0f32 + e)
     } else {
-        let e Float32 = strict_exp_f32(2.0f32 * x)
+        let e f32 = strict_exp_f32(2.0f32 * x)
         (e - 1.0f32) / (e + 1.0f32)
     }
     if raw < -1.0f32 {
@@ -424,11 +424,11 @@ pub pure fn tanh_f32(x Float32) Float32
 /// `ReLU^2`: `max(0, x)^2`, formally verified non-negative with zero transcendentals.
 @mem.no_heap
 @verify.checkfree
-pub pure fn relu_sq(x Float32) Float32
+pub pure fn relu_sq(x f32) f32
     ensures result >= 0.0f32
 {
     if x > 0.0f32 {
-        let sq Float32 = x * x
+        let sq f32 = x * x
         if sq >= 0.0f32 { sq } else { 0.0f32 }
     } else {
         0.0f32
@@ -439,13 +439,13 @@ pub pure fn relu_sq(x Float32) Float32
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/TautAiDosaMuonSoundness.lean#thm_relu_sq_grad_contract")
-pub pure fn relu_sq_grad(x Float32, dy Float32) Float32 {
+pub pure fn relu_sq_grad(x f32, dy f32) f32 {
     if x > 0.0f32 { 2.0f32 * x * dy } else { 0.0f32 }
 }
 
 /// Vectorized `ReLU^2` preserving length with zero runtime traps.
 @verify.checkfree
-pub pure fn relu_sq_vec(x List[Float32]) List[Float32]
+pub pure fn relu_sq_vec(x List[f32]) List[f32]
     requires x.len() <= MAX_BUF_ELEMS
     ensures result.len() == x.len()
 {
@@ -463,7 +463,7 @@ pub pure fn relu_sq_vec(x List[Float32]) List[Float32]
 
 /// In-place zero-alloc `ReLU^2`.
 @verify.checkfree
-pub pure fn relu_sq_inplace(inout x List[Float32])
+pub pure fn relu_sq_inplace(inout x List[f32])
     requires x.len() <= MAX_BUF_ELEMS
     ensures x.len() == old(x.len())
 {
@@ -481,13 +481,13 @@ pub pure fn relu_sq_inplace(inout x List[Float32])
 /// (with parametric `|softcap(x, cap)| <= cap` machine-checked in `TautAiDosaMuonSoundness.lean#thm_softcap_parametric_bounds`).
 @mem.no_heap
 @verify.checkfree
-pub pure fn softcap(x Float32, cap Float32) Float32
+pub pure fn softcap(x f32, cap f32) f32
     requires cap > 0.0f32 && cap <= 1000.0f32
     ensures result >= -1000.0f32 && result <= 1000.0f32
 {
-    let t Float32 = tanh_f32(x / cap)
-    let y Float32 = cap * t
-    let clamped Float32 = if y < 0.0f32 - cap {
+    let t f32 = tanh_f32(x / cap)
+    let y f32 = cap * t
+    let clamped f32 = if y < 0.0f32 - cap {
         0.0f32 - cap
     } else if y > cap {
         cap
@@ -511,16 +511,16 @@ pub pure fn softcap(x Float32, cap Float32) Float32
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/TautAiDosaMuonSoundness.lean#thm_softcap_grad_contract")
-pub pure fn softcap_grad(x Float32, cap Float32, dy Float32) Float32
+pub pure fn softcap_grad(x f32, cap f32, dy f32) f32
     requires cap > 0.0f32 && cap <= 1000.0f32
 {
-    let t Float32 = tanh_f32(x / cap)
+    let t f32 = tanh_f32(x / cap)
     dy * (1.0f32 - t * t)
 }
 
 /// Vectorized logit softcapping preserving length with zero runtime traps.
 @verify.checkfree
-pub pure fn softcap_vec(logits List[Float32], cap Float32) List[Float32]
+pub pure fn softcap_vec(logits List[f32], cap f32) List[f32]
     requires logits.len() <= MAX_BUF_ELEMS
     requires cap > 0.0f32 && cap <= 1000.0f32
     ensures result.len() == logits.len()
@@ -539,7 +539,7 @@ pub pure fn softcap_vec(logits List[Float32], cap Float32) List[Float32]
 
 /// In-place zero-alloc logit softcapping.
 @verify.checkfree
-pub pure fn softcap_inplace(inout logits List[Float32], cap Float32)
+pub pure fn softcap_inplace(inout logits List[f32], cap f32)
     requires logits.len() <= MAX_BUF_ELEMS
     requires cap > 0.0f32 && cap <= 1000.0f32
     ensures logits.len() == old(logits.len())
@@ -559,14 +559,14 @@ pub pure fn softcap_inplace(inout logits List[Float32], cap Float32)
 // =========================================================================
 
 pub record RotaryEmbedding {
-    pub max_pos  Positive[Int]
-    pub head_dim Positive[Int]
-    pub half_dim Positive[Int]
-    pub base     Float
-    table_len    Positive[Int]
-    cos_tab      List[Float32]
-    sin_tab      List[Float32]
-    where max_pos <= MAX_ROPE_POS
+    pub max_pos  Positive[int]
+    pub head_dim Positive[int]
+    pub half_dim Positive[int]
+    pub base     float
+    table_len    Positive[int]
+    cos_tab      List[f32]
+    sin_tab      List[f32]
+        where max_pos <= MAX_ROPE_POS
         && head_dim >= 2
         && head_dim <= MAX_HEAD_DIM
         && half_dim <= 128
@@ -579,14 +579,14 @@ pub record RotaryEmbedding {
 
 @verify.checkfree
 pure fn rope_rotate_head_kernel(
-    cos_tab List[Float32],
-    sin_tab List[Float32],
-    tb Int,
-    half_dim Int,
-    src List[Float32],
-    src_off Int,
-    inout dst List[Float32],
-    dst_off Int,
+    cos_tab List[f32],
+    sin_tab List[f32],
+    tb int,
+    half_dim int,
+    src List[f32],
+    src_off int,
+    inout dst List[f32],
+    dst_off int,
 )
     requires half_dim >= 1 && half_dim <= 128
     requires tb >= 0 && tb <= MAX_ROPE_POS * 128 && tb + half_dim <= cos_tab.len() && tb + half_dim <= sin_tab.len()
@@ -595,10 +595,10 @@ pure fn rope_rotate_head_kernel(
     ensures dst.len() == old(dst.len())
 {
     let dlen = dst.len()
-    var c Float32 = 0.0f32
-    var s Float32 = 0.0f32
-    var x0 Float32 = 0.0f32
-    var x1 Float32 = 0.0f32
+    var c f32 = 0.0f32
+    var s f32 = 0.0f32
+    var x0 f32 = 0.0f32
+    var x1 f32 = 0.0f32
     var p = 0
     while p < half_dim
         invariant p >= 0 && p <= half_dim && dst.len() == dlen
@@ -616,14 +616,14 @@ pure fn rope_rotate_head_kernel(
 
 @verify.checkfree
 pure fn rope_backward_head_kernel(
-    cos_tab List[Float32],
-    sin_tab List[Float32],
-    tb Int,
-    half_dim Int,
-    dy List[Float32],
-    dy_off Int,
-    inout dx List[Float32],
-    dx_off Int,
+    cos_tab List[f32],
+    sin_tab List[f32],
+    tb int,
+    half_dim int,
+    dy List[f32],
+    dy_off int,
+    inout dx List[f32],
+    dx_off int,
 )
     requires half_dim >= 1 && half_dim <= 128
     requires tb >= 0 && tb <= MAX_ROPE_POS * 128 && tb + half_dim <= cos_tab.len() && tb + half_dim <= sin_tab.len()
@@ -632,10 +632,10 @@ pure fn rope_backward_head_kernel(
     ensures dx.len() == old(dx.len())
 {
     let dlen = dx.len()
-    var c Float32 = 0.0f32
-    var s Float32 = 0.0f32
-    var g0 Float32 = 0.0f32
-    var g1 Float32 = 0.0f32
+    var c f32 = 0.0f32
+    var s f32 = 0.0f32
+    var g0 f32 = 0.0f32
+    var g1 f32 = 0.0f32
     var p = 0
     while p < half_dim
         invariant p >= 0 && p <= half_dim && dx.len() == dlen
@@ -653,7 +653,7 @@ pure fn rope_backward_head_kernel(
 
 impl RotaryEmbedding {
     /// Fail-closed constructor validating `max_pos`, even `head_dim`, and `base > 1.0`.
-    pub pure fn new(max_pos Int, head_dim Int, base Float = DEFAULT_ROPE_BASE) Result[RotaryEmbedding, Text]
+    pub pure fn new(max_pos int, head_dim int, base float = DEFAULT_ROPE_BASE) Result[RotaryEmbedding, Text]
         ensures match result {
         Ok(r) => r.max_pos == max_pos && r.head_dim == head_dim && r.half_dim >= 1 && r.half_dim <= 128
         Err(_) => true
@@ -684,8 +684,8 @@ impl RotaryEmbedding {
         while p < half_dim
             invariant p >= 0 && p <= half_dim && inv_freqs.len() == half_dim
         {
-            let exponent = (0.0 - (p.as(Float)) / (half_dim.as(Float))) * ln_base
-            inv_freqs[p] = strict_exp_f32(exponent.as!(Float32))
+            let exponent = (0.0 - (p.as(float)) / (half_dim.as(float))) * ln_base
+            inv_freqs[p] = strict_exp_f32(exponent.as!(f32))
             p += 1
         }
         var pos = 0
@@ -697,11 +697,11 @@ impl RotaryEmbedding {
             while k < half_dim
                 invariant k >= 0 && k <= half_dim && cos_tab.len() == table_len && sin_tab.len() == table_len
             {
-                let theta = (pos.as(Float)) * inv_freqs[k].as(Float)
+                let theta = (pos.as(float)) * inv_freqs[k].as(float)
                 let idx = base_idx + k
                 if idx >= 0 && idx < table_len {
-                    cos_tab[idx] = fft.cos_f64(theta).as!(Float32)
-                    sin_tab[idx] = fft.sin_f64(theta).as!(Float32)
+                    cos_tab[idx] = fft.cos_f64(theta).as!(f32)
+                    sin_tab[idx] = fft.sin_f64(theta).as!(f32)
                 }
                 k += 1
             }
@@ -714,12 +714,12 @@ impl RotaryEmbedding {
     }
 
     @verify.checkfree
-    pub pure fn cos_at(self, pos Int, pair Int) Float32
+    pub pure fn cos_at(self, pos int, pair int) f32
         requires pos >= 0 && pos < self.max_pos && pair >= 0 && pair < self.half_dim
         ensures result >= -1.0f32 && result <= 1.0f32
     {
         let idx = pos * self.half_dim + pair
-        let raw Float32 = if idx >= 0 && idx < self.cos_tab.len() { self.cos_tab[idx] } else { 1.0f32 }
+        let raw f32 = if idx >= 0 && idx < self.cos_tab.len() { self.cos_tab[idx] } else { 1.0f32 }
         if raw < -1.0f32 {
             -1.0f32
         } else if raw > 1.0f32 {
@@ -732,12 +732,12 @@ impl RotaryEmbedding {
     }
 
     @verify.checkfree
-    pub pure fn sin_at(self, pos Int, pair Int) Float32
+    pub pure fn sin_at(self, pos int, pair int) f32
         requires pos >= 0 && pos < self.max_pos && pair >= 0 && pair < self.half_dim
         ensures result >= -1.0f32 && result <= 1.0f32
     {
         let idx = pos * self.half_dim + pair
-        let raw Float32 = if idx >= 0 && idx < self.sin_tab.len() { self.sin_tab[idx] } else { 0.0f32 }
+        let raw f32 = if idx >= 0 && idx < self.sin_tab.len() { self.sin_tab[idx] } else { 0.0f32 }
         if raw < -1.0f32 {
             -1.0f32
         } else if raw > 1.0f32 {
@@ -753,11 +753,11 @@ impl RotaryEmbedding {
     @verify.checkfree
     pub pure fn apply_head(
         self,
-        pos Int,
-        src List[Float32],
-        src_off Int,
-        inout dst List[Float32],
-        dst_off Int,
+        pos int,
+        src List[f32],
+        src_off int,
+        inout dst List[f32],
+        dst_off int,
     )
         requires pos >= 0 && pos < self.max_pos
         requires src_off >= 0 && src_off <= MAX_BUF_ELEMS && src_off + self.head_dim <= src.len()
@@ -789,12 +789,12 @@ impl RotaryEmbedding {
     @verify.checkfree
     pub pure fn apply_heads(
         self,
-        pos Int,
-        n_heads Int,
-        src List[Float32],
-        src_off Int,
-        inout dst List[Float32],
-        dst_off Int,
+        pos int,
+        n_heads int,
+        src List[f32],
+        src_off int,
+        inout dst List[f32],
+        dst_off int,
     )
         requires pos >= 0 && pos < self.max_pos && n_heads >= 1 && n_heads <= 64
         requires src_off >= 0 && src_off <= 1048576 && src_off + n_heads * self.head_dim <= src.len()
@@ -841,11 +841,11 @@ impl RotaryEmbedding {
     @verify.checkfree
     pub pure fn backward_head(
         self,
-        pos Int,
-        dy List[Float32],
-        dy_off Int,
-        inout dx List[Float32],
-        dx_off Int,
+        pos int,
+        dy List[f32],
+        dy_off int,
+        inout dx List[f32],
+        dx_off int,
     )
         requires pos >= 0 && pos < self.max_pos
         requires dy_off >= 0 && dy_off <= MAX_BUF_ELEMS && dy_off + self.head_dim <= dy.len()
@@ -877,12 +877,12 @@ impl RotaryEmbedding {
     @verify.checkfree
     pub pure fn backward_heads(
         self,
-        pos Int,
-        n_heads Int,
-        dy List[Float32],
-        dy_off Int,
-        inout dx List[Float32],
-        dx_off Int,
+        pos int,
+        n_heads int,
+        dy List[f32],
+        dy_off int,
+        inout dx List[f32],
+        dx_off int,
     )
         requires pos >= 0 && pos < self.max_pos && n_heads >= 1 && n_heads <= 64
         requires dy_off >= 0 && dy_off <= 1048576 && dy_off + n_heads * self.head_dim <= dy.len()
@@ -931,10 +931,10 @@ impl RotaryEmbedding {
 // =========================================================================
 
 pub record QkNorm {
-    pub head_dim Positive[Int]
-    pub eps      Float32
-    inv_dim      Float32
-    where head_dim <= MAX_NORM_DIM
+    pub head_dim Positive[int]
+    pub eps      f32
+    inv_dim      f32
+        where head_dim <= MAX_NORM_DIM
         && eps > 0.0f32
         && eps <= 1.0f32
         && inv_dim > 0.0f32
@@ -943,14 +943,14 @@ pub record QkNorm {
 
 @verify.checkfree
 pure fn rmsnorm_head_kernel(
-    src List[Float32],
-    src_off Int,
-    inout dst List[Float32],
-    dst_off Int,
-    dim Int,
-    inv_dim Float32,
-    eps Float32,
-) Float32
+    src List[f32],
+    src_off int,
+    inout dst List[f32],
+    dst_off int,
+    dim int,
+    inv_dim f32,
+    eps f32,
+) f32
     requires dim >= 1 && dim <= MAX_NORM_DIM
     requires src_off >= 0 && src_off <= MAX_BUF_ELEMS && src_off + dim <= src.len()
     requires dst_off >= 0 && dst_off <= MAX_BUF_ELEMS && dst_off + dim <= dst.len()
@@ -959,11 +959,11 @@ pure fn rmsnorm_head_kernel(
     ensures result >= 0.0f32
 {
     let dlen = dst.len()
-    let ss Float32 = dot_slice(src, src_off, src, src_off, dim)
-    let ms Float32 = if ss >= 0.0f32 { ss * inv_dim } else { 0.0f32 }
-    let denom Float32 = sqrt_f32(ms + eps)
-    let scale Float32 = if denom > 0.0f32 { 1.0f32 / denom } else { 0.0f32 }
-    let safe_scale Float32 = if scale >= 0.0f32 { scale } else { 0.0f32 }
+    let ss f32 = dot_slice(src, src_off, src, src_off, dim)
+    let ms f32 = if ss >= 0.0f32 { ss * inv_dim } else { 0.0f32 }
+    let denom f32 = sqrt_f32(ms + eps)
+    let scale f32 = if denom > 0.0f32 { 1.0f32 / denom } else { 0.0f32 }
+    let safe_scale f32 = if scale >= 0.0f32 { scale } else { 0.0f32 }
     var i = 0
     while i < dim
         invariant i >= 0 && i <= dim && dst.len() == dlen
@@ -976,15 +976,15 @@ pure fn rmsnorm_head_kernel(
 
 @verify.checkfree
 pure fn rmsnorm_backward_kernel(
-    x List[Float32],
-    x_off Int,
-    inv_rms Float32,
-    dy List[Float32],
-    dy_off Int,
-    inout dx List[Float32],
-    dx_off Int,
-    dim Int,
-    inv_dim Float32,
+    x List[f32],
+    x_off int,
+    inv_rms f32,
+    dy List[f32],
+    dy_off int,
+    inout dx List[f32],
+    dx_off int,
+    dim int,
+    inv_dim f32,
 )
     requires dim >= 1 && dim <= MAX_NORM_DIM
     requires x_off >= 0 && x_off <= MAX_BUF_ELEMS && x_off + dim <= x.len()
@@ -993,8 +993,8 @@ pure fn rmsnorm_backward_kernel(
     ensures dx.len() == old(dx.len())
 {
     let dxlen = dx.len()
-    let dot Float32 = dot_slice(dy, dy_off, x, x_off, dim)
-    let coeff Float32 = inv_rms * inv_rms * inv_rms * inv_dim * dot
+    let dot f32 = dot_slice(dy, dy_off, x, x_off, dim)
+    let coeff f32 = inv_rms * inv_rms * inv_rms * inv_dim * dot
     var i = 0
     while i < dim
         invariant i >= 0 && i <= dim && dx.len() == dxlen
@@ -1006,7 +1006,7 @@ pure fn rmsnorm_backward_kernel(
 
 impl QkNorm {
     /// Fail-closed constructor validating `head_dim` in `1..=512` and positive finite `eps`.
-    pub pure fn new(head_dim Int, eps Float32 = DEFAULT_RMS_EPS) Result[QkNorm, Text]
+    pub pure fn new(head_dim int, eps f32 = DEFAULT_RMS_EPS) Result[QkNorm, Text]
         ensures match result {
         Ok(q) => q.head_dim == head_dim
         Err(_) => true
@@ -1018,8 +1018,8 @@ impl QkNorm {
         if !(eps > 0.0f32 && eps <= 1.0f32) {
             return Err("QkNorm.new: eps must be finite and in (0.0, 1.0]")
         }
-        let inv_f = 1.0 / (head_dim.as(Float))
-        let inv_raw = inv_f.as!(Float32)
+        let inv_f = 1.0 / (head_dim.as(float))
+        let inv_raw = inv_f.as!(f32)
         if inv_raw > 0.0f32 && inv_raw <= 1.0f32 {
             Ok(QkNorm { head_dim, eps, inv_dim = inv_raw })
         } else {
@@ -1031,11 +1031,11 @@ impl QkNorm {
     @verify.checkfree
     pub pure fn normalize_head(
         self,
-        src List[Float32],
-        src_off Int,
-        inout dst List[Float32],
-        dst_off Int,
-    ) Float32
+        src List[f32],
+        src_off int,
+        inout dst List[f32],
+        dst_off int,
+    ) f32
         requires src_off >= 0 && src_off <= MAX_BUF_ELEMS && src_off + self.head_dim <= src.len()
         requires dst_off >= 0 && dst_off <= MAX_BUF_ELEMS && dst_off + self.head_dim <= dst.len()
         ensures dst.len() == old(dst.len())
@@ -1054,13 +1054,13 @@ impl QkNorm {
     @verify.checkfree
     pub pure fn backward_head(
         self,
-        x List[Float32],
-        x_off Int,
-        inv_rms Float32,
-        dy List[Float32],
-        dy_off Int,
-        inout dx List[Float32],
-        dx_off Int,
+        x List[f32],
+        x_off int,
+        inv_rms f32,
+        dy List[f32],
+        dy_off int,
+        inout dx List[f32],
+        dx_off int,
     )
         requires x_off >= 0 && x_off <= MAX_BUF_ELEMS && x_off + self.head_dim <= x.len()
         requires dy_off >= 0 && dy_off <= MAX_BUF_ELEMS && dy_off + self.head_dim <= dy.len()
@@ -1074,13 +1074,13 @@ impl QkNorm {
     @verify.checkfree
     pub pure fn normalize_heads(
         self,
-        n_heads Int,
-        src List[Float32],
-        src_off Int,
-        inout dst List[Float32],
-        dst_off Int,
-        inout scales List[Float32],
-        scale_off Int,
+        n_heads int,
+        src List[f32],
+        src_off int,
+        inout dst List[f32],
+        dst_off int,
+        inout scales List[f32],
+        scale_off int,
     )
         requires n_heads >= 1 && n_heads <= 64
         requires src_off >= 0 && src_off <= 1048576 && src_off + n_heads * self.head_dim <= src.len()
@@ -1135,15 +1135,15 @@ impl QkNorm {
     @verify.checkfree
     pub pure fn normalize_qk(
         self,
-        n_heads Int,
-        q_src List[Float32],
-        q_off Int,
-        k_src List[Float32],
-        k_off Int,
-        inout q_dst List[Float32],
-        q_dst_off Int,
-        inout k_dst List[Float32],
-        k_dst_off Int,
+        n_heads int,
+        q_src List[f32],
+        q_off int,
+        k_src List[f32],
+        k_off int,
+        inout q_dst List[f32],
+        q_dst_off int,
+        inout k_dst List[f32],
+        k_dst_off int,
     )
         requires n_heads >= 1 && n_heads <= 64
         requires q_off >= 0 && q_off <= 1048576 && q_off + n_heads * self.head_dim <= q_src.len()

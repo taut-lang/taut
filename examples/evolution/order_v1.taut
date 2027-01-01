@@ -5,5 +5,5 @@ import taut_evolve.evolve
 @evolve.schema("billing.Order")
 @evolve.supports_cap("checkout", "basic_payment")
 pub record Order {
-    @evolve.field(1) amount Int64 where self >= 0
+    @evolve.field(1) amount i64 where self >= 0
 }

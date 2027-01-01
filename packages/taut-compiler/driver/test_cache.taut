@@ -37,24 +37,24 @@ pub record WatchedDirEntry {
 }
 
 pub record TestCacheHit {
-    pub test_count Int
+    pub test_count int
     pub stdout     Text
     pub stderr     Text
-    pub dep_count  Int
+    pub dep_count  int
 }
 
 pub record TestLookupOutcome {
     pub hit         Option[TestCacheHit]
-    pub corrupt_inc Int
+    pub corrupt_inc int
 }
 
 pub record TestRunOutcome {
-    pub exit_code       Int
-    pub test_count      Int
+    pub exit_code       int
+    pub test_count      int
     pub stdout          Text
     pub stderr          Text
-    pub cache_hit       Bool
-    pub corrupt_rejects Int
+    pub cache_hit       bool
+    pub corrupt_rejects int
     pub pkg_kbc_stats   PkgKbcCacheStats
 }
 
@@ -146,7 +146,7 @@ record TestReceiptData {
     compiler_ver Text
     flags_sha    Text
     env_sha      Text
-    test_count   Int
+    test_count   int
     stdout       Text
     stderr       Text
     watched_dirs List[WatchedDirEntry]
@@ -224,39 +224,61 @@ impl TestResultCache {
     {
         let b = text.TextBuilder.new()
         b.push(TEST_RESULT_CACHE_SCHEMA)
-        b.push("|ver="); b.push(VERIFY_CACHE_COMPILER_VER)
+        b.push("|ver=")
+        b.push(VERIFY_CACHE_COMPILER_VER)
         b.push("|drv=0.8.0")
-        b.push("|tgt="); b.push(target_triple)
-        b.push("|opt="); b.push(opts.opt_level.cli_name())
-        b.push("|bk="); b.push(opts.backend.label())
-        b.push("|ovf="); b.push(if opts.strict_overflow { "1" } else { "0" })
-        b.push("|sv="); b.push(if opts.skip_verify { "1" } else { "0" })
-        b.push("|cov="); b.push(opts.coverage_policy.receipt_mode_label())
-        b.push("|scov="); b.push(if opts.strict_coverage { "1" } else { "0" })
-        b.push("|flt="); b.push(opts.test_filter)
-        b.push("|ex="); b.push(if opts.test_exact { "1" } else { "0" })
-        b.push("|std="); b.push(CacheDepHasher.compute_std_content_digest(opts.std_override))
-        b.push("|mz3="); b.push_int(opts.max_z3_per_fn)
-        b.push("|zr="); b.push_int(opts.z3_rlimit)
-        b.push("|nrt="); b.push(if opts.no_runtime { "1" } else { "0" })
-        b.push("|zcr="); b.push(if opts.zero_c_rt { "1" } else { "0" })
-        b.push("|dbg="); b.push(if opts.debug_info { "1" } else { "0" })
-        b.push("|stp="); b.push(if opts.strip_symbols { "1" } else { "0" })
-        b.push("|ld="); b.push(opts.linker)
-        b.push("|sys="); b.push(opts.sysroot)
+        b.push("|tgt=")
+        b.push(target_triple)
+        b.push("|opt=")
+        b.push(opts.opt_level.cli_name())
+        b.push("|bk=")
+        b.push(opts.backend.label())
+        b.push("|ovf=")
+        b.push(if opts.strict_overflow { "1" } else { "0" })
+        b.push("|sv=")
+        b.push(if opts.skip_verify { "1" } else { "0" })
+        b.push("|cov=")
+        b.push(opts.coverage_policy.receipt_mode_label())
+        b.push("|scov=")
+        b.push(if opts.strict_coverage { "1" } else { "0" })
+        b.push("|flt=")
+        b.push(opts.test_filter)
+        b.push("|ex=")
+        b.push(if opts.test_exact { "1" } else { "0" })
+        b.push("|std=")
+        b.push(CacheDepHasher.compute_std_content_digest(opts.std_override))
+        b.push("|mz3=")
+        b.push_int(opts.max_z3_per_fn)
+        b.push("|zr=")
+        b.push_int(opts.z3_rlimit)
+        b.push("|nrt=")
+        b.push(if opts.no_runtime { "1" } else { "0" })
+        b.push("|zcr=")
+        b.push(if opts.zero_c_rt { "1" } else { "0" })
+        b.push("|dbg=")
+        b.push(if opts.debug_info { "1" } else { "0" })
+        b.push("|stp=")
+        b.push(if opts.strip_symbols { "1" } else { "0" })
+        b.push("|ld=")
+        b.push(opts.linker)
+        b.push("|sys=")
+        b.push(opts.sysroot)
         var i = 0
         while i < opts.c_srcs.len() {
-            b.push("|c="); b.push(loader.PathUtil.normalize(opts.c_srcs[i]))
+            b.push("|c=")
+            b.push(loader.PathUtil.normalize(opts.c_srcs[i]))
             i = d_inc(i)
         }
         i = 0
         while i < opts.link_dirs.len() {
-            b.push("|L="); b.push(opts.link_dirs[i])
+            b.push("|L=")
+            b.push(opts.link_dirs[i])
             i = d_inc(i)
         }
         i = 0
         while i < opts.link_libs.len() {
-            b.push("|l="); b.push(opts.link_libs[i])
+            b.push("|l=")
+            b.push(opts.link_libs[i])
             i = d_inc(i)
         }
         let h = crypto.crypto_sha256_hex(b.finish())
@@ -301,24 +323,36 @@ impl TestResultCache {
     pure fn receipt_seal(rec TestReceiptData) Text {
         let b = text.TextBuilder.new()
         b.push(TEST_RESULT_CACHE_SCHEMA)
-        b.push("|slot="); b.push(rec.slot_key)
-        b.push("|tgt="); b.push(rec.target_path)
-        b.push("|ver="); b.push(rec.compiler_ver)
-        b.push("|flg="); b.push(rec.flags_sha)
-        b.push("|env="); b.push(rec.env_sha)
-        b.push("|cnt="); b.push_int(rec.test_count)
-        b.push("|out="); b.push(crypto.crypto_sha256_hex(rec.stdout))
-        b.push("|err="); b.push(crypto.crypto_sha256_hex(rec.stderr))
+        b.push("|slot=")
+        b.push(rec.slot_key)
+        b.push("|tgt=")
+        b.push(rec.target_path)
+        b.push("|ver=")
+        b.push(rec.compiler_ver)
+        b.push("|flg=")
+        b.push(rec.flags_sha)
+        b.push("|env=")
+        b.push(rec.env_sha)
+        b.push("|cnt=")
+        b.push_int(rec.test_count)
+        b.push("|out=")
+        b.push(crypto.crypto_sha256_hex(rec.stdout))
+        b.push("|err=")
+        b.push(crypto.crypto_sha256_hex(rec.stderr))
         var i = 0
         while i < rec.watched_dirs.len() {
-            b.push("\nW|"); b.push(rec.watched_dirs[i].dir_path)
-            b.push("="); b.push(rec.watched_dirs[i].listing_sha256)
+            b.push("\nW|")
+            b.push(rec.watched_dirs[i].dir_path)
+            b.push("=")
+            b.push(rec.watched_dirs[i].listing_sha256)
             i = d_inc(i)
         }
         i = 0
         while i < rec.dep_files.len() {
-            b.push("\nD|"); b.push(rec.dep_files[i].path)
-            b.push("="); b.push(rec.dep_files[i].sha256)
+            b.push("\nD|")
+            b.push(rec.dep_files[i].path)
+            b.push("=")
+            b.push(rec.dep_files[i].sha256)
             i = d_inc(i)
         }
         crypto.crypto_sha256_hex(b.finish())
@@ -535,7 +569,7 @@ impl TestResultCache {
         inout fseen tv.StrIndex,
         inout wdirs List[Text],
         inout dseen tv.StrIndex
-    ) Int
+    ) int
         ensures result >= 0
     {
         var queue List[Text] = [TestResultCache.canonical_target_path(entry_file)]
@@ -653,7 +687,7 @@ impl TestResultCache {
     pub fn collect_dependency_closure_mode(
         path Text,
         opts CompileOptions,
-        include_tests Bool
+        include_tests bool
     ) Result[(List[TestDepEntry], List[WatchedDirEntry]), Text]
         ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
     {
@@ -684,7 +718,10 @@ impl TestResultCache {
 
         match pkg_dir_opt {
             Some(pdir) => {
-                let proj = loader.ProjectLoader.load_project(pdir, opts.std_override, include_tests)
+                let entry_f = if is_dir_target { "" } else { canon }
+                let proj = loader.ProjectLoader.load_project_for_entry_with_preloaded_std(
+                    pdir, entry_f, opts.std_override, include_tests, []
+                )
                 if proj.is_ok() {
                     let root_toml = loader.PathUtil.join(pdir, "taut.toml")
                     if fs.is_file(root_toml) {
@@ -808,7 +845,7 @@ impl TestResultCache {
         Ok((dep_entries, dir_entries))
     }
 
-    fn invalidate_slot(path Text, opts CompileOptions, target_triple Text) Bool
+    fn invalidate_slot(path Text, opts CompileOptions, target_triple Text) bool
         ensures path.len() == 0 => !result
     {
         if path.len() == 0 {
@@ -835,10 +872,10 @@ impl TestResultCache {
         path Text,
         opts CompileOptions,
         target_triple Text,
-        test_count Int,
+        test_count int,
         stdout Text,
         stderr Text
-    ) Int
+    ) int
         ensures result >= 0 && result <= 1
     {
         var written = false
@@ -966,14 +1003,14 @@ impl TestResultCache {
     }
 
     /// Expands `[workspace]` directories into member package directories for multi-package `tautc test`.
-    fn expand_test_targets(paths List[Text]) Result[(List[Text], List[Bool]), Text]
+    fn expand_test_targets(paths List[Text]) Result[(List[Text], List[bool]), Text]
         ensures match result { Ok(_) => true, Err(_) => paths.len() > 0 }
     {
         if paths.len() == 0 {
             return Ok(([], []))
         }
         var expanded List[Text] = []
-        var is_ws_member List[Bool] = []
+        var is_ws_member List[bool] = []
         var pi = 0
         while pi < paths.len()
             invariant pi >= 0
@@ -1011,7 +1048,7 @@ impl TestResultCache {
     }
 
     /// CLI entry point for `tautc test [--affected] [--force] [--no-cache] <path...>`.
-    pub fn run_workspace_or_multi(paths List[Text], opts CompileOptions) Int
+    pub fn run_workspace_or_multi(paths List[Text], opts CompileOptions) int
         ensures result >= 0
     {
         if paths.len() == 0 {

@@ -13,8 +13,8 @@ import taut_compiler.syntax
 
 pub record SorrySite {
     pub fn_name Text
-    pub line    Int
-    pub col     Int
+    pub line    int
+    pub col     int
     pub span    syntax.Span
 }
 
@@ -22,12 +22,12 @@ pub record SorryTaintChain {
     pub fn_name       Text
     pub root_sorry_fn Text
     pub chain         List[Text]
-    pub line          Int
-    pub col           Int
+    pub line          int
+    pub col           int
 }
 
 pub record SorryTaintReport {
-    pub has_std_proof Bool
+    pub has_std_proof bool
     pub direct_fns    List[Text]
     pub tainted_fns   List[Text]
     pub sites         List[SorrySite]
@@ -45,15 +45,15 @@ impl SorryTaintReport {
         }
     }
 
-    pub pure fn has_any_taint(self) Bool {
+    pub pure fn has_any_taint(self) bool {
         self.tainted_fns.len() > 0 || self.direct_fns.len() > 0
     }
 
-    pub pure fn is_direct(self, fn_name Text) Bool {
+    pub pure fn is_direct(self, fn_name Text) bool {
         list_has_text(self.direct_fns, fn_name)
     }
 
-    pub pure fn is_tainted(self, fn_name Text) Bool {
+    pub pure fn is_tainted(self, fn_name Text) bool {
         list_has_text(self.tainted_fns, fn_name)
     }
 
@@ -83,10 +83,10 @@ impl SorryTaintReport {
 record SorryFnScanEntry {
     pub qname      Text
     pub short_name Text
-    pub line       Int
-    pub col        Int
+    pub line       int
+    pub col        int
     pub span       syntax.Span
-    pub has_sorry  Bool
+    pub has_sorry  bool
     pub callees    List[Text]
 }
 
@@ -106,8 +106,8 @@ impl SorryTaintAnalyzer {
         fn_name Text,
         inout sites List[SorrySite],
         inout callees List[Text],
-        inout has_sorry Bool,
-        depth Int
+        inout has_sorry bool,
+        depth int
     ) {
         if !eid.is_some() || depth > 48 {
             return
@@ -219,7 +219,7 @@ impl SorryTaintAnalyzer {
         }
     }
 
-    pure fn is_ident_byte_sorry(b Int) Bool {
+    pure fn is_ident_byte_sorry(b int) bool {
         (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z')
             || (b >= b'0' && b <= b'9') || b == b'_'
     }
@@ -264,8 +264,8 @@ impl SorryTaintAnalyzer {
         fn_name Text,
         inout sites List[SorrySite],
         inout callees List[Text],
-        inout has_sorry Bool,
-        depth Int
+        inout has_sorry bool,
+        depth int
     ) {
         if depth > 48 {
             return
@@ -309,7 +309,7 @@ impl SorryTaintAnalyzer {
         }
     }
 
-    pub pure fn decl_has_direct_sorry(arena syntax.AstArena, d syntax.DeclNode) Bool {
+    pub pure fn decl_has_direct_sorry(arena syntax.AstArena, d syntax.DeclNode) bool {
         var sites List[SorrySite] = []
         var callees List[Text] = []
         var found = false
@@ -367,7 +367,7 @@ impl SorryTaintAnalyzer {
     pub pure fn analyze_program_in_pkg(
         arena syntax.AstArena,
         prog syntax.ProgramNode,
-        is_defining_std_proof_pkg Bool
+        is_defining_std_proof_pkg bool
     ) SorryTaintReport
         ensures !result.has_std_proof => result.sites.len() == 0 && result.tainted_fns.len() == 0
     {
@@ -490,7 +490,7 @@ impl SorryTaintAnalyzer {
         rep
     }
 
-    pure fn taint_expr_tree(arena syntax.AstArena, eid syntax.ExprId, inout l0 L0Verifier, depth Int) {
+    pure fn taint_expr_tree(arena syntax.AstArena, eid syntax.ExprId, inout l0 L0Verifier, depth int) {
         if !eid.is_some() || depth > 48 {
             return
         }
@@ -524,7 +524,7 @@ impl SorryTaintAnalyzer {
         }
     }
 
-    pure fn taint_stmt_list(arena syntax.AstArena, stmts List[syntax.StmtId], inout l0 L0Verifier, depth Int) {
+    pure fn taint_stmt_list(arena syntax.AstArena, stmts List[syntax.StmtId], inout l0 L0Verifier, depth int) {
         if depth > 48 {
             return
         }
@@ -667,7 +667,7 @@ impl SorryTaintAnalyzer {
                     Diag {
                         code = DiagCode.E0751
                         message = "transitively tainted by `sorry()` hole in `" ++ ch.root_sorry_fn
-                        ++ "` (dependency chain: " ++ SorryTaintReport.format_chain(ch.chain) ++ ")"
+                            ++ "` (dependency chain: " ++ SorryTaintReport.format_chain(ch.chain) ++ ")"
                         hint = "complete the unfinished proof in `" ++ ch.root_sorry_fn ++ "`"
                         line = if ch.line > 0 { ch.line } else { 1 }
                         col = if ch.col > 0 { ch.col } else { 1 }
@@ -749,7 +749,7 @@ impl SorryTaintAnalyzer {
         binders List[Text],
         fn_name Text,
         inout diags List[Diag],
-        depth Int
+        depth int
     ) {
         if depth > 32 || binders.len() == 0 {
             return
@@ -820,7 +820,7 @@ impl SorryTaintAnalyzer {
         binders List[Text],
         fn_name Text,
         inout diags List[Diag],
-        depth Int
+        depth int
     ) {
         if !eid.is_some() || depth > 32 {
             return
@@ -834,7 +834,7 @@ impl SorryTaintAnalyzer {
                 Diag.new(
                     DiagCode.E0703,
                     "proof-local `requires` hypothesis `" ++ en.text ++ "` in `" ++ fn_name
-                    ++ "` cannot be used in runtime code (0-byte erased)",
+                        ++ "` cannot be used in runtime code (0-byte erased)",
                     "reference `" ++ en.text ++ "` only inside `ghost { ... }`, `proof { ... }`, or `assert ... by { ... }`",
                     en.span
                 )

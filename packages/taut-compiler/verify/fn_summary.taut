@@ -96,8 +96,8 @@ impl FnSummaryAnalyzer {
         let n = len(cands)
         var done = List.filled(if n > 0 { n } else { 1 }, false)
         // Build O(1) integer call-graph adjacency (`out_adj` & `rev_adj`) once from `edges`
-        var out_adj List[List[Int]] = []
-        var rev_adj List[List[Int]] = []
+        var out_adj List[List[int]] = []
+        var rev_adj List[List[int]] = []
         var ai = 0
         while ai < n {
             out_adj.push([])
@@ -131,8 +131,9 @@ impl FnSummaryAnalyzer {
         var ri = 0
         while ri < n && ri < len(is_rec_flags) {
             let stamp = v_inc(ri)
-            var queue List[Int] = [ri]
-            var qh = 0; let max_q = v_inc(len(out_adj))
+            var queue List[int] = [ri]
+            var qh = 0
+            let max_q = v_inc(len(out_adj))
             var found_cyc = false
             while qh < len(queue) && qh < max_q && !found_cyc {
                 let cur = queue[qh]
@@ -163,13 +164,14 @@ impl FnSummaryAnalyzer {
             rem_deps[di0] = if is_rec_flags[di0] { 0 } else { len(out_adj[di0]) }
             di0 = v_inc(di0)
         }
-        var ready_q List[Int] = []
+        var ready_q List[int] = []
         var rqi = 0
         while rqi < n && rqi < len(rem_deps) {
             if rem_deps[rqi] == 0 { ready_q.push(rqi) }
             rqi = v_inc(rqi)
         }
-        var rqh = 0; let max_rq = v_inc(n)
+        var rqh = 0
+        let max_rq = v_inc(n)
         while rqh < len(ready_q) && rqh < max_rq {
             let idx = ready_q[rqh]
             rqh = v_inc(rqh)
@@ -224,8 +226,8 @@ pure fn sym_eval_affine_expr(
     types TypeTable,
     frames List[FnFrameSummary],
     inout preconds List[HelperPrecond],
-    inout has_narrow_arith Bool,
-    depth Int
+    inout has_narrow_arith bool,
+    depth int
 ) Option[LinExpr] {
     if depth > 24 || !eid.is_some() {
         return None
@@ -449,11 +451,11 @@ pure fn collect_record_where_preconds(
     arena syntax.AstArena,
     types TypeTable,
     rec_name Text,
-    param_idx Int,
+    param_idx int,
     prefix Text,
     state SymState,
     inout preconds List[HelperPrecond]
-) Bool {
+) bool {
     match types.find_record(rec_name) {
         Some(ri) => {
             var fnames List[Text] = []
@@ -480,10 +482,10 @@ pure fn eval_self_where_lin(
     arena syntax.AstArena,
     eid syntax.ExprId,
     rec_fields List[Text],
-    param_idx Int,
+    param_idx int,
     prefix Text,
     state SymState,
-    depth Int
+    depth int
 ) Option[LinExpr] {
     if depth > 12 || !eid.is_some() {
         return None
@@ -550,12 +552,12 @@ pure fn emit_self_where_precond(
     eid syntax.ExprId,
     rec_name Text,
     rec_fields List[Text],
-    param_idx Int,
+    param_idx int,
     prefix Text,
     state SymState,
     inout preconds List[HelperPrecond],
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 12 || !eid.is_some() {
         return false
     }
@@ -681,10 +683,10 @@ pure fn synthesize_single_summary(
     frames List[FnFrameSummary],
     known List[PrivateFnSummary],
     source Text,
-    source_len Int,
-    is_recursive Bool,
-    call_count Int,
-    escapes_as_value Bool
+    source_len int,
+    is_recursive bool,
+    call_count int,
+    escapes_as_value bool
 ) PrivateFnSummary {
     let d = c.decl
     let is_opaque = attrs_has(d.attrs, "verify.opaque")
@@ -739,7 +741,7 @@ pure fn synthesize_single_summary(
     }
 
     var pnames List[Text] = []
-    var pinouts List[Bool] = []
+    var pinouts List[bool] = []
     var ptnames List[Text] = []
     var pt_under List[Text] = []
     var preconds List[HelperPrecond] = []
@@ -1268,15 +1270,15 @@ pure fn try_compose_helper_call(
     eid syntax.ExprId,
     inout state SymState,
     pnames List[Text],
-    pinouts List[Bool],
+    pinouts List[bool],
     ptnames List[Text],
     pt_under List[Text],
     types TypeTable,
     frames List[FnFrameSummary],
     known List[PrivateFnSummary],
     inout preconds List[HelperPrecond],
-    inout has_narrow_arith Bool
-) Bool {
+    inout has_narrow_arith bool
+) bool {
     let en = match arena_get_expr(arena, eid) {
         Some(n) => n
         None => { return false }
@@ -1305,8 +1307,8 @@ pure fn try_compose_helper_call(
     }
     var from_keys List[Text] = []
     var to_lins List[LinExpr] = []
-    var caller_pidx List[Int] = []
-    var used_inout_pidx List[Int] = []
+    var caller_pidx List[int] = []
+    var used_inout_pidx List[int] = []
     var ai = 0
     while ai < len(ord_args) {
         let arg_id = ord_args[ai]

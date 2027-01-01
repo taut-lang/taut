@@ -22,13 +22,13 @@ pub enum FairSchedReject {
 
 pub record FairSchedState {
     // Mode: 0 = alternating fair poll (safe), 1 = pure LIFO (buggy), 2 = shard-always-first (buggy)
-    mode             Int
+    mode             int
     // Bounded dispatch phase `0..=3`: 1 = shard-first slot (`tick&31==15`), 3 = ext-first slot (`tick&31==31`)
-    dispatch_phase   Int
-    shard_continuous Bool
-    shard_served     Bool
-    ext_pending      Bool
-    ext_served       Bool
+    dispatch_phase   int
+    shard_continuous bool
+    shard_served     bool
+    ext_pending      bool
+    ext_served       bool
 }
 
 pub pure fn init_fair_sched_safe() FairSchedState {
@@ -68,23 +68,23 @@ pub pure fn fair_sched_events(s FairSchedState) List[FairSchedEvent] {
     [LocalPopYield, FairPollShard, FairPollExt]
 }
 
-pub pure fn sched_tick_bounded(s FairSchedState) Bool {
+pub pure fn sched_tick_bounded(s FairSchedState) bool {
     s.dispatch_phase >= 0 && s.dispatch_phase <= 3
 }
 
-pub pure fn sched_shard_pending(s FairSchedState) Bool {
+pub pure fn sched_shard_pending(s FairSchedState) bool {
     s.shard_continuous && !s.shard_served
 }
 
-pub pure fn sched_shard_served(s FairSchedState) Bool {
+pub pure fn sched_shard_served(s FairSchedState) bool {
     s.shard_served
 }
 
-pub pure fn sched_ext_pending(s FairSchedState) Bool {
+pub pure fn sched_ext_pending(s FairSchedState) bool {
     s.ext_pending && !s.ext_served
 }
 
-pub pure fn sched_ext_served(s FairSchedState) Bool {
+pub pure fn sched_ext_served(s FairSchedState) bool {
     s.ext_served
 }
 
@@ -176,12 +176,12 @@ pub enum BlkPoolReject {
 }
 
 pub record BlkPoolState {
-    max_queue     Int
-    max_workers   Int
-    queued        Int
-    in_flight     Int
-    shutting_down Bool
-    allow_bug     Bool
+    max_queue     int
+    max_workers   int
+    queued        int
+    in_flight     int
+    shutting_down bool
+    allow_bug     bool
 }
 
 pub pure fn init_blk_pool_safe() BlkPoolState {
@@ -210,15 +210,15 @@ pub pure fn blk_pool_events(s BlkPoolState) List[BlkPoolEvent] {
     [SubmitJob, WorkerStartJob, WorkerFinishJob, BeginShutdown, BuggyAcceptAfterShutdown]
 }
 
-pub pure fn blk_pool_bounds_safe(s BlkPoolState) Bool {
+pub pure fn blk_pool_bounds_safe(s BlkPoolState) bool {
     s.queued >= 0 && s.queued <= s.max_queue && s.in_flight >= 0 && s.in_flight <= s.max_workers
 }
 
-pub pure fn blk_pool_shutting_down(s BlkPoolState) Bool {
+pub pure fn blk_pool_shutting_down(s BlkPoolState) bool {
     s.shutting_down
 }
 
-pub pure fn blk_pool_fully_drained(s BlkPoolState) Bool {
+pub pure fn blk_pool_fully_drained(s BlkPoolState) bool {
     s.shutting_down && s.queued == 0 && s.in_flight == 0
 }
 
@@ -385,7 +385,7 @@ fn test_async_blocking_pool_bounded_backpressure_and_graceful_drain() {
     }
 }
 
-async fn yield_loop_task(id Int, turns Int, counter AtomicInt) Int {
+async fn yield_loop_task(id int, turns int, counter AtomicInt) int {
     var k = 0
     while k < turns {
         discard counter.fetch_add(1, ORDER_SEQ_CST)
@@ -395,7 +395,7 @@ async fn yield_loop_task(id Int, turns Int, counter AtomicInt) Int {
     id * 100 + turns
 }
 
-async fn blocking_echo_task(v Int) Int {
+async fn blocking_echo_task(v int) int {
     spawn_blocking(|| {
             sleep_ms(5)
             v * 2
@@ -413,7 +413,7 @@ fn test_async_executor_rotating_fairness_and_blocking_wait_zero_lost_wakeups() {
     }
     let counter = atomic_new(0)
     // Mix yielding tasks AND `spawn_blocking` (`WAIT_KIND_BLOCKING`) tasks on ONE AsyncExecutor!
-    var tasks List[Future[Int]] = []
+    var tasks List[Future[int]] = []
     tasks = push(tasks, async_task(yield_loop_task(1, 8, counter)))
     tasks = push(tasks, async_task(yield_loop_task(2, 8, counter)))
     tasks = push(tasks, async_task(blocking_echo_task(21)))

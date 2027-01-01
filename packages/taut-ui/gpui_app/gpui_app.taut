@@ -14,10 +14,10 @@ pub record HitTarget {
     pub id     Text
     pub kind   Text
     pub action Text
-    pub x      Int
-    pub y      Int
-    pub w      Int
-    pub h      Int
+    pub x      int
+    pub y      int
+    pub w      int
+    pub h      int
 }
 
 pub enum GpuiActionEvent {
@@ -25,7 +25,7 @@ pub enum GpuiActionEvent {
     Triggered(Text) // `@action` identifier from OpenUI/VDOM widget
 }
 
-pub pure fn gpui_point_in_target(t HitTarget, px Int, py Int) Bool
+pub pure fn gpui_point_in_target(t HitTarget, px int, py int) bool
     ensures px < t.x => !result
 {
     if px < t.x {
@@ -63,10 +63,10 @@ pub pure fn gpui_extract_targets(boxes List[layout.LayoutBox]) List[HitTarget]
                     id = tid,
                     kind = bx.kind,
                     action = act,
-                    x = (bx.rect.x.as!(Int)),
-                    y = (bx.rect.y.as!(Int)),
-                    w = (bx.rect.w.as!(Int)),
-                    h = (bx.rect.h.as!(Int)),
+                    x = (bx.rect.x.as!(int)),
+                    y = (bx.rect.y.as!(int)),
+                    w = (bx.rect.w.as!(int)),
+                    h = (bx.rect.h.as!(int)),
             })
         }
         i += 1
@@ -75,7 +75,7 @@ pub pure fn gpui_extract_targets(boxes List[layout.LayoutBox]) List[HitTarget]
 }
 
 /// Performs reverse z-order hit testing so the topmost rendered widget wins.
-pub pure fn gpui_hit_test(targets List[HitTarget], px Int, py Int) Option[HitTarget]
+pub pure fn gpui_hit_test(targets List[HitTarget], px int, py int) Option[HitTarget]
     ensures match result { Some(_) => targets.len() > 0, None => true }
 {
     if targets.len() == 0 {
@@ -96,7 +96,7 @@ pub pure fn gpui_hit_test(targets List[HitTarget], px Int, py Int) Option[HitTar
 
 /// Dispatches a pointer click `(px, py)` directly to the matching OpenUI `@action` identifier.
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_gpui_dispatch_click_contract")
-pub pure fn gpui_dispatch_click(targets List[HitTarget], px Int, py Int) GpuiActionEvent {
+pub pure fn gpui_dispatch_click(targets List[HitTarget], px int, py int) GpuiActionEvent {
     if targets.len() == 0 {
         return NoAction
     }
@@ -108,7 +108,7 @@ pub pure fn gpui_dispatch_click(targets List[HitTarget], px Int, py Int) GpuiAct
 
 /// Returns the hovered widget's `@action` (or `""` if pointer is not over an interactive widget).
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_gpui_hovered_action_contract")
-pub pure fn gpui_hovered_action(targets List[HitTarget], px Int, py Int) Text {
+pub pure fn gpui_hovered_action(targets List[HitTarget], px int, py int) Text {
     match gpui_hit_test(targets, px, py) {
         Some(t) => t.action
         None => ""
@@ -116,7 +116,7 @@ pub pure fn gpui_hovered_action(targets List[HitTarget], px Int, py Int) Text {
 }
 
 /// Cycles keyboard focus index cleanly across interactive widgets (`Tab` / `Shift+Tab`).
-pub pure fn gpui_focus_next(current Int, count Int, reverse Bool) Int
+pub pure fn gpui_focus_next(current int, count int, reverse bool) int
     ensures count <= 0 => result == -1
     ensures count > 0 => result >= 0 && result < count
 {

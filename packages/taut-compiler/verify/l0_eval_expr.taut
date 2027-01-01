@@ -13,7 +13,7 @@ impl L0Verifier {
         eid syntax.ExprId,
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) Interval {
         if depth > VERIFY_MAX_DEPTH {
             return Interval.top()
@@ -187,7 +187,7 @@ impl L0Verifier {
                 } else {
                     false
                 }
-                var res_iv = self.eval_binop_with_nz(en.bin_op, a, b, div_nz, en.span)
+                var res_iv = self.eval_binop_shl_or_nz(arena, eid, en, a, b, div_nz, types)
                 if en.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() && !self.in_wrapping && !res_iv.empty
                     && b.is_point() && b.lo > 0 && env.ext.lin_le_facts.len() > 0 {
                     match expr_to_lin(arena, en.lhs, env, None, false, 0) {
@@ -226,7 +226,7 @@ impl L0Verifier {
                     }
                 } else if en.bin_op.match(
                     syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr
-                    | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+                        | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
                 ) {
                     let kb = self.eval_expr_known_bits(arena, eid, env, types, 0)
                     if kb.valid {
@@ -277,6 +277,10 @@ impl L0Verifier {
                         if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && !env.has_binding_name(ln.text) {
                             match eval_scalar_assoc_const_interval(ln.text, en.text, self.ptr_width_bits) {
                                 Some(sc_iv) => { return sc_iv }
+                                None => {}
+                            }
+                            match self.eval_assoc_const_or_enum_count_l0(arena, ln.text, en.text, env, types, depth) {
+                                Some(ac_iv) => { return ac_iv }
                                 None => {}
                             }
                         }
@@ -402,9 +406,9 @@ impl L0Verifier {
                         }
                     }
                     if !sym_lt_ok && (self.index_proved_via_sym_len_lin(arena, en.rhs, arr_name, env)
-                        || self.index_proved_via_container_view(arena, en.rhs, arr_name, env)
-                        || (!self.in_wrapping && (env_proves_idx_lt_len_lin(arena, en.rhs, arr_name, env)
-                                || prove_relational_slice_index(arena, en.rhs, arr_name, env)))) {
+                            || self.index_proved_via_container_view(arena, en.rhs, arr_name, env)
+                            || (!self.in_wrapping && (env_proves_idx_lt_len_lin(arena, en.rhs, arr_name, env)
+                                    || prove_relational_slice_index(arena, en.rhs, arr_name, env)))) {
                         sym_lt_ok = true
                     }
                 }
@@ -467,7 +471,10 @@ impl L0Verifier {
                 elem_iv
             }
             ExCast => {
-                let inner = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+                var inner = self.eval_expr(arena, en.lhs, env, types, v_inc(depth))
+                if self.expr_is_bool_typed(arena, en.lhs, types) {
+                    inner = inner.intersect(Interval.range(0, 1))
+                }
                 let tty = types.get(self.resolve_param_ty(arena, en.ty, types))
                 let target_iv = self.initial_interval_for_ty(tty, types)
                 if en.text == ".as!" {
@@ -605,7 +612,7 @@ impl L0Verifier {
                 }
                 let has_user_method = !owner_tn.is_empty()
                     && (self.find_frame_summary(owner_tn ++ "." ++ en.text).is_some()
-                    || types.find_method(owner_tn, en.text).is_some())
+                        || types.find_method(owner_tn, en.text).is_some())
                 if en.text == "len" && en.args.len() == 0 && !has_user_method
                     && env_allows_builtin_len(arena, en.lhs, env) {
                     return SchemeALenCanon.eval_builtin_len_iv(arena, en.lhs, env)
@@ -660,7 +667,7 @@ impl L0Verifier {
                 }
                 if !has_user_method && en.text.match(
                     "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
-                    | "saturating_add" | "saturating_sub" | "saturating_mul"
+                        | "saturating_add" | "saturating_sub" | "saturating_mul"
                 ) {
                     let er = eid.raw()
                     if er > 0 && er < self.hir_expr_tys.len() {
@@ -803,11 +810,11 @@ impl L0Verifier {
                         None => {
                             if canonical_prim_type_name(owner_tn).match(
                                 "Text" | "Int" | "Bool" | "Char" | "Float" | "Float32" | "Float64" | "Float16"
-                                | "BFloat16" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32"
-                                | "Int64" | "USize" | "ISize"
+                                    | "BFloat16" | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "Int8" | "Int16" | "Int32"
+                                    | "Int64" | "USize" | "ISize"
                             ) || (effect_is_simd_vec_ty(owner_tn) && !en.text.match("set_lane" | "store"))
                                 || (owner_tn.match("List" | "Bytes" | "Map" | "Set")
-                                && (frame_is_mutating_container_method(en.text) || frame_is_readonly_method(en.text))) {
+                                    && (frame_is_mutating_container_method(en.text) || frame_is_readonly_method(en.text))) {
                                 applied_method_frame = true
                             } else if is_ast_span_or_mutspan_expr(self, arena, en.lhs, strip_mod_qual_name(owner_tn), types)
                                 && en.text.match("get_byte" | "get" | "set_byte" | "set" | "subspan" | "as_span" | "addr" |
@@ -1012,15 +1019,9 @@ impl L0Verifier {
                                     || r_p.name.contains("[u8]") || r_p.name.contains("[byte]") {
                                     return Interval.range(0, 255)
                                 }
-                                if r_p.name.contains("[UInt16]") || r_p.name.contains("[u16]") {
-                                    return Interval.range(0, 65535)
-                                }
-                                if r_p.name.contains("[UInt32]") || r_p.name.contains("[u32]") {
-                                    return Interval.range(0, 4294967295)
-                                }
-                                if r_p.name.contains("[Int32]") || r_p.name.contains("[i32]") {
-                                    return Interval.range(-2147483648, 2147483647)
-                                }
+                                if r_p.name.contains("[UInt16]") || r_p.name.contains("[u16]") { return Interval.range(0, 65535) }
+                                if r_p.name.contains("[UInt32]") || r_p.name.contains("[u32]") { return Interval.range(0, 4294967295) }
+                                if r_p.name.contains("[Int32]") || r_p.name.contains("[i32]") { return Interval.range(-2147483648, 2147483647) }
                             }
                             match arena_get_expr(arena, pr_arg) {
                                 Some(pn) => {
@@ -1030,12 +1031,10 @@ impl L0Verifier {
                                         if raw_tn.contains("[UInt8]") || raw_tn.contains("[Byte]")
                                             || raw_tn.contains("[u8]") || raw_tn.contains("[byte]")
                                             || el_tn.match("UInt8" | "Byte") { return Interval.range(0, 255) }
-                                        if raw_tn.contains("[UInt16]") || raw_tn.contains("[u16]")
-                                            || el_tn == "UInt16" {
+                                        if raw_tn.contains("[UInt16]") || raw_tn.contains("[u16]") || el_tn == "UInt16" {
                                             return Interval.range(0, 65535)
                                         }
-                                        if raw_tn.contains("[UInt32]") || raw_tn.contains("[u32]")
-                                            || el_tn == "UInt32" {
+                                        if raw_tn.contains("[UInt32]") || raw_tn.contains("[u32]") || el_tn == "UInt32" {
                                             return Interval.range(0, 4294967295)
                                         }
                                         if raw_tn.contains("[Int32]") || raw_tn.contains("[i32]") || el_tn == "Int32" {
@@ -1218,7 +1217,8 @@ impl L0Verifier {
                 self.record_or_taint_float_site(arena, eid, env, types)
                 Interval.top()
             }
-            ExBool | ExStr | ExCStr | ExByteStr | ExBreak | ExContinue => Interval.top()
+            ExBool => Interval.point(if en.text == "true" { 1 } else { 0 })
+            ExStr | ExCStr | ExByteStr | ExBreak | ExContinue => Interval.top()
             ExTry => self.eval_try_expr_l0(arena, eid, en, env, types, depth)
             ExTupleIdx => {
                 if en.lhs.is_some() {
@@ -1261,7 +1261,7 @@ impl L0Verifier {
             TyInt32 => Interval.range(-2147483648, 2147483647)
             TyUInt8 => Interval.range(0, 255)
             TyUInt16 => Interval.range(0, 65535)
-            TyUInt32 => if t.name == "Char" { Interval.range(0, 1114111) } else { Interval.range(0, 4294967295) }
+            TyUInt32 => if canonical_prim_type_name(t.name) == "Char" { Interval.range(0, 1114111) } else { Interval.range(0, 4294967295) }
             TyUInt64 => Interval.non_neg()
             TyEnum => {
                 match types.find_enum(t.name) {

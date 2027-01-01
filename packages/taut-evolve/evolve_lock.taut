@@ -15,7 +15,7 @@ pub record LockReceipt {
     pub v2_label          Text
     pub v1_receipt_sha256 Text
     pub v2_receipt_sha256 Text
-    pub safe_to_release   Bool
+    pub safe_to_release   bool
     pub prev_entry_sha256 Text
     pub entry_sha256      Text
 }
@@ -27,12 +27,12 @@ pub record EvolutionLockFile {
 /// Computes the exact SHA-256 hash chain digest matching `crates/taut-evolve/src/lens_meta.rs`.
 @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_compute_evolve_lock_sha256_contract")
 pub pure fn compute_evolve_lock_sha256(
-    seq Int,
+    seq int,
     v1_label Text,
     v2_label Text,
     v1_receipt_sha256 Text,
     v2_receipt_sha256 Text,
-    safe_to_release Bool,
+    safe_to_release bool,
     prev_entry_sha256 Text
 ) Text {
     let b = text.TextBuilder.new()
@@ -181,7 +181,7 @@ impl EvolutionLockFile {
     }
 
     /// Re-verifies every sequence number, back-pointer, and SHA-256 hash link from `genesis`.
-    pub pure fn verify_integrity(self) Result[Int, Text]
+    pub pure fn verify_integrity(self) Result[int, Text]
         ensures match result { Ok(cnt) => cnt == self.entries.len(), Err(_) => true }
     {
         let n = self.entries.len()
@@ -193,22 +193,22 @@ impl EvolutionLockFile {
             if e.seq.raw() != expected_seq {
                 return Err(
                     "tampered `.evolve.lock` at index "
-                    ++ i.to_text()
-                    ++ ": expected seq "
-                    ++ expected_seq.to_text()
-                    ++ ", found "
-                    ++ e.seq.raw().to_text()
+                        ++ i.to_text()
+                        ++ ": expected seq "
+                        ++ expected_seq.to_text()
+                        ++ ", found "
+                        ++ e.seq.raw().to_text()
                 )
             }
             if e.prev_entry_sha256 != expected_prev {
                 return Err(
                     "broken hash chain at seq "
-                    ++ expected_seq.to_text()
-                    ++ ": expected prev `"
-                    ++ expected_prev
-                    ++ "`, found `"
-                    ++ e.prev_entry_sha256
-                    ++ "`"
+                        ++ expected_seq.to_text()
+                        ++ ": expected prev `"
+                        ++ expected_prev
+                        ++ "`, found `"
+                        ++ e.prev_entry_sha256
+                        ++ "`"
                 )
             }
             let recomputed = compute_evolve_lock_sha256(
@@ -223,12 +223,12 @@ impl EvolutionLockFile {
             if e.entry_sha256 != recomputed {
                 return Err(
                     "SHA-256 digest mismatch at seq "
-                    ++ expected_seq.to_text()
-                    ++ ": expected `"
-                    ++ recomputed
-                    ++ "`, found `"
-                    ++ e.entry_sha256
-                    ++ "`"
+                        ++ expected_seq.to_text()
+                        ++ ": expected `"
+                        ++ recomputed
+                        ++ "`, found `"
+                        ++ e.entry_sha256
+                        ++ "`"
                 )
             }
             expected_prev = e.entry_sha256

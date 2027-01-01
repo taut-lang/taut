@@ -11,9 +11,9 @@ import std.mem
 import std.verify
 
 @derive(Eq, Ord, Hash)
-pub type HeapId = Int
+pub type HeapId = int
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum RcKind {
     Freed = 0
     Live = 1
@@ -25,23 +25,23 @@ pub enum RcKind {
 pub const NULL_HEAP HeapId = HeapId.from(0)
 
 // Exact 40-byte `TautObj` header offsets (bit-identical to `taut_perceus_core.c`)
-pub const OBJ_OFF_RC Int = 0
-pub const OBJ_OFF_TAG Int = 8
-pub const OBJ_OFF_LEN Int = 16
-pub const OBJ_OFF_CAP Int = 24
-pub const OBJ_OFF_MASK Int = 32
-pub const OBJ_OFF_FIELDS Int = 40
+pub const OBJ_OFF_RC int = 0
+pub const OBJ_OFF_TAG int = 8
+pub const OBJ_OFF_LEN int = 16
+pub const OBJ_OFF_CAP int = 24
+pub const OBJ_OFF_MASK int = 32
+pub const OBJ_OFF_FIELDS int = 40
 
-pub const RC_STATIC Int = -1
-pub const RC_ARENA Int = -2
-pub const RC_IMMORTAL Int = -3
-pub const TAG_RECORD Int = 0
-pub const TAG_CSTRUCT Int = 12
-pub const TAG_CSTRUCT_ALIGNED Int = 26
+pub const RC_STATIC int = -1
+pub const RC_ARENA int = -2
+pub const RC_IMMORTAL int = -3
+pub const TAG_RECORD int = 0
+pub const TAG_CSTRUCT int = 12
+pub const TAG_CSTRUCT_ALIGNED int = 26
 
-const FREELIST_BUCKETS Int = 17
-const FREELIST_LIMIT Int = 512
-const WL_INLINE_CAP Int = 64
+const FREELIST_BUCKETS int = 17
+const FREELIST_LIMIT int = 512
+const WL_INLINE_CAP int = 64
 
 // PerceusHeap layout (896 bytes, 64-byte aligned):
 //   +0:   freelist_max_cap (0 = ASan quarantine mode, 1..=16 = active freelist)
@@ -58,20 +58,20 @@ const WL_INLINE_CAP Int = 64
 //   +96:  buckets_head[17] (136B: +96..+232)
 //   +232: buckets_len[17]  (136B: +232..+368)
 //   +384: wl_inline[64]    (512B: +384..+896)
-const HP_OFF_MAX_CAP Int = 0
-const HP_OFF_LIVE Int = 8
-const HP_OFF_IMM Int = 16
-const HP_OFF_HITS Int = 24
-const HP_OFF_DRAIN Int = 32
-const HP_OFF_WL_LEN Int = 40
-const HP_OFF_WL_CAP Int = 48
-const HP_OFF_WL_DYN Int = 56
-const HP_OFF_IMM_PTR Int = 64
-const HP_OFF_IMM_LEN Int = 72
-const HP_OFF_IMM_CAP Int = 80
-const HP_OFF_BHEAD Int = 96
-const HP_OFF_BLEN Int = 232
-const HP_OFF_WL_INLINE Int = 384
+const HP_OFF_MAX_CAP int = 0
+const HP_OFF_LIVE int = 8
+const HP_OFF_IMM int = 16
+const HP_OFF_HITS int = 24
+const HP_OFF_DRAIN int = 32
+const HP_OFF_WL_LEN int = 40
+const HP_OFF_WL_CAP int = 48
+const HP_OFF_WL_DYN int = 56
+const HP_OFF_IMM_PTR int = 64
+const HP_OFF_IMM_LEN int = 72
+const HP_OFF_IMM_CAP int = 80
+const HP_OFF_BHEAD int = 96
+const HP_OFF_BLEN int = 232
+const HP_OFF_WL_INLINE int = 384
 
 // =========================================================================
 // Iterative `TautDropWorklist` (64-Slot Inline + Dynamic Heap Spill, O(1) Stack)
@@ -167,7 +167,7 @@ fn imm_roots_record(hp VmRawPtr, obj_p ObjHandle) {
 // =========================================================================
 
 @mem.no_heap
-pub pure fn obj_slot_is_rc(tag Int, mask Int, slot_idx Int) Bool
+pub pure fn obj_slot_is_rc(tag int, mask int, slot_idx int) bool
     requires 0 <= slot_idx
     ensures (tag == TAG_CSTRUCT || tag == TAG_CSTRUCT_ALIGNED) => !result
 {
@@ -183,7 +183,7 @@ pub pure fn obj_slot_is_rc(tag Int, mask Int, slot_idx Int) Bool
 }
 
 @mem.no_heap
-pub fn obj_get_field(obj ObjHandle, idx Int) Int
+pub fn obj_get_field(obj ObjHandle, idx int) int
     requires 0 <= idx && idx < 1048576
     ensures obj == NULL_OBJ => result == 0
 {
@@ -194,7 +194,7 @@ pub fn obj_get_field(obj ObjHandle, idx Int) Int
 
 @mem.no_heap
 @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_obj_field_offset_in_bounds")
-pub fn obj_set_field(obj ObjHandle, idx Int, val Int)
+pub fn obj_set_field(obj ObjHandle, idx int, val int)
     requires 0 <= idx && idx < 1048576
 {
     let p = VmRawPtr.from_raw(obj.raw())
@@ -203,7 +203,7 @@ pub fn obj_set_field(obj ObjHandle, idx Int, val Int)
 }
 
 @mem.no_heap
-pub fn obj_rc_value(obj ObjHandle) Int {
+pub fn obj_rc_value(obj ObjHandle) int {
     let p = VmRawPtr.from_raw(obj.raw())
     if p.is_null() { return 0 }
     unsafe { atomic_load_raw(p.add(OBJ_OFF_RC).as_mut_i64(), 1) }
@@ -223,7 +223,7 @@ pub fn obj_rc_kind(obj ObjHandle) RcKind
 }
 
 @mem.no_heap
-pub fn obj_is_immortal(obj ObjHandle) Bool
+pub fn obj_is_immortal(obj ObjHandle) bool
     ensures obj == NULL_OBJ => !result
 {
     if obj == NULL_OBJ { return false }
@@ -231,7 +231,7 @@ pub fn obj_is_immortal(obj ObjHandle) Bool
 }
 
 @mem.no_heap
-pub fn obj_is_unique(obj ObjHandle) Bool
+pub fn obj_is_unique(obj ObjHandle) bool
     ensures obj == NULL_OBJ => !result
 {
     if obj == NULL_OBJ { return false }
@@ -240,7 +240,7 @@ pub fn obj_is_unique(obj ObjHandle) Bool
 
 /// Returns the properly aligned payload pointer for both standard and `DEF-59` over-aligned cstructs!
 @mem.no_heap
-pub fn obj_cstruct_data_ptr(obj ObjHandle) Int
+pub fn obj_cstruct_data_ptr(obj ObjHandle) int
     ensures obj == NULL_OBJ => result == 0
 {
     if obj == NULL_OBJ { return 0 }
@@ -269,16 +269,16 @@ impl PerceusHeap {
         PerceusHeap { id = heap_new(freelist_max_cap) }
     }
 
-    pub fn is_valid(self) Bool { self.id != NULL_HEAP }
+    pub fn is_valid(self) bool { self.id != NULL_HEAP }
 
-    pub fn alloc(self, tag Int, len Int, cap_words Int, rc_mask Int) ObjHandle
+    pub fn alloc(self, tag int, len int, cap_words int, rc_mask int) ObjHandle
         ensures self.id == NULL_HEAP => result == NULL_OBJ
     {
         if self.id == NULL_HEAP { return NULL_OBJ }
         heap_alloc(self.id, tag, len, cap_words, rc_mask)
     }
 
-    pub fn alloc_cstruct_aligned(self, byte_size Int, align Int) ObjHandle
+    pub fn alloc_cstruct_aligned(self, byte_size int, align int) ObjHandle
         ensures (self.id == NULL_HEAP || byte_size < 0 || byte_size > 16777216) => result == NULL_OBJ
     {
         if self.id == NULL_HEAP || byte_size < 0 || byte_size > 16777216 { return NULL_OBJ }
@@ -304,23 +304,23 @@ impl PerceusHeap {
         obj
     }
 
-    pub fn live_objects(self) Int
+    pub fn live_objects(self) int
         ensures self.id == NULL_HEAP => result == 0
     {
         if self.id == NULL_HEAP { return 0 }
         heap_live_objects(self.id)
     }
 
-    pub fn immortal_objects(self) Int
+    pub fn immortal_objects(self) int
         ensures self.id == NULL_HEAP => result == 0
     {
         if self.id == NULL_HEAP { return 0 }
         heap_immortal_objects(self.id)
     }
 
-    pub fn reuse_hits(self) Int { heap_reuse_hits(self.id) }
+    pub fn reuse_hits(self) int { heap_reuse_hits(self.id) }
 
-    pub fn freelist_len(self, cap AllocCap) Int { heap_freelist_len(self.id, cap) }
+    pub fn freelist_len(self, cap AllocCap) int { heap_freelist_len(self.id, cap) }
 
     @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_perceus_heap_destroy_drains_all")
     pub fn destroy(self) { heap_destroy(self.id) }
@@ -334,19 +334,19 @@ pub fn heap_new(freelist_max_cap AllocCap) HeapId {
     HeapId.from(hp.to_raw())
 }
 
-pub fn heap_live_objects(id HeapId) Int {
+pub fn heap_live_objects(id HeapId) int {
     let hp = VmRawPtr.from_raw(id.raw())
     if hp.is_null() { return 0 }
     unsafe { atomic_load_raw(hp.add(HP_OFF_LIVE).as_mut_i64(), 1) }
 }
 
-pub fn heap_immortal_objects(id HeapId) Int {
+pub fn heap_immortal_objects(id HeapId) int {
     let hp = VmRawPtr.from_raw(id.raw())
     if hp.is_null() { return 0 }
     unsafe { atomic_load_raw(hp.add(HP_OFF_IMM).as_mut_i64(), 1) }
 }
 
-pub fn heap_reuse_hits(id HeapId) Int
+pub fn heap_reuse_hits(id HeapId) int
     ensures id == NULL_HEAP => result == 0
 {
     if id == NULL_HEAP { return 0 }
@@ -354,7 +354,7 @@ pub fn heap_reuse_hits(id HeapId) Int
     vm_rd64(hp.add(HP_OFF_HITS))
 }
 
-pub fn heap_freelist_len(id HeapId, cap AllocCap) Int
+pub fn heap_freelist_len(id HeapId, cap AllocCap) int
     ensures id == NULL_HEAP => result == 0
 {
     if id == NULL_HEAP { return 0 }
@@ -363,7 +363,7 @@ pub fn heap_freelist_len(id HeapId, cap AllocCap) Int
     vm_rd64(hp.add(HP_OFF_BLEN + c * 8))
 }
 
-pub fn heap_alloc(id HeapId, tag Int, len Int, req_cap Int, rc_mask Int) ObjHandle {
+pub fn heap_alloc(id HeapId, tag int, len int, req_cap int, rc_mask int) ObjHandle {
     let hp = VmRawPtr.from_raw(id.raw())
     if hp.is_null() { return NULL_OBJ }
     let cap = if req_cap < 1 { 1 } else if req_cap > 8388600 { 8388600 } else { req_cap }
@@ -404,7 +404,7 @@ pub fn heap_alloc(id HeapId, tag Int, len Int, req_cap Int, rc_mask Int) ObjHand
 
 /// Allocates a `DEF-59` over-aligned C-struct (`align in {8, 16, 32, 64}`) whose
 /// `obj_cstruct_data_ptr(obj)` is mathematically guaranteed `addr % align == 0`.
-pub fn heap_alloc_cstruct_aligned(id HeapId, byte_size Int, req_align Int) ObjHandle
+pub fn heap_alloc_cstruct_aligned(id HeapId, byte_size int, req_align int) ObjHandle
     ensures (id == NULL_HEAP || byte_size < 0 || byte_size > 16777216) => result == NULL_OBJ
 {
     if id == NULL_HEAP || byte_size < 0 || byte_size > 16777216 { return NULL_OBJ }

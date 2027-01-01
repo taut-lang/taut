@@ -20,10 +20,10 @@ import taut_verify_pure as tv
 // ============================================================================
 
 pub record ThreeSurfaceOptions {
-    pub run_pcc_lean       Bool
-    pub run_adequacy_audit Bool
-    pub strict_coverage    Bool
-    pub mir_verified       Bool
+    pub run_pcc_lean       bool
+    pub run_adequacy_audit bool
+    pub strict_coverage    bool
+    pub mir_verified       bool
     pub lock_file          Option[SpecLockFile]
     pub requirements       List[ExpectedRequirement]
     pub extra_unknown_gaps List[Text]
@@ -54,7 +54,7 @@ impl ThreeSurfaceOptions {
         }
     }
 
-    pub pure fn with_adequacy(self, enabled Bool) ThreeSurfaceOptions
+    pub pure fn with_adequacy(self, enabled bool) ThreeSurfaceOptions
         ensures result.run_adequacy_audit == enabled
     {
         var o = self
@@ -62,7 +62,7 @@ impl ThreeSurfaceOptions {
         o
     }
 
-    pub pure fn with_pcc_lean(self, enabled Bool) ThreeSurfaceOptions
+    pub pure fn with_pcc_lean(self, enabled bool) ThreeSurfaceOptions
         ensures result.run_pcc_lean == enabled
     {
         var o = self
@@ -94,8 +94,8 @@ pub record ObligationBindingRecord {
     pub target_spec_sha256 Text
     pub spec_cone_sha256   Text
     pub checker_layer      taut_kernel.CheckerLayerKind
-    pub accepted           Bool
-    pub lock_verified      Bool
+    pub accepted           bool
+    pub lock_verified      bool
 }
 
 impl ObligationBindingRecord {
@@ -119,21 +119,21 @@ pub record ThreeSurfaceReceiptResult {
     pub base_verdict                        taut_kernel.ReceiptVerdict
     pub overall_adequacy_verdict            taut_kernel.SurfaceAdequacyVerdict
     pub surface_a_verdict                   taut_kernel.CoverageVerdict
-    pub surface_a_all_green                 Bool
+    pub surface_a_all_green                 bool
     pub surface_a_layers                    List[Text]
     pub surface_a_backends                  List[Text]
     pub surface_a_axioms                    List[Text]
-    pub surface_a_zero_sorry                Bool
-    pub surface_a_expected                  Int
-    pub surface_a_accepted                  Int
-    pub surface_a_failed                    Int
-    pub surface_a_unproved                  Int
-    pub surface_b_all_bound                 Bool
-    pub surface_b_spec_unchanged_since_lock Bool
-    pub surface_b_spec_adequacy_audited     Bool
+    pub surface_a_zero_sorry                bool
+    pub surface_a_expected                  int
+    pub surface_a_accepted                  int
+    pub surface_a_failed                    int
+    pub surface_a_unproved                  int
+    pub surface_b_all_bound                 bool
+    pub surface_b_spec_unchanged_since_lock bool
+    pub surface_b_spec_adequacy_audited     bool
     pub surface_b_lock_sha256               Text
     pub surface_b_obligations               List[ObligationBindingRecord]
-    pub surface_c_adequacy_audited          Bool
+    pub surface_c_adequacy_audited          bool
     pub surface_c_verdict                   taut_kernel.SurfaceAdequacyVerdict
     pub surface_c_targets                   List[TargetSurfaceC]
     pub audit_report                        taut_kernel.AuditReport
@@ -155,28 +155,54 @@ impl ThreeSurfaceReceiptResult {
         let b = text.TextBuilder.new()
         b.push("=== Three-Surface Verification Receipt (`taut-receipt-v2`) — ")
         b.push_line(target ++ " ===")
-        b.push("Overall Adequacy Verdict: "); b.push_line(self.overall_adequacy_verdict.label())
-        b.push("  [Surface A] Verifier Acceptance: verdict="); b.push(self.surface_a_verdict.label())
-        b.push(" all_green="); b.push(if self.surface_a_all_green { "true" } else { "false" })
-        b.push(" accepted="); b.push_int(self.surface_a_accepted); b.push("/"); b.push_int(self.surface_a_expected)
-        b.push(" failed="); b.push_int(self.surface_a_failed); b.push_line("")
-        b.push("  [Surface B] Obligation Binding: all_bound="); b.push(if self.surface_b_all_bound { "true" } else { "false" })
-        b.push(" obligations="); b.push_int(self.surface_b_obligations.len())
-        b.push(" spec_unchanged_since_lock="); b.push(if self.surface_b_spec_unchanged_since_lock { "true" } else { "false" })
-        b.push(" spec_adequacy_audited="); b.push_line(if self.surface_b_spec_adequacy_audited { "true" } else { "false" })
-        b.push("  [Surface C] Spec Adequacy: audited="); b.push(if self.surface_c_adequacy_audited { "true" } else { "false" })
-        b.push(" verdict="); b.push_line(self.surface_c_verdict.label())
+        b.push("Overall Adequacy Verdict: ")
+        b.push_line(self.overall_adequacy_verdict.label())
+        b.push("  [Surface A] Verifier Acceptance: verdict=")
+        b.push(self.surface_a_verdict.label())
+        b.push(" all_green=")
+        b.push(if self.surface_a_all_green { "true" } else { "false" })
+        b.push(" accepted=")
+        b.push_int(self.surface_a_accepted)
+        b.push("/")
+        b.push_int(self.surface_a_expected)
+        b.push(" failed=")
+        b.push_int(self.surface_a_failed)
+        b.push_line("")
+        b.push("  [Surface B] Obligation Binding: all_bound=")
+        b.push(if self.surface_b_all_bound { "true" } else { "false" })
+        b.push(" obligations=")
+        b.push_int(self.surface_b_obligations.len())
+        b.push(" spec_unchanged_since_lock=")
+        b.push(if self.surface_b_spec_unchanged_since_lock { "true" } else { "false" })
+        b.push(" spec_adequacy_audited=")
+        b.push_line(if self.surface_b_spec_adequacy_audited { "true" } else { "false" })
+        b.push("  [Surface C] Spec Adequacy: audited=")
+        b.push(if self.surface_c_adequacy_audited { "true" } else { "false" })
+        b.push(" verdict=")
+        b.push_line(self.surface_c_verdict.label())
         var ti = 0
         while ti < self.surface_c_targets.len() {
             let t = self.surface_c_targets[ti]
-            b.push("    target `"); b.push(t.program_symbol); b.push("`: "); b.push(t.adequacy_verdict.label())
-            b.push(" (mutants killed="); b.push_int(t.killed_mutants); b.push("/"); b.push_int(t.total_mutants)
-            b.push(", survived="); b.push_int(t.survived_mutants); b.push(", bypass_cex="); b.push_int(t.negative_witnesses.len())
+            b.push("    target `")
+            b.push(t.program_symbol)
+            b.push("`: ")
+            b.push(t.adequacy_verdict.label())
+            b.push(" (mutants killed=")
+            b.push_int(t.killed_mutants)
+            b.push("/")
+            b.push_int(t.total_mutants)
+            b.push(", survived=")
+            b.push_int(t.survived_mutants)
+            b.push(", bypass_cex=")
+            b.push_int(t.negative_witnesses.len())
             b.push_line(")")
             var ri = 0
             while ri < t.independent_requirements.len() {
                 let r = t.independent_requirements[ri]
-                b.push("      - ["); b.push(r.status.label()); b.push("] "); b.push(r.name)
+                b.push("      - [")
+                b.push(r.status.label())
+                b.push("] ")
+                b.push(r.name)
                 if !r.witness.is_empty() {
                     b.push(" :: ")
                     b.push(r.witness)
@@ -186,7 +212,8 @@ impl ThreeSurfaceReceiptResult {
             }
             var gi = 0
             while gi < t.unknown_gaps.len() {
-                b.push("      ? unknown_gap: "); b.push_line(t.unknown_gaps[gi])
+                b.push("      ? unknown_gap: ")
+                b.push_line(t.unknown_gaps[gi])
                 gi = d_inc(gi)
             }
             if t.missing_properties.len() > 0 {
@@ -269,7 +296,7 @@ impl ThreeSurfaceReceiptEmitter {
         src Text,
         parsed syntax.ParseOutput,
         fn_name Text
-    ) (List[Text], List[Text], List[Text], List[Text], Bool) {
+    ) (List[Text], List[Text], List[Text], List[Text], bool) {
         var reqs List[Text] = []
         var enss List[Text] = []
         var whrs List[Text] = []
@@ -517,7 +544,7 @@ impl ThreeSurfaceReceiptEmitter {
         // --- Surface B: Explicit Per-Obligation Spec Bindings ---
         var obls List[ObligationBindingRecord] = []
         var ord_fns List[Text] = []
-        var ord_cnts List[Int] = []
+        var ord_cnts List[int] = []
         var ci = 0
         while ci < rep.clause_outcomes.len() {
             let co = rep.clause_outcomes[ci]
@@ -918,7 +945,7 @@ impl ThreeSurfaceReceiptEmitter {
     }
 
     /// Fail-closed verification of any Three-Surface receipt via `taut_kernel.ReceiptAuditor`.
-    pub pure fn verify_receipt(receipt_json Text, strict Bool) taut_kernel.AuditReport
+    pub pure fn verify_receipt(receipt_json Text, strict bool) taut_kernel.AuditReport
         ensures receipt_json.len() == 0 => result.total == 0
     {
         if receipt_json.len() == 0 {
@@ -972,8 +999,8 @@ impl ThreeSurfaceReceiptEmitter {
         let ok_status = res.audit_report.result.is_verified()
             && res.overall_adequacy_verdict.match(
             taut_kernel.SurfaceAdequacyVerdict.Adequate
-            | taut_kernel.SurfaceAdequacyVerdict.TautologyExempt
-            | taut_kernel.SurfaceAdequacyVerdict.NonApplicable
+                | taut_kernel.SurfaceAdequacyVerdict.TautologyExempt
+                | taut_kernel.SurfaceAdequacyVerdict.NonApplicable
         )
         if ok_status {
             PccCliResult.pass(human, res.receipt_json)

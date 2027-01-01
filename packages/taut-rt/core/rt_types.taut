@@ -21,47 +21,47 @@ pub type FileStreamPtr = MutPtr[CVoid]
 
 /// Arbitrary 64-bit byte address inside runtime-managed memory (never a word count or tag).
 @derive(Eq, Ord, Hash)
-pub type RawAddr = Int
+pub type RawAddr = int
 
 /// Pointer to a 40-byte Perceus `TautObj` header (`+0 rc, +8 tag, +16 len, +24 cap, +32 mask, +40 fields`).
 @derive(Eq, Ord, Hash)
-pub type ObjPtr = Int
+pub type ObjPtr = int
 
 /// Pointer to the inline payload area (`obj + 40`) of a `TautObj` (never passed to `taut_rc_dec`).
 @derive(Eq, Ord, Hash)
-pub type PayloadPtr = Int
+pub type PayloadPtr = int
 
 /// Perceus reference count word (positive live counts or negative immortal/stack/arena sentinels).
 @derive(Eq, Ord, Hash)
-pub type RefCount = Int
+pub type RefCount = int
 
 /// Pointer to a `TautBuf` growable byte buffer struct (`buf_core.taut`).
 @derive(Eq, Ord, Hash)
-pub type BufHandle = Int
+pub type BufHandle = int
 
 /// Pointer to a `TautWeakCB` weak-reference control block (`weak_core.taut`).
 @derive(Eq, Ord, Hash)
-pub type WeakCbPtr = Int
+pub type WeakCbPtr = int
 
 /// Pointer to a stackless `AsyncFrame` Perceus object (`async_core.taut`).
 @derive(Eq, Ord, Hash)
-pub type AsyncFramePtr = Int
+pub type AsyncFramePtr = int
 
 /// Pointer to the thread-local `TautArenaState` control struct (`perceus_core.taut`).
 @derive(Eq, Ord, Hash)
-pub type ArenaStatePtr = Int
+pub type ArenaStatePtr = int
 
 /// Pointer to a chunked bump-arena `TautSlab` header (`perceus_core.taut`).
 @derive(Eq, Ord, Hash)
-pub type SlabPtr = Int
+pub type SlabPtr = int
 
 /// Pointer to a `TautDropWorklist` iterative drop stack (`perceus_core.taut`).
 @derive(Eq, Ord, Hash)
-pub type WorklistPtr = Int
+pub type WorklistPtr = int
 
 /// Pointer to an immutable 32-byte wait-free Perceus `DropNode` (`+0 tag, +8 fn_ptr, +16 is_inout, +24 next`).
 @derive(Eq, Ord, Hash)
-pub type DropNodePtr = Int
+pub type DropNodePtr = int
 
 pub const NULL_ADDR      RawAddr       = RawAddr.from(0)
 pub const NULL_OBJ       ObjPtr        = ObjPtr.from(0)
@@ -75,26 +75,26 @@ pub const NULL_DROP_NODE DropNodePtr   = DropNodePtr.from(0)
 impl RawAddr {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 
     @inline
     @mem.no_heap
-    pub pure fn offset(self, delta Int) RawAddr {
+    pub pure fn offset(self, delta int) RawAddr {
         RawAddr.from(self.raw() + delta)
     }
 
     @inline
     @mem.no_heap
-    pub pure fn as_ptr_u8(self) Ptr[UInt8] {
-        self.raw().as(Ptr[UInt8])
+    pub pure fn as_ptr_u8(self) Ptr[u8] {
+        self.raw().as(Ptr[u8])
     }
 
     @inline
     @mem.no_heap
-    pub pure fn as_mut_u8(self) MutPtr[UInt8] {
-        self.raw().as(MutPtr[UInt8])
+    pub pure fn as_mut_u8(self) MutPtr[u8] {
+        self.raw().as(MutPtr[u8])
     }
 
     @inline
@@ -111,39 +111,39 @@ impl RawAddr {
 
     @inline
     @mem.no_heap
-    pub pure fn as_mut_i64(self) MutPtr[Int] {
-        self.raw().as(MutPtr[Int])
+    pub pure fn as_mut_i64(self) MutPtr[int] {
+        self.raw().as(MutPtr[int])
     }
 
     @inline
     @mem.no_heap
-    pub fn rd_i64(self) Int {
-        unsafe { ptr_read(self.raw().as(Ptr[Int])) }
+    pub fn rd_i64(self) int {
+        unsafe { ptr_read(self.raw().as(Ptr[int])) }
     }
 
     @inline
     @mem.no_heap
-    pub fn wr_i64(self, val Int) {
-        unsafe { ptr_write(self.raw().as(MutPtr[Int]), val) }
+    pub fn wr_i64(self, val int) {
+        unsafe { ptr_write(self.raw().as(MutPtr[int]), val) }
     }
 
     @inline
     @mem.no_heap
-    pub fn rd_u8(self) UInt8 {
-        unsafe { ptr_read(self.raw().as(Ptr[UInt8])) }
+    pub fn rd_u8(self) u8 {
+        unsafe { ptr_read(self.raw().as(Ptr[u8])) }
     }
 
     @inline
     @mem.no_heap
-    pub fn wr_u8(self, val UInt8) {
-        unsafe { ptr_write(self.raw().as(MutPtr[UInt8]), val) }
+    pub fn wr_u8(self, val u8) {
+        unsafe { ptr_write(self.raw().as(MutPtr[u8]), val) }
     }
 }
 
 impl ObjPtr {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 
@@ -155,7 +155,7 @@ impl ObjPtr {
 
     @inline
     @mem.no_heap
-    pub pure fn header_addr(self, off Int) RawAddr {
+    pub pure fn header_addr(self, off int) RawAddr {
         RawAddr.from(self.raw() + off)
     }
 
@@ -167,7 +167,7 @@ impl ObjPtr {
 
     @inline
     @mem.no_heap
-    pub pure fn slot_addr(self, idx Int) RawAddr {
+    pub pure fn slot_addr(self, idx int) RawAddr {
         RawAddr.from(wrapping { self.raw() + wrapping { OFF_FIELDS + wrapping { idx * 8 } } })
     }
 
@@ -179,49 +179,49 @@ impl ObjPtr {
 
     @inline
     @mem.no_heap
-    fn read_tag(self) Int {
+    fn read_tag(self) int {
         self.header_addr(OFF_TAG).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    fn write_tag(self, tag Int) {
+    fn write_tag(self, tag int) {
         self.header_addr(OFF_TAG).wr_i64(tag)
     }
 
     @inline
     @mem.no_heap
-    fn read_len(self) Int {
+    fn read_len(self) int {
         self.header_addr(OFF_LEN).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    fn write_len(self, n Int) {
+    fn write_len(self, n int) {
         self.header_addr(OFF_LEN).wr_i64(n)
     }
 
     @inline
     @mem.no_heap
-    fn read_cap(self) Int {
+    fn read_cap(self) int {
         self.header_addr(OFF_CAP).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    fn write_cap(self, cap_words Int) {
+    fn write_cap(self, cap_words int) {
         self.header_addr(OFF_CAP).wr_i64(cap_words)
     }
 
     @inline
     @mem.no_heap
-    fn read_mask(self) Int {
+    fn read_mask(self) int {
         self.header_addr(OFF_MASK).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    fn write_mask(self, mask Int) {
+    fn write_mask(self, mask int) {
         self.header_addr(OFF_MASK).wr_i64(mask)
     }
 }
@@ -229,7 +229,7 @@ impl ObjPtr {
 impl PayloadPtr {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 
@@ -241,20 +241,20 @@ impl PayloadPtr {
 
     @inline
     @mem.no_heap
-    pub pure fn byte_addr(self, off Int) RawAddr {
+    pub pure fn byte_addr(self, off int) RawAddr {
         RawAddr.from(self.raw() + off)
     }
 
     @inline
     @mem.no_heap
-    pub pure fn as_ptr(self) Ptr[UInt8] {
-        self.raw().as(Ptr[UInt8])
+    pub pure fn as_ptr(self) Ptr[u8] {
+        self.raw().as(Ptr[u8])
     }
 
     @inline
     @mem.no_heap
-    pub pure fn as_mut_ptr(self) MutPtr[UInt8] {
-        self.raw().as(MutPtr[UInt8])
+    pub pure fn as_mut_ptr(self) MutPtr[u8] {
+        self.raw().as(MutPtr[u8])
     }
 
     @inline
@@ -271,21 +271,21 @@ impl PayloadPtr {
 
     @inline
     @mem.no_heap
-    pub pure fn as_mut_i64(self) MutPtr[Int] {
-        self.raw().as(MutPtr[Int])
+    pub pure fn as_mut_i64(self) MutPtr[int] {
+        self.raw().as(MutPtr[int])
     }
 }
 
 impl RefCount {
     @inline
     @mem.no_heap
-    pub pure fn is_positive_live(self) Bool {
+    pub pure fn is_positive_live(self) bool {
         rt_rc_is_positive_live(self.raw())
     }
 
     @inline
     @mem.no_heap
-    pub pure fn is_immortal(self) Bool {
+    pub pure fn is_immortal(self) bool {
         rt_rc_is_immortal_val(self.raw())
     }
 }
@@ -293,13 +293,13 @@ impl RefCount {
 impl BufHandle {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 
     @inline
     @mem.no_heap
-    pub pure fn field_addr(self, off Int) RawAddr {
+    pub pure fn field_addr(self, off int) RawAddr {
         RawAddr.from(self.raw() + off)
     }
 
@@ -323,25 +323,25 @@ impl BufHandle {
 
     @inline
     @mem.no_heap
-    fn read_len(self) Int {
+    fn read_len(self) int {
         self.field_addr(BUF_OFF_LEN).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    fn write_len(self, n Int) {
+    fn write_len(self, n int) {
         self.field_addr(BUF_OFF_LEN).wr_i64(n)
     }
 
     @inline
     @mem.no_heap
-    fn read_cap(self) Int {
+    fn read_cap(self) int {
         self.field_addr(BUF_OFF_CAP).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    fn write_cap(self, c Int) {
+    fn write_cap(self, c int) {
         self.field_addr(BUF_OFF_CAP).wr_i64(c)
     }
 }
@@ -349,13 +349,13 @@ impl BufHandle {
 impl WeakCbPtr {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 
     @inline
     @mem.no_heap
-    pub pure fn field_addr(self, off Int) RawAddr {
+    pub pure fn field_addr(self, off int) RawAddr {
         RawAddr.from(self.raw() + off)
     }
 
@@ -373,25 +373,25 @@ impl WeakCbPtr {
 
     @inline
     @mem.no_heap
-    fn alive(self) Int {
+    fn alive(self) int {
         self.field_addr(WCB_OFF_ALIVE).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    fn set_alive(self, v Int) {
+    fn set_alive(self, v int) {
         self.field_addr(WCB_OFF_ALIVE).wr_i64(v)
     }
 
     @inline
     @mem.no_heap
-    fn count(self) Int {
+    fn count(self) int {
         self.field_addr(WCB_OFF_COUNT).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    fn set_count(self, c Int) {
+    fn set_count(self, c int) {
         self.field_addr(WCB_OFF_COUNT).wr_i64(c)
     }
 
@@ -411,7 +411,7 @@ impl WeakCbPtr {
 impl AsyncFramePtr {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 
@@ -425,7 +425,7 @@ impl AsyncFramePtr {
 impl ArenaStatePtr {
     @inline
     @mem.no_heap
-    pub pure fn field_addr(self, off Int) RawAddr {
+    pub pure fn field_addr(self, off int) RawAddr {
         RawAddr.from(self.raw() + off)
     }
 
@@ -443,37 +443,37 @@ impl ArenaStatePtr {
 
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 
     @inline
     @mem.no_heap
-    fn read_depth(self) Int {
+    fn read_depth(self) int {
         self.field_addr(8).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    fn write_depth(self, d Int) {
+    fn write_depth(self, d int) {
         self.field_addr(8).wr_i64(d)
     }
 
     @inline
     @mem.no_heap
-    pub pure fn mark_addr(self, idx Int) RawAddr {
+    pub pure fn mark_addr(self, idx int) RawAddr {
         RawAddr.from(wrapping { self.raw() + wrapping { 16 + wrapping { idx * 16 } } })
     }
 
     @inline
     @mem.no_heap
-    fn read_paused_depth(self) Int {
+    fn read_paused_depth(self) int {
         self.field_addr(1040).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    fn write_paused_depth(self, d Int) {
+    fn write_paused_depth(self, d int) {
         self.field_addr(1040).wr_i64(d)
     }
 }
@@ -481,13 +481,13 @@ impl ArenaStatePtr {
 impl SlabPtr {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 
     @inline
     @mem.no_heap
-    pub pure fn field_addr(self, off Int) RawAddr {
+    pub pure fn field_addr(self, off int) RawAddr {
         RawAddr.from(self.raw() + off)
     }
 
@@ -505,25 +505,25 @@ impl SlabPtr {
 
     @inline
     @mem.no_heap
-    fn used(self) Int {
+    fn used(self) int {
         self.field_addr(8).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    fn set_used(self, u Int) {
+    fn set_used(self, u int) {
         self.field_addr(8).wr_i64(u)
     }
 
     @inline
     @mem.no_heap
-    fn cap(self) Int {
+    fn cap(self) int {
         self.field_addr(16).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    fn set_cap(self, c Int) {
+    fn set_cap(self, c int) {
         self.field_addr(16).wr_i64(c)
     }
 }
@@ -537,7 +537,7 @@ impl WorklistPtr {
 
     @inline
     @mem.no_heap
-    pub pure fn field_addr(self, off Int) RawAddr {
+    pub pure fn field_addr(self, off int) RawAddr {
         RawAddr.from(self.raw() + off)
     }
 }
@@ -545,49 +545,49 @@ impl WorklistPtr {
 impl DropNodePtr {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 
     @inline
     @mem.no_heap
-    pub pure fn field_addr(self, off Int) RawAddr {
+    pub pure fn field_addr(self, off int) RawAddr {
         RawAddr.from(self.raw() + off)
     }
 
     @inline
     @mem.no_heap
-    fn tag(self) Int {
+    fn tag(self) int {
         self.field_addr(0).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    fn set_tag(self, t Int) {
+    fn set_tag(self, t int) {
         self.field_addr(0).wr_i64(t)
     }
 
     @inline
     @mem.no_heap
-    fn fn_ptr(self) Int {
+    fn fn_ptr(self) int {
         self.field_addr(8).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    fn set_fn_ptr(self, f Int) {
+    fn set_fn_ptr(self, f int) {
         self.field_addr(8).wr_i64(f)
     }
 
     @inline
     @mem.no_heap
-    fn is_inout(self) Int {
+    fn is_inout(self) int {
         self.field_addr(16).rd_i64()
     }
 
     @inline
     @mem.no_heap
-    fn set_is_inout(self, io Int) {
+    fn set_is_inout(self, io int) {
         self.field_addr(16).wr_i64(io)
     }
 
@@ -609,7 +609,7 @@ impl DropNodePtr {
 pub type CoreFnPtr = Ptr[CVoid]
 
 /// Zero-cost Perceus reference-count special sentinels (`D-60`).
-@ffi.repr(Int32)
+@ffi.repr(i32)
 pub enum RcSentinel {
     Static = -1
     Arena = -2
@@ -619,11 +619,11 @@ pub enum RcSentinel {
 impl RcSentinel {
     @inline
     @mem.no_heap
-    pub pure fn code(self) Int { self.tag().as(Int) }
+    pub pure fn code(self) int { self.tag().as(int) }
 }
 
 /// Zero-cost `taut_alloc_scope_prepare` error codes replacing raw `-1`/`-2`/`-3` (`D-60`).
-@ffi.repr(Int32)
+@ffi.repr(i32)
 pub enum ScopePrepErr {
     InvalidCap = -1
     MaxDepth = -2
@@ -633,11 +633,11 @@ pub enum ScopePrepErr {
 impl ScopePrepErr {
     @inline
     @mem.no_heap
-    pub pure fn code(self) Int { self.tag().as(Int) }
+    pub pure fn code(self) int { self.tag().as(int) }
 }
 
 /// Zero-cost lexicographic comparison & invalid-tag return codes (`D-60`).
-@ffi.repr(Int32)
+@ffi.repr(i32)
 pub enum CoreOrder {
     Less = -1
     Equal = 0
@@ -647,11 +647,11 @@ pub enum CoreOrder {
 impl CoreOrder {
     @inline
     @mem.no_heap
-    pub pure fn code(self) Int { self.tag().as(Int) }
+    pub pure fn code(self) int { self.tag().as(int) }
 }
 
 /// Zero-cost `taut_rt_stderr_abi` non-exiting write sentinel (`D-60`).
-@ffi.repr(Int32)
+@ffi.repr(i32)
 pub enum StderrMode {
     NoExit = -1
 }
@@ -659,5 +659,5 @@ pub enum StderrMode {
 impl StderrMode {
     @inline
     @mem.no_heap
-    pub pure fn code(self) Int { self.tag().as(Int) }
+    pub pure fn code(self) int { self.tag().as(int) }
 }

@@ -3,7 +3,7 @@ import taut_nn.gpu
 
 @gpu.graph
 pub fn project_qkv(x tensor.Matrix[3, 67], nw tensor.Matrix[1, 67], wq tensor.Matrix[67, 2],
-                   wk tensor.Matrix[67, 1], wv tensor.Matrix[67, 1]) tensor.Matrix[3, 2] {
+    wk tensor.Matrix[67, 1], wv tensor.Matrix[67, 1]) tensor.Matrix[3, 2] {
     let h = tensor.tg_rmsnorm(x, nw)
     let q = tensor.tg_matmul(h, wq)
     let k = tensor.tg_matmul(h, wk)
@@ -11,4 +11,4 @@ pub fn project_qkv(x tensor.Matrix[3, 67], nw tensor.Matrix[1, 67], wq tensor.Ma
     tensor.tg_gqa_attention(q, k, v)
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

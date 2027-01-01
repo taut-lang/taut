@@ -16,25 +16,25 @@ pub record RouteParam {
 }
 
 pub record RouteMatch {
-    pub matched Bool
+    pub matched bool
     pub params  List[RouteParam]
 }
 
 pub record RadixEdge {
     segment Text
-    child   Int
+    child   int
 }
 
 pub record RadixMethodSlot {
     method    Text
-    route_idx Int
+    route_idx int
 }
 
 pub record RadixNode {
     edges       List[RadixEdge]
-    param_child Int
+    param_child int
     param_name  Text
-    wild_child  Int
+    wild_child  int
     wild_name   Text
     handlers    List[RadixMethodSlot]
 }
@@ -44,8 +44,8 @@ pub record RadixRouter {
 }
 
 pub record RadixLookup {
-    pub route_idx        Int
-    pub matched_other_m  Bool
+    pub route_idx        int
+    pub matched_other_m  bool
     pub params           List[RouteParam]
 }
 
@@ -92,7 +92,7 @@ pure fn split_path_segments(path Text) List[Text]
     segs
 }
 
-pure fn join_from(segs List[Text], start Int) Text {
+pure fn join_from(segs List[Text], start int) Text {
     let s0 = if start < 0 { 0 } else { start }
     if s0 >= segs.len() {
         return ""
@@ -111,7 +111,7 @@ pure fn join_from(segs List[Text], start Int) Text {
     b.finish()
 }
 
-pure fn find_static_edge(edges List[RadixEdge], seg Text) Int {
+pure fn find_static_edge(edges List[RadixEdge], seg Text) int {
     var i = 0
     while i < edges.len() {
         let e = edges[i]
@@ -129,7 +129,7 @@ impl RadixRouter {
     }
 
     /// Inserts `(method, pattern, route_idx)` into the segment radix trie.
-    pub pure fn insert(self, method Text, pattern Text, route_idx Int) RadixRouter
+    pub pure fn insert(self, method Text, pattern Text, route_idx int) RadixRouter
         ensures self.nodes.len() > 0 => result.nodes.len() >= 1
     {
         let segs = split_path_segments(pattern)
@@ -298,7 +298,7 @@ pub record Context {
     pub params List[RouteParam]
 }
 
-pure fn parse_signed_int_opt(s Text) Option[Int] {
+pure fn parse_signed_int_opt(s Text) Option[int] {
     let n = s.len()
     if n == 0 {
         return None
@@ -343,7 +343,7 @@ impl Context {
         None
     }
 
-    pub pure fn param_int(self, name Text) Option[Int] {
+    pub pure fn param_int(self, name Text) Option[int] {
         match self.param(name) {
             Some(s) => parse_signed_int_opt(s)
             None => None
@@ -381,29 +381,29 @@ impl Context {
     }
 
     @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_text_contract")
-    pub pure fn text(self, status Int, body Text) http.HttpResponse {
+    pub pure fn text(self, status int, body Text) http.HttpResponse {
         http.http_text(status, body)
     }
 
     /// Builds a binary-safe HTTP response with arbitrary `Bytes` payload.
     @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_bytes_contract")
-    pub pure fn bytes(self, status Int, content_type Text, data Bytes) http.HttpResponse {
+    pub pure fn bytes(self, status int, content_type Text, data Bytes) http.HttpResponse {
         http.HttpResponse.bytes(status, content_type, data)
     }
 
     /// Builds a binary `application/octet-stream` response.
     @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_octet_stream_contract")
-    pub pure fn octet_stream(self, status Int, data Bytes) http.HttpResponse {
+    pub pure fn octet_stream(self, status int, data Bytes) http.HttpResponse {
         http.HttpResponse.bytes(status, "application/octet-stream", data)
     }
 
     @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_json_raw_contract")
-    pub pure fn json_raw(self, status Int, raw Text) http.HttpResponse {
+    pub pure fn json_raw(self, status int, raw Text) http.HttpResponse {
         http.http_json(status, raw)
     }
 
     @verify.lean("proofs/lean4/Tier2PackagesSoundness.lean#thm_context_json_contract")
-    pub pure fn json[T serde.Serialize](self, status Int, val T) http.HttpResponse {
+    pub pure fn json[T serde.Serialize](self, status int, val T) http.HttpResponse {
         http.http_json(status, json.to_json_string(val))
     }
 

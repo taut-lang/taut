@@ -14,10 +14,10 @@ pub enum GcdRej {
 }
 
 pub record GcdState {
-    a Int
-    b Int
-    g Int
-    where a >= 1 && b >= 1 && g >= 1 && a <= 24 && b <= 24
+    a int
+    b int
+    g int
+        where a >= 1 && b >= 1 && g >= 1 && a <= 24 && b <= 24
 }
 
 pub pure fn init_gcd() GcdState {
@@ -29,7 +29,7 @@ pub pure fn gcd_evs(_s GcdState) List[GcdEv] {
     [SubA, SubB]
 }
 
-pub pure fn inv_gcd_divides(s GcdState) Bool {
+pub pure fn inv_gcd_divides(s GcdState) bool {
     (s.a % s.g) == 0 && (s.b % s.g) == 0 && (s.a != s.b || s.a == s.g)
 }
 
@@ -56,7 +56,7 @@ impl StateMachine for GcdState {
     }
 }
 
-pub pure fn seq_gcd_sub(a0 Int, b0 Int) Int
+pub pure fn seq_gcd_sub(a0 int, b0 int) int
     requires a0 >= 1 && b0 >= 1 && a0 <= 100000 && b0 <= 100000
     ensures result >= 1 && result <= a0 && result <= b0
 {
@@ -71,7 +71,7 @@ pub pure fn seq_gcd_sub(a0 Int, b0 Int) Int
     a
 }
 
-pub fn main() Int {
+pub fn main() int {
     assert seq_gcd_sub(18, 12) == 6
     0
 }

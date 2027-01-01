@@ -15,29 +15,29 @@ pub const SPEC_DIFF_GUARD_AI_FORMAT Text = "taut-ai-diag-v1"
 // 1. Formal Decision Kernels (1:1 Mirror of `SpecDiffGuardSoundness.lean`)
 // ============================================================================
 
-pub pure fn spec_diff_attr_ok(base_has Bool, head_has Bool) Bool
+pub pure fn spec_diff_attr_ok(base_has bool, head_has bool) bool
     ensures result == (!base_has || head_has)
 {
     !base_has || head_has
 }
 
 pub pure fn spec_diff_contract_preserved_ok(
-    base_ens Bool,
-    head_ens Bool,
-    base_cf Bool,
-    head_cf Bool,
-    base_nh Bool,
-    head_nh Bool,
-    base_nr Bool,
-    head_nr Bool,
-    base_lean Bool,
-    head_lean Bool,
-    base_pure Bool,
-    head_pure Bool
-) Bool
+    base_ens bool,
+    head_ens bool,
+    base_cf bool,
+    head_cf bool,
+    base_nh bool,
+    head_nh bool,
+    base_nr bool,
+    head_nr bool,
+    base_lean bool,
+    head_lean bool,
+    base_pure bool,
+    head_pure bool
+) bool
     ensures result == (
     (!base_ens || head_ens) && (!base_cf || head_cf) && (!base_nh || head_nh)
-    && (!base_nr || head_nr) && (!base_lean || head_lean) && (!base_pure || head_pure)
+        && (!base_nr || head_nr) && (!base_lean || head_lean) && (!base_pure || head_pure)
 )
 {
     (!base_ens || head_ens)
@@ -49,31 +49,31 @@ pub pure fn spec_diff_contract_preserved_ok(
 }
 
 pub pure fn spec_diff_trust_ok(
-    base_unsafe Int,
-    head_unsafe Int,
-    base_assume Int,
-    head_assume Int,
-    base_allow Int,
-    head_allow Int
-) Bool
+    base_unsafe int,
+    head_unsafe int,
+    base_assume int,
+    head_assume int,
+    base_allow int,
+    head_allow int
+) bool
     ensures result == (head_unsafe <= base_unsafe && head_assume <= base_assume && head_allow <= base_allow)
 {
     head_unsafe <= base_unsafe && head_assume <= base_assume && head_allow <= base_allow
 }
 
-pub pure fn spec_diff_vacuity_ok(has_vac_req Bool, has_triv_ens Bool) Bool
+pub pure fn spec_diff_vacuity_ok(has_vac_req bool, has_triv_ens bool) bool
     ensures result == (!has_vac_req && !has_triv_ens)
 {
     !has_vac_req && !has_triv_ens
 }
 
 pub pure fn spec_diff_verdict_ok(
-    ens_weak Int,
-    req_str Int,
-    drop_cnt Int,
-    vac_cnt Int,
-    trust_cnt Int
-) Bool
+    ens_weak int,
+    req_str int,
+    drop_cnt int,
+    vac_cnt int,
+    trust_cnt int
+) bool
     ensures result == (ens_weak == 0 && req_str == 0 && drop_cnt == 0 && vac_cnt == 0 && trust_cnt == 0)
 {
     ens_weak == 0 && req_str == 0 && drop_cnt == 0 && vac_cnt == 0 && trust_cnt == 0
@@ -83,7 +83,7 @@ pub pure fn spec_diff_verdict_ok(
 // 2. Closed `@ffi.repr(UInt8)` Violation & Clause Atom Tag Enums
 // ============================================================================
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq, EnumName)
 pub enum SpecDiffViolationKind {
     EnsuresWeakened = 1
@@ -135,32 +135,32 @@ impl SpecDiffViolationKind {
 pub record FnSpecSnapshot {
     pub fn_name         Text
     pub file            Text
-    pub line            Int
-    pub col             Int
-    pub is_pure         Bool
-    pub is_unsafe_fn    Bool
-    pub has_checkfree   Bool
-    pub has_no_heap     Bool
-    pub has_no_rc       Bool
-    pub has_opaque      Bool
-    pub has_lean        Bool
+    pub line            int
+    pub col             int
+    pub is_pure         bool
+    pub is_unsafe_fn    bool
+    pub has_checkfree   bool
+    pub has_no_heap     bool
+    pub has_no_rc       bool
+    pub has_opaque      bool
+    pub has_lean        bool
     pub lean_target     Text
     pub requires_clause List[NormClause]
     pub ensures_clause  List[NormClause]
-    pub unsafe_count    Int
-    pub assume_count    Int
-    pub allow_count     Int
-    pub has_escape      Bool
+    pub unsafe_count    int
+    pub assume_count    int
+    pub allow_count     int
+    pub has_escape      bool
     pub escape_reason   Text
 }
 
 pub record TypeWhereSnapshot {
     pub type_name     Text
     pub file          Text
-    pub line          Int
-    pub col           Int
+    pub line          int
+    pub col           int
     pub where_clauses List[NormClause]
-    pub has_escape    Bool
+    pub has_escape    bool
     pub escape_reason Text
 }
 
@@ -171,13 +171,13 @@ pub record ProgramSpecSnapshot {
 }
 
 record TrustScanCounts {
-    unsafe_cnt Int
-    assume_cnt Int
-    allow_cnt  Int
+    unsafe_cnt int
+    assume_cnt int
+    allow_cnt  int
 }
 
 impl ProgramSpecSnapshot {
-    pure fn extract_comment_escape_reason(lines List[Text], decl_line Int) Text {
+    pure fn extract_comment_escape_reason(lines List[Text], decl_line int) Text {
         if decl_line <= 1 || lines.len() == 0 { return "" }
         var idx = v_dec(v_dec(decl_line))
         var scanned = 0
@@ -224,7 +224,7 @@ impl ProgramSpecSnapshot {
     pure fn inspect_fn_attrs(
         a syntax.AstArena,
         attrs List[syntax.AttrNode]
-    ) (Bool, Bool, Bool, Bool, Bool, Text, Int, Int, Text) {
+    ) (bool, bool, bool, bool, bool, Text, int, int, Text) {
         var cf = false
         var nh = false
         var nr = false
@@ -269,7 +269,7 @@ impl ProgramSpecSnapshot {
         (cf, nh, nr, opq, has_ln, ln_tgt, assume_c, allow_c, esc_rsn)
     }
 
-    pure fn is_assume_callee(a syntax.AstArena, eid syntax.ExprId) Bool {
+    pure fn is_assume_callee(a syntax.AstArena, eid syntax.ExprId) bool {
         let Some(en) = arena_get_expr(a, eid) else { return false }
         if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
             return en.text.match("assume" | "verify_assume")
@@ -285,7 +285,7 @@ impl ProgramSpecSnapshot {
         eid syntax.ExprId,
         stmts List[syntax.StmtId],
         inout cnt TrustScanCounts,
-        depth Int
+        depth int
     ) {
         if depth > 40 { return }
         let nd = v_inc(depth)
@@ -534,8 +534,8 @@ pub record SpecDiffViolation {
     pub kind    SpecDiffViolationKind
     pub fn_name Text
     pub file    Text
-    pub line    Int
-    pub col     Int
+    pub line    int
+    pub col     int
     pub detail  Text
     pub hint    Text
 }
@@ -545,8 +545,8 @@ impl SpecDiffViolation {
         kind SpecDiffViolationKind,
         fn_name Text,
         file Text,
-        line Int,
-        col Int,
+        line int,
+        col int,
         detail Text,
         hint Text
     ) SpecDiffViolation
@@ -587,8 +587,8 @@ pub record SpecDiffEscapeRecord {
     pub kind    SpecDiffViolationKind
     pub fn_name Text
     pub file    Text
-    pub line    Int
-    pub col     Int
+    pub line    int
+    pub col     int
     pub reason  Text
     pub detail  Text
 }
@@ -611,17 +611,17 @@ pub record SpecDiffReport {
     pub format          Text
     pub base_label      Text
     pub head_label      Text
-    pub ok              Bool
-    pub fns_base        Int
-    pub fns_head        Int
-    pub fns_compared    Int
-    pub fns_added       Int
+    pub ok              bool
+    pub fns_base        int
+    pub fns_head        int
+    pub fns_compared    int
+    pub fns_added       int
     pub violations      List[SpecDiffViolation]
     pub audited_escapes List[SpecDiffEscapeRecord]
 }
 
 impl SpecDiffReport {
-    pub pure fn count_kind(self, kind SpecDiffViolationKind) Int
+    pub pure fn count_kind(self, kind SpecDiffViolationKind) int
         ensures result >= 0
     {
         var cnt = 0
@@ -635,7 +635,7 @@ impl SpecDiffReport {
         cnt
     }
 
-    pub pure fn has_violation(self, kind SpecDiffViolationKind) Bool
+    pub pure fn has_violation(self, kind SpecDiffViolationKind) bool
         ensures self.violations.len() == 0 => !result
     {
         if self.violations.len() == 0 { false } else { self.count_kind(kind) > 0 }
@@ -722,7 +722,7 @@ impl SpecDiffReport {
 pub record SpecDiffGuard {}
 
 impl SpecDiffGuard {
-    pure fn clauses_contain_canon(cs List[NormClause], canon Text) Bool {
+    pure fn clauses_contain_canon(cs List[NormClause], canon Text) bool {
         var i = 0
         while i < cs.len() {
             if cs[i].canon == canon { return true }
@@ -750,13 +750,13 @@ impl SpecDiffGuard {
     }
 
     pure fn record_finding(
-        has_escape Bool,
+        has_escape bool,
         escape_reason Text,
         kind SpecDiffViolationKind,
         fn_name Text,
         file Text,
-        line Int,
-        col Int,
+        line int,
+        col int,
         detail Text,
         inout violations List[SpecDiffViolation],
         inout escapes List[SpecDiffEscapeRecord]
@@ -936,7 +936,7 @@ impl SpecDiffGuard {
                     hf.has_escape, hf.escape_reason, SpecDiffViolationKind.TrustBoundaryExpanded,
                     hf.fn_name, hf.file, hf.line, hf.col,
                     "trust boundary expanded: `unsafe` count increased from "
-                    ++ text.from_int(bf.unsafe_count) ++ " to " ++ text.from_int(hf.unsafe_count),
+                        ++ text.from_int(bf.unsafe_count) ++ " to " ++ text.from_int(hf.unsafe_count),
                     violations, escapes
                 )
             }
@@ -945,7 +945,7 @@ impl SpecDiffGuard {
                     hf.has_escape, hf.escape_reason, SpecDiffViolationKind.TrustBoundaryExpanded,
                     hf.fn_name, hf.file, hf.line, hf.col,
                     "trust boundary expanded: `@verify.assume` count increased from "
-                    ++ text.from_int(bf.assume_count) ++ " to " ++ text.from_int(hf.assume_count),
+                        ++ text.from_int(bf.assume_count) ++ " to " ++ text.from_int(hf.assume_count),
                     violations, escapes
                 )
             }
@@ -954,7 +954,7 @@ impl SpecDiffGuard {
                     hf.has_escape, hf.escape_reason, SpecDiffViolationKind.TrustBoundaryExpanded,
                     hf.fn_name, hf.file, hf.line, hf.col,
                     "trust boundary expanded: `@allow` bypass count increased from "
-                    ++ text.from_int(bf.allow_count) ++ " to " ++ text.from_int(hf.allow_count),
+                        ++ text.from_int(bf.allow_count) ++ " to " ++ text.from_int(hf.allow_count),
                     violations, escapes
                 )
             }
@@ -1070,11 +1070,11 @@ impl SpecDiffGuard {
     @deny(wildcard_match)
     pure fn count_viol_kind(
         k SpecDiffViolationKind,
-        inout c_ens Int,
-        inout c_req Int,
-        inout c_drop Int,
-        inout c_vac Int,
-        inout c_trust Int
+        inout c_ens int,
+        inout c_req int,
+        inout c_drop int,
+        inout c_vac int,
+        inout c_trust int
     ) {
         match k {
             EnsuresWeakened => { c_ens = v_inc(c_ens) }

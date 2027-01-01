@@ -5,7 +5,7 @@
 import std.text
 
 pub record KbcEmitter {
-    pub target_c_main Bool
+    pub target_c_main bool
 }
 
 impl KbcEmitter {
@@ -33,7 +33,7 @@ impl KbcEmitter {
         mf MirFunc,
         rt KbcRtSyms,
         target_triple Text,
-        simd_ext_level Int
+        simd_ext_level int
     ) Result[KbcFnBuf, Text]
         ensures match result { Ok(_) => m.ptr_bits == 32 || m.ptr_bits == 64, Err(_) => true }
     {
@@ -41,7 +41,7 @@ impl KbcEmitter {
             return Err("KBC emit fail-closed: invalid MIR ptr_bits")
         }
         let m_arg = m
-        var ptys List[Int] = []
+        var ptys List[int] = []
         var pi = 0
         while pi < mf.params.len() {
             ptys.push(if mf.params[pi].is_inout { K_TY_PTR } else { kbc_type_of_mir(mf.params[pi].ty) })
@@ -53,7 +53,7 @@ impl KbcEmitter {
             ptys = [K_TY_I32, K_TY_PTR]
         }
         let raw_rty = kbc_type_of_mir(mf.ret_ty)
-        var rtys List[Int] = []
+        var rtys List[int] = []
         if is_c_main {
             rtys = [K_TY_I32]
         } else if raw_rty != K_TY_VOID {
@@ -126,7 +126,7 @@ impl KbcEmitter {
             }
             lubi = mir_inc(lubi)
         }
-        var loc_slots List[Int] = []
+        var loc_slots List[int] = []
         var li = 0
         while li < mf.locals.len()
             invariant li >= 0
@@ -309,7 +309,7 @@ impl KbcEmitter {
         ins.ty
     }
 
-    pure fn inst_result_kty(m MirModule, ins MirInst, m2k_ty List[Int]) Int {
+    pure fn inst_result_kty(m MirModule, ins MirInst, m2k_ty List[int]) int {
         match ins.op {
             MirOpKind.OpCopy => {
                 let a0_k = kbc_map_v(m2k_ty, ins.a0.raw())
@@ -360,13 +360,13 @@ impl KbcEmitter {
     pure fn coerce_block_args(
         inout fb KbcFnBuf,
         mf MirFunc,
-        target_bb Int,
+        target_bb int,
         args List[MirValId],
-        m2k List[Int],
-        m2k_ty List[Int],
+        m2k List[int],
+        m2k_ty List[int],
         m2k_mty List[MirType]
-    ) List[Int] {
-        var out List[Int] = []
+    ) List[int] {
+        var out List[int] = []
         var i = 0
         while i < args.len() {
             let v = kbc_map_v(m2k, args[i].raw())
@@ -383,15 +383,15 @@ impl KbcEmitter {
         out
     }
 
-    pure fn coerce_to_i64_mir(inout fb KbcFnBuf, vid Int, vty Int, mty MirType) Int {
+    pure fn coerce_to_i64_mir(inout fb KbcFnBuf, vid int, vty int, mty MirType) int {
         kbc_coerce_to_i64_mir(fb, vid, vty, mty)
     }
 
-    pure fn coerce_from_i64(inout fb KbcFnBuf, vid Int, target_ty Int) Int {
+    pure fn coerce_from_i64(inout fb KbcFnBuf, vid int, target_ty int) int {
         kbc_coerce_from_i64(fb, vid, target_ty)
     }
 
-    pure fn coerce_val_mir(inout fb KbcFnBuf, vid Int, from_ty Int, from_mty MirType, to_ty Int) Int {
+    pure fn coerce_val_mir(inout fb KbcFnBuf, vid int, from_ty int, from_mty MirType, to_ty int) int {
         if from_ty == to_ty || to_ty == K_TY_VOID {
             return vid
         }
@@ -405,11 +405,11 @@ impl KbcEmitter {
         kbc_coerce_from_i64(fb, as64, to_ty)
     }
 
-    pure fn emit_trap_if(inout fb KbcFnBuf, cond_i1 Int) {
+    pure fn emit_trap_if(inout fb KbcFnBuf, cond_i1 int) {
         kbc_emit_trap_if(fb, cond_i1)
     }
 
-    pure fn emit_rc_slot_store(inout fb KbcFnBuf, rt KbcRtSyms, slot_p Int, vp Int) {
+    pure fn emit_rc_slot_store(inout fb KbcFnBuf, rt KbcRtSyms, slot_p int, vp int) {
         discard fb.emit_call(rt.rc_inc_idx, K_TY_VOID, [vp])
         let old64 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, slot_p, 0, MK_A0_VID)
         let new64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, vp, 0, MK_A0_VID)
@@ -418,7 +418,7 @@ impl KbcEmitter {
         discard fb.emit_call(rt.rc_dec_idx, K_TY_VOID, [oldp])
     }
 
-    pure fn mir_type_name_is_rc(m MirModule, tname Text) Bool {
+    pure fn mir_type_name_is_rc(m MirModule, tname Text) bool {
         if tname.is_empty() || tname == "Text"
             || tname.starts_with("Wrapping[") || tname.starts_with("Saturating[") || tname.starts_with("ModInt[") {
             return false
@@ -438,7 +438,7 @@ impl KbcEmitter {
             && m.distincts[didx].base_ty.is_rc_managed()
     }
 
-    pure fn mir_type_name_is_text(m MirModule, tname Text) Bool {
+    pure fn mir_type_name_is_text(m MirModule, tname Text) bool {
         if tname == "Text" {
             return true
         }
@@ -453,31 +453,31 @@ impl KbcEmitter {
         inout fb KbcFnBuf,
         op MirOpKind,
         meta MirIntMeta,
-        v0 Int,
-        v1 Int
-    ) Result[Int, Text] {
+        v0 int,
+        v1 int
+    ) Result[int, Text] {
         kbc_emit_checked_int_binop(fb, op, meta, v0, v1)
     }
 
     pure fn emit_int_cast(
         inout fb KbcFnBuf,
-        a0 Int,
-        a0_ty Int,
+        a0 int,
+        a0_ty int,
         a0_mty MirType,
         dst_ty MirType,
-        kty Int
-    ) Int {
+        kty int
+    ) int {
         kbc_emit_int_cast(fb, a0, a0_ty, a0_mty, dst_ty, kty)
     }
 
     pure fn emit_int_cast_checked(
         inout fb KbcFnBuf,
-        a0 Int,
-        a0_ty Int,
+        a0 int,
+        a0_ty int,
         a0_mty MirType,
         dst_ty MirType,
-        kty Int
-    ) Int {
+        kty int
+    ) int {
         kbc_emit_int_cast_checked(fb, a0, a0_ty, a0_mty, dst_ty, kty)
     }
 
@@ -485,10 +485,10 @@ impl KbcEmitter {
         inout fb KbcFnBuf,
         mf MirFunc,
         tm MirTerm,
-        m2k List[Int],
-        m2k_ty List[Int],
+        m2k List[int],
+        m2k_ty List[int],
         m2k_mty List[MirType]
-    ) Result[Bool, Text] {
+    ) Result[bool, Text] {
         if !tm.cond.is_some() {
             return Err("KBC emit fail-closed: TermSwitch missing scrutinee")
         }
@@ -552,28 +552,28 @@ impl KbcEmitter {
     pure fn emit_checked_div_rem(
         inout fb KbcFnBuf,
         meta MirIntMeta,
-        v0 Int,
-        v1 Int,
-        u_op Int,
-        s_op Int,
+        v0 int,
+        v1 int,
+        u_op int,
+        s_op int,
         ctx Text
-    ) Result[Int, Text] {
+    ) Result[int, Text] {
         kbc_emit_checked_div_rem(fb, meta, v0, v1, u_op, s_op, ctx)
     }
 
     pure fn emit_wrap_or_float_binop(
         inout fb KbcFnBuf,
         ins MirInst,
-        a0 Int,
-        a0_ty Int,
+        a0 int,
+        a0_ty int,
         a0_mty MirType,
-        a1 Int,
-        a1_ty Int,
+        a1 int,
+        a1_ty int,
         a1_mty MirType,
-        fop Int,
-        iop Int,
+        fop int,
+        iop int,
         ctx Text
-    ) Result[Int, Text] {
+    ) Result[int, Text] {
         if ins.ty.is_float() {
             return Ok(kbc_emit_float_binop(fb, ins.ty.is_float32(), fop, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty))
         }
@@ -582,6 +582,9 @@ impl KbcEmitter {
         discard kbc_sign_is_signed(ins.int_meta.sign, ctx)?
         let v0 = KbcEmitter.coerce_to_i64_mir(fb, a0, a0_ty, a0_mty)
         let v1 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
+        if iop == K_OP_SUB && v0 == v1 {
+            return Ok(KbcEmitter.coerce_from_i64(fb, fb.const_int(K_TY_I64, 0), wty))
+        }
         let raw = fb.emit(iop, K_FLAG_NONE, K_TY_I64, 0, v0, v1, MK_A0_A1_VID)
         Ok(KbcEmitter.coerce_from_i64(fb, raw, wty))
     }
@@ -589,30 +592,34 @@ impl KbcEmitter {
     pure fn emit_ovf_or_float_binop(
         inout fb KbcFnBuf,
         ins MirInst,
-        a0 Int,
-        a0_ty Int,
+        a0 int,
+        a0_ty int,
         a0_mty MirType,
-        a1 Int,
-        a1_ty Int,
+        a1 int,
+        a1_ty int,
         a1_mty MirType,
-        fop Int
-    ) Result[Int, Text] {
+        fop int
+    ) Result[int, Text] {
         if ins.ty.is_float() {
             return Ok(kbc_emit_float_binop(fb, ins.ty.is_float32(), fop, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty))
         }
         let v0 = KbcEmitter.coerce_to_i64_mir(fb, a0, a0_ty, a0_mty)
         let v1 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
+        if ins.op.tag() == MirOpKind.OpSubOvf.tag() && v0 == v1 {
+            let wty = kbc_width_ty(ins.int_meta.width, "OpSubOvf")?
+            return Ok(KbcEmitter.coerce_from_i64(fb, fb.const_int(K_TY_I64, 0), wty))
+        }
         KbcEmitter.emit_checked_int_binop(fb, ins.op, ins.int_meta, v0, v1)
     }
 
     pure fn emit_bitwise_binop(
         inout fb KbcFnBuf,
         ins MirInst,
-        v0 Int,
-        v1 Int,
-        kop Int,
+        v0 int,
+        v1 int,
+        kop int,
         ctx Text
-    ) Result[Int, Text] {
+    ) Result[int, Text] {
         let wty = kbc_width_ty(ins.int_meta.width, ctx)?
         let raw = fb.emit(kop, K_FLAG_NONE, K_TY_I64, 0, v0, v1, MK_A0_A1_VID)
         Ok(KbcEmitter.coerce_from_i64(fb, raw, wty))
@@ -621,11 +628,11 @@ impl KbcEmitter {
     pure fn emit_shift_binop(
         inout fb KbcFnBuf,
         ins MirInst,
-        v0 Int,
-        v1 Int,
-        is_right Bool,
+        v0 int,
+        v1 int,
+        is_right bool,
         ctx Text
-    ) Result[Int, Text] {
+    ) Result[int, Text] {
         let wty = kbc_width_ty(ins.int_meta.width, ctx)?
         let bits = kbc_width_bits(ins.int_meta.width, ctx)?
         let signed = kbc_sign_is_signed(ins.int_meta.sign, ctx)?
@@ -643,12 +650,12 @@ impl KbcEmitter {
         inout fb KbcFnBuf,
         m MirModule,
         ins MirInst,
-        m2k List[Int],
-        m2k_ty List[Int],
+        m2k List[int],
+        m2k_ty List[int],
         m2k_mty List[MirType],
-        loc_slots List[Int],
+        loc_slots List[int],
         rt KbcRtSyms
-    ) Result[Int, Text]
+    ) Result[int, Text]
         ensures match result { Ok(v) => v >= -1, Err(_) => true }
     {
         let rv = KbcEmitter.emit_inst_with_stack(
@@ -661,20 +668,20 @@ impl KbcEmitter {
         inout fb KbcFnBuf,
         m MirModule,
         ins MirInst,
-        m2k List[Int],
-        m2k_ty List[Int],
+        m2k List[int],
+        m2k_ty List[int],
         m2k_mty List[MirType],
-        loc_slots List[Int],
-        stack_slots List[Int],
-        list_const_lens List[Int],
-        skip_cow_vals List[Bool],
-        const_has List[Bool],
-        const_vals List[Int],
-        list_dat_v List[Int],
+        loc_slots List[int],
+        stack_slots List[int],
+        list_const_lens List[int],
+        skip_cow_vals List[bool],
+        const_has List[bool],
+        const_vals List[int],
+        list_dat_v List[int],
         addr_hints KbcListAddrHints,
         rt KbcRtSyms,
-        simd_ext_level Int
-    ) Result[Int, Text]
+        simd_ext_level int
+    ) Result[int, Text]
         ensures match result { Ok(v) => v >= -1, Err(_) => true }
     {
         let kty = kbc_type_of_mir(ins.ty)
@@ -684,7 +691,7 @@ impl KbcEmitter {
         let a1 = kbc_map_v(m2k, ins.a1.raw())
         let a1_ty = kbc_map_v(m2k_ty, ins.a1.raw())
         let a1_mty = kbc_map_mty(m2k_mty, ins.a1.raw())
-        let res_vid Int = match ins.op {
+        let res_vid int = match ins.op {
             MirOpKind.OpConstInt => {
                 let cty = kbc_width_ty(ins.int_meta.width, "OpConstInt")?
                 discard kbc_sign_is_signed(ins.int_meta.sign, "OpConstInt")?
@@ -977,13 +984,13 @@ impl KbcEmitter {
                             let pvp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, pv, 0, MK_A0_VID)
                             discard fb.emit_call(rt.text_rc_inc_idx, K_TY_VOID, [pvp])
                             if pi >= 0 && pi < 64 {
-                                tmask_lo = tmask_lo | (1u64 << pi.as(UInt64))
+                                tmask_lo = tmask_lo | (1u64 << pi.as(u64))
                             }
                         } else if promo_slot < 0 && pv_mty.is_rc_managed() {
                             let pvp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, pv, 0, MK_A0_VID)
                             discard fb.emit_call(rt.rc_inc_idx, K_TY_VOID, [pvp])
                             if pi >= 0 && pi < 64 {
-                                mask_lo = mask_lo | (1u64 << pi.as(UInt64))
+                                mask_lo = mask_lo | (1u64 << pi.as(u64))
                             }
                         }
                         let ov = fb.const_int(K_TY_I64, 32 + pi * 8)
@@ -995,7 +1002,7 @@ impl KbcEmitter {
                     let emeta = if has_text_p && promo_slot < 0 {
                         let off_et = fb.const_int(K_TY_I64, base_ebytes)
                         let tm_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, off_et, MK_A0_A1_VID)
-                        let v_tlo = fb.const_int(K_TY_I64, tmask_lo.wrapping_as(Int))
+                        let v_tlo = fb.const_int(K_TY_I64, tmask_lo.wrapping_as(int))
                         discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, tm_p, v_tlo, MK_A0_A1_VID)
                         KBC_OBJ_META_ENUM | KBC_OBJ_FLAG_HAS_TEXT_MASK | n_pay
                     } else {
@@ -1005,7 +1012,7 @@ impl KbcEmitter {
                         ptr_v,
                         rc_init,
                         emeta,
-                        mask_lo.wrapping_as(Int),
+                        mask_lo.wrapping_as(int),
                         ins.imm_int
                     )
                     ptr_v
@@ -1129,9 +1136,9 @@ impl KbcEmitter {
                 let fty = if is_f32 { K_TY_F32 } else { K_TY_F64 }
                 if !ins.imm_str.is_empty() {
                     let bits = if is_f32 {
-                        Float32.parse_lossy(ins.imm_str).to_bits().wrapping_as(UInt64)
+                        f32.parse_lossy(ins.imm_str).to_bits().wrapping_as(u64)
                     } else {
-                        Float.parse_lossy(ins.imm_str).to_bits().wrapping_as(UInt64)
+                        float.parse_lossy(ins.imm_str).to_bits().wrapping_as(u64)
                     }
                     fb.const_float(fty, bits)
                 } else {
@@ -1175,7 +1182,7 @@ impl KbcEmitter {
                         m, m.funcs[ins.imm_int].name, ins.args, m2k, m2k_ty, m2k_mty, false, rt.unit_enum_blob
                     )?
                 } else {
-                    var cargs List[Int] = []
+                    var cargs List[int] = []
                     var ai = 0
                     while ai < ins.args.len() {
                         let av = kbc_map_v(m2k, ins.args[ai].raw())

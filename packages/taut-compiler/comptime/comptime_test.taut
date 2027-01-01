@@ -1393,7 +1393,7 @@ fn test_v08_target32_metadata_and_pointer_width_layouts() {
     }
     testing.assert_true(
         t_rv32.arch == "riscv32" && t_rv32.os == "none" && t_rv32.ptr_bytes == 4 && t_rv32.pointer_width == 32
-        && t_rv32.endian == "little" && t_rv32.freestanding,
+            && t_rv32.endian == "little" && t_rv32.freestanding,
         "riscv32imac target metadata mismatch"
     )
 
@@ -1406,7 +1406,7 @@ fn test_v08_target32_metadata_and_pointer_width_layouts() {
     }
     testing.assert_true(
         t_m4.arch == "arm32" && t_m4.os == "none" && t_m4.ptr_bytes == 4 && t_m4.pointer_width == 32
-        && t_m4.endian == "little" && t_m4.freestanding,
+            && t_m4.endian == "little" && t_m4.freestanding,
         "thumbv7em target metadata mismatch"
     )
     testing.assert_true(ComptimeTarget.parse("cortex-m4").is_ok(), "cortex-m4 supported")
@@ -1431,7 +1431,7 @@ fn test_v08_target32_metadata_and_pointer_width_layouts() {
     }
     testing.assert_true(
         t_rv64.arch == "riscv64" && t_rv64.os == "none" && t_rv64.ptr_bytes == 8 && t_rv64.pointer_width == 64
-        && t_rv64.freestanding,
+            && t_rv64.freestanding,
         "riscv64-none 64-bit freestanding"
     )
 
@@ -1441,7 +1441,7 @@ fn test_v08_target32_metadata_and_pointer_width_layouts() {
     }
     testing.assert_true(
         t_mac.arch == "aarch64" && t_mac.os == "macos" && t_mac.ptr_bytes == 8 && t_mac.pointer_width == 64
-        && !t_mac.freestanding,
+            && !t_mac.freestanding,
         "aarch64-macos 64-bit hosted"
     )
     // All remaining 64-bit targets parse cleanly
@@ -1600,6 +1600,35 @@ pub const CAST_4G_OK Bool = comptime { 4294967296.as?(USize).is_some() }
     testing.assert_true(mac_out.contains("pub const IS_HOSTED Bool = true"), "macos not(freestanding)")
     testing.assert_true(mac_out.contains("pub const FRAME_SZ Int = 48"), "macos 8-byte frame layout")
     testing.assert_true(mac_out.contains("pub const CT_FREE Bool = false"), "macos target_is_freestanding() == false")
+    testing.assert_true(!mac_out.contains("@target("), "resolved @target attrs MUST be stripped for idempotency")
+
+    // 2b. FTDD idempotency regression: multi-OS `@target` expanded for Linux MUST strip `@target`,
+    //     report `!arena_needs_comptime_expansion`, and survive re-expansion under a different target!
+    let os_src = "@target(os = \"windows\")\npure fn tmp_dir() Text { \"C:/Temp\" }\n"
+        ++ "@target(os = \"macos\")\npure fn tmp_dir() Text { \"/private/tmp\" }\n"
+        ++ "@target(os = \"linux\")\npure fn tmp_dir() Text { \"/tmp\" }\n"
+    let lin_out = match expand_program_to_source_for_target(os_src, "x86_64-linux", ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "linux @target expansion failed: " ++ e.format("os.taut"))
+            ""
+        }
+    }
+    testing.assert_true(lin_out.contains("\"/tmp\"") && !lin_out.contains("@target("), "linux keeps /tmp and strips @target")
+    match syntax.Parser.parse_source(lin_out) {
+        Ok(lp) => {
+            testing.assert_true(
+                !arena_needs_comptime_expansion(lp.arena),
+                "post-target-strip AST must not re-trigger comptime expansion"
+            )
+        }
+        Err(_) => { testing.assert_true(false, "lin_out must re-parse cleanly") }
+    }
+    let reexp_mac = match expand_program_to_source_for_target(lin_out, "aarch64-macos", ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(_) => ""
+    }
+    testing.assert_true(reexp_mac.contains("fn tmp_dir()") && reexp_mac.contains("\"/tmp\""), "re-expanding stripped linux output on macos MUST NOT drop tmp_dir")
 
     // 3. Negative controls: unknown/empty target triples & invalid `@target(...)` predicates MUST fail closed!
     match ComptimeTarget.parse("sparc64-solaris") {

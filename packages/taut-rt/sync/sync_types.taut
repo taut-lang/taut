@@ -16,43 +16,43 @@ attr lean_model(pin Text)
 
 /// Arbitrary byte address inside synchronization runtime structures.
 @derive(Eq, Ord, Hash)
-pub type SyncAddr = Int
+pub type SyncAddr = int
 
 /// Pointer to a Perceus `TautObj` header (`Mutex` / `Channel` / `Option` / boxed value).
 @derive(Eq, Ord, Hash)
-pub type SyncObjPtr = Int
+pub type SyncObjPtr = int
 
 /// Opaque OS mutex pointer allocated by `taut_os_mu_alloc` (`pthread_mutex_t*` / `SRWLOCK*`).
 @derive(Eq, Ord, Hash)
-pub type OsMutexPtr = Int
+pub type OsMutexPtr = int
 
 /// Opaque OS condvar pointer allocated by `taut_os_cv_alloc` (`pthread_cond_t*` / `CONDITION_VARIABLE*`).
 @derive(Eq, Ord, Hash)
-pub type OsCondvarPtr = Int
+pub type OsCondvarPtr = int
 
 /// Pointer to a 24-byte entry in the 64-bucket sharded futex table.
 @derive(Eq, Ord, Hash)
-pub type FutexBucketPtr = Int
+pub type FutexBucketPtr = int
 
 /// Pointer to a 40-byte intrusive `FutexWaiter` queue node.
 @derive(Eq, Ord, Hash)
-pub type FutexWaiterPtr = Int
+pub type FutexWaiterPtr = int
 
 /// Pointer to an M:N green-thread task control block (`TautTask`).
 @derive(Eq, Ord, Hash)
-pub type TaskPtr = Int
+pub type TaskPtr = int
 
 /// C-ABI function pointer passed to OS thread spawn hooks (`int64_t (*)(int64_t)`).
 @derive(Eq)
-pub type OsFnPtr = USize
+pub type OsFnPtr = usize
 
 /// Opaque OS thread handle returned by `taut_os_thread_spawn_joinable_abi` (`pthread_t` / `HANDLE`).
 @derive(Eq)
-pub type OsThreadHandle = USize
+pub type OsThreadHandle = usize
 
 /// Futex bucket index (`0..=63`), nominally distinct from raw addresses and counts.
 @derive(Eq, Ord, Hash)
-pub type FutexBucketIdx = Int where self >= 0 && self <= 63
+pub type FutexBucketIdx = int where self >= 0 && self <= 63
 
 pub const NULL_SYNC_ADDR SyncAddr = SyncAddr.from(0)
 pub const NULL_SYNC_OBJ SyncObjPtr = SyncObjPtr.from(0)
@@ -62,7 +62,7 @@ pub const NULL_WAITER FutexWaiterPtr = FutexWaiterPtr.from(0)
 pub const NULL_TASK_PTR TaskPtr = TaskPtr.from(0)
 
 /// Zero-cost channel pop / select status codes replacing raw `-1`/`-2` sentinels (`D-60`).
-@ffi.repr(Int32)
+@ffi.repr(i32)
 pub enum SyncChanStatus {
     TimedOut = -2
     Closed = -1
@@ -73,11 +73,11 @@ pub enum SyncChanStatus {
 impl SyncChanStatus {
     @inline
     @mem.no_heap
-    pub pure fn code(self) Int { self.tag().as(Int) }
+    pub pure fn code(self) int { self.tag().as(int) }
 }
 
 /// Zero-cost invalid scheduler worker index sentinel (`D-60`).
-@ffi.repr(Int32)
+@ffi.repr(i32)
 pub enum SyncWorkerId {
     None = -1
 }
@@ -85,11 +85,11 @@ pub enum SyncWorkerId {
 impl SyncWorkerId {
     @inline
     @mem.no_heap
-    pub pure fn code(self) Int { self.tag().as(Int) }
+    pub pure fn code(self) int { self.tag().as(int) }
 }
 
 /// Unified `TautTask` 5-state lifecycle word stored at `TASK_OFF_DONE` (+16) (`D-60`).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum MnTaskState {
     Free = 0
     Running = 1
@@ -101,17 +101,17 @@ pub enum MnTaskState {
 impl MnTaskState {
     @inline
     @mem.no_heap
-    pub pure fn code(self) Int { self.tag().as(Int) }
+    pub pure fn code(self) int { self.tag().as(int) }
 }
 
 impl TaskPtr {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool { self.raw() == 0 }
+    pub pure fn is_null(self) bool { self.raw() == 0 }
 
     @inline
     @mem.no_heap
-    pub pure fn field_addr(self, off Int) SyncAddr {
+    pub pure fn field_addr(self, off int) SyncAddr {
         SyncAddr.from(self.raw() + off)
     }
 
@@ -125,20 +125,20 @@ impl TaskPtr {
 impl SyncAddr {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 
     @inline
     @mem.no_heap
-    pub pure fn offset(self, delta Int) SyncAddr {
+    pub pure fn offset(self, delta int) SyncAddr {
         SyncAddr.from(self.raw() + delta)
     }
 
     @inline
     @mem.no_heap
-    pub pure fn as_mut_i64(self) MutPtr[Int] {
-        self.raw().as(MutPtr[Int])
+    pub pure fn as_mut_i64(self) MutPtr[int] {
+        self.raw().as(MutPtr[int])
     }
 
     @inline
@@ -149,51 +149,51 @@ impl SyncAddr {
 
     @inline
     @mem.no_heap
-    pub fn rd(self) Int {
-        unsafe { ptr_read(self.raw().as(Ptr[Int])) }
+    pub fn rd(self) int {
+        unsafe { ptr_read(self.raw().as(Ptr[int])) }
     }
 
     @inline
     @mem.no_heap
-    pub fn wr(self, val Int) {
-        unsafe { ptr_write(self.raw().as(MutPtr[Int]), val) }
+    pub fn wr(self, val int) {
+        unsafe { ptr_write(self.raw().as(MutPtr[int]), val) }
     }
 }
 
 impl SyncObjPtr {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 
     @inline
     @mem.no_heap
-    pub pure fn field_addr(self, off Int) SyncAddr {
+    pub pure fn field_addr(self, off int) SyncAddr {
         SyncAddr.from(self.raw() + off)
     }
 
     @inline
     @mem.no_heap
-    fn read_mask(self) Int {
+    fn read_mask(self) int {
         self.field_addr(SYNC_OFF_MASK).rd()
     }
 
     @inline
     @mem.no_heap
-    fn write_mask(self, m Int) {
+    fn write_mask(self, m int) {
         self.field_addr(SYNC_OFF_MASK).wr(m)
     }
 
     @inline
     @mem.no_heap
-    fn read_slot(self, idx Int) Int {
+    fn read_slot(self, idx int) int {
         self.field_addr(SYNC_OFF_FIELDS + idx * 8).rd()
     }
 
     @inline
     @mem.no_heap
-    fn write_slot(self, idx Int, val Int) {
+    fn write_slot(self, idx int, val int) {
         self.field_addr(SYNC_OFF_FIELDS + idx * 8).wr(val)
     }
 
@@ -207,7 +207,7 @@ impl SyncObjPtr {
 impl OsMutexPtr {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 }
@@ -215,7 +215,7 @@ impl OsMutexPtr {
 impl OsCondvarPtr {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 }
@@ -223,7 +223,7 @@ impl OsCondvarPtr {
 impl FutexBucketPtr {
     @inline
     @mem.no_heap
-    pub pure fn field_addr(self, off Int) SyncAddr {
+    pub pure fn field_addr(self, off int) SyncAddr {
         SyncAddr.from(self.raw() + off)
     }
 
@@ -261,13 +261,13 @@ impl FutexBucketPtr {
 impl FutexWaiterPtr {
     @inline
     @mem.no_heap
-    pub pure fn is_null(self) Bool {
+    pub pure fn is_null(self) bool {
         self.raw() == 0
     }
 
     @inline
     @mem.no_heap
-    pub pure fn field_addr(self, off Int) SyncAddr {
+    pub pure fn field_addr(self, off int) SyncAddr {
         SyncAddr.from(self.raw() + off)
     }
 
@@ -297,13 +297,13 @@ impl FutexWaiterPtr {
 
     @inline
     @mem.no_heap
-    fn woken(self) Int {
+    fn woken(self) int {
         self.field_addr(FW_OFF_WOKEN).rd()
     }
 
     @inline
     @mem.no_heap
-    fn set_woken(self, v Int) {
+    fn set_woken(self, v int) {
         self.field_addr(FW_OFF_WOKEN).wr(v)
     }
 

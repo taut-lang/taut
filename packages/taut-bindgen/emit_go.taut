@@ -30,11 +30,11 @@ impl AbiType {
     }
 }
 
-pure fn go_type_uses_unsafe(ty AbiType) Bool {
+pure fn go_type_uses_unsafe(ty AbiType) bool {
     ty.is_ptr() || ty.is_cstr()
 }
 
-pure fn mod_needs_go_unsafe(mod AbiModule) Bool {
+pure fn mod_needs_go_unsafe(mod AbiModule) bool {
     let ns = mod.structs.len()
     var si = 0
     while si < ns
@@ -77,7 +77,7 @@ pure fn mod_needs_go_unsafe(mod AbiModule) Bool {
     false
 }
 
-pure fn mod_needs_go_stdlib(mod AbiModule) Bool {
+pure fn mod_needs_go_stdlib(mod AbiModule) bool {
     let nfn = mod.funcs.len()
     var ki = 0
     while ki < nfn

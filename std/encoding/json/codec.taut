@@ -13,7 +13,7 @@ import std.encoding.serde
 
 pub record JsonSerializer {
     b          builder.TextBuilder
-    need_comma List[Bool]
+    need_comma List[bool]
 }
 
 impl JsonSerializer {
@@ -41,19 +41,19 @@ impl serde.Serializer for JsonSerializer {
         self.b.push("null")
     }
 
-    pub pure fn emit_bool(inout self, v Bool)
+    pub pure fn emit_bool(inout self, v bool)
         ensures len(self.need_comma) == old(len(self.need_comma))
     {
         if v { self.b.push("true") } else { self.b.push("false") }
     }
 
-    pub pure fn emit_int(inout self, v Int)
+    pub pure fn emit_int(inout self, v int)
         ensures len(self.need_comma) == old(len(self.need_comma))
     {
         self.b.push_int(v)
     }
 
-    pub pure fn emit_float(inout self, v Float)
+    pub pure fn emit_float(inout self, v float)
         ensures len(self.need_comma) == old(len(self.need_comma))
     {
         let s = Text.from_float(v)
@@ -81,13 +81,13 @@ impl serde.Serializer for JsonSerializer {
             invariant 0 <= i && i <= n && len(self.need_comma) == old(len(self.need_comma))
         {
             if i > 0 { self.b.push_byte(44) }
-            self.b.push_int(bytes_get(v, i).as(Int))
+            self.b.push_int(bytes_get(v, i).as(int))
             i += 1
         }
         self.b.push_byte(93)
     }
 
-    pub pure fn begin_record(inout self, name Text, field_count Int)
+    pub pure fn begin_record(inout self, name Text, field_count int)
         ensures len(self.need_comma) == old(len(self.need_comma)) + 1
     {
         self.b.push_byte(123)
@@ -119,7 +119,7 @@ impl serde.Serializer for JsonSerializer {
         }
     }
 
-    pub pure fn begin_seq(inout self, count Int)
+    pub pure fn begin_seq(inout self, count int)
         ensures len(self.need_comma) == old(len(self.need_comma)) + 1
     {
         self.b.push_byte(91)
@@ -148,7 +148,7 @@ impl serde.Serializer for JsonSerializer {
         }
     }
 
-    pub pure fn begin_variant(inout self, enum_name Text, variant Text, tag_key Text, has_payload Bool)
+    pub pure fn begin_variant(inout self, enum_name Text, variant Text, tag_key Text, has_payload bool)
         ensures len(self.need_comma) == old(len(self.need_comma))
     {
         self.b.push("{\"")
@@ -161,7 +161,7 @@ impl serde.Serializer for JsonSerializer {
         }
     }
 
-    pub pure fn end_variant(inout self, has_payload Bool)
+    pub pure fn end_variant(inout self, has_payload bool)
         ensures len(self.need_comma) == old(len(self.need_comma))
     {
         self.b.push_byte(125)
@@ -170,12 +170,12 @@ impl serde.Serializer for JsonSerializer {
 
 pub record JsonDeserializer {
     src                  Text
-    n                    Int
-    pos                  Int
-    first_stack          List[Bool]
-    variant_resume       List[Int]
-    variant_payload_end  List[Int]
-    variant_values_state List[Int]
+    n                    int
+    pos                  int
+    first_stack          List[bool]
+    variant_resume       List[int]
+    variant_payload_end  List[int]
+    variant_values_state List[int]
 }
 
 impl JsonDeserializer {
@@ -215,7 +215,7 @@ impl JsonDeserializer {
         }
     }
 
-    pure fn pop_resume(inout self) Int
+    pure fn pop_resume(inout self) int
         ensures self.n == old(self.n)
         ensures len(self.first_stack) == old(len(self.first_stack))
         ensures len(self.variant_payload_end) == old(len(self.variant_payload_end))
@@ -228,7 +228,7 @@ impl JsonDeserializer {
         top
     }
 
-    pure fn pop_payload_end(inout self) Int
+    pure fn pop_payload_end(inout self) int
         ensures self.n == old(self.n)
         ensures len(self.first_stack) == old(len(self.first_stack))
         ensures len(self.variant_resume) == old(len(self.variant_resume))
@@ -241,18 +241,18 @@ impl JsonDeserializer {
         top
     }
 
-    pure fn cur_values_state(self) Int {
+    pure fn cur_values_state(self) int {
         let d = len(self.variant_values_state)
         if d == 0 { return 0 }
         self.variant_values_state[d - 1]
     }
 
-    pure fn is_values_blocked(self) Bool {
+    pure fn is_values_blocked(self) bool {
         let st = self.cur_values_state()
         st == 1 || st == 2 || st == 3
     }
 
-    pure fn set_values_state(inout self, st Int)
+    pure fn set_values_state(inout self, st int)
         ensures self.n == old(self.n)
         ensures len(self.first_stack) == old(len(self.first_stack))
         ensures len(self.variant_resume) == old(len(self.variant_resume))
@@ -265,7 +265,7 @@ impl JsonDeserializer {
         }
     }
 
-    pure fn pop_values_state(inout self) Int
+    pure fn pop_values_state(inout self) int
         ensures self.n == old(self.n)
         ensures len(self.first_stack) == old(len(self.first_stack))
         ensures len(self.variant_resume) == old(len(self.variant_resume))
@@ -278,7 +278,7 @@ impl JsonDeserializer {
         top
     }
 
-    pure fn check_eof(inout self) Result[Bool, serde.SerdeError]
+    pure fn check_eof(inout self) Result[bool, serde.SerdeError]
         ensures self.n == old(self.n)
         ensures len(self.first_stack) == old(len(self.first_stack))
         ensures len(self.variant_resume) == old(len(self.variant_resume))
@@ -292,7 +292,7 @@ impl JsonDeserializer {
 }
 
 impl serde.Deserializer for JsonDeserializer {
-    pub pure fn is_next_null(inout self) Bool
+    pub pure fn is_next_null(inout self) bool
         ensures self.n == old(self.n)
         ensures len(self.first_stack) == old(len(self.first_stack))
         ensures len(self.variant_resume) == old(len(self.variant_resume))
@@ -313,7 +313,7 @@ impl serde.Deserializer for JsonDeserializer {
         false
     }
 
-    pub pure fn expect_bool(inout self) Result[Bool, serde.SerdeError]
+    pub pure fn expect_bool(inout self) Result[bool, serde.SerdeError]
         ensures self.n == old(self.n)
         ensures len(self.first_stack) == old(len(self.first_stack))
         ensures len(self.variant_resume) == old(len(self.variant_resume))
@@ -344,7 +344,7 @@ impl serde.Deserializer for JsonDeserializer {
         Err(serde.serde_err(self.pos, "expected JSON boolean"))
     }
 
-    pub pure fn expect_int(inout self) Result[Int, serde.SerdeError]
+    pub pure fn expect_int(inout self) Result[int, serde.SerdeError]
         ensures self.n == old(self.n)
         ensures len(self.first_stack) == old(len(self.first_stack))
         ensures len(self.variant_resume) == old(len(self.variant_resume))
@@ -365,7 +365,7 @@ impl serde.Deserializer for JsonDeserializer {
         }
     }
 
-    pub pure fn expect_float(inout self) Result[Float, serde.SerdeError]
+    pub pure fn expect_float(inout self) Result[float, serde.SerdeError]
         ensures self.n == old(self.n)
         ensures len(self.first_stack) == old(len(self.first_stack))
         ensures len(self.variant_resume) == old(len(self.variant_resume))
@@ -382,7 +382,7 @@ impl serde.Deserializer for JsonDeserializer {
         }
         match v {
             JFloat(f) => Ok(f)
-            JInt(n) => Ok(n.as(Float))
+            JInt(n) => Ok(n.as(float))
             _ => Err(serde.serde_err(self.pos, "expected JSON number"))
         }
     }
@@ -437,7 +437,7 @@ impl serde.Deserializer for JsonDeserializer {
         Ok(out)
     }
 
-    pub pure fn begin_record(inout self) Result[Int, serde.SerdeError]
+    pub pure fn begin_record(inout self) Result[int, serde.SerdeError]
         ensures self.n == old(self.n)
         ensures len(self.first_stack) >= old(len(self.first_stack))
         ensures len(self.variant_resume) == old(len(self.variant_resume))
@@ -508,7 +508,7 @@ impl serde.Deserializer for JsonDeserializer {
         Ok(Some(key))
     }
 
-    pub pure fn skip_value(inout self) Result[Bool, serde.SerdeError]
+    pub pure fn skip_value(inout self) Result[bool, serde.SerdeError]
         ensures self.n == old(self.n)
         ensures len(self.first_stack) == old(len(self.first_stack))
         ensures len(self.variant_resume) == old(len(self.variant_resume))
@@ -586,7 +586,7 @@ impl serde.Deserializer for JsonDeserializer {
         Ok(true)
     }
 
-    pub pure fn begin_seq(inout self) Result[Int, serde.SerdeError]
+    pub pure fn begin_seq(inout self) Result[int, serde.SerdeError]
         ensures self.n == old(self.n)
         ensures len(self.first_stack) >= old(len(self.first_stack))
         ensures len(self.variant_resume) == old(len(self.variant_resume))
@@ -607,7 +607,7 @@ impl serde.Deserializer for JsonDeserializer {
         Ok(-1)
     }
 
-    pub pure fn next_seq_elem(inout self) Result[Bool, serde.SerdeError]
+    pub pure fn next_seq_elem(inout self) Result[bool, serde.SerdeError]
         ensures self.n == old(self.n)
         ensures len(self.variant_resume) == old(len(self.variant_resume))
     {
@@ -637,7 +637,7 @@ impl serde.Deserializer for JsonDeserializer {
         Ok(true)
     }
 
-    pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, Bool), serde.SerdeError]
+    pub pure fn begin_variant(inout self, tag_key Text) Result[(Text, bool), serde.SerdeError]
         ensures match result {
         Ok(_) => self.variant_resume.len() >= 1 && self.variant_payload_end.len() >= 1
         Err(_) => true
@@ -744,7 +744,7 @@ impl serde.Deserializer for JsonDeserializer {
         Ok((tag, true))
     }
 
-    pub pure fn end_variant(inout self, has_payload Bool) Result[Bool, serde.SerdeError]
+    pub pure fn end_variant(inout self, has_payload bool) Result[bool, serde.SerdeError]
         ensures self.n == old(self.n)
         ensures len(self.first_stack) == old(len(self.first_stack))
     {

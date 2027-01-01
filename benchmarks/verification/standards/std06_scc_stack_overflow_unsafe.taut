@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT negative control: pushes vertex onto fixed stack without `top < n`.
 // License: MIT
 
-pub pure fn tarjan_push_unchecked(inout stack List[Int], top Int, v Int) Int
+pub pure fn tarjan_push_unchecked(inout stack List[int], top int, v int) int
     requires len(stack) >= 1 && len(stack) <= 128
     requires 0 <= top && top <= len(stack)
 {

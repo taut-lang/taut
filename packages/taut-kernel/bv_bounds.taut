@@ -17,7 +17,7 @@ import std.math.bigint as bi
 
 /// Pinned bit-width validator: only canonical machine widths `{8, 16, 32, 64}` are valid.
 @verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_bv_valid_width_pos")
-pub pure fn bv_valid_width(bits Int) Bool
+pub pure fn bv_valid_width(bits int) bool
     ensures result == (bits == 8 || bits == 16 || bits == 32 || bits == 64)
 {
     bits == 8 || bits == 16 || bits == 32 || bits == 64
@@ -25,7 +25,7 @@ pub pure fn bv_valid_width(bits Int) Bool
 
 /// Pinned interval containment predicate: `[lo, hi] ⊆ [dom_lo, dom_hi]`.
 @verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_bv_interval_within_domain")
-pub pure fn bv_interval_within_domain(lo Int, hi Int, dom_lo Int, dom_hi Int) Bool
+pub pure fn bv_interval_within_domain(lo int, hi int, dom_lo int, dom_hi int) bool
     ensures result == (lo <= hi && lo >= dom_lo && hi <= dom_hi)
 {
     lo <= hi && lo >= dom_lo && hi <= dom_hi
@@ -33,7 +33,7 @@ pub pure fn bv_interval_within_domain(lo Int, hi Int, dom_lo Int, dom_hi Int) Bo
 
 /// Pinned interval disjointness predicate: `[lo, hi] ∩ [forbid_lo, forbid_hi] = ∅`.
 @verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_bv_intervals_disjoint_sound")
-pub pure fn bv_intervals_disjoint(lo Int, hi Int, forbid_lo Int, forbid_hi Int) Bool
+pub pure fn bv_intervals_disjoint(lo int, hi int, forbid_lo int, forbid_hi int) bool
     ensures result == (lo <= hi && forbid_lo <= forbid_hi && (hi < forbid_lo || lo > forbid_hi))
 {
     lo <= hi && forbid_lo <= forbid_hi && (hi < forbid_lo || lo > forbid_hi)
@@ -41,7 +41,7 @@ pub pure fn bv_intervals_disjoint(lo Int, hi Int, forbid_lo Int, forbid_hi Int) 
 
 /// Pinned shift-amount range guard: shift count interval `[s_lo, s_hi]` must satisfy `0 <= s_lo <= s_hi < bits`.
 @verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_bv_shift_range_valid")
-pub pure fn bv_shift_range_valid(s_lo Int, s_hi Int, bits Int) Bool
+pub pure fn bv_shift_range_valid(s_lo int, s_hi int, bits int) bool
     ensures result == (bv_valid_width(bits) && s_lo >= 0 && s_lo <= s_hi && s_hi < bits)
 {
     bv_valid_width(bits) && s_lo >= 0 && s_lo <= s_hi && s_hi < bits
@@ -59,13 +59,13 @@ pure fn bi_max(a bi.BigInt, b bi.BigInt) bi.BigInt {
     if a.cmp(b) >= 0 { a } else { b }
 }
 
-pure fn bv_pow2_bi(exp Int) bi.BigInt
+pure fn bv_pow2_bi(exp int) bi.BigInt
     requires exp >= 0 && exp <= 127
 {
     bi.BigInt.from(2).pow(exp)
 }
 
-pure fn bv_domain_bounds(bits Int, signed Bool) (bi.BigInt, bi.BigInt)
+pure fn bv_domain_bounds(bits int, signed bool) (bi.BigInt, bi.BigInt)
     requires bits == 8 || bits == 16 || bits == 32 || bits == 64
 {
     if signed {
@@ -79,7 +79,7 @@ pure fn bv_domain_bounds(bits Int, signed Bool) (bi.BigInt, bi.BigInt)
 }
 
 /// Exact bitwise AND over non-negative `BigInt` values up to 64 bits.
-pure fn bi_bit_and_u64(a bi.BigInt, b bi.BigInt, bits Int) bi.BigInt
+pure fn bi_bit_and_u64(a bi.BigInt, b bi.BigInt, bits int) bi.BigInt
     requires bits >= 1 && bits <= 64
 {
     let two = bi.BigInt.from(2)
@@ -113,7 +113,7 @@ pure fn bi_bit_and_u64(a bi.BigInt, b bi.BigInt, bits Int) bi.BigInt
 }
 
 /// Exact bitwise OR over non-negative `BigInt` values up to 64 bits.
-pure fn bi_bit_or_u64(a bi.BigInt, b bi.BigInt, bits Int) bi.BigInt
+pure fn bi_bit_or_u64(a bi.BigInt, b bi.BigInt, bits int) bi.BigInt
     requires bits >= 1 && bits <= 64
 {
     let two = bi.BigInt.from(2)
@@ -147,7 +147,7 @@ pure fn bi_bit_or_u64(a bi.BigInt, b bi.BigInt, bits Int) bi.BigInt
 }
 
 /// Smallest all-ones mask `2^k - 1 >= v` for non-negative `v` (bounded to `bits`).
-pure fn bi_bit_fill_upper(v bi.BigInt, bits Int) bi.BigInt
+pure fn bi_bit_fill_upper(v bi.BigInt, bits int) bi.BigInt
     requires bits >= 1 && bits <= 64
 {
     if !v.is_positive() {
@@ -164,7 +164,7 @@ pure fn bi_bit_fill_upper(v bi.BigInt, bits Int) bi.BigInt
 }
 
 /// Floor division `floor(x / 2^k)` for arithmetic right shift on signed integers.
-pure fn bi_shr_floor(x bi.BigInt, k Int) bi.BigInt
+pure fn bi_shr_floor(x bi.BigInt, k int) bi.BigInt
     requires k >= 0 && k < 64
 {
     if k == 0 {
@@ -188,8 +188,8 @@ pure fn bi_shr_floor(x bi.BigInt, k Int) bi.BigInt
 // =========================================================================
 
 pub record BvBoundsCert {
-    pub bits            Int
-    pub signed          Bool
+    pub bits            int
+    pub signed          bool
     pub op              BvOpTag
     pub a_lo            bi.BigInt
     pub a_hi            bi.BigInt
@@ -199,21 +199,21 @@ pub record BvBoundsCert {
     pub out_hi          Option[bi.BigInt]
     pub a_mask          Option[bi.BigInt]
     pub b_mask          Option[bi.BigInt]
-    pub require_no_wrap Bool
+    pub require_no_wrap bool
     pub forbid_lo       Option[bi.BigInt]
     pub forbid_hi       Option[bi.BigInt]
 }
 
 impl BvBoundsCert {
     pub pure fn from_ints(
-        bits Int,
-        signed Bool,
+        bits int,
+        signed bool,
         op BvOpTag,
-        a_lo Int,
-        a_hi Int,
-        b_lo Int,
-        b_hi Int,
-        require_no_wrap Bool
+        a_lo int,
+        a_hi int,
+        b_lo int,
+        b_hi int,
+        require_no_wrap bool
     ) BvBoundsCert {
         BvBoundsCert {
             bits,
@@ -304,7 +304,7 @@ pub pure fn parse_bv_op_tag(name Text) Option[BvOpTag] {
 }
 
 pub record BvBoundsChecker {
-    pub strict_i128 Bool
+    pub strict_i128 bool
 }
 
 impl BvBoundsChecker {
@@ -318,7 +318,7 @@ impl BvBoundsChecker {
         lo bi.BigInt,
         hi bi.BigInt,
         dom_hi bi.BigInt,
-        bits Int,
+        bits int,
         label Text
     ) Result[bi.BigInt, KernelErr]
         requires bits >= 1 && bits <= 64

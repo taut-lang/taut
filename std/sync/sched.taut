@@ -6,21 +6,21 @@
 
 import std.core as types
 
-const WAIT_KIND_BLOCKING_TAG Int = 4
-const WAIT_TAG_SHIFT_BITS Int = 56
-const WAIT_PAYLOAD_MASK Int = 72057594037927935
+const WAIT_KIND_BLOCKING_TAG int = 4
+const WAIT_TAG_SHIFT_BITS int = 56
+const WAIT_PAYLOAD_MASK int = 72057594037927935
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#sched_spawn_contract")
-pub fn spawn(f fn() Int) Int {
+pub fn spawn(f fn() int) int {
     task_spawn(f)
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#sched_spawn_async_contract")
-pub fn spawn_async(fut Future[Int]) Int {
+pub fn spawn_async(fut Future[int]) int {
     task_spawn_async(fut)
 }
 
-pub fn join(handle Int) Int
+pub fn join(handle int) int
     ensures handle != 0 || result == 0
 {
     if handle == 0 {
@@ -34,29 +34,29 @@ pub fn yield_now() {
     task_yield()
 }
 
-pub fn workers() Int
+pub fn workers() int
     ensures result >= 1
 {
-    let w Int = sched_workers()
+    let w int = sched_workers()
     if w < 1 { 1 } else { w }
 }
 
-pub fn preemptions() Int
+pub fn preemptions() int
     ensures result >= 0
 {
-    let n Int = sched_preemptions()
+    let n int = sched_preemptions()
     if n < 0 { 0 } else { n }
 }
 
-pub fn detaches() Int
+pub fn detaches() int
     ensures result >= 0
 {
-    let n Int = sched_detaches()
+    let n int = sched_detaches()
     if n < 0 { 0 } else { n }
 }
 
 @lean_model("proofs/lean4/StdWave3Soundness.lean#sched_should_preempt_contract")
-pub fn should_preempt() Bool {
+pub fn should_preempt() bool {
     sched_should_preempt()
 }
 
@@ -70,24 +70,24 @@ pub fn exit_blocking() {
     discard sched_exit_blocking()
 }
 
-pub fn steals() Int
+pub fn steals() int
     ensures result >= 0
 {
-    let n Int = sched_steals()
+    let n int = sched_steals()
     if n < 0 { 0 } else { n }
 }
 
-pub fn tasks_completed() Int
+pub fn tasks_completed() int
     ensures result >= 0
 {
-    let n Int = sched_tasks_completed()
+    let n int = sched_tasks_completed()
     if n < 0 { 0 } else { n }
 }
 
 /// Offloads a blocking closure (C FFI, DNS, synchronous file/DB I/O) onto the bounded
 /// `AsyncBlockingPool` without blocking any M:N scheduler worker thread.
 @lean_model("proofs/lean4/StdWave3Soundness.lean#sched_spawn_blocking_contract")
-pub async fn spawn_blocking(f fn() Int) Int {
+pub async fn spawn_blocking(f fn() int) int {
     let req = blocking_spawn(f)
     let hint = (WAIT_KIND_BLOCKING_TAG << WAIT_TAG_SHIFT_BITS) | (req & WAIT_PAYLOAD_MASK)
     while !blocking_is_done(req)
@@ -100,15 +100,15 @@ pub async fn spawn_blocking(f fn() Int) Int {
 
 /// Bounded worker count (`1..=64`) for an explicit `AsyncBlockingPool`.
 @derive(Eq, Ord, Hash, Display)
-pub type BlockingPoolWorkers = Int where self >= 1 && self <= 64
+pub type BlockingPoolWorkers = int where self >= 1 && self <= 64
 
 /// Bounded FIFO job queue capacity (`1..=4096`) for an explicit `AsyncBlockingPool`.
 @derive(Eq, Ord, Hash, Display)
-pub type BlockingQueueCap = Int where self >= 1 && self <= 4096
+pub type BlockingQueueCap = int where self >= 1 && self <= 4096
 
 /// Bounded graceful-drain timeout in milliseconds (`0..=600000`).
 @derive(Eq, Ord, Hash, Display)
-pub type BlockingDrainTimeoutMs = Int where self >= 0 && self <= 600000
+pub type BlockingDrainTimeoutMs = int where self >= 0 && self <= 600000
 
 /// Failure reason when submitting work to a bounded `AsyncBlockingPool`.
 pub enum BlockingSubmitError {
@@ -118,35 +118,35 @@ pub enum BlockingSubmitError {
 
 /// Runtime observability snapshot of an `AsyncBlockingPool`.
 pub record BlockingPoolStats {
-    pub max_workers   Int
-    pub max_queue     Int
-    pub queued        Int
-    pub in_flight     Int
-    pub completed     Int
-    pub rejected      Int
-    pub shutting_down Bool
+    pub max_workers   int
+    pub max_queue     int
+    pub queued        int
+    pub in_flight     int
+    pub completed     int
+    pub rejected      int
+    pub shutting_down bool
 }
 
 record BlockingJob {
-    work     fn() Int
-    reply_ch Channel[Int]
+    work     fn() int
+    reply_ch Channel[int]
 }
 
 /// Handle to a submitted job on `AsyncBlockingPool` supporting blocking wait or non-blocking poll.
 pub record BlockingHandle {
-    reply_ch Channel[Int]
+    reply_ch Channel[int]
 }
 
 impl BlockingHandle {
     /// Blocks until the submitted job finishes and returns its result.
     @lean_model("proofs/lean4/StdWave3Soundness.lean#blocking_handle_wait_contract")
-    pub fn wait(self) Option[Int] {
+    pub fn wait(self) Option[int] {
         self.reply_ch.recv()
     }
 
     /// Non-blocking poll for completion.
     @lean_model("proofs/lean4/StdWave3Soundness.lean#blocking_handle_try_take_contract")
-    pub fn try_take(self) Option[Int] {
+    pub fn try_take(self) Option[int] {
         self.reply_ch.try_recv()
     }
 }
@@ -154,8 +154,8 @@ impl BlockingHandle {
 /// Explicit bounded FIFO blocking-I/O thread pool with backpressure (`QueueFull`),
 /// zero unbounded queue growth, and deterministic graceful `shutdown_and_drain(timeout_ms)`.
 pub record AsyncBlockingPool {
-    max_workers   Int
-    max_queue     Int
+    max_workers   int
+    max_queue     int
     jobs          Channel[BlockingJob]
     threads       List[Thread]
     queued_cnt    AtomicInt
@@ -231,12 +231,12 @@ impl AsyncBlockingPool {
     /// Non-blocking bounded submission: fails immediately with `QueueFull` if the bounded
     /// FIFO queue is saturated, or `ShuttingDown` once shutdown has been requested.
     @lean_model("proofs/lean4/StdWave3Soundness.lean#blocking_pool_try_submit_contract")
-    pub fn try_submit(self, work fn() Int) Result[BlockingHandle, BlockingSubmitError] {
+    pub fn try_submit(self, work fn() int) Result[BlockingHandle, BlockingSubmitError] {
         if self.shutting_down.load(ORDER_ACQUIRE) != 0 {
             discard self.rejected_cnt.fetch_add(1, ORDER_SEQ_CST)
             return Err(BlockingSubmitError.ShuttingDown)
         }
-        let reply_ch Channel[Int] = chan_bounded(1)
+        let reply_ch Channel[int] = chan_bounded(1)
         let job = BlockingJob { work, reply_ch }
         discard self.queued_cnt.fetch_add(1, ORDER_SEQ_CST)
         if self.jobs.try_send(job) {
@@ -255,12 +255,12 @@ impl AsyncBlockingPool {
 
     /// Blocking bounded submission with backpressure: waits for queue space unless shutting down.
     @lean_model("proofs/lean4/StdWave3Soundness.lean#blocking_pool_submit_contract")
-    pub fn submit(self, work fn() Int) Result[BlockingHandle, BlockingSubmitError] {
+    pub fn submit(self, work fn() int) Result[BlockingHandle, BlockingSubmitError] {
         if self.shutting_down.load(ORDER_ACQUIRE) != 0 {
             discard self.rejected_cnt.fetch_add(1, ORDER_SEQ_CST)
             return Err(BlockingSubmitError.ShuttingDown)
         }
-        let reply_ch Channel[Int] = chan_bounded(1)
+        let reply_ch Channel[int] = chan_bounded(1)
         let job = BlockingJob { work, reply_ch }
         discard self.queued_cnt.fetch_add(1, ORDER_SEQ_CST)
         if self.jobs.send(job) {
@@ -278,8 +278,8 @@ impl AsyncBlockingPool {
         ensures result.queued >= 0 && result.in_flight >= 0 && result.max_workers == self.max_workers
         && result.max_queue == self.max_queue
     {
-        let q Int = self.queued_cnt.load(ORDER_SEQ_CST)
-        let infl Int = self.in_flight_cnt.load(ORDER_SEQ_CST)
+        let q int = self.queued_cnt.load(ORDER_SEQ_CST)
+        let infl int = self.in_flight_cnt.load(ORDER_SEQ_CST)
         BlockingPoolStats {
             max_workers = self.max_workers,
             max_queue = self.max_queue,
@@ -296,10 +296,10 @@ impl AsyncBlockingPool {
     /// if a stuck user closure exceeds `timeout_ms`, returns `false` promptly without hanging
     /// indefinitely on `join()` (a later call joins once in-flight work reaches zero).
     @lean_model("proofs/lean4/StdWave3Soundness.lean#blocking_pool_shutdown_and_drain_contract")
-    pub fn shutdown_and_drain(self, timeout_ms BlockingDrainTimeoutMs) Bool {
+    pub fn shutdown_and_drain(self, timeout_ms BlockingDrainTimeoutMs) bool {
         self.shutting_down.store(1, ORDER_SEQ_CST)
         self.jobs.close()
-        let now0 Int = time_now_ms()
+        let now0 int = time_now_ms()
         let tmo = timeout_ms.raw()
         let dl = if now0 >= 0 && now0 <= 9223372036854775807 - tmo {
             now0 + tmo

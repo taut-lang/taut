@@ -5,7 +5,7 @@
 import std.verify
 
 @verify.checkfree
-pub pure fn arraycopy_oob_bad(xs List[Int], src Int, dst Int, count Int) List[Int]
+pub pure fn arraycopy_oob_bad(xs List[int], src int, dst int, count int) List[int]
     requires len(xs) <= 1000 && 0 <= src && 0 <= dst && 0 <= count && src + count <= len(xs)
 {
     var a = xs

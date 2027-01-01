@@ -12,16 +12,16 @@ import taut_compiler.syntax
 
 pub record DynMethodSlot {
     pub name             Text
-    pub min_param_count  Int
-    pub param_count      Int
-    pub has_default_body Bool
+    pub min_param_count  int
+    pub param_count      int
+    pub has_default_body bool
     pub param_tys        List[Text]
     pub ret_ty           Text
 }
 
 pub record DynTraitInfo {
     pub name           Text
-    pub is_object_safe Bool
+    pub is_object_safe bool
     pub reject_reason  Text
     pub methods        List[DynMethodSlot]
 }
@@ -36,7 +36,7 @@ pub record DynCoercionSite {
     pub expr_id       syntax.ExprId
     pub concrete_type Text
     pub trait_name    Text
-    pub non_escaping  Bool
+    pub non_escaping  bool
 }
 
 pub record DynSummary {
@@ -83,7 +83,7 @@ impl DynSummary {
 pub record DynTraitChecker {}
 
 /// Recursively checks whether a `TypeId` references `Self` (by-value `Self` breaks object safety).
-pure fn type_id_mentions_self(arena syntax.AstArena, tid syntax.TypeId, depth Int) Bool {
+pure fn type_id_mentions_self(arena syntax.AstArena, tid syntax.TypeId, depth int) bool {
     if depth > 16 || !tid.is_some() {
         return false
     }
@@ -179,7 +179,7 @@ pure fn check_dyn_type_id(
     tid syntax.TypeId,
     traits List[DynTraitInfo],
     inout diags List[Diag],
-    depth Int
+    depth int
 ) {
     if depth > 16 || !tid.is_some() {
         return
@@ -338,7 +338,7 @@ pure fn check_dyn_stmts_and_exprs(
     esc_opt Option[FnEscapeSummary],
     inout coercions List[DynCoercionSite],
     inout diags List[Diag],
-    depth Int
+    depth int
 ) {
     if depth > 32 {
         return
@@ -453,7 +453,7 @@ pure fn check_dyn_expr(
     esc_opt Option[FnEscapeSummary],
     inout coercions List[DynCoercionSite],
     inout diags List[Diag],
-    depth Int
+    depth int
 ) {
     if depth > 32 || !eid.is_some() {
         return
@@ -538,8 +538,8 @@ pure fn check_dyn_expr(
                                 diags.push(Diag.new(
                                         DiagCode.E0202,
                                         "method `" ++ rty.name ++ "." ++ en.text ++ "` expects "
-                                        ++ text.from_int(tinfo.methods[smi].param_count)
-                                        ++ " argument(s), got " ++ text.from_int(en.args.len()),
+                                            ++ text.from_int(tinfo.methods[smi].param_count)
+                                            ++ " argument(s), got " ++ text.from_int(en.args.len()),
                                         "",
                                         en.span
                                 ))
@@ -786,7 +786,7 @@ impl Resolver {
         arena syntax.AstArena,
         owner Text,
         en syntax.ExprNode,
-        depth Int
+        depth int
     ) SemTypeId {
         let lmark = self.syms.entries.len()
         let lsc = self.syms.enter_scope()
@@ -806,7 +806,7 @@ impl Resolver {
     }
 }
 
-pub pure fn list_has_text(xs List[Text], target Text) Bool
+pub pure fn list_has_text(xs List[Text], target Text) bool
     ensures xs.len() == 0 => !result
 {
     if xs.len() == 0 {

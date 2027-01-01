@@ -12,9 +12,9 @@
 
 import std.core as types
 
-pure fn init_xavier_weights(in_features Dim, out_features Dim, seed Int) List[Float] {
-    let scale = nn_sqrt(2.0 / ((in_features + out_features).as(Float)))
-    var w List[Float] = []
+pure fn init_xavier_weights(in_features Dim, out_features Dim, seed int) List[float] {
+    let scale = nn_sqrt(2.0 / ((in_features + out_features).as(float)))
+    var w List[float] = []
     let total = in_features * out_features
     var i = 0
     while i < total {
@@ -24,8 +24,8 @@ pure fn init_xavier_weights(in_features Dim, out_features Dim, seed Int) List[Fl
     w
 }
 
-pure fn init_zero_bias(out_features Dim) List[Float] {
-    var b List[Float] = []
+pure fn init_zero_bias(out_features Dim) List[float] {
+    var b List[float] = []
     var j = 0
     while j < out_features {
         b.push(0.0)
@@ -44,11 +44,11 @@ pub record Linear {
     pub out_features Dim
     pub weight       Parameter
     pub bias         Parameter
-    where weight.rows == in_features && weight.cols == out_features && bias.rows == 1 && bias.cols == out_features
+        where weight.rows == in_features && weight.cols == out_features && bias.rows == 1 && bias.cols == out_features
 }
 
 impl Linear {
-    pub fn new(in_features Dim, out_features Dim, seed Int = 42) Linear
+    pub fn new(in_features Dim, out_features Dim, seed int = 42) Linear
         ensures result.in_features == in_features && result.out_features == out_features
     {
         let w = init_xavier_weights(in_features, out_features, seed)
@@ -93,13 +93,13 @@ pub record SelfAttention {
     wk      Linear
     wv      Linear
     wo      Linear
-    where wq.in_features == d_model && wq.out_features == d_model && wk.in_features == d_model
+        where wq.in_features == d_model && wq.out_features == d_model && wk.in_features == d_model
         && wk.out_features == d_model && wv.in_features == d_model && wv.out_features == d_model
         && wo.in_features == d_model && wo.out_features == d_model
 }
 
 impl SelfAttention {
-    pub fn new(d_model Dim, seed Int = 42) SelfAttention
+    pub fn new(d_model Dim, seed int = 42) SelfAttention
         ensures result.d_model == d_model
     {
         let wq = Linear.new(d_model, d_model, seed + 11)
@@ -117,7 +117,7 @@ impl SelfAttention {
         let q = self.wq.forward(x)
         let k = self.wk.forward(x)
         let kt = k.transpose()
-        let inv_sqrt = 1.0 / nn_sqrt((self.d_model.as(Float)))
+        let inv_sqrt = 1.0 / nn_sqrt((self.d_model.as(float)))
         let qkt = q.matmul(kt)
         let scores = qkt.scale(inv_sqrt)
         scores.softmax()
@@ -131,7 +131,7 @@ impl SelfAttention {
         let k = self.wk.forward(x)
         let v = self.wv.forward(x)
         let kt = k.transpose()
-        let inv_sqrt = 1.0 / nn_sqrt((self.d_model.as(Float)))
+        let inv_sqrt = 1.0 / nn_sqrt((self.d_model.as(float)))
         let qkt = q.matmul(kt)
         let scores = qkt.scale(inv_sqrt)
         let attn = scores.softmax()
@@ -161,12 +161,12 @@ pub record TransformerEncoderLayer {
     pub attn            SelfAttention
     pub ff1             Linear
     pub ff2             Linear
-    where attn.d_model == d_model && ff1.in_features == d_model && ff1.out_features == dim_feedforward
+        where attn.d_model == d_model && ff1.in_features == d_model && ff1.out_features == dim_feedforward
         && ff2.in_features == dim_feedforward && ff2.out_features == d_model
 }
 
 impl TransformerEncoderLayer {
-    pub fn new(d_model Dim, dim_feedforward Dim = 16, seed Int = 42) TransformerEncoderLayer
+    pub fn new(d_model Dim, dim_feedforward Dim = 16, seed int = 42) TransformerEncoderLayer
         ensures result.d_model == d_model && result.dim_feedforward == dim_feedforward
     {
         let attn = SelfAttention.new(d_model, seed + 101)
@@ -211,31 +211,31 @@ pub record MixedPrecisionLinear {
     out_features Dim
     weight       Parameter
     bias         Parameter
-    weight_f16   Mutex[List[Float16]]
-    bias_f16     Mutex[List[Float16]]
-    where weight.rows == in_features && weight.cols == out_features && bias.rows == 1 && bias.cols == out_features
+    weight_f16   Mutex[List[f16]]
+    bias_f16     Mutex[List[f16]]
+        where weight.rows == in_features && weight.cols == out_features && bias.rows == 1 && bias.cols == out_features
 }
 
 impl MixedPrecisionLinear {
-    pub fn new(in_features Dim, out_features Dim, seed Int = 42) MixedPrecisionLinear
+    pub fn new(in_features Dim, out_features Dim, seed int = 42) MixedPrecisionLinear
         ensures result.in_features == in_features && result.out_features == out_features
     {
         let w = init_xavier_weights(in_features, out_features, seed)
         let b = init_zero_bias(out_features)
-        var wf16 List[Float16] = []
+        var wf16 List[f16] = []
         var i = 0
         while i < w.len()
             invariant 0 <= i
         {
-            wf16.push(w[i].as!(Float16))
+            wf16.push(w[i].as!(f16))
             i += 1
         }
-        var bf16 List[Float16] = []
+        var bf16 List[f16] = []
         var j = 0
         while j < b.len()
             invariant 0 <= j
         {
-            bf16.push(b[j].as!(Float16))
+            bf16.push(b[j].as!(f16))
             j += 1
         }
         let weight = Parameter.new(in_features, out_features, w)
@@ -254,30 +254,30 @@ impl MixedPrecisionLinear {
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_param_cell_contract")
     pub fn sync_f16(self) {
         let mw = self.weight.data()
-        var wf16 List[Float16] = []
+        var wf16 List[f16] = []
         var i = 0
         while i < mw.len()
             invariant 0 <= i
         {
-            wf16.push(mw[i].as!(Float16))
+            wf16.push(mw[i].as!(f16))
             i += 1
         }
         mutex_set(self.weight_f16, wf16)
 
         let mb = self.bias.data()
-        var bf16 List[Float16] = []
+        var bf16 List[f16] = []
         var j = 0
         while j < mb.len()
             invariant 0 <= j
         {
-            bf16.push(mb[j].as!(Float16))
+            bf16.push(mb[j].as!(f16))
             j += 1
         }
         mutex_set(self.bias_f16, bf16)
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_param_cell_contract")
-    pub fn weight_f16_len(self) Int {
+    pub fn weight_f16_len(self) int {
         mutex_get(self.weight_f16).len()
     }
 
@@ -287,21 +287,21 @@ impl MixedPrecisionLinear {
         ensures result.rows == x.rows && result.cols == self.out_features
     {
         let wf16 = mutex_get(self.weight_f16)
-        var w_up List[Float] = []
+        var w_up List[float] = []
         var i = 0
         while i < wf16.len()
             invariant 0 <= i
         {
-            w_up.push(wf16[i].as(Float))
+            w_up.push(wf16[i].as(float))
             i += 1
         }
         let bf16 = mutex_get(self.bias_f16)
-        var b_up List[Float] = []
+        var b_up List[float] = []
         var j = 0
         while j < bf16.len()
             invariant 0 <= j
         {
-            b_up.push(bf16[j].as(Float))
+            b_up.push(bf16[j].as(float))
             j += 1
         }
         let wt = self.weight.tensor_with_values(w_up)
@@ -474,12 +474,12 @@ pub record GradScaler {
     current_scale  PosFloat
     growth_factor  PosFloat
     backoff_factor PosFloat
-    growth_steps   types.Positive[Int]
-    steps_since    types.NonNegative[Int]
+    growth_steps   types.Positive[int]
+    steps_since    types.NonNegative[int]
 }
 
 @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_amp_scaler_contract")
-fn unscale_param_list(params List[Parameter], cur_scale PosFloat) Bool {
+fn unscale_param_list(params List[Parameter], cur_scale PosFloat) bool {
     let inv = 1.0 / cur_scale
     var overflow = false
     var i = 0
@@ -507,7 +507,7 @@ impl GradScaler {
         init_scale PosFloat = 1024.0,
         growth_factor PosFloat = 2.0,
         backoff_factor PosFloat = 0.5,
-        growth_steps types.Positive[Int] = 8,
+        growth_steps types.Positive[int] = 8,
     ) GradScaler {
         GradScaler {
             current_scale = init_scale,
@@ -532,7 +532,7 @@ impl GradScaler {
     /// Unscales gradients across `opt.params`, skips on any non-finite overflow (backing off scale),
     /// otherwise commits `opt.step()` and grows the scale after `growth_steps` clean steps.
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_amp_scaler_contract")
-    pub fn step(inout self, inout opt AdamW) Bool {
+    pub fn step(inout self, inout opt AdamW) bool {
         let cur_s PosFloat = if is_finite(self.current_scale)
             && self.current_scale > 0.0 { self.current_scale } else { 1024.0 }
         let gf PosFloat = if is_finite(self.growth_factor)
@@ -564,7 +564,7 @@ impl GradScaler {
 
     /// Overloaded AMP unscale + step for `SGD` optimizer.
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_nn_amp_scaler_contract")
-    pub fn step(inout self, inout opt SGD) Bool {
+    pub fn step(inout self, inout opt SGD) bool {
         let cur_s PosFloat = if is_finite(self.current_scale)
             && self.current_scale > 0.0 { self.current_scale } else { 1024.0 }
         let gf PosFloat = if is_finite(self.growth_factor)

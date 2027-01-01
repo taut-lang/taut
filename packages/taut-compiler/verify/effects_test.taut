@@ -10,103 +10,103 @@ import std.text
 fn test_t3a_indirect_callable_calls_fail_closed() {
     // 1. Parenthesized record field `(r.f)(x)` fails both @mem.no_heap & @verify.checkfree
     let r1h = PureVerifier.check_source(
-        "pub record Box { pub f fn(Int) Int }\n@mem.no_heap\npub fn probe(r Box, x Int) Int { (r.f)(x) }\n",
+        "pub record Box { pub f fn(int) int }\n@mem.no_heap\npub fn probe(r Box, x int) int { (r.f)(x) }\n",
         false
     )
     testing.assert_true(!r1h.ok && r1h.has_code(DiagCode.E0701), "(r.f)(x) must fail @mem.no_heap")
     let r1t = PureVerifier.check_source(
-        "pub record Box { pub f fn(Int) Int }\n@verify.checkfree\npub fn probe(r Box, x Int) Int { (r.f)(x) }\n",
+        "pub record Box { pub f fn(int) int }\n@verify.checkfree\npub fn probe(r Box, x int) int { (r.f)(x) }\n",
         false
     )
     testing.assert_true(!r1t.ok && r1t.has_code(DiagCode.E0622), "(r.f)(x) must fail @verify.checkfree")
 
     // 2. Unparenthesized record callable field `r.f(x)` MUST NOT bypass as empty method dispatch!
     let r2h = PureVerifier.check_source(
-        "pub record Box { pub f fn(Int) Int }\n@mem.no_heap\npub fn probe(r Box, x Int) Int { r.f(x) }\n",
+        "pub record Box { pub f fn(int) int }\n@mem.no_heap\npub fn probe(r Box, x int) int { r.f(x) }\n",
         false
     )
     testing.assert_true(!r2h.ok && r2h.has_code(DiagCode.E0701), "unparenthesized callable field r.f(x) must fail @mem.no_heap")
     let r2t = PureVerifier.check_source(
-        "pub record Box { pub f fn(Int) Int }\n@verify.checkfree\npub fn probe(r Box, x Int) Int { r.f(x) }\n",
+        "pub record Box { pub f fn(int) int }\n@verify.checkfree\npub fn probe(r Box, x int) int { r.f(x) }\n",
         false
     )
     testing.assert_true(!r2t.ok && r2t.has_code(DiagCode.E0622), "unparenthesized callable field r.f(x) must fail @verify.checkfree")
 
     // 3. Indexed callable `(arr[0])(x)`
     let r3h = PureVerifier.check_source(
-        "@mem.no_heap\npub fn probe(arr List[fn(Int) Int], x Int) Int requires len(arr) > 0 { (arr[0])(x) }\n",
+        "@mem.no_heap\npub fn probe(arr List[fn(int) int], x int) int requires len(arr) > 0 { (arr[0])(x) }\n",
         false
     )
     testing.assert_true(!r3h.ok && r3h.has_code(DiagCode.E0701), "(arr[0])(x) must fail @mem.no_heap")
     let r3t = PureVerifier.check_source(
-        "@verify.checkfree\npub fn probe(arr List[fn(Int) Int], x Int) Int requires len(arr) > 0 { (arr[0])(x) }\n",
+        "@verify.checkfree\npub fn probe(arr List[fn(int) int], x int) int requires len(arr) > 0 { (arr[0])(x) }\n",
         false
     )
     testing.assert_true(!r3t.ok && r3t.has_code(DiagCode.E0622), "(arr[0])(x) must fail @verify.checkfree")
 
     // 4. Tuple projection callable `(tup.0)(x)`
     let r4h = PureVerifier.check_source(
-        "@mem.no_heap\npub fn probe(tup (fn(Int) Int, Int), x Int) Int { (tup.0)(x) }\n",
+        "@mem.no_heap\npub fn probe(tup (fn(int) int, int), x int) int { (tup.0)(x) }\n",
         false
     )
     testing.assert_true(!r4h.ok && r4h.has_code(DiagCode.E0701), "(tup.0)(x) must fail @mem.no_heap")
     let r4t = PureVerifier.check_source(
-        "@verify.checkfree\npub fn probe(tup (fn(Int) Int, Int), x Int) Int { (tup.0)(x) }\n",
+        "@verify.checkfree\npub fn probe(tup (fn(int) int, int), x int) int { (tup.0)(x) }\n",
         false
     )
     testing.assert_true(!r4t.ok && r4t.has_code(DiagCode.E0622), "(tup.0)(x) must fail @verify.checkfree")
 
     // 5. Call-result callable `(get_cb())(x)` and method-result callable `(obj.get_cb())(x)`
     let r5h = PureVerifier.check_source(
-        "pub fn id(x Int) Int { x }\npub fn get_cb() fn(Int) Int { id }\n@mem.no_heap\npub fn probe(x Int) Int { (get_cb())(x) }\n",
+        "pub fn id(x int) int { x }\npub fn get_cb() fn(int) int { id }\n@mem.no_heap\npub fn probe(x int) int { (get_cb())(x) }\n",
         false
     )
     testing.assert_true(!r5h.ok && r5h.has_code(DiagCode.E0701), "(get_cb())(x) must fail @mem.no_heap")
     let r5t = PureVerifier.check_source(
-        "pub fn id(x Int) Int { x }\npub fn get_cb() fn(Int) Int { id }\n@verify.checkfree\npub fn probe(x Int) Int { (get_cb())(x) }\n",
+        "pub fn id(x int) int { x }\npub fn get_cb() fn(int) int { id }\n@verify.checkfree\npub fn probe(x int) int { (get_cb())(x) }\n",
         false
     )
     testing.assert_true(!r5t.ok && r5t.has_code(DiagCode.E0622), "(get_cb())(x) must fail @verify.checkfree")
 
     let r5mh = PureVerifier.check_source(
-        "pub fn id(x Int) Int { x }\npub record Holder { pub v Int }\nimpl Holder { pub fn get_cb(self) fn(Int) Int { id } }\n@mem.no_heap\npub fn probe(h Holder, x Int) Int { (h.get_cb())(x) }\n",
+        "pub fn id(x int) int { x }\npub record Holder { pub v int }\nimpl Holder { pub fn get_cb(self) fn(int) int { id } }\n@mem.no_heap\npub fn probe(h Holder, x int) int { (h.get_cb())(x) }\n",
         false
     )
     testing.assert_true(!r5mh.ok && r5mh.has_code(DiagCode.E0701), "(h.get_cb())(x) must fail @mem.no_heap")
 
     // 6. `dyn Trait` unannotated dispatch & unknown external method MUST fail closed
     let r6h = PureVerifier.check_source(
-        "pub trait Runner { fn run(self, x Int) Int }\n@mem.no_heap\npub fn probe(d dyn Runner, x Int) Int { d.run(x) }\n",
+        "pub trait Runner { fn run(self, x int) int }\n@mem.no_heap\npub fn probe(d dyn Runner, x int) int { d.run(x) }\n",
         false
     )
     testing.assert_true(!r6h.ok && r6h.has_code(DiagCode.E0701), "unannotated dyn Runner.run must fail @mem.no_heap")
     let r6t = PureVerifier.check_source(
-        "pub trait Runner { fn run(self, x Int) Int }\n@verify.checkfree\npub fn probe(d dyn Runner, x Int) Int { d.run(x) }\n",
+        "pub trait Runner { fn run(self, x int) int }\n@verify.checkfree\npub fn probe(d dyn Runner, x int) int { d.run(x) }\n",
         false
     )
     testing.assert_true(!r6t.ok && r6t.has_code(DiagCode.E0622), "unannotated dyn Runner.run must fail @verify.checkfree")
 
     // 7. `extern "C"` call fails closed under @mem.no_heap & @verify.checkfree
     let r7h = PureVerifier.check_source(
-        "extern \"C\" { fn c_blackbox(x Int) Int }\n@mem.no_heap\npub fn probe(x Int) Int { c_blackbox(x) }\n",
+        "extern \"C\" { fn c_blackbox(x int) int }\n@mem.no_heap\npub fn probe(x int) int { c_blackbox(x) }\n",
         false
     )
     testing.assert_true(!r7h.ok && r7h.has_code(DiagCode.E0701), "extern C call must fail @mem.no_heap")
     let r7t = PureVerifier.check_source(
-        "extern \"C\" { fn c_blackbox(x Int) Int }\n@verify.checkfree\npub fn probe(x Int) Int { c_blackbox(x) }\n",
+        "extern \"C\" { fn c_blackbox(x int) int }\n@verify.checkfree\npub fn probe(x int) int { c_blackbox(x) }\n",
         false
     )
     testing.assert_true(!r7t.ok && r7t.has_code(DiagCode.E0622), "extern C call must fail @verify.checkfree")
 
     // 8. Positive contrasts: concrete pure checkfree impl method & annotated dyn Trait method PASS
     let r_pos_impl = PureVerifier.check_source(
-        "pub record Box { pub v Int }\nimpl Box { pub pure fn go(self, x Int) Int { x } }\n@mem.no_heap\n@verify.checkfree\npub fn probe(b Box, x Int) Int { b.go(x) }\n",
+        "pub record Box { pub v int }\nimpl Box { pub pure fn go(self, x int) int { x } }\n@mem.no_heap\n@verify.checkfree\npub fn probe(b Box, x int) int { b.go(x) }\n",
         false
     )
     testing.assert_true(r_pos_impl.ok, "concrete pure checkfree impl method b.go(x) must PASS")
 
     let r_pos_dyn = PureVerifier.check_source(
-        "pub trait SafeRunner { @mem.no_heap\n@verify.checkfree\nfn run(self, x Int) Int }\n@mem.no_heap\n@verify.checkfree\npub fn probe(d dyn SafeRunner, x Int) Int { d.run(x) }\n",
+        "pub trait SafeRunner { @mem.no_heap\n@verify.checkfree\nfn run(self, x int) int }\n@mem.no_heap\n@verify.checkfree\npub fn probe(d dyn SafeRunner, x int) int { d.run(x) }\n",
         false
     )
     testing.assert_true(r_pos_dyn.ok, "explicitly @mem.no_heap @verify.checkfree dyn Trait method must PASS")
@@ -116,89 +116,89 @@ fn test_t3a_indirect_callable_calls_fail_closed() {
 fn test_t3a_aliased_block_branch_and_match_wrapped_hof_callbacks() {
     // 1. Block-wrapped HOF callback `({ f })(x)` and `({ let g = f; g })(x)` (positive + negative)
     let blk_ok = """
-pub pure fn good(x Int) Int { x }
-pub fn apply_blk[effect E](x Int, f fn(Int) Int / E) Int / E {
+pub pure fn good(x int) int { x }
+pub fn apply_blk[effect E](x int, f fn(int) int / E) int / E {
     ({ let g = f; g })(x)
 }
 @mem.no_heap
 @verify.checkfree
-pub fn ok_caller(x Int) Int { apply_blk(x, good) }
+pub fn ok_caller(x int) int { apply_blk(x, good) }
 """
     testing.assert_true(PureVerifier.check_source(blk_ok, false).ok, "({ let g = f; g })(x) with pure cb must PASS")
 
     let blk_bad_heap = """
-pub fn alloc_fn(x Int) Int { len([x]) }
-pub fn apply_blk[effect E](x Int, f fn(Int) Int / E) Int / E {
+pub fn alloc_fn(x int) int { len([x]) }
+pub fn apply_blk[effect E](x int, f fn(int) int / E) int / E {
     ({ f })(x)
 }
 @mem.no_heap
-pub fn bad_caller(x Int) Int { apply_blk(x, alloc_fn) }
+pub fn bad_caller(x int) int { apply_blk(x, alloc_fn) }
 """
     let r_bh = PureVerifier.check_source(blk_bad_heap, false)
     testing.assert_true(!r_bh.ok && r_bh.has_code(DiagCode.E0701), "({ f })(x) with alloc cb must fail E0701")
 
     let blk_bad_trap = """
-pub fn trap_fn(x Int) Int { x + 1 }
-pub fn apply_blk[effect E](x Int, f fn(Int) Int / E) Int / E {
+pub fn trap_fn(x int) int { x + 1 }
+pub fn apply_blk[effect E](x int, f fn(int) int / E) int / E {
     ({ f })(x)
 }
 @verify.checkfree
-pub fn bad_caller(x Int) Int { apply_blk(x, trap_fn) }
+pub fn bad_caller(x int) int { apply_blk(x, trap_fn) }
 """
     let r_bt = PureVerifier.check_source(blk_bad_trap, false)
     testing.assert_true(!r_bt.ok && r_bt.has_code(DiagCode.E0622), "({ f })(x) with trapping cb must fail E0622")
 
     let blk_side_eff = """
-pub pure fn good(x Int) Int { x }
+pub pure fn good(x int) int { x }
 @mem.no_heap
-pub fn bad_side(x Int) Int { ({ discard len([x]); good })(x) }
+pub fn bad_side(x int) int { ({ discard len([x]); good })(x) }
 """
     let r_bs = PureVerifier.check_source(blk_side_eff, false)
     testing.assert_true(!r_bs.ok && r_bs.has_code(DiagCode.E0701), "({ discard len([x]); good })(x) block side-effect must fail E0701")
 
     // 2. Branch-wrapped HOF `(if c { f } else { h })(x)` & `let g = if c { f } else { h }; g(x)`
     let if_ok = """
-pub pure fn good1(x Int) Int { x }
-pub pure fn good2(x Int) Int { wrapping { x + 1 } }
-pub fn apply_if[effect E](x Int, c Bool, f fn(Int) Int / E, h fn(Int) Int / E) Int / E {
+pub pure fn good1(x int) int { x }
+pub pure fn good2(x int) int { wrapping { x + 1 } }
+pub fn apply_if[effect E](x int, c bool, f fn(int) int / E, h fn(int) int / E) int / E {
     (if c { f } else { h })(x)
 }
 @mem.no_heap
 @verify.checkfree
-pub fn ok_if(x Int, c Bool) Int { apply_if(x, c, good1, good2) }
+pub fn ok_if(x int, c bool) int { apply_if(x, c, good1, good2) }
 """
     testing.assert_true(PureVerifier.check_source(if_ok, false).ok, "(if c { f } else { h })(x) with 2 pure cbs must PASS")
 
     let if_bad_h = """
-pub pure fn good1(x Int) Int { x }
-pub fn alloc2(x Int) Int { len([x]) }
-pub fn apply_if[effect E](x Int, c Bool, f fn(Int) Int / E, h fn(Int) Int / E) Int / E {
+pub pure fn good1(x int) int { x }
+pub fn alloc2(x int) int { len([x]) }
+pub fn apply_if[effect E](x int, c bool, f fn(int) int / E, h fn(int) int / E) int / E {
     (if c { f } else { h })(x)
 }
 @mem.no_heap
-pub fn bad_if(x Int, c Bool) Int { apply_if(x, c, good1, alloc2) }
+pub fn bad_if(x int, c bool) int { apply_if(x, c, good1, alloc2) }
 """
     let r_ifh = PureVerifier.check_source(if_bad_h, false)
     testing.assert_true(!r_ifh.ok && r_ifh.has_code(DiagCode.E0701), "(if c { f } else { h })(x) with 1 alloc cb must fail E0701")
 
     let if_bad_t = """
-pub pure fn good1(x Int) Int { x }
-pub fn trap2(x Int) Int { x + 1 }
-pub fn apply_if[effect E](x Int, c Bool, f fn(Int) Int / E, h fn(Int) Int / E) Int / E {
+pub pure fn good1(x int) int { x }
+pub fn trap2(x int) int { x + 1 }
+pub fn apply_if[effect E](x int, c bool, f fn(int) int / E, h fn(int) int / E) int / E {
     let g = if c { f } else { h }
     g(x)
 }
 @verify.checkfree
-pub fn bad_if_alias(x Int, c Bool) Int { apply_if(x, c, good1, trap2) }
+pub fn bad_if_alias(x int, c bool) int { apply_if(x, c, good1, trap2) }
 """
     let r_ift = PureVerifier.check_source(if_bad_t, false)
     testing.assert_true(!r_ift.ok && r_ift.has_code(DiagCode.E0622), "let g = if c { f } else { h }; g(x) with trap cb must fail E0622")
 
     let if_unk = """
-pub pure fn good(x Int) Int { x }
-pub fn get_cb() fn(Int) Int { good }
+pub pure fn good(x int) int { x }
+pub fn get_cb() fn(int) int { good }
 @mem.no_heap
-pub fn bad_unk(x Int, c Bool) Int {
+pub fn bad_unk(x int, c bool) int {
     let g = if c { good } else { get_cb() }
     g(x)
 }
@@ -208,23 +208,23 @@ pub fn bad_unk(x Int, c Bool) Int {
 
     // 3. Match-wrapped HOF `(match k { 0 => f, _ => h })(x)` & `apply(x, match k { ... })`
     let match_ok = """
-pub pure fn good1(x Int) Int { x }
-pub pure fn good2(x Int) Int { wrapping { x + 2 } }
-pub fn apply_match[effect E](x Int, k Int, f fn(Int) Int / E, h fn(Int) Int / E) Int / E {
+pub pure fn good1(x int) int { x }
+pub pure fn good2(x int) int { wrapping { x + 2 } }
+pub fn apply_match[effect E](x int, k int, f fn(int) int / E, h fn(int) int / E) int / E {
     (match k { 0 => f, _ => h })(x)
 }
 @mem.no_heap
 @verify.checkfree
-pub fn ok_match(x Int, k Int) Int { apply_match(x, k, good1, good2) }
+pub fn ok_match(x int, k int) int { apply_match(x, k, good1, good2) }
 """
     testing.assert_true(PureVerifier.check_source(match_ok, false).ok, "(match k { 0 => f, _ => h })(x) with pure cbs must PASS")
 
     let match_bad_h = """
-pub pure fn good1(x Int) Int { x }
-pub fn alloc2(x Int) Int { len([x]) }
-pub fn apply_one[effect E](x Int, f fn(Int) Int / E) Int / E { f(x) }
+pub pure fn good1(x int) int { x }
+pub fn alloc2(x int) int { len([x]) }
+pub fn apply_one[effect E](x int, f fn(int) int / E) int / E { f(x) }
 @mem.no_heap
-pub fn bad_match_arg(x Int, k Int) Int {
+pub fn bad_match_arg(x int, k int) int {
     apply_one(x, match k { 0 => good1, _ => alloc2 })
 }
 """
@@ -232,14 +232,14 @@ pub fn bad_match_arg(x Int, k Int) Int {
     testing.assert_true(!r_mh.ok && r_mh.has_code(DiagCode.E0701), "apply_one(x, match k { 0 => good1, _ => alloc2 }) must fail E0701")
 
     let match_bad_t = """
-pub pure fn good1(x Int) Int { x }
-pub fn trap2(x Int) Int { x + 1 }
-pub fn apply_match[effect E](x Int, k Int, f fn(Int) Int / E, h fn(Int) Int / E) Int / E {
+pub pure fn good1(x int) int { x }
+pub fn trap2(x int) int { x + 1 }
+pub fn apply_match[effect E](x int, k int, f fn(int) int / E, h fn(int) int / E) int / E {
     let g = match k { 0 => f, _ => h }
     g(x)
 }
 @verify.checkfree
-pub fn bad_match_t(x Int, k Int) Int { apply_match(x, k, good1, trap2) }
+pub fn bad_match_t(x int, k int) int { apply_match(x, k, good1, trap2) }
 """
     let r_mt = PureVerifier.check_source(match_bad_t, false)
     testing.assert_true(!r_mt.ok && r_mt.has_code(DiagCode.E0622), "let g = match k { 0 => f, _ => h }; g(x) with trap cb must fail E0622")
@@ -249,14 +249,14 @@ pub fn bad_match_t(x Int, k Int) Int { apply_match(x, k, good1, trap2) }
 fn test_t3a_inout_callback_reassignment_and_callee_mutation() {
     // 1. Direct reassignment of `inout` callback parameter `f = bad; f(x)`
     let io_dir_h = """
-pub pure fn good(x Int) Int { x }
-pub fn bad(x Int) Int { len([x]) }
-pub fn mut_hof(inout f fn(Int) Int, x Int) Int {
+pub pure fn good(x int) int { x }
+pub fn bad(x int) int { len([x]) }
+pub fn mut_hof(inout f fn(int) int, x int) int {
     f = bad
     f(x)
 }
 @mem.no_heap
-pub fn probe(x Int) Int {
+pub fn probe(x int) int {
     var cb = good
     mut_hof(cb, x)
 }
@@ -265,14 +265,14 @@ pub fn probe(x Int) Int {
     testing.assert_true(!r1.ok && r1.has_code(DiagCode.E0701), "direct inout fn param reassignment f = bad must fail E0701")
 
     let io_dir_t = """
-pub pure fn good(x Int) Int { x }
-pub fn bad(x Int) Int { x + 1 }
-pub fn mut_hof(inout f fn(Int) Int, x Int) Int {
+pub pure fn good(x int) int { x }
+pub fn bad(x int) int { x + 1 }
+pub fn mut_hof(inout f fn(int) int, x int) int {
     f = bad
     f(x)
 }
 @verify.checkfree
-pub fn probe(x Int) Int {
+pub fn probe(x int) int {
     var cb = good
     mut_hof(cb, x)
 }
@@ -282,16 +282,16 @@ pub fn probe(x Int) Int {
 
     // 2. Branch-conditional reassignment of `inout` callback parameter `if flag { f = bad }; f(x)`
     let io_br_h = """
-pub pure fn good(x Int) Int { x }
-pub fn bad(x Int) Int { len([x]) }
-pub fn mut_hof(inout f fn(Int) Int, x Int, flag Bool) Int {
+pub pure fn good(x int) int { x }
+pub fn bad(x int) int { len([x]) }
+pub fn mut_hof(inout f fn(int) int, x int, flag bool) int {
     if flag {
         f = bad
     }
     f(x)
 }
 @mem.no_heap
-pub fn probe(x Int, flag Bool) Int {
+pub fn probe(x int, flag bool) int {
     var cb = good
     mut_hof(cb, x, flag)
 }
@@ -301,9 +301,9 @@ pub fn probe(x Int, flag Bool) Int {
 
     // 3. Loop-carried reassignment of `inout` callback parameter
     let io_lp_t = """
-pub pure fn good(x Int) Int { x }
-pub fn bad(x Int) Int { x + 1 }
-pub fn mut_hof(inout f fn(Int) Int, x Int) Int {
+pub pure fn good(x int) int { x }
+pub fn bad(x int) int { x + 1 }
+pub fn mut_hof(inout f fn(int) int, x int) int {
     var y = x
     for i in 0..2 {
         y = f(y)
@@ -312,7 +312,7 @@ pub fn mut_hof(inout f fn(Int) Int, x Int) Int {
     y
 }
 @verify.checkfree
-pub fn probe(x Int) Int {
+pub fn probe(x int) int {
     var cb = good
     mut_hof(cb, x)
 }
@@ -322,11 +322,11 @@ pub fn probe(x Int) Int {
 
     // 4. Indirect mutation via callee `inout` parameter (`swap_cb(cb); cb(x)`)!
     let io_swap_h = """
-pub pure fn good(x Int) Int { x }
-pub fn bad(x Int) Int { len([x]) }
-pub fn swap_cb(inout c fn(Int) Int) { c = bad }
+pub pure fn good(x int) int { x }
+pub fn bad(x int) int { len([x]) }
+pub fn swap_cb(inout c fn(int) int) { c = bad }
 @mem.no_heap
-pub fn probe(x Int) Int {
+pub fn probe(x int) int {
     var cb = good
     swap_cb(cb)
     cb(x)
@@ -336,11 +336,11 @@ pub fn probe(x Int) Int {
     testing.assert_true(!r5.ok && r5.has_code(DiagCode.E0701), "callee inout mutation swap_cb(cb); cb(x) must invalidate cb and fail E0701")
 
     let io_swap_t = """
-pub pure fn good(x Int) Int { x }
-pub fn bad(x Int) Int { x + 1 }
-pub fn swap_cb(inout c fn(Int) Int) { c = bad }
+pub pure fn good(x int) int { x }
+pub fn bad(x int) int { x + 1 }
+pub fn swap_cb(inout c fn(int) int) { c = bad }
 @verify.checkfree
-pub fn probe(x Int) Int {
+pub fn probe(x int) int {
     var cb = good
     swap_cb(cb)
     cb(x)
@@ -351,10 +351,10 @@ pub fn probe(x Int) Int {
 
     // 5. Mutable callback passed to unknown callback parameter `mutator(cb); cb(x)` must fail closed!
     let io_cb_mut = """
-pub pure fn good(x Int) Int { x }
+pub pure fn good(x int) int { x }
 @mem.no_heap
 @verify.checkfree
-pub fn probe(mutator fn(fn(Int) Int) Int, x Int) Int {
+pub fn probe(mutator fn(fn(int) int) int, x int) int {
     var cb = good
     discard mutator(cb)
     cb(x)
@@ -368,33 +368,33 @@ pub fn probe(mutator fn(fn(Int) Int) Int, x Int) Int {
 fn test_t3a_shadowing_match_arm_local_destructure_for_and_lambda() {
     // 1. Match arm `Some(f) => f(x)` shadowing outer effect-poly param `f` MUST NOT inherit outer `f`!
     let sh_match_param = """
-pub pure fn good(x Int) Int { x }
-pub fn hof[effect E](x Int, opt Option[fn(Int) Int], f fn(Int) Int / E) Int / E {
+pub pure fn good(x int) int { x }
+pub fn hof[effect E](x int, opt Option[fn(int) int], f fn(int) int / E) int / E {
     match opt {
         Some(f) => f(x)
         None => f(x)
     }
 }
 @mem.no_heap
-pub fn probe_h(x Int, opt Option[fn(Int) Int]) Int { hof(x, opt, good) }
+pub fn probe_h(x int, opt Option[fn(int) int]) int { hof(x, opt, good) }
 @verify.checkfree
-pub fn probe_t(x Int, opt Option[fn(Int) Int]) Int { hof(x, opt, good) }
+pub fn probe_t(x int, opt Option[fn(int) int]) int { hof(x, opt, good) }
 """
     let r1 = PureVerifier.check_source(sh_match_param, false)
     testing.assert_true(!r1.ok && r1.has_code(DiagCode.E0701) && r1.has_code(DiagCode.E0622), "match arm Some(f) shadowing outer param f must fail both E0701 and E0622")
 
     // 2. Match arm ident pattern `match v { f => f(x) }` shadowing outer `let f = good`
     let sh_match_ident = """
-pub pure fn good(x Int) Int { x }
+pub pure fn good(x int) int { x }
 @mem.no_heap
-pub fn probe_h(v fn(Int) Int, x Int) Int {
+pub fn probe_h(v fn(int) int, x int) int {
     let f = good
     match v {
         f => f(x)
     }
 }
 @verify.checkfree
-pub fn probe_t(v fn(Int) Int, x Int) Int {
+pub fn probe_t(v fn(int) int, x int) int {
     let f = good
     match v {
         f => f(x)
@@ -406,16 +406,16 @@ pub fn probe_t(v fn(Int) Int, x Int) Int {
 
     // 3. Inner `let f = get_cb(); f(x)` shadowing outer `let f = good` OR outer param `f`
     let sh_let = """
-pub pure fn good(x Int) Int { x }
-pub fn get_cb() fn(Int) Int { good }
+pub pure fn good(x int) int { x }
+pub fn get_cb() fn(int) int { good }
 @mem.no_heap
-pub fn probe_h(x Int) Int {
+pub fn probe_h(x int) int {
     let f = good
     let f = get_cb()
     f(x)
 }
 @verify.checkfree
-pub fn probe_t(x Int) Int {
+pub fn probe_t(x int) int {
     let f = good
     let f = get_cb()
     f(x)
@@ -426,15 +426,15 @@ pub fn probe_t(x Int) Int {
 
     // 4. Tuple destructure `let (f, _) = pair; f(x)` shadowing outer `let f = good`
     let sh_tup = """
-pub pure fn good(x Int) Int { x }
+pub pure fn good(x int) int { x }
 @mem.no_heap
-pub fn probe_h(pair (fn(Int) Int, Int), x Int) Int {
+pub fn probe_h(pair (fn(int) int, int), x int) int {
     let f = good
     let (f, _) = pair
     f(x)
 }
 @verify.checkfree
-pub fn probe_t(pair (fn(Int) Int, Int), x Int) Int {
+pub fn probe_t(pair (fn(int) int, int), x int) int {
     let f = good
     let (f, _) = pair
     f(x)
@@ -445,14 +445,14 @@ pub fn probe_t(pair (fn(Int) Int, Int), x Int) Int {
 
     // 5. `if let Some(f) = opt` and `for f in cbs` shadowing outer `let f = good`
     let sh_if_for = """
-pub pure fn good(x Int) Int { x }
+pub pure fn good(x int) int { x }
 @mem.no_heap
-pub fn probe_if(opt Option[fn(Int) Int], x Int) Int {
+pub fn probe_if(opt Option[fn(int) int], x int) int {
     let f = good
     if let Some(f) = opt { f(x) } else { x }
 }
 @verify.checkfree
-pub fn probe_for(cbs List[fn(Int) Int], x Int) Int {
+pub fn probe_for(cbs List[fn(int) int], x int) int {
     let f = good
     var acc = x
     for f in cbs {
@@ -466,16 +466,16 @@ pub fn probe_for(cbs List[fn(Int) Int], x Int) Int {
 
     // 6. Lambda param `|f| f(x)` shadowing outer `let f = good` or outer param `f`!
     let sh_lam = """
-pub pure fn good(x Int) Int { x }
-pub fn run_cb(cb fn(fn(Int) Int) Int, inner fn(Int) Int) Int { cb(inner) }
+pub pure fn good(x int) int { x }
+pub fn run_cb(cb fn(fn(int) int) int, inner fn(int) int) int { cb(inner) }
 @mem.no_heap
-pub fn probe_h(inner fn(Int) Int, x Int) Int {
+pub fn probe_h(inner fn(int) int, x int) int {
     let f = good
     let g = |f| f(x)
     g(inner)
 }
 @verify.checkfree
-pub fn probe_t(inner fn(Int) Int, x Int) Int {
+pub fn probe_t(inner fn(int) int, x int) int {
     let f = good
     let g = |f| f(x)
     g(inner)
@@ -486,10 +486,10 @@ pub fn probe_t(inner fn(Int) Int, x Int) Int {
 
     // 7. Counted `for i, f in cbs` shadowing outer `let f = good` MUST invalidate `f`!
     let sh_for_counted = """
-pub pure fn good(x Int) Int { x }
+pub pure fn good(x int) int { x }
 @mem.no_heap
 @verify.checkfree
-pub fn probe_for_counted(cbs List[fn(Int) Int], x Int) Int {
+pub fn probe_for_counted(cbs List[fn(int) int], x int) int {
     let f = good
     var acc = x
     for i, f in cbs {
@@ -504,11 +504,11 @@ pub fn probe_for_counted(cbs List[fn(Int) Int], x Int) Int {
 
     // 8. Positive lexical scoping contrast: inner `let f = good2` does NOT poison outer `let f = good`
     let sh_pos = """
-pub pure fn good1(x Int) Int { x }
-pub pure fn good2(x Int) Int { wrapping { x + 1 } }
+pub pure fn good1(x int) int { x }
+pub pure fn good2(x int) int { wrapping { x + 1 } }
 @mem.no_heap
 @verify.checkfree
-pub fn probe_ok(x Int, c Bool) Int {
+pub fn probe_ok(x int, c bool) int {
     let f = good1
     if c {
         let f = good2
@@ -524,11 +524,11 @@ pub fn probe_ok(x Int, c Bool) Int {
 fn test_t3a_closures_combinators_multihop_and_io_propagation() {
     // 1. Provably non-escaping zero-capture pure closures PASS both @mem.no_heap and @verify.checkfree
     let zc_ok = """
-pub pure fn safe_id(x Int) Int { x }
-pub fn apply[effect E](x Int, cb fn(Int) Int / E) Int / E { cb(x) }
+pub pure fn safe_id(x int) int { x }
+pub fn apply[effect E](x int, cb fn(int) int / E) int / E { cb(x) }
 @mem.no_heap
 @verify.checkfree
-pub fn ok_zero_cap(x Int) Int {
+pub fn ok_zero_cap(x int) int {
     let a = apply(x, |v| { wrapping { v + 1 } })
     let cb = |v| safe_id(v)
     cb(a)
@@ -541,7 +541,7 @@ pub fn ok_zero_cap(x Int) Int {
     let nested_ok = """
 @mem.no_heap
 @verify.checkfree
-pub fn ok_nested_zero_cap(x Int) Int {
+pub fn ok_nested_zero_cap(x int) int {
     let f = |a| (|x| x)(a)
     f(x)
 }
@@ -550,7 +550,7 @@ pub fn ok_nested_zero_cap(x Int) Int {
 
     let nested_cap = """
 @mem.no_heap
-pub fn bad_nested_cap(x Int) Int {
+pub fn bad_nested_cap(x int) int {
     let f = |a| (|x| a)(1)
     f(x)
 }
@@ -560,26 +560,26 @@ pub fn bad_nested_cap(x Int) Int {
 
     // 3. Zero-capture trapping closures (`|v| v + 1` and `|v| -v`) FAIL @verify.checkfree (`E0622`)
     let zc_trap1 = """
-pub fn apply[effect E](x Int, cb fn(Int) Int / E) Int / E { cb(x) }
+pub fn apply[effect E](x int, cb fn(int) int / E) int / E { cb(x) }
 @verify.checkfree
-pub fn bad_add(x Int) Int { apply(x, |v| v + 1) }
+pub fn bad_add(x int) int { apply(x, |v| v + 1) }
 """
     let r_t1 = PureVerifier.check_source(zc_trap1, false)
     testing.assert_true(!r_t1.ok && r_t1.has_code(DiagCode.E0622), "zero-capture |v| v + 1 must fail @verify.checkfree")
 
     let zc_trap2 = """
-pub fn apply[effect E](x Int, cb fn(Int) Int / E) Int / E { cb(x) }
+pub fn apply[effect E](x int, cb fn(int) int / E) int / E { cb(x) }
 @verify.checkfree
-pub fn bad_neg(x Int) Int { apply(x, |v| -v) }
+pub fn bad_neg(x int) int { apply(x, |v| -v) }
 """
     let r_t2 = PureVerifier.check_source(zc_trap2, false)
     testing.assert_true(!r_t2.ok && r_t2.has_code(DiagCode.E0622), "zero-capture |v| -v must fail @verify.checkfree")
 
     // 3. Capturing closure allocates heap env -> FAILS @mem.no_heap (`E0701`), but wrapping body PASSES @verify.checkfree!
     let cap_no_heap = """
-pub fn apply[effect E](x Int, cb fn(Int) Int / E) Int / E { cb(x) }
+pub fn apply[effect E](x int, cb fn(int) int / E) int / E { cb(x) }
 @mem.no_heap
-pub fn bad_cap(x Int, k Int) Int {
+pub fn bad_cap(x int, k int) int {
     apply(x, |v| { wrapping { v + k } })
 }
 """
@@ -587,18 +587,18 @@ pub fn bad_cap(x Int, k Int) Int {
     testing.assert_true(!r_ch.ok && r_ch.has_code(DiagCode.E0701), "capturing closure |v| wrapping { v + k } must fail @mem.no_heap")
 
     let cap_cf_ok = """
-pub fn apply[effect E](x Int, cb fn(Int) Int / E) Int / E { cb(x) }
+pub fn apply[effect E](x int, cb fn(int) int / E) int / E { cb(x) }
 @verify.checkfree
-pub fn ok_cap_cf(x Int, k Int) Int {
+pub fn ok_cap_cf(x int, k int) int {
     apply(x, |v| { wrapping { v + k } })
 }
 """
     testing.assert_true(PureVerifier.check_source(cap_cf_ok, false).ok, "capturing wrapping closure must PASS @verify.checkfree (non-no_heap)")
 
     let cap_cf_bad = """
-pub fn apply[effect E](x Int, cb fn(Int) Int / E) Int / E { cb(x) }
+pub fn apply[effect E](x int, cb fn(int) int / E) int / E { cb(x) }
 @verify.checkfree
-pub fn bad_cap_cf(x Int, k Int) Int {
+pub fn bad_cap_cf(x int, k int) int {
     apply(x, |v| v + k)
 }
 """
@@ -607,7 +607,7 @@ pub fn bad_cap_cf(x Int, k Int) Int {
 
     let cap_unused = """
 @mem.no_heap
-pub fn bad_unused_cap(x Int, k Int) Int {
+pub fn bad_unused_cap(x int, k int) int {
     let cb = |v| { wrapping { v + k } }
     discard cb
     x
@@ -620,7 +620,7 @@ pub fn bad_unused_cap(x Int, k Int) Int {
     let comb_ok = """
 @mem.no_heap
 @verify.checkfree
-pub fn ok_fold(xs List[Int]) Int {
+pub fn ok_fold(xs List[int]) int {
     xs.fold(0, |acc, v| { wrapping { acc + v } })
 }
 """
@@ -628,7 +628,7 @@ pub fn ok_fold(xs List[Int]) Int {
 
     let comb_fold_trap = """
 @verify.checkfree
-pub fn bad_fold(xs List[Int]) Int {
+pub fn bad_fold(xs List[int]) int {
     xs.fold(0, |acc, v| acc + v)
 }
 """
@@ -636,9 +636,9 @@ pub fn bad_fold(xs List[Int]) Int {
     testing.assert_true(!r_ft.ok && r_ft.has_code(DiagCode.E0622), "xs.fold with overflowing closure must fail @verify.checkfree")
 
     let comb_map_heap = """
-pub pure fn good(x Int) Int { x }
+pub pure fn good(x int) int { x }
 @mem.no_heap
-pub fn bad_list_map(xs List[Int]) List[Int] {
+pub fn bad_list_map(xs List[int]) List[int] {
     xs.map(good)
 }
 """
@@ -646,27 +646,27 @@ pub fn bad_list_map(xs List[Int]) List[Int] {
     testing.assert_true(!r_ml.ok && r_ml.has_code(DiagCode.E0701), "xs.map allocates a new list and must fail @mem.no_heap")
 
     let comb_opt_bad = """
-pub fn alloc_fn(x Int) Int { len([x]) }
-pub fn trap_fn(x Int) Int { x + 1 }
+pub fn alloc_fn(x int) int { len([x]) }
+pub fn trap_fn(x int) int { x + 1 }
 @mem.no_heap
-pub fn bad_opt_h(opt Option[Int]) Option[Int] { opt.map(alloc_fn) }
+pub fn bad_opt_h(opt Option[int]) Option[int] { opt.map(alloc_fn) }
 @verify.checkfree
-pub fn bad_opt_t(opt Option[Int]) Option[Int] { opt.map(trap_fn) }
+pub fn bad_opt_t(opt Option[int]) Option[int] { opt.map(trap_fn) }
 """
     let r_ob = PureVerifier.check_source(comb_opt_bad, false)
     testing.assert_true(!r_ob.ok && r_ob.has_code(DiagCode.E0701) && r_ob.has_code(DiagCode.E0622), "opt.map must propagate callback heap/trap effects")
 
     // 5. 3-hop HOF + branch + IO effect propagation
     let multi_io = """
-pub pure fn pure_cb(x Int) Int { x }
-pub fn io_cb(x Int) Int { println("hi"); x }
-pub fn hop1[effect E](x Int, f fn(Int) Int / E) Int / E { ({ f })(x) }
-pub fn hop2[effect E](x Int, c Bool, f fn(Int) Int / E) Int / E {
+pub pure fn pure_cb(x int) int { x }
+pub fn io_cb(x int) int { println("hi"); x }
+pub fn hop1[effect E](x int, f fn(int) int / E) int / E { ({ f })(x) }
+pub fn hop2[effect E](x int, c bool, f fn(int) int / E) int / E {
     let g = if c { f } else { pure_cb }
     hop1(x, g)
 }
-pub fn caller_pure(x Int, c Bool) Int { hop2(x, c, pure_cb) }
-pub fn caller_io(x Int, c Bool) Int { hop2(x, c, io_cb) }
+pub fn caller_pure(x int, c bool) int { hop2(x, c, pure_cb) }
+pub fn caller_io(x int, c bool) int { hop2(x, c, io_cb) }
 """
     let r_io = PureVerifier.check_source(multi_io, false)
     testing.assert_true(r_io.ok, "3-hop IO probe parses and verifies cleanly")
@@ -682,87 +682,87 @@ pub fn caller_io(x Int, c Bool) Int { hop2(x, c, io_cb) }
 
 @test
 fn test_codex_432_all_8_soundness_and_regression_fixes() {
-    let hdr = "pub pure fn good(x Int) Int { x }\npub fn bad(x Int) Int { discard len([x]); x + 1 }\n"
+    let hdr = "pub pure fn good(x int) int { x }\npub fn bad(x int) int { discard len([x]); x + 1 }\n"
     let anns = "@verify.checkfree\n@mem.no_heap\n"
 
     // 1. Unqualified method name collisions MUST NOT override builtin container methods (push/unwrap/map/alias)
     let r_push = PureVerifier.check_source(
-        hdr ++ "pub record X { pub v Int }\nimpl X { pub fn push(self, x Int) Int { 1 } }\n"
-        ++ anns ++ "pub fn probe(inout xs List[Int], x Int) Int { xs.push(x); x }\n",
+        hdr ++ "pub record X { pub v int }\nimpl X { pub fn push(self, x int) int { 1 } }\n"
+            ++ anns ++ "pub fn probe(inout xs List[int], x int) int { xs.push(x); x }\n",
         false
     )
     testing.assert_true(!r_push.ok && r_push.has_code(DiagCode.E0701), "X.push must not shadow List.push E0701")
 
     let r_unwrap = PureVerifier.check_source(
-        hdr ++ "pub record X { pub v Int }\nimpl X { pub fn unwrap(self) Int { 1 } }\n"
-        ++ anns ++ "pub fn probe(xs Option[Int]) Int { xs.unwrap() }\n",
+        hdr ++ "pub record X { pub v int }\nimpl X { pub fn unwrap(self) int { 1 } }\n"
+            ++ anns ++ "pub fn probe(xs Option[int]) int { xs.unwrap() }\n",
         false
     )
     testing.assert_true(!r_unwrap.ok && r_unwrap.has_code(DiagCode.E0622), "X.unwrap must not shadow Option.unwrap E0622")
 
     let r_map = PureVerifier.check_source(
-        hdr ++ "pub record X { pub v Int }\nimpl X { pub fn map(self, f fn(Int) Int) Int { 0 } }\n"
-        ++ anns ++ "pub fn probe(xs List[Int]) List[Int] { xs.map(bad) }\n",
+        hdr ++ "pub record X { pub v int }\nimpl X { pub fn map(self, f fn(int) int) int { 0 } }\n"
+            ++ anns ++ "pub fn probe(xs List[int]) List[int] { xs.map(bad) }\n",
         false
     )
     testing.assert_true(!r_map.ok && r_map.has_code(DiagCode.E0701) && r_map.has_code(DiagCode.E0622), "X.map must not shadow List.map")
 
     let r_map_opt = PureVerifier.check_source(
-        hdr ++ "pub record X { pub v Int }\nimpl X { pub fn map(self, f fn(Int) Int) Int { 0 } }\n"
-        ++ anns ++ "pub fn probe(xs Option[Int]) Option[Int] { xs.map(bad) }\n",
+        hdr ++ "pub record X { pub v int }\nimpl X { pub fn map(self, f fn(int) int) int { 0 } }\n"
+            ++ anns ++ "pub fn probe(xs Option[int]) Option[int] { xs.map(bad) }\n",
         false
     )
     testing.assert_true(!r_map_opt.ok && r_map_opt.has_code(DiagCode.E0701) && r_map_opt.has_code(DiagCode.E0622), "X.map must not shadow Option.map")
 
     let r_map_alias = PureVerifier.check_source(
-        hdr ++ "alias Numbers = List[Int]\n" ++ anns ++ "pub fn probe(xs Numbers) Numbers { xs.map(good) }\n",
+        hdr ++ "alias Numbers = List[int]\n" ++ anns ++ "pub fn probe(xs Numbers) Numbers { xs.map(good) }\n",
         false
     )
-    testing.assert_true(!r_map_alias.ok && r_map_alias.has_code(DiagCode.E0701), "alias Numbers = List[Int] must catch List.map heap alloc")
+    testing.assert_true(!r_map_alias.ok && r_map_alias.has_code(DiagCode.E0701), "alias Numbers = List[int] must catch List.map heap alloc")
 
     // 2. Block/loop inner `var f = good` shadow MUST NOT clobber preceding outer `f = bad` / `swap(f)` mutation
     let r_sh = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; if c { f = bad; var f = good; discard f(x) }; f(x) }\n",
+        hdr ++ anns ++ "pub fn probe(x int, c bool) int { var f = good; if c { f = bad; var f = good; discard f(x) }; f(x) }\n",
         false
     )
     testing.assert_true(!r_sh.ok && r_sh.has_code(DiagCode.E0701) && r_sh.has_code(DiagCode.E0622), "if { f = bad; var f = good } must keep outer f mutated")
 
     let r_swap = PureVerifier.check_source(
-        hdr ++ "pub fn swap(inout f fn(Int) Int) { f = bad }\n"
-        ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; if c { swap(f); var f = good; discard f(x) }; f(x) }\n",
+        hdr ++ "pub fn swap(inout f fn(int) int) { f = bad }\n"
+            ++ anns ++ "pub fn probe(x int, c bool) int { var f = good; if c { swap(f); var f = good; discard f(x) }; f(x) }\n",
         false
     )
     testing.assert_true(!r_swap.ok && r_swap.has_code(DiagCode.E0701) && r_swap.has_code(DiagCode.E0622), "if { swap(f); var f = good } must keep outer f mutated")
 
     let r_loop = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; for i in 0..2 { discard f(x); f = bad; var f = good; discard f(x) }; 0 }\n",
+        hdr ++ anns ++ "pub fn probe(x int, c bool) int { var f = good; for i in 0..2 { discard f(x); f = bad; var f = good; discard f(x) }; 0 }\n",
         false
     )
     testing.assert_true(!r_loop.ok && r_loop.has_code(DiagCode.E0701) && r_loop.has_code(DiagCode.E0622), "loop { discard f(x); f = bad; var f = good } must fail closed")
 
     let r_capmut = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; let g = || { f = bad }; g(); f(x) }\n",
+        hdr ++ anns ++ "pub fn probe(x int, c bool) int { var f = good; let g = || { f = bad }; g(); f(x) }\n",
         false
     )
     testing.assert_true(!r_capmut.ok && r_capmut.has_code(DiagCode.E0701) && r_capmut.has_code(DiagCode.E0622), "captured mutation || { f = bad } must invalidate f on call")
 
     // 3. `dyn Trait` receiver aliasing (`let t = b`), trait contract enforcement on `impl`, and `Io`
     let r_dyn_alias = PureVerifier.check_source(
-        hdr ++ "pub trait Run { fn get(self, x Int) Int }\n"
-        ++ anns ++ "pub fn probe(x Int, b dyn Run) Int { let t = b; t.get(x) }\n",
+        hdr ++ "pub trait Run { fn get(self, x int) int }\n"
+            ++ anns ++ "pub fn probe(x int, b dyn Run) int { let t = b; t.get(x) }\n",
         false
     )
     testing.assert_true(!r_dyn_alias.ok && r_dyn_alias.has_code(DiagCode.E0701) && r_dyn_alias.has_code(DiagCode.E0622), "let t = b; t.get(x) must preserve dyn Run")
 
     let r_dyn2 = PureVerifier.check_source(
-        hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x Int) Int }\npub record X { pub v Int }\nimpl Run for X { pub fn get(self, x Int) Int { bad(x) } }\n"
-        ++ anns ++ "pub fn probe(x Int, b dyn Run) Int { b.get(x) }\n",
+        hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x int) int }\npub record X { pub v int }\nimpl Run for X { pub fn get(self, x int) int { bad(x) } }\n"
+            ++ anns ++ "pub fn probe(x int, b dyn Run) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_dyn2.ok && r_dyn2.has_code(DiagCode.E0701) && r_dyn2.has_code(DiagCode.E0622), "impl Run for X violating trait @verify.checkfree/@mem.no_heap must fail")
 
     let r_dyn_io = PureVerifier.check_source(
-        "pub trait Run { fn go(self, x Int) Int }\npub fn probe(d dyn Run, x Int) Int { d.go(x) }\n",
+        "pub trait Run { fn go(self, x int) int }\npub fn probe(d dyn Run, x int) int { d.go(x) }\n",
         false
     )
     match r_dyn_io.hir.find_effect("probe") {
@@ -772,68 +772,68 @@ fn test_codex_432_all_8_soundness_and_regression_fixes() {
 
     // 4. Aliased & generic callable record fields (`alias Callback = fn(Int) Int`, `record Box[T] { pub get T }`)
     let r_fa = PureVerifier.check_source(
-        hdr ++ "alias Callback = fn(Int) Int\npub record Box { pub get Callback }\n"
-        ++ anns ++ "pub fn probe(x Int, b Box) Int { b.get(x) }\n",
+        hdr ++ "alias Callback = fn(int) int\npub record Box { pub get Callback }\n"
+            ++ anns ++ "pub fn probe(x int, b Box) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_fa.ok && r_fa.has_code(DiagCode.E0701) && r_fa.has_code(DiagCode.E0622), "aliased callable field b.get(x) must fail closed")
 
     let r_fg = PureVerifier.check_source(
         hdr ++ "pub record Box[T] { pub get T }\n"
-        ++ anns ++ "pub fn probe(x Int, b Box[fn(Int) Int]) Int { b.get(x) }\n",
+            ++ anns ++ "pub fn probe(x int, b Box[fn(int) int]) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_fg.ok && r_fg.has_code(DiagCode.E0701) && r_fg.has_code(DiagCode.E0622), "generic callable field Box[T].get(x) must fail closed")
 
     // 5. Lambda comment & `pure |...|` header lexing (`|/* x */ v Int| x`, `|/* ignored */ good|`, `pure |good|`)
     let r_lcap = PureVerifier.check_source(
-        "@mem.no_heap\npub fn probe(x Int) Int { let g = |/* x */ v Int| x; g(0) }\n",
+        "@mem.no_heap\npub fn probe(x int) int { let g = |/* x */ v int| x; g(0) }\n",
         false
     )
     testing.assert_true(!r_lcap.ok && r_lcap.has_code(DiagCode.E0701), "|/* x */ v Int| x must still capture x and fail E0701")
 
     let r_lglob = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { let g = |/* ignored */ good| good(5); g(bad) }\n",
+        hdr ++ anns ++ "pub fn probe(x int, c bool) int { let g = |/* ignored */ good| good(5); g(bad) }\n",
         false
     )
     testing.assert_true(!r_lglob.ok && r_lglob.has_code(DiagCode.E0701) && r_lglob.has_code(DiagCode.E0622), "|/* ignored */ good| must shadow global good")
 
     let r_lpref = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { let g = pure |good| good(5); g(bad) }\n",
+        hdr ++ anns ++ "pub fn probe(x int, c bool) int { let g = pure |good| good(5); g(bad) }\n",
         false
     )
     testing.assert_true(!r_lpref.ok && r_lpref.has_code(DiagCode.E0701) && r_lpref.has_code(DiagCode.E0622), "pure |good| must shadow global good")
 
     // 6. `wrapping { |v| v + 1 }` MUST NOT leak wrapping into closure body
     let r_wrap = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { let f = wrapping { |v| v + 1 }; f(x) }\n",
+        hdr ++ anns ++ "pub fn probe(x int, c bool) int { let f = wrapping { |v| v + 1 }; f(x) }\n",
         false
     )
     testing.assert_true(!r_wrap.ok && r_wrap.has_code(DiagCode.E0622), "wrapping { |v| v + 1 } must NOT suppress trap inside closure")
 
     // 7. `defer` runs at scope exit AFTER later mutations (`f = bad`)
     let r_defer = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; defer { discard f(x) }; f = bad; x }\n",
+        hdr ++ anns ++ "pub fn probe(x int, c bool) int { var f = good; defer { discard f(x) }; f = bad; x }\n",
         false
     )
     testing.assert_true(!r_defer.ok && r_defer.has_code(DiagCode.E0701) && r_defer.has_code(DiagCode.E0622), "defer { discard f(x) } before f = bad must see mutated f")
 
     // 8. Callee-before-args order & branch-choice `inout` lambda invalidation
     let r_sc1 = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; ({ f = bad; good })(f(x)) }\n",
+        hdr ++ anns ++ "pub fn probe(x int, c bool) int { var f = good; ({ f = bad; good })(f(x)) }\n",
         false
     )
     testing.assert_true(!r_sc1.ok && r_sc1.has_code(DiagCode.E0701) && r_sc1.has_code(DiagCode.E0622), "({ f = bad; good })(f(x)) must run callee before args")
 
     let r_sc2 = PureVerifier.check_source(
-        hdr ++ "pub fn swap(inout f fn(Int) Int) { f = bad }\n"
-        ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; ({ swap(f); good })(f(x)) }\n",
+        hdr ++ "pub fn swap(inout f fn(int) int) { f = bad }\n"
+            ++ anns ++ "pub fn probe(x int, c bool) int { var f = good; ({ swap(f); good })(f(x)) }\n",
         false
     )
     testing.assert_true(!r_sc2.ok && r_sc2.has_code(DiagCode.E0701) && r_sc2.has_code(DiagCode.E0622), "({ swap(f); good })(f(x)) must run callee before args")
 
     let r_slc2 = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; let act = if c { |inout g fn(Int) Int| { g = bad } } else { |inout g fn(Int) Int| { println(\"yes\") } }; act(f); f(x) }\n",
+        hdr ++ anns ++ "pub fn probe(x int, c bool) int { var f = good; let act = if c { |inout g fn(int) int| { g = bad } } else { |inout g fn(int) int| { println(\"yes\") } }; act(f); f(x) }\n",
         false
     )
     testing.assert_true(!r_slc2.ok && r_slc2.has_code(DiagCode.E0701) && r_slc2.has_code(DiagCode.E0622), "AliasChoice with inout lambda arm must invalidate f")
@@ -841,162 +841,162 @@ fn test_codex_432_all_8_soundness_and_regression_fixes() {
 
 @test
 fn test_codex_432_r2_all_5_effect_edge_case_families() {
-    let hdr = "pub pure fn good(x Int) Int { x }\npub fn bad(x Int) Int { discard len([x]); x + 1 }\n"
+    let hdr = "pub pure fn good(x int) int { x }\npub fn bad(x int) int { discard len([x]); x + 1 }\n"
     let anns = "@verify.checkfree\n@mem.no_heap\n"
-    let trait_run = "pub trait Run { fn get(self, x Int) Int }\n"
+    let trait_run = "pub trait Run { fn get(self, x int) int }\n"
 
     // 1. `dyn Trait` receiver propagation (alias, if, block, match, record field, fn return, self-shadow) + default body + split impl + dyn inout
     let r_da = PureVerifier.check_source(
-        hdr ++ trait_run ++ "alias Runner = dyn Run\n" ++ anns ++ "pub fn probe(x Int, b Runner) Int { b.get(x) }\n",
+        hdr ++ trait_run ++ "alias Runner = dyn Run\n" ++ anns ++ "pub fn probe(x int, b Runner) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_da.ok && r_da.has_code(DiagCode.E0701) && r_da.has_code(DiagCode.E0622), "alias Runner = dyn Run must fail closed")
 
     let r_di = PureVerifier.check_source(
-        hdr ++ trait_run ++ anns ++ "pub fn probe(x Int, c Bool, b dyn Run) Int { let t = if c { b } else { b }; t.get(x) }\n",
+        hdr ++ trait_run ++ anns ++ "pub fn probe(x int, c bool, b dyn Run) int { let t = if c { b } else { b }; t.get(x) }\n",
         false
     )
     testing.assert_true(!r_di.ok && r_di.has_code(DiagCode.E0701) && r_di.has_code(DiagCode.E0622), "let t = if c { b } else { b } must preserve dyn Run")
 
     let r_db = PureVerifier.check_source(
-        hdr ++ trait_run ++ anns ++ "pub fn probe(x Int, b dyn Run) Int { let t = { b }; t.get(x) }\n",
+        hdr ++ trait_run ++ anns ++ "pub fn probe(x int, b dyn Run) int { let t = { b }; t.get(x) }\n",
         false
     )
     testing.assert_true(!r_db.ok && r_db.has_code(DiagCode.E0701) && r_db.has_code(DiagCode.E0622), "let t = { b } must preserve dyn Run")
 
     let r_dm = PureVerifier.check_source(
-        hdr ++ trait_run ++ anns ++ "pub fn probe(x Int, c Bool, b dyn Run) Int { let t = match c { true => b, false => b }; t.get(x) }\n",
+        hdr ++ trait_run ++ anns ++ "pub fn probe(x int, c bool, b dyn Run) int { let t = match c { true => b, false => b }; t.get(x) }\n",
         false
     )
     testing.assert_true(!r_dm.ok && r_dm.has_code(DiagCode.E0701) && r_dm.has_code(DiagCode.E0622), "match returning dyn Run must preserve dyn Run")
 
     let r_df = PureVerifier.check_source(
-        hdr ++ trait_run ++ "pub record Box { pub b dyn Run }\n" ++ anns ++ "pub fn probe(x Int, box Box) Int { box.b.get(x) }\n",
+        hdr ++ trait_run ++ "pub record Box { pub b dyn Run }\n" ++ anns ++ "pub fn probe(x int, box Box) int { box.b.get(x) }\n",
         false
     )
     testing.assert_true(!r_df.ok && r_df.has_code(DiagCode.E0701) && r_df.has_code(DiagCode.E0622), "box.b.get(x) with field dyn Run must fail closed")
 
     let r_dr = PureVerifier.check_source(
-        hdr ++ trait_run ++ "pub pure fn ret(b dyn Run) dyn Run { b }\n" ++ anns ++ "pub fn probe(x Int, b dyn Run) Int { ret(b).get(x) }\n",
+        hdr ++ trait_run ++ "pub pure fn ret(b dyn Run) dyn Run { b }\n" ++ anns ++ "pub fn probe(x int, b dyn Run) int { ret(b).get(x) }\n",
         false
     )
     testing.assert_true(!r_dr.ok && r_dr.has_code(DiagCode.E0701) && r_dr.has_code(DiagCode.E0622), "ret(b).get(x) returning dyn Run must fail closed")
 
     let r_ds = PureVerifier.check_source(
-        hdr ++ trait_run ++ anns ++ "pub fn probe(x Int, b dyn Run) Int { let b = b; b.get(x) }\n",
+        hdr ++ trait_run ++ anns ++ "pub fn probe(x int, b dyn Run) int { let b = b; b.get(x) }\n",
         false
     )
     testing.assert_true(!r_ds.ok && r_ds.has_code(DiagCode.E0701) && r_ds.has_code(DiagCode.E0622), "self-shadow let b = b must preserve dyn Run")
 
     let r_ddef = PureVerifier.check_source(
-        hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x Int) Int { bad(x) } }\n"
-        ++ anns ++ "pub fn probe(x Int, b dyn Run) Int { b.get(x) }\n",
+        hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x int) int { bad(x) } }\n"
+            ++ anns ++ "pub fn probe(x int, b dyn Run) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_ddef.ok && r_ddef.has_code(DiagCode.E0701) && r_ddef.has_code(DiagCode.E0622), "trait default body violating checkfree/no_heap must fail")
 
     let r_dsplit = PureVerifier.check_source(
-        hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x Int) Int }\npub record X { pub v Int }\nimpl X { pub fn get(self, x Int) Int { bad(x) } }\nimpl Run for X {}\n"
-        ++ anns ++ "pub fn probe(x Int, b dyn Run) Int { b.get(x) }\n",
+        hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x int) int }\npub record X { pub v int }\nimpl X { pub fn get(self, x int) int { bad(x) } }\nimpl Run for X {}\n"
+            ++ anns ++ "pub fn probe(x int, b dyn Run) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_dsplit.ok && r_dsplit.has_code(DiagCode.E0701) && r_dsplit.has_code(DiagCode.E0622), "split impl X + impl Run for X {} must enforce trait contract")
 
     let r_dinout = PureVerifier.check_source(
-        hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn swap(self, inout g fn(Int) Int) }\n"
-        ++ anns ++ "pub fn probe(x Int, b dyn Run) Int { var f = good; b.swap(f); f(x) }\n",
+        hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn swap(self, inout g fn(int) int) }\n"
+            ++ anns ++ "pub fn probe(x int, b dyn Run) int { var f = good; b.swap(f); f(x) }\n",
         false
     )
     testing.assert_true(!r_dinout.ok && r_dinout.has_code(DiagCode.E0701) && r_dinout.has_code(DiagCode.E0622), "dyn Run inout swap(f) must invalidate f")
 
     // 2. Parameterized & 9-deep type aliases (`alias Id[T] = T`, `F0..F8`)
     let r_ag = PureVerifier.check_source(
-        hdr ++ "alias Id[T] = T\npub record Box { pub get Id[fn(Int) Int] }\n"
-        ++ anns ++ "pub fn probe(x Int, b Box) Int { b.get(x) }\n",
+        hdr ++ "alias Id[T] = T\npub record Box { pub get Id[fn(int) int] }\n"
+            ++ anns ++ "pub fn probe(x int, b Box) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_ag.ok && r_ag.has_code(DiagCode.E0701) && r_ag.has_code(DiagCode.E0622), "Id[fn(Int) Int] field must be recognized as callable")
 
     let r_agf = PureVerifier.check_source(
         hdr ++ "alias Id[T] = T\npub record Box[T] { pub get Id[T] }\n"
-        ++ anns ++ "pub fn probe(x Int, b Box[fn(Int) Int]) Int { b.get(x) }\n",
+            ++ anns ++ "pub fn probe(x int, b Box[fn(int) int]) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_agf.ok && r_agf.has_code(DiagCode.E0701) && r_agf.has_code(DiagCode.E0622), "Box[T] field Id[T] must be recognized as generic callable")
 
     let r_al = PureVerifier.check_source(
-        hdr ++ "alias Id[T] = T\nalias Numbers = Id[List[Int]]\n"
-        ++ anns ++ "pub fn probe(xs Numbers) Numbers { xs.map(good) }\n",
+        hdr ++ "alias Id[T] = T\nalias Numbers = Id[List[int]]\n"
+            ++ anns ++ "pub fn probe(xs Numbers) Numbers { xs.map(good) }\n",
         false
     )
-    testing.assert_true(!r_al.ok && r_al.has_code(DiagCode.E0701), "alias Numbers = Id[List[Int]] must expand to List")
+    testing.assert_true(!r_al.ok && r_al.has_code(DiagCode.E0701), "alias Numbers = Id[List[int]] must expand to List")
 
     let r_ad = PureVerifier.check_source(
-        hdr ++ "alias F0 = fn(Int) Int\nalias F1 = F0\nalias F2 = F1\nalias F3 = F2\nalias F4 = F3\nalias F5 = F4\nalias F6 = F5\nalias F7 = F6\nalias F8 = F7\npub record Box { pub get F8 }\n"
-        ++ anns ++ "pub fn probe(x Int, b Box) Int { b.get(x) }\n",
+        hdr ++ "alias F0 = fn(int) int\nalias F1 = F0\nalias F2 = F1\nalias F3 = F2\nalias F4 = F3\nalias F5 = F4\nalias F6 = F5\nalias F7 = F6\nalias F8 = F7\npub record Box { pub get F8 }\n"
+            ++ anns ++ "pub fn probe(x int, b Box) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_ad.ok && r_ad.has_code(DiagCode.E0701) && r_ad.has_code(DiagCode.E0622), "9-deep alias chain F0..F8 must expand to fn")
 
     // 3. Closure capturing & mutating `var f` passed to HOF / combinator / shadowed scope
     let r_hc = PureVerifier.check_source(
-        hdr ++ "pub fn run[effect E](cb fn() Int / E) Int / E { cb() }\n@verify.checkfree\npub fn probe(x Int) Int { var f = good; let g = || { f = bad; 0 }; discard run(g); f(x) }\n",
+        hdr ++ "pub fn run[effect E](cb fn() int / E) int / E { cb() }\n@verify.checkfree\npub fn probe(x int) int { var f = good; let g = || { f = bad; 0 }; discard run(g); f(x) }\n",
         false
     )
     testing.assert_true(!r_hc.ok && r_hc.has_code(DiagCode.E0622), "hofCapture run(g) must propagate g's mutation of f")
 
     let r_cm = PureVerifier.check_source(
-        hdr ++ "@verify.checkfree\npub fn probe(x Int, opt Option[Int]) Int { var f = good; discard opt.map(|v| { f = bad; v }); f(x) }\n",
+        hdr ++ "@verify.checkfree\npub fn probe(x int, opt Option[int]) int { var f = good; discard opt.map(|v| { f = bad; v }); f(x) }\n",
         false
     )
     testing.assert_true(!r_cm.ok && r_cm.has_code(DiagCode.E0622), "callbackMap opt.map(|v| { f = bad; v }) must invalidate f")
 
     let r_cs = PureVerifier.check_source(
-        hdr ++ "@verify.checkfree\npub fn probe(x Int, flag Bool) Int { var f = good; let g = || { f = bad }; if flag { var f = good; g() }; f(x) }\n",
+        hdr ++ "@verify.checkfree\npub fn probe(x int, flag bool) int { var f = good; let g = || { f = bad }; if flag { var f = good; g() }; f(x) }\n",
         false
     )
     testing.assert_true(!r_cs.ok && r_cs.has_code(DiagCode.E0622), "captShadow g() inside inner var f shadow must invalidate outer f")
 
     // 4. `defer` LIFO mutation ordering & subsequent shadowing
     let r_dl = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int) Int { var f = good; defer { discard f(x) }; defer { f = bad }; x }\n",
+        hdr ++ anns ++ "pub fn probe(x int) int { var f = good; defer { discard f(x) }; defer { f = bad }; x }\n",
         false
     )
     testing.assert_true(!r_dl.ok && r_dl.has_code(DiagCode.E0701) && r_dl.has_code(DiagCode.E0622), "deferLifo must run defer { f = bad } before defer { discard f(x) }")
 
     let r_dlb = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int) Int { var f = good; defer { discard f(x) }; { defer { f = bad } }; x }\n",
+        hdr ++ anns ++ "pub fn probe(x int) int { var f = good; defer { discard f(x) }; { defer { f = bad } }; x }\n",
         false
     )
     testing.assert_true(!r_dlb.ok && r_dlb.has_code(DiagCode.E0701) && r_dlb.has_code(DiagCode.E0622), "deferLifoBlockBad must propagate inner block defer mutation to outer defer")
 
     let r_dlr = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int) Int { var f = good; defer { discard f(x) }; defer { f = bad }; return x }\n",
+        hdr ++ anns ++ "pub fn probe(x int) int { var f = good; defer { discard f(x) }; defer { f = bad }; return x }\n",
         false
     )
     testing.assert_true(!r_dlr.ok && r_dlr.has_code(DiagCode.E0701) && r_dlr.has_code(DiagCode.E0622), "deferLifoRetBad must run defers in LIFO order on return")
 
     let r_dsh = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int) Int { var f = good; defer { discard f(x) }; f = bad; let f = good; x }\n",
+        hdr ++ anns ++ "pub fn probe(x int) int { var f = good; defer { discard f(x) }; f = bad; let f = good; x }\n",
         false
     )
     testing.assert_true(!r_dsh.ok && r_dsh.has_code(DiagCode.E0701) && r_dsh.has_code(DiagCode.E0622), "deferShadow later let f = good must NOT clear outer mutated f for earlier defer")
 
     let r_de = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int, c Bool) Int { var f = good; defer { discard f(x) }; f = bad; if c { return x }; let f = good; x }\n",
+        hdr ++ anns ++ "pub fn probe(x int, c bool) int { var f = good; defer { discard f(x) }; f = bad; if c { return x }; let f = good; x }\n",
         false
     )
     testing.assert_true(!r_de.ok && r_de.has_code(DiagCode.E0701) && r_de.has_code(DiagCode.E0622), "deferEarly with if c { return x } + later let f = good must fail closed")
 
     // 5. Nested block comments + comment between `pure` and `|`
     let r_ln = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int) Int { let g = pure /* hi */ |/* hi /* sh */ */ good| good(5); g(bad) }\n",
+        hdr ++ anns ++ "pub fn probe(x int) int { let g = pure /* hi */ |/* hi /* sh */ */ good| good(5); g(bad) }\n",
         false
     )
     testing.assert_true(!r_ln.ok && r_ln.has_code(DiagCode.E0701) && r_ln.has_code(DiagCode.E0622), "pure /* hi */ |/* hi /* sh */ */ good| must shadow good")
 
     let r_lnp = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int) Int { let g = pure /* | */ |/* | /* | */ */ good| good(5); g(bad) }\n",
+        hdr ++ anns ++ "pub fn probe(x int) int { let g = pure /* | */ |/* | /* | */ */ good| good(5); g(bad) }\n",
         false
     )
     testing.assert_true(!r_lnp.ok && r_lnp.has_code(DiagCode.E0701) && r_lnp.has_code(DiagCode.E0622), "nested comments containing | must not break lambda header parsing")
@@ -1004,55 +1004,55 @@ fn test_codex_432_r2_all_5_effect_edge_case_families() {
 
 @test
 fn test_codex_432_r3_all_6_structural_fixes() {
-    let hdr = "pub fn good(x Int) Int { x }\npub fn bad(x Int) Int { let xs = [x]; xs[0] + 1 }\n"
+    let hdr = "pub fn good(x int) int { x }\npub fn bad(x int) int { let xs = [x]; xs[0] + 1 }\n"
     let anns = "@verify.checkfree\n@mem.no_heap\n"
 
     // 1a. Generic field substitution `Box[dyn Run]` and `Box[X]` + NO builtin `get` whitelist leak on `Box[T]`!
     let r_box_dyn = PureVerifier.check_source(
-        hdr ++ "pub trait Run { fn get(self, x Int) Int }\npub record X {}\nimpl Run for X { pub fn get(self, x Int) Int { bad(x) } }\npub record Box[T] { pub b T }\n"
-        ++ anns ++ "pub fn probe(box Box[dyn Run], x Int) Int { box.b.get(x) }\n",
+        hdr ++ "pub trait Run { fn get(self, x int) int }\npub record X {}\nimpl Run for X { pub fn get(self, x int) int { bad(x) } }\npub record Box[T] { pub b T }\n"
+            ++ anns ++ "pub fn probe(box Box[dyn Run], x int) int { box.b.get(x) }\n",
         false
     )
     testing.assert_true(!r_box_dyn.ok && r_box_dyn.has_code(DiagCode.E0701) && r_box_dyn.has_code(DiagCode.E0622), "Box[dyn Run] box.b.get(x) must substitute T -> dyn Run and reject")
 
     let r_box_x = PureVerifier.check_source(
-        hdr ++ "pub record X {}\nimpl X { pub fn get(self, x Int) Int { bad(x) } }\npub record Box[T] { pub b T }\n"
-        ++ anns ++ "pub fn probe(box Box[X], x Int) Int { box.b.get(x) }\n",
+        hdr ++ "pub record X {}\nimpl X { pub fn get(self, x int) int { bad(x) } }\npub record Box[T] { pub b T }\n"
+            ++ anns ++ "pub fn probe(box Box[X], x int) int { box.b.get(x) }\n",
         false
     )
     testing.assert_true(!r_box_x.ok && r_box_x.has_code(DiagCode.E0701) && r_box_x.has_code(DiagCode.E0622), "Box[X] box.b.get(x) must substitute T -> X and reject")
 
     let r_box_gen = PureVerifier.check_source(
         hdr ++ "pub record Box[T] { pub b T }\n"
-        ++ anns ++ "pub fn probe[T](box Box[T], x Int) Int { box.b.get(x) }\n",
+            ++ anns ++ "pub fn probe[T](box Box[T], x int) int { box.b.get(x) }\n",
         false
     )
     testing.assert_true(!r_box_gen.ok && r_box_gen.has_code(DiagCode.E0701) && r_box_gen.has_code(DiagCode.E0622), "unresolved generic receiver T must NOT hit builtin get whitelist")
 
     let r_box_lit = PureVerifier.check_source(
-        hdr ++ "pub trait Run { fn get(self, x Int) Int }\npub record Box[T] { pub b T }\n"
-        ++ anns ++ "pub fn probe(runner dyn Run, x Int) Int { let box = Box { b = runner }; box.b.get(x) }\n",
+        hdr ++ "pub trait Run { fn get(self, x int) int }\npub record Box[T] { pub b T }\n"
+            ++ anns ++ "pub fn probe(runner dyn Run, x int) int { let box = Box { b = runner }; box.b.get(x) }\n",
         false
     )
     testing.assert_true(!r_box_lit.ok && r_box_lit.has_code(DiagCode.E0701) && r_box_lit.has_code(DiagCode.E0622), "inferred Box { b = runner } must propagate dyn Run")
 
     // 1b. `self.get(x)` inside annotated trait default method calling unannotated sibling trait method!
     let r_trait_self = PureVerifier.check_source(
-        hdr ++ "pub trait Run {\n" ++ anns ++ "fn wrapper(self, x Int) Int { self.get(x) }\nfn get(self, x Int) Int\n}\n",
+        hdr ++ "pub trait Run {\n" ++ anns ++ "fn wrapper(self, x int) int { self.get(x) }\nfn get(self, x int) int\n}\n",
         false
     )
     testing.assert_true(!r_trait_self.ok && r_trait_self.has_code(DiagCode.E0701) && r_trait_self.has_code(DiagCode.E0622), "trait default calling unannotated self.get(x) must bind self to dyn Run and reject")
 
     // 2a. Enclosing generic param `T` takes strict precedence over global `alias T = Int`!
     let r_gen_prec = PureVerifier.check_source(
-        hdr ++ "alias T = Int\npub record Box[T] { pub get T }\n"
-        ++ anns ++ "pub fn probe(b Box[fn(Int) Int], x Int) Int { b.get(x) }\n",
+        hdr ++ "alias T = int\npub record Box[T] { pub get T }\n"
+            ++ anns ++ "pub fn probe(b Box[fn(int) int], x int) int { b.get(x) }\n",
         false
     )
-    testing.assert_true(!r_gen_prec.ok && r_gen_prec.has_code(DiagCode.E0701) && r_gen_prec.has_code(DiagCode.E0622), "enclosing generic param T must shadow global alias T = Int")
+    testing.assert_true(!r_gen_prec.ok && r_gen_prec.has_code(DiagCode.E0701) && r_gen_prec.has_code(DiagCode.E0622), "enclosing generic param T must shadow global alias T = int")
 
     // 2b. 33-level alias chain MUST fail closed (sentinel, NEVER empty type head)!
-    var deep33 = "alias F0 = fn(Int) Int\n"
+    var deep33 = "alias F0 = fn(int) int\n"
     var di = 1
     while di <= 33 {
         deep33 = deep33 ++ "alias F" ++ text.from_int(di) ++ " = F" ++ text.from_int(di - 1) ++ "\n"
@@ -1060,61 +1060,61 @@ fn test_codex_432_r3_all_6_structural_fixes() {
     }
     let r_deep33 = PureVerifier.check_source(
         hdr ++ deep33 ++ "pub record Box { pub get F33 }\n"
-        ++ anns ++ "pub fn probe(b Box, x Int) Int { b.get(x) }\n",
+            ++ anns ++ "pub fn probe(b Box, x int) int { b.get(x) }\n",
         false
     )
     testing.assert_true(!r_deep33.ok && r_deep33.has_code(DiagCode.E0701) && r_deep33.has_code(DiagCode.E0622), "33-level alias chain must fail closed instead of dropping callable classification")
 
     // 3. Nested shadowed branches MUST preserve captured closure mutations (`run(g)` AND direct `g()`)!
     let r_nest_run = PureVerifier.check_source(
-        hdr ++ "pub fn run[effect E](cb fn() Int / E) Int / E { cb() }\n@verify.checkfree\npub fn probe(x Int, flag Bool) Int { var f = good; let g = || { f = bad; 0 }; if flag { var f = good; { discard run(g) } }; f(x) }\n",
+        hdr ++ "pub fn run[effect E](cb fn() int / E) int / E { cb() }\n@verify.checkfree\npub fn probe(x int, flag bool) int { var f = good; let g = || { f = bad; 0 }; if flag { var f = good; { discard run(g) } }; f(x) }\n",
         false
     )
     testing.assert_true(!r_nest_run.ok && r_nest_run.has_code(DiagCode.E0622), "nested shadowed branch with { discard run(g) } must preserve captured mutation of outer f")
 
     let r_nest_dir = PureVerifier.check_source(
-        hdr ++ "@verify.checkfree\npub fn probe(x Int, flag Bool) Int { var f = good; let g = || { f = bad; 0 }; if flag { var f = good; { discard g() } }; f(x) }\n",
+        hdr ++ "@verify.checkfree\npub fn probe(x int, flag bool) int { var f = good; let g = || { f = bad; 0 }; if flag { var f = good; { discard g() } }; f(x) }\n",
         false
     )
     testing.assert_true(!r_nest_dir.ok && r_nest_dir.has_code(DiagCode.E0622), "nested shadowed branch with { discard g() } must preserve captured mutation of outer f")
 
     // 4. Monotonic `BindingId` for `defer` replay: later `let f = good` MUST NOT suppress inter-defer mutation!
     let r_def_id = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int) Int { var f = good; defer { discard f(x) }; defer { f = bad }; let f = good; x }\n",
+        hdr ++ anns ++ "pub fn probe(x int) int { var f = good; defer { discard f(x) }; defer { f = bad }; let f = good; x }\n",
         false
     )
     testing.assert_true(!r_def_id.ok && r_def_id.has_code(DiagCode.E0701) && r_def_id.has_code(DiagCode.E0622), "subsequent let f = good must NOT suppress inter-defer mutation on shared outer BindingId")
 
     // Positive contrast: mutating a LATER shadowed `var f` MUST NOT falsely invalidate earlier `defer` on outer `var f`!
     let r_def_pos = PureVerifier.check_source(
-        hdr ++ anns ++ "pub fn probe(x Int) Int { var f = good; defer { discard f(x) }; var f = good; f = bad; x }\n",
+        hdr ++ anns ++ "pub fn probe(x int) int { var f = good; defer { discard f(x) }; var f = good; f = bad; x }\n",
         false
     )
     testing.assert_true(r_def_pos.ok, "mutating later shadowed var f must NOT falsely taint earlier defer bound to outer BindingId")
 
     // 5 (P2). Declaration-order independence (`D-76`): explicit `impl Run for X` must NOT taint unrelated inherent `impl X`!
     let r_ord1 = PureVerifier.check_source(
-        hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x Int) Int }\npub record X {}\nimpl X { pub fn get(self, x Int) Int { bad(x) } }\nimpl Run for X { pub fn get(self, x Int) Int { x } }\n"
-        ++ anns ++ "pub fn probe(b dyn Run, x Int) Int { b.get(x) }\n",
+        hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x int) int }\npub record X {}\nimpl X { pub fn get(self, x int) int { bad(x) } }\nimpl Run for X { pub fn get(self, x int) int { x } }\n"
+            ++ anns ++ "pub fn probe(b dyn Run, x int) int { b.get(x) }\n",
         false
     )
     let r_ord2 = PureVerifier.check_source(
-        hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x Int) Int }\npub record X {}\nimpl Run for X { pub fn get(self, x Int) Int { x } }\nimpl X { pub fn get(self, x Int) Int { bad(x) } }\n"
-        ++ anns ++ "pub fn probe(b dyn Run, x Int) Int { b.get(x) }\n",
+        hdr ++ "pub trait Run { @verify.checkfree\n@mem.no_heap\nfn get(self, x int) int }\npub record X {}\nimpl Run for X { pub fn get(self, x int) int { x } }\nimpl X { pub fn get(self, x int) int { bad(x) } }\n"
+            ++ anns ++ "pub fn probe(b dyn Run, x int) int { b.get(x) }\n",
         false
     )
     testing.assert_true(r_ord1.ok && r_ord2.ok, "explicit impl Run for X must be declaration-order independent per D-76")
 
     // 6 (P2). Zero false-positive capture invalidation when a known callee NEVER invokes or escapes its callback!
     let r_no_fp = PureVerifier.check_source(
-        hdr ++ "pub fn ignore_cb(cb fn() Int) Int { 0 }\n@verify.checkfree\npub fn probe(x Int) Int { var f = good; let g = || { f = bad; 0 }; discard ignore_cb(g); f(x) }\n",
+        hdr ++ "pub fn ignore_cb(cb fn() int) int { 0 }\n@verify.checkfree\npub fn probe(x int) int { var f = good; let g = || { f = bad; 0 }; discard ignore_cb(g); f(x) }\n",
         false
     )
     testing.assert_true(r_no_fp.ok, "known callee ignore_cb(g) that neither invokes nor escapes cb must NOT falsely invalidate f")
 
     // Contrast: known callee that DOES escape its callback (`Box { f = cb }`) MUST still fail closed!
     let r_esc_neg = PureVerifier.check_source(
-        hdr ++ "pub record Holder { pub cb fn() Int }\npub fn store_cb(cb fn() Int) Holder { Holder { cb = cb } }\n@verify.checkfree\npub fn probe(x Int) Int { var f = good; let g = || { f = bad; 0 }; discard store_cb(g); f(x) }\n",
+        hdr ++ "pub record Holder { pub cb fn() int }\npub fn store_cb(cb fn() int) Holder { Holder { cb = cb } }\n@verify.checkfree\npub fn probe(x int) int { var f = good; let g = || { f = bad; 0 }; discard store_cb(g); f(x) }\n",
         false
     )
     testing.assert_true(!r_esc_neg.ok && r_esc_neg.has_code(DiagCode.E0622), "known callee store_cb(g) that escapes cb into record must fail closed")
@@ -1124,34 +1124,34 @@ fn test_codex_432_r3_all_6_structural_fixes() {
 fn test_def240_raw_atomic_intrinsics_no_heap_and_negative_controls() {
     // POS: OS kernel `@mem.no_heap` methods calling raw hardware atomics & fences (direct + transitive)
     let pos_src = """
-pub type ArenaPtr = MutPtr[UInt64]
+pub type ArenaPtr = MutPtr[u64]
 impl ArenaPtr {
     @mem.no_heap
-    pub fn load_acq(self, idx Int) UInt64 {
+    pub fn load_acq(self, idx int) u64 {
         unsafe {
-            let p = self.raw().as(MutPtr[Int])
+            let p = self.raw().as(MutPtr[int])
             let raw = atomic_load_raw(p, 1)
-            raw.wrapping_as(UInt64)
+            raw.wrapping_as(u64)
         }
     }
     @mem.no_heap
-    pub fn store_rel(self, val UInt64) {
+    pub fn store_rel(self, val u64) {
         unsafe {
-            let p = self.raw().as(MutPtr[Int])
-            discard atomic_store_raw(p, val.wrapping_as(Int), 2)
+            let p = self.raw().as(MutPtr[int])
+            discard atomic_store_raw(p, val.wrapping_as(int), 2)
         }
     }
     @mem.no_heap
-    pub fn cas_acq_rel(self, expected UInt64, desired UInt64) Bool {
+    pub fn cas_acq_rel(self, expected u64, desired u64) bool {
         unsafe {
-            let p = self.raw().as(MutPtr[Int])
-            atomic_cas_raw(p, expected.wrapping_as(Int), desired.wrapping_as(Int), 3, 1)
+            let p = self.raw().as(MutPtr[int])
+            atomic_cas_raw(p, expected.wrapping_as(int), desired.wrapping_as(int), 3, 1)
         }
     }
     @mem.no_heap
-    pub fn rmw_and_fence(self, delta Int) Int {
+    pub fn rmw_and_fence(self, delta int) int {
         unsafe {
-            let p = self.raw().as(MutPtr[Int])
+            let p = self.raw().as(MutPtr[int])
             let a = atomic_fetch_add_raw(p, delta, 4)
             let b = atomic_fetch_sub_raw(p, delta, 4)
             let c = atomic_xchg_raw(p, a, 4)
@@ -1161,7 +1161,7 @@ impl ArenaPtr {
         }
     }
     @mem.no_heap
-    pub fn transitive_caller(self, v UInt64) Bool {
+    pub fn transitive_caller(self, v u64) bool {
         self.store_rel(v)
         let cur = self.load_acq(0)
         self.cas_acq_rel(cur, v)
@@ -1174,7 +1174,7 @@ impl ArenaPtr {
     // NEG 1: heap-allocating `atomic_new(0)` inside `@mem.no_heap` MUST still fail closed with E0701!
     let neg_atomic_new = """
 @mem.no_heap
-pub fn bad_atomic_new() Int {
+pub fn bad_atomic_new() int {
     let a = atomic_new(0)
     discard a
     0
@@ -1186,7 +1186,7 @@ pub fn bad_atomic_new() Int {
     // NEG 2: combining raw atomic intrinsic with genuine heap allocation inside `@mem.no_heap` MUST fail E0701!
     let neg_mixed = """
 @mem.no_heap
-pub fn bad_mixed_alloc(p MutPtr[Int]) Int {
+pub fn bad_mixed_alloc(p MutPtr[int]) int {
     let xs = [1, 2, 3]
     unsafe { atomic_fence(4); atomic_load_raw(p, 1) + len(xs) }
 }
@@ -1197,10 +1197,10 @@ pub fn bad_mixed_alloc(p MutPtr[Int]) Int {
     // NEG 3: user-declared `extern "C" fn atomic_load_raw(...)` MUST stay fail-closed (never bypassed by whitelist)!
     let neg_ext = """
 extern "C" {
-    fn atomic_load_raw(p Int, ord Int) Int
+    fn atomic_load_raw(p int, ord int) int
 }
 @mem.no_heap
-pub fn bad_extern_shadow(p Int) Int {
+pub fn bad_extern_shadow(p int) int {
     atomic_load_raw(p, 1)
 }
 """
@@ -1214,17 +1214,17 @@ fn test_def241_generic_trait_bound_no_heap_propagation_and_negative_controls() {
     let pos_src = """
 pub trait Console {
     @mem.no_heap
-    fn put_byte(self, b UInt8) Bool
+    fn put_byte(self, b u8) bool
 }
 pub trait RichConsole : Console {
     @mem.no_heap
     fn flush(self)
 }
 pub trait CopyMark {}
-pub type DummyUart = USize
+pub type DummyUart = usize
 impl DummyUart {
     @mem.no_heap
-    pub fn put_byte(self, b UInt8) Bool {
+    pub fn put_byte(self, b u8) bool {
         unsafe { atomic_fence(4) }
         b != 0u8
     }
@@ -1232,11 +1232,11 @@ impl DummyUart {
 impl Console for DummyUart {}
 
 @mem.no_heap
-pub fn console_try_puts[C Console](con C, b UInt8) Bool {
+pub fn console_try_puts[C Console](con C, b u8) bool {
     con.put_byte(b)
 }
 @mem.no_heap
-pub fn console_puts[C Console](con C, b UInt8) {
+pub fn console_puts[C Console](con C, b u8) {
     discard console_try_puts(con, b)
 }
 @mem.no_heap
@@ -1244,11 +1244,11 @@ pub fn console_put_nl[C Console](con C) {
     discard con.put_byte(10u8)
 }
 @mem.no_heap
-pub fn console_multi_bound[C CopyMark + Console](con C, b UInt8) Bool {
+pub fn console_multi_bound[C CopyMark + Console](con C, b u8) bool {
     con.put_byte(b)
 }
 @mem.no_heap
-pub fn console_supertrait[C RichConsole](con C, b UInt8) Bool {
+pub fn console_supertrait[C RichConsole](con C, b u8) bool {
     con.flush()
     con.put_byte(b)
 }
@@ -1261,11 +1261,11 @@ pub fn console_supertrait[C RichConsole](con C, b UInt8) Bool {
 pub trait FastPort {
     @mem.no_heap
     @verify.checkfree
-    pure fn send(self, b UInt8) Bool
+    pure fn send(self, b u8) bool
 }
 @mem.no_heap
 @verify.checkfree
-pub pure fn send_fast[P FastPort](p P, b UInt8) Bool {
+pub pure fn send_fast[P FastPort](p P, b u8) bool {
     p.send(b)
 }
 """
@@ -1275,14 +1275,14 @@ pub pure fn send_fast[P FastPort](p P, b UInt8) Bool {
     // NEG 1: trait method WITHOUT `@mem.no_heap` MUST fail closed with E0701 even if impl in scope is heap-free!
     let neg_no_ann = """
 pub trait AllocConsole {
-    fn put_byte(self, b UInt8) Bool
+    fn put_byte(self, b u8) bool
 }
-pub record QuietUart { pub id Int }
+pub record QuietUart { pub id int }
 impl AllocConsole for QuietUart {
-    pub fn put_byte(self, b UInt8) Bool { b != 0u8 }
+    pub fn put_byte(self, b u8) bool { b != 0u8 }
 }
 @mem.no_heap
-pub fn bad_puts[C AllocConsole](con C, b UInt8) Bool {
+pub fn bad_puts[C AllocConsole](con C, b u8) bool {
     con.put_byte(b)
 }
 """
@@ -1293,10 +1293,10 @@ pub fn bad_puts[C AllocConsole](con C, b UInt8) Bool {
     let neg_no_cf = """
 pub trait Console {
     @mem.no_heap
-    fn put_byte(self, b UInt8) Bool
+    fn put_byte(self, b u8) bool
 }
 @verify.checkfree
-pub fn bad_cf_puts[C Console](con C, b UInt8) Bool {
+pub fn bad_cf_puts[C Console](con C, b u8) bool {
     con.put_byte(b)
 }
 """
@@ -1306,15 +1306,15 @@ pub fn bad_cf_puts[C Console](con C, b UInt8) Bool {
     // NEG 3: generic type param `C` shadowing unrelated global record `C` MUST use bound `AllocConsole` and fail E0701!
     let neg_shadow = """
 pub trait AllocConsole {
-    fn put_byte(self, b UInt8) Bool
+    fn put_byte(self, b u8) bool
 }
-pub record C { pub x Int }
+pub record C { pub x int }
 impl C {
     @mem.no_heap
-    pub fn put_byte(self, b UInt8) Bool { true }
+    pub fn put_byte(self, b u8) bool { true }
 }
 @mem.no_heap
-pub fn bad_shadow[C AllocConsole](con C, b UInt8) Bool {
+pub fn bad_shadow[C AllocConsole](con C, b u8) bool {
     con.put_byte(b)
 }
 """
@@ -1325,17 +1325,17 @@ pub fn bad_shadow[C AllocConsole](con C, b UInt8) Bool {
     let neg_impl = """
 pub trait Console {
     @mem.no_heap
-    fn put_byte(self, b UInt8) Bool
+    fn put_byte(self, b u8) bool
 }
-pub record LeakyUart { pub id Int }
+pub record LeakyUart { pub id int }
 impl Console for LeakyUart {
-    pub fn put_byte(self, b UInt8) Bool {
+    pub fn put_byte(self, b u8) bool {
         let xs = [b]
         len(xs) > 0
     }
 }
 @mem.no_heap
-pub fn use_con[C Console](con C, b UInt8) Bool {
+pub fn use_con[C Console](con C, b u8) bool {
     con.put_byte(b)
 }
 """
@@ -1348,7 +1348,7 @@ fn test_wave6_user_span_record_vs_builtin_span_effects() {
     // POS: unparameterized user `record Span` with pure `impl Span { fn merge(...) }` resolves to its
     // real summary (zero false `io = true` / `EffectMask.all()` from `std.mem.Span[T]` name collision!)
     let pos_span = """
-pub record Span { pub lo Int, pub hi Int }
+pub record Span { pub lo int, pub hi int }
 impl Span {
     pub pure fn merge(self, other Span) Span {
         Span {
@@ -1373,15 +1373,15 @@ pub pure fn combine(a Span, b Span) Span {
 
     // NEG 1: user `record Span` whose `impl Span` method allocates heap MUST still fail `@mem.no_heap` (`E0701`)!
     let neg_span_heap = """
-pub record Span { pub lo Int }
+pub record Span { pub lo int }
 impl Span {
-    pub fn leaky(self) Int {
+    pub fn leaky(self) int {
         let xs = [self.lo]
         len(xs)
     }
 }
 @mem.no_heap
-pub fn bad_caller(a Span) Int {
+pub fn bad_caller(a Span) int {
     a.leaky()
 }
 """
@@ -1391,7 +1391,7 @@ pub fn bad_caller(a Span) Int {
     // NEG 2: parameterized `Span[UInt8]` calling unknown method MUST still fail closed (`E0701`)!
     let neg_builtin_span = """
 @mem.no_heap
-pub fn bad_builtin_span(s Span[UInt8]) Int {
+pub fn bad_builtin_span(s Span[u8]) int {
     s.unknown_effectful_op()
 }
 """
@@ -1404,20 +1404,20 @@ fn test_std95_unlock_effects_positive_and_negative_controls() {
     // POS 1: Pure trait static & instance methods + match-arm Option[T] payload typing -> io == false
     let pos_trait = """
 pub trait MySer {
-    pure fn emit(self) Int
+    pure fn emit(self) int
 }
 pub trait MyDec {
-    pure fn dec() Int
+    pure fn dec() int
 }
 impl[T MySer] MySer for Option[T] {
-    pub pure fn emit(self) Int {
+    pub pure fn emit(self) int {
         match self {
             Some(v) => v.emit()
             None => 0
         }
     }
 }
-pub pure fn decode_generic[T MyDec]() Int {
+pub pure fn decode_generic[T MyDec]() int {
     T.dec()
 }
 """
@@ -1438,15 +1438,15 @@ pub pure fn decode_generic[T MyDec]() Int {
     // NEG 1: Impure IO trait method MUST remain `has_io = true` (NEVER treated as pure!)
     let neg_trait = """
 pub trait MyIoSink {
-    fn write_out(self, x Int)
+    fn write_out(self, x int)
 }
-pub record StdoutSink { pub fd Int }
+pub record StdoutSink { pub fd int }
 impl MyIoSink for StdoutSink {
-    pub fn write_out(self, x Int) {
+    pub fn write_out(self, x int) {
         println("out")
     }
 }
-pub fn use_sink[S MyIoSink](s S, x Int) {
+pub fn use_sink[S MyIoSink](s S, x int) {
     s.write_out(x)
 }
 """
@@ -1460,11 +1460,11 @@ pub fn use_sink[S MyIoSink](s S, x Int) {
     let pos_text_impl = """
 impl Text {
     @verify.checkfree
-    pure fn helper_len_chk(self) Int {
+    pure fn helper_len_chk(self) int {
         len(self)
     }
     @verify.checkfree
-    pub pure fn caller_chk(self) Int {
+    pub pure fn caller_chk(self) int {
         self.helper_len_chk()
     }
 }
@@ -1492,7 +1492,7 @@ impl Text {
     // POS 3 + NEG 3: `ptr_read` is zero-heap (`@mem.no_heap` ok) but `may_trap = true` (`@verify.checkfree` MUST fail E0622!)
     let ptr_no_heap = """
 @mem.no_heap
-pub fn raw_load_ok(p Int) Int {
+pub fn raw_load_ok(p int) int {
     ptr_read(ptr_add(p, 0))
 }
 """
@@ -1501,7 +1501,7 @@ pub fn raw_load_ok(p Int) Int {
 
     let ptr_chk_bad = """
 @verify.checkfree
-pub fn raw_load_bad_chk(p Int) Int {
+pub fn raw_load_bad_chk(p int) int {
     ptr_read(ptr_add(p, 0))
 }
 """
@@ -1510,17 +1510,17 @@ pub fn raw_load_bad_chk(p Int) Int {
 
     // POS 4 + NEG 4: `@static_global var`, `MutPtr.of`, `static_addr`, and `@mem.no_heap extern "C"`
     let rt_no_heap_ok = """
-@static_global var g_ctr Int = 0
+@static_global var g_ctr int = 0
 @mem.no_heap
-extern "C" fn c_no_heap_probe(x Int) Int
+extern "C" fn c_no_heap_probe(x int) int
 @mem.no_heap
-pub fn rt_probe_ok(x Int) Int {
+pub fn rt_probe_ok(x int) int {
     let p = unsafe { static_addr(g_ctr) }
-    var tmp Int = x
+    var tmp int = x
     let mp = unsafe { MutPtr.of(tmp) }
     discard mp
     discard p
-    let bits = (x.as(Float)).to_bits()
+    let bits = (x.as(float)).to_bits()
     discard bits
     unsafe { c_no_heap_probe(x) }
 }
@@ -1531,9 +1531,9 @@ pub fn rt_probe_ok(x Int) Int {
 
     let rt_extern_chk_bad = """
 @mem.no_heap
-extern "C" fn c_no_heap_probe(x Int) Int
+extern "C" fn c_no_heap_probe(x int) int
 @verify.checkfree
-pub fn rt_probe_chk_bad(x Int) Int {
+pub fn rt_probe_chk_bad(x int) int {
     unsafe { c_no_heap_probe(x) }
 }
 """
@@ -1542,17 +1542,17 @@ pub fn rt_probe_chk_bad(x Int) Int {
 
     // POS 5: `Ptr.add`, `T.type.offset_of`, `ptr_read(ptr_add(Ptr[UInt8], i))`, and nominal `type Addr = USize`
     let rt_ptr_meta_ok = """
-pub type Addr = USize
-pub record Header { pub a Int, pub b Int }
+pub type Addr = usize
+pub record Header { pub a int, pub b int }
 @mem.no_heap
-pub fn probe_ptr_add_offset(p Ptr[UInt8], a Addr) Int32 {
+pub fn probe_ptr_add_offset(p Ptr[u8], a Addr) i32 {
     let off = Header.type.offset_of(b)
     var b_addr = a
-    b_addr = Addr.from(a.raw().wrapping_add(off.wrapping_as(USize)))
+    b_addr = Addr.from(a.raw().wrapping_add(off.wrapping_as(usize)))
     discard b_addr
     let v1 = unsafe { p.add(1).read() }
     discard v1
-    unsafe { ptr_read(ptr_add(p, 0)).as(Int32) }
+    unsafe { ptr_read(ptr_add(p, 0)).as(i32) }
 }
 """
     let r_pm = PureVerifier.check_source(rt_ptr_meta_ok, false)

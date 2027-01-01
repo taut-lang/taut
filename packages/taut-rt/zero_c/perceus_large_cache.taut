@@ -19,7 +19,7 @@ import std.mem
 import std.verify
 
 /// Five power-of-two medium/large chunk size classes (`4 KiB` .. `64 KiB`).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(FromRepr, Name)
 pub enum LargeCacheBin {
     Bin4K = 0
@@ -31,42 +31,42 @@ pub enum LargeCacheBin {
 
 /// Bounded medium/large chunk cache bin index (`0 <= idx < 5`).
 @derive(Eq, Ord, Hash)
-pub type LargeBinIdx = Int where self >= 0 && self < 5
+pub type LargeBinIdx = int where self >= 0 && self < 5
 
 /// Exact 128-byte (2 cache lines) per-thread medium/large chunk cache embedded in `TautMtCache`
 /// at `MT_CACHE_LARGE_OFF = 1856` (`1856 % 64 == 0`, zero heap metadata, zero locks).
 @ffi.repr(C)
 pub record TautLargeCacheState {
-    pub head0 UInt64
-    pub head1 UInt64
-    pub head2 UInt64
-    pub head3 UInt64
-    pub head4 UInt64
-    pub count0 Int
-    pub count1 Int
-    pub count2 Int
-    pub count3 Int
-    pub count4 Int
-    pub cached_bytes Int
-    pub hits Int
-    pub misses Int
-    pub evicts Int
-    pub pad0 Int
-    pub pad1 Int
+    pub head0 u64
+    pub head1 u64
+    pub head2 u64
+    pub head3 u64
+    pub head4 u64
+    pub count0 int
+    pub count1 int
+    pub count2 int
+    pub count3 int
+    pub count4 int
+    pub cached_bytes int
+    pub hits int
+    pub misses int
+    pub evicts int
+    pub pad0 int
+    pub pad1 int
 }
 
-pub const LARGE_CACHE_NUM_BINS Int = 5
-pub const LARGE_CACHE_MIN_BYTES Int = 2049
-pub const LARGE_CACHE_MAX_BYTES Int = 65536
-pub const LARGE_CACHE_MAX_CACHED_BYTES Int = 524288
-pub const CHUNK_CACHE_ALIGN_BYTES Int = 64
-pub const CHUNK_CACHE_STATE_BYTES Int = TautLargeCacheState.type.size
+pub const LARGE_CACHE_NUM_BINS int = 5
+pub const LARGE_CACHE_MIN_BYTES int = 2049
+pub const LARGE_CACHE_MAX_BYTES int = 65536
+pub const LARGE_CACHE_MAX_CACHED_BYTES int = 524288
+pub const CHUNK_CACHE_ALIGN_BYTES int = 64
+pub const CHUNK_CACHE_STATE_BYTES int = TautLargeCacheState.type.size
 
-const CHUNK_DRAIN_LIMIT Int = 64
+const CHUNK_DRAIN_LIMIT int = 64
 
 /// Global live OS-backed medium/large (`4 KiB..64 KiB`) chunks currently allocated via `pal_alloc_aligned64`
 /// (incremented ONLY on cold cache miss, decremented ONLY on eviction or thread-exit drain; 0 hot-path atomics).
-@static_global var g_zc_large_os_chunks Int = 0
+@static_global var g_zc_large_os_chunks int = 0
 
 // =========================================================================
 // 1. Formally Verified Bin Mapping, Alignment & Uninit Guard Math (`@verify.checkfree`)
@@ -93,7 +93,7 @@ impl LargeCacheBin {
     @mem.no_heap
     @verify.checkfree
     @verify.lean("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_bin_bytes_power_of_two")
-    pub pure fn chunk_bytes(self) Int
+    pub pure fn chunk_bytes(self) int
         ensures 4096 <= result && result <= 65536 && result % 64 == 0
     {
         match self {
@@ -109,7 +109,7 @@ impl LargeCacheBin {
     @mem.no_heap
     @verify.checkfree
     @verify.lean("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_free_preserves_inv")
-    pub pure fn max_slots(self) Int
+    pub pure fn max_slots(self) int
         ensures 4 <= result && result <= 16
     {
         match self {
@@ -140,7 +140,7 @@ pub pure fn large_cache_bin_from_idx(bin LargeBinIdx) LargeCacheBin {
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_bin_bytes_power_of_two")
-pub pure fn large_cache_bin_bytes(bin LargeBinIdx) Int
+pub pure fn large_cache_bin_bytes(bin LargeBinIdx) int
     ensures 4096 <= result && result <= 65536 && result % 64 == 0
 {
     match bin.raw() {
@@ -156,7 +156,7 @@ pub pure fn large_cache_bin_bytes(bin LargeBinIdx) Int
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_free_preserves_inv")
-pub pure fn large_cache_bin_max_slots(bin LargeBinIdx) Int
+pub pure fn large_cache_bin_max_slots(bin LargeBinIdx) int
     ensures 4 <= result && result <= 16
 {
     match bin.raw() {
@@ -173,7 +173,7 @@ pub pure fn large_cache_bin_max_slots(bin LargeBinIdx) Int
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_bin_mapping_exact_partition")
-pub pure fn large_cache_bin_for_bytes_raw(bytes Int) Int
+pub pure fn large_cache_bin_for_bytes_raw(bytes int) int
     ensures -1 <= result && result < LARGE_CACHE_NUM_BINS
     ensures (bytes <= 2048 || bytes > 65536) => result == -1
     ensures (2049 <= bytes && bytes <= 4096) => result == 0
@@ -199,7 +199,7 @@ pub pure fn large_cache_bin_for_bytes_raw(bytes Int) Int
 
 @verify.checkfree
 @verify.lean("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_bin_mapping_exact_partition")
-pub pure fn large_cache_bin_for_bytes(bytes Int) Option[LargeCacheBin] {
+pub pure fn large_cache_bin_for_bytes(bytes int) Option[LargeCacheBin] {
     let raw = large_cache_bin_for_bytes_raw(bytes)
     if raw < 0 {
         None
@@ -213,7 +213,7 @@ pub pure fn large_cache_bin_for_bytes(bytes Int) Option[LargeCacheBin] {
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_alloc_aligned_uninit_valid_align_iff")
-pub pure fn large_cache_valid_align(align Int) Bool {
+pub pure fn large_cache_valid_align(align int) bool {
     align.match(16 | 32 | 64)
 }
 
@@ -223,7 +223,7 @@ pub pure fn large_cache_valid_align(align Int) Bool {
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_alloc_uninit_requires_zero_rc_mask")
-pub pure fn rc_uninit_mask_allowed(rc_mask UInt64) Bool
+pub pure fn rc_uninit_mask_allowed(rc_mask u64) bool
     ensures result == (rc_mask == 0u64)
 {
     rc_mask == 0u64
@@ -234,7 +234,7 @@ pub pure fn rc_uninit_mask_allowed(rc_mask UInt64) Bool
 @mem.no_heap
 @verify.checkfree
 @verify.lean("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_aligned_tags_never_enter_l1_slab")
-pub pure fn rc_tag_needs_aligned64(tag Int) Bool {
+pub pure fn rc_tag_needs_aligned64(tag int) bool {
     tag.match(17 | 18 | 26)
 }
 
@@ -243,7 +243,7 @@ pub pure fn rc_tag_needs_aligned64(tag Int) Bool {
 // =========================================================================
 
 @mem.no_heap
-fn large_os_chunks_fetch_add(delta Int) {
+fn large_os_chunks_fetch_add(delta int) {
     unsafe { discard atomic_fetch_add_raw(static_addr(g_zc_large_os_chunks), delta, 3) }
 }
 
@@ -252,7 +252,7 @@ fn large_os_chunks_fetch_add(delta Int) {
 @inline
 @mem.no_heap
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_alloc_preserves_inv")
-fn large_cache_alloc_chunk(cache VirtAddr, nb Int) VirtAddr {
+fn large_cache_alloc_chunk(cache VirtAddr, nb int) VirtAddr {
     let bin_raw = large_cache_bin_for_bytes_raw(nb)
     if bin_raw < 0 {
         return null_virt_addr()
@@ -262,7 +262,7 @@ fn large_cache_alloc_chunk(cache VirtAddr, nb Int) VirtAddr {
     if !cache.is_null() {
         let lc = cache.add_offset(MT_CACHE_LARGE_OFF)
         let head_addr = lc.add_offset(TautLargeCacheState.type.offset_of(head0) + bin_raw * 8)
-        let head = VirtAddr.from(head_addr.read_i64().wrapping_as(USize))
+        let head = VirtAddr.from(head_addr.read_i64().wrapping_as(usize))
         if !head.is_null() {
             let nxt = head.read_i64()
             head_addr.write_i64(nxt)
@@ -279,7 +279,7 @@ fn large_cache_alloc_chunk(cache VirtAddr, nb Int) VirtAddr {
         let misses_addr = lc.add_offset(TautLargeCacheState.type.offset_of(misses))
         misses_addr.write_i64(misses_addr.read_i64().wrapping_add(1))
     }
-    let raw = pal_alloc_aligned64(chunk_bytes.wrapping_as(USize))
+    let raw = pal_alloc_aligned64(chunk_bytes.wrapping_as(usize))
     let chunk = VirtAddr.from_mut_cvoid(raw)
     if !chunk.is_null() {
         large_os_chunks_fetch_add(1)
@@ -292,7 +292,7 @@ fn large_cache_alloc_chunk(cache VirtAddr, nb Int) VirtAddr {
 @inline
 @mem.no_heap
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_free_preserves_inv")
-fn large_cache_free_chunk(cache VirtAddr, ptr VirtAddr, nb Int) {
+fn large_cache_free_chunk(cache VirtAddr, ptr VirtAddr, nb int) {
     if ptr.is_null() {
         return
     }
@@ -317,7 +317,7 @@ fn large_cache_free_chunk(cache VirtAddr, ptr VirtAddr, nb Int) {
         {
             let head_addr = lc.add_offset(TautLargeCacheState.type.offset_of(head0) + bin_raw * 8)
             ptr.write_i64(head_addr.read_i64())
-            head_addr.write_i64(ptr.raw().wrapping_as(Int))
+            head_addr.write_i64(ptr.raw().wrapping_as(int))
             cnt_addr.write_i64(cur_cnt + 1)
             bytes_addr.write_i64(cur_bytes + chunk_bytes)
             return
@@ -334,7 +334,7 @@ fn large_cache_free_chunk(cache VirtAddr, ptr VirtAddr, nb Int) {
 /// threads always leave `cached_bytes == 0` and `0` leaked chunks.
 @mem.no_heap
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_thread_exit_zero_leak")
-fn large_cache_drain_all(cache VirtAddr) Int {
+fn large_cache_drain_all(cache VirtAddr) int {
     if cache.is_null() {
         return 0
     }
@@ -346,14 +346,14 @@ fn large_cache_drain_all(cache VirtAddr) Int {
     {
         let head_addr = lc.add_offset(TautLargeCacheState.type.offset_of(head0) + bin * 8)
         let cnt_addr = lc.add_offset(TautLargeCacheState.type.offset_of(count0) + bin * 8)
-        var cur = VirtAddr.from(head_addr.read_i64().wrapping_as(USize))
+        var cur = VirtAddr.from(head_addr.read_i64().wrapping_as(usize))
         head_addr.write_i64(0)
         cnt_addr.write_i64(0)
         var steps = 0
         while !cur.is_null() && steps < CHUNK_DRAIN_LIMIT
             invariant 0 <= steps && steps <= CHUNK_DRAIN_LIMIT
         {
-            let nxt = VirtAddr.from(cur.read_i64().wrapping_as(USize))
+            let nxt = VirtAddr.from(cur.read_i64().wrapping_as(usize))
             pal_free_aligned64(cur.as_mut_cvoid())
             released = released.wrapping_add(1)
             cur = nxt
@@ -370,7 +370,7 @@ fn large_cache_drain_all(cache VirtAddr) Int {
 
 @mem.no_heap
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_reach_conservation")
-fn large_cache_cached_bytes(cache VirtAddr) Int {
+fn large_cache_cached_bytes(cache VirtAddr) int {
     if cache.is_null() {
         return 0
     }
@@ -379,7 +379,7 @@ fn large_cache_cached_bytes(cache VirtAddr) Int {
 
 @mem.no_heap
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_reach_conservation")
-fn large_cache_bin_count(cache VirtAddr, bin LargeBinIdx) Int {
+fn large_cache_bin_count(cache VirtAddr, bin LargeBinIdx) int {
     if cache.is_null() {
         return 0
     }
@@ -389,7 +389,7 @@ fn large_cache_bin_count(cache VirtAddr, bin LargeBinIdx) Int {
 
 @mem.no_heap
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_reach_conservation")
-fn large_cache_cached_chunks(cache VirtAddr) Int {
+fn large_cache_cached_chunks(cache VirtAddr) int {
     if cache.is_null() {
         return 0
     }
@@ -407,7 +407,7 @@ fn large_cache_cached_chunks(cache VirtAddr) Int {
 
 @mem.no_heap
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_lifo_push_pop_roundtrip")
-fn large_cache_hits(cache VirtAddr) Int {
+fn large_cache_hits(cache VirtAddr) int {
     if cache.is_null() {
         return 0
     }
@@ -416,7 +416,7 @@ fn large_cache_hits(cache VirtAddr) Int {
 
 @mem.no_heap
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_alloc_preserves_inv")
-fn large_cache_misses(cache VirtAddr) Int {
+fn large_cache_misses(cache VirtAddr) int {
     if cache.is_null() {
         return 0
     }
@@ -425,7 +425,7 @@ fn large_cache_misses(cache VirtAddr) Int {
 
 @mem.no_heap
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_per_bin_cap_evicts_excess")
-fn large_cache_evicts(cache VirtAddr) Int {
+fn large_cache_evicts(cache VirtAddr) int {
     if cache.is_null() {
         return 0
     }
@@ -467,12 +467,12 @@ fn free_non_slab_obj(cache VirtAddr, cur VirtAddr) {
 fn obj_init_header_uninit(
     cache VirtAddr,
     obj VirtAddr,
-    is_slab Bool,
-    tag Int,
-    len Int,
-    cap Int,
+    is_slab bool,
+    tag int,
+    len int,
+    cap int,
 ) ObjPtr {
-    let tid = cache_owner_tid(cache).as(Int)
+    let tid = cache_owner_tid(cache).as(int)
     let safe_tid = if tid >= 1 && tid < RC_MAX_OWNER_TID { tid } else { 0 }
     let rc_init = rc_biased_init_flagged(safe_tid, is_slab)
     obj.add_offset(TautObjHdr.type.offset_of(rc)).write_i64(rc_init)
@@ -492,10 +492,10 @@ fn obj_init_header_uninit(
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_alloc_uninit_drop_never_reads_uninit_payload")
 fn cache_alloc_obj_uninit_checked(
     cache VirtAddr,
-    tag Int,
-    len Int,
-    cap Int,
-    rc_mask UInt64,
+    tag int,
+    len int,
+    cap int,
+    rc_mask u64,
 ) ObjPtr {
     if cache.is_null() || !rc_uninit_mask_allowed(rc_mask) {
         return null_obj_ptr()
@@ -522,7 +522,7 @@ fn cache_alloc_obj_uninit_checked(
         }
         return obj_init_header_uninit(cache, chunk, false, tag, len, safe_cap)
     }
-    let huge = VirtAddr.from_mut_cvoid(pal_alloc_aligned64(nb.wrapping_as(USize)))
+    let huge = VirtAddr.from_mut_cvoid(pal_alloc_aligned64(nb.wrapping_as(usize)))
     if huge.is_null() {
         return null_obj_ptr()
     }
@@ -531,7 +531,7 @@ fn cache_alloc_obj_uninit_checked(
 
 @inline
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_alloc_uninit_header_fully_initialized")
-fn cache_alloc_obj_uninit(cache VirtAddr, tag Int, len Int, cap Int) ObjPtr {
+fn cache_alloc_obj_uninit(cache VirtAddr, tag int, len int, cap int) ObjPtr {
     cache_alloc_obj_uninit_checked(cache, tag, len, cap, 0u64)
 }
 
@@ -545,10 +545,10 @@ fn cache_alloc_obj_uninit(cache VirtAddr, tag Int, len Int, cap Int) ObjPtr {
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_align64_divides_simd_alignments")
 fn cache_alloc_aligned_uninit(
     cache VirtAddr,
-    tag Int,
-    len Int,
-    cap Int,
-    align Int,
+    tag int,
+    len int,
+    cap int,
+    align int,
 ) ObjPtr {
     if cache.is_null() || !large_cache_valid_align(align) {
         return null_obj_ptr()
@@ -563,7 +563,7 @@ fn cache_alloc_aligned_uninit(
         return obj_init_header_uninit(cache, chunk, false, tag, len, safe_cap)
     }
     if nb > LARGE_CACHE_MAX_BYTES || rc_tag_needs_aligned64(tag) {
-        let chunk = VirtAddr.from_mut_cvoid(pal_alloc_aligned64(nb.wrapping_as(USize)))
+        let chunk = VirtAddr.from_mut_cvoid(pal_alloc_aligned64(nb.wrapping_as(usize)))
         if chunk.is_null() {
             return null_obj_ptr()
         }
@@ -577,7 +577,7 @@ fn cache_alloc_aligned_uninit(
         return null_obj_ptr()
     }
     let is_slab = slab_unpack_alloc_is_slab(packed)
-    let align_mask = (align - 1).wrapping_as(USize)
+    let align_mask = (align - 1).wrapping_as(usize)
     if !is_slab && (obj.raw() & align_mask) != 0usize {
         pal_heap_free(obj.as_mut_cvoid())
         return null_obj_ptr()
@@ -591,79 +591,79 @@ fn cache_alloc_aligned_uninit(
 
 @ffi.export("taut_zc_rc_alloc_uninit_abi")
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_alloc_uninit_header_fully_initialized")
-pub fn zc_rc_alloc_uninit_abi(tag Int, len Int, cap Int) ObjPtr {
+pub fn zc_rc_alloc_uninit_abi(tag int, len int, cap int) ObjPtr {
     cache_alloc_obj_uninit(current_mt_cache(), tag, len, cap)
 }
 
 @ffi.export("taut_zc_rc_alloc_uninit_checked_abi")
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_alloc_uninit_requires_zero_rc_mask")
-pub fn zc_rc_alloc_uninit_checked_abi(tag Int, len Int, cap Int, rc_mask UInt64) ObjPtr {
+pub fn zc_rc_alloc_uninit_checked_abi(tag int, len int, cap int, rc_mask u64) ObjPtr {
     cache_alloc_obj_uninit_checked(current_mt_cache(), tag, len, cap, rc_mask)
 }
 
 @ffi.export("taut_zc_rc_alloc_aligned_uninit_abi")
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_align64_divides_simd_alignments")
-pub fn zc_rc_alloc_aligned_uninit_abi(tag Int, len Int, cap Int, align Int) ObjPtr {
+pub fn zc_rc_alloc_aligned_uninit_abi(tag int, len int, cap int, align int) ObjPtr {
     cache_alloc_aligned_uninit(current_mt_cache(), tag, len, cap, align)
 }
 
 @ffi.export("taut_zc_cache_rc_alloc_uninit_abi")
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_alloc_uninit_header_fully_initialized")
-pub fn zc_cache_rc_alloc_uninit_abi(cache VirtAddr, tag Int, len Int, cap Int) ObjPtr {
+pub fn zc_cache_rc_alloc_uninit_abi(cache VirtAddr, tag int, len int, cap int) ObjPtr {
     cache_alloc_obj_uninit(cache, tag, len, cap)
 }
 
 @ffi.export("taut_zc_cache_rc_alloc_aligned_uninit_abi")
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_align64_divides_simd_alignments")
-pub fn zc_cache_rc_alloc_aligned_uninit_abi(cache VirtAddr, tag Int, len Int, cap Int, align Int) ObjPtr {
+pub fn zc_cache_rc_alloc_aligned_uninit_abi(cache VirtAddr, tag int, len int, cap int, align int) ObjPtr {
     cache_alloc_aligned_uninit(cache, tag, len, cap, align)
 }
 
 @ffi.export("taut_zc_large_cache_trim")
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_thread_exit_zero_leak")
-pub fn zc_large_cache_trim() Int {
+pub fn zc_large_cache_trim() int {
     large_cache_drain_all(current_mt_cache())
 }
 
 @ffi.export("taut_zc_large_cached_bytes_abi")
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_reach_conservation")
-pub fn zc_large_cached_bytes_abi() Int {
+pub fn zc_large_cached_bytes_abi() int {
     large_cache_cached_bytes(current_mt_cache_if_init())
 }
 
 @ffi.export("taut_zc_large_cached_chunks_abi")
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_reach_conservation")
-pub fn zc_large_cached_chunks_abi() Int {
+pub fn zc_large_cached_chunks_abi() int {
     large_cache_cached_chunks(current_mt_cache_if_init())
 }
 
 @ffi.export("taut_zc_large_os_chunks_live_abi")
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_thread_exit_zero_leak")
-pub fn zc_large_os_chunks_live_abi() Int {
+pub fn zc_large_os_chunks_live_abi() int {
     zc_global_slot_addr(9).atomic_load_i64()
 }
 
 @ffi.export("taut_zc_large_cache_hits_abi")
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_lifo_push_pop_roundtrip")
-pub fn zc_large_cache_hits_abi() Int {
+pub fn zc_large_cache_hits_abi() int {
     large_cache_hits(current_mt_cache_if_init())
 }
 
 @ffi.export("taut_zc_large_cache_misses_abi")
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_alloc_preserves_inv")
-pub fn zc_large_cache_misses_abi() Int {
+pub fn zc_large_cache_misses_abi() int {
     large_cache_misses(current_mt_cache_if_init())
 }
 
 @ffi.export("taut_zc_large_cache_evicts_abi")
 @lean_model("proofs/lean4/PerceusLargeCacheUninitSoundness.lean#thm_large_cache_per_bin_cap_evicts_excess")
-pub fn zc_large_cache_evicts_abi() Int {
+pub fn zc_large_cache_evicts_abi() int {
     large_cache_evicts(current_mt_cache_if_init())
 }
 
 @ffi.export("taut_zc_large_bin_for_bytes_abi")
 @verify.checkfree
-pub pure fn zc_large_bin_for_bytes_abi(bytes Int) Int
+pub pure fn zc_large_bin_for_bytes_abi(bytes int) int
     ensures -1 <= result && result < LARGE_CACHE_NUM_BINS
 {
     if bytes < 0 { -1 } else { large_cache_bin_for_bytes_raw(bytes) }

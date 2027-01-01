@@ -2,14 +2,14 @@
 // Provenance: Clean-room MIT Taut port of FIX/settlement integer basis-point (1 bps = 1/10000) fee conservation.
 // License: MIT
 
-pub alias Cents = Int where 0 <= self && self <= 1000000000000
-pub alias BasisPoints = Int where 0 <= self && self <= 10000
+pub alias Cents = int where 0 <= self && self <= 1000000000000
+pub alias BasisPoints = int where 0 <= self && self <= 10000
 
 pub record SettlementSplit {
     gross Cents
     fee Cents
     net Cents
-    where net + fee == gross && fee <= gross
+        where net + fee == gross && fee <= gross
 }
 
 // Exact integer settlement split: no floating-point rounding drift, strict money conservation `net + fee == gross`.
@@ -24,7 +24,7 @@ pub pure fn split_fee_bps(gross Cents, fee_bps BasisPoints) SettlementSplit
 }
 
 // Multi-leg batch settlement: total fees + total nets strictly equal total gross across all orders.
-pub pure fn batch_settle_conservation(orders List[Cents], fee_bps BasisPoints) Int
+pub pure fn batch_settle_conservation(orders List[Cents], fee_bps BasisPoints) int
     requires len(orders) <= 1000
     ensures result >= 0
 {
@@ -53,7 +53,7 @@ pub pure fn batch_settle_conservation(orders List[Cents], fee_bps BasisPoints) I
     tot_gross
 }
 
-pub fn main() Int {
+pub fn main() int {
     let s = split_fee_bps(100000, 25)
     assert s.fee == 250 && s.net == 99750 && s.net + s.fee == 100000
     let batch List[Cents] = [10000, 25000, 50000, 12345]

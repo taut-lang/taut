@@ -20,7 +20,7 @@ pure fn where_expr_to_prefixed_scaled_lin(
     prefix Text,
     rec_fields List[Text],
     env L0Env,
-    depth Int
+    depth int
 ) Option[LinExpr] {
     if depth > 12 || !eid.is_some() {
         return None
@@ -200,7 +200,7 @@ pure fn seed_record_where_scaled_walk(
     prefix Text,
     rec_fields List[Text],
     inout env L0Env,
-    depth Int
+    depth int
 ) {
     if depth > 64 || !eid.is_some() {
         return
@@ -260,7 +260,7 @@ pure fn seed_record_lit_scaled_facts(
     sfn Text,
     feid syntax.ExprId,
     ak Text,
-    f_clen Bool,
+    f_clen bool,
     env L0Env,
     inout lit_env L0Env
 ) {
@@ -340,7 +340,7 @@ pure fn map_call_req_term_key_d(
     arg_keys List[Text],
     pnames List[Text],
     env L0Env,
-    depth Int
+    depth int
 ) Text {
     if depth > 16 { return "" }
     if raw_key.starts_with("#len:") && raw_key.len() > 5 {
@@ -524,7 +524,7 @@ pure fn eval_subst_rel_slice_lin(
     snames List[Text],
     sexprs List[syntax.ExprId],
     env L0Env,
-    depth Int
+    depth int
 ) Option[LinExpr] {
     if depth > 18 || !eid.is_some() {
         return None
@@ -630,7 +630,7 @@ pure fn prove_callee_requires_in_caller_env(
     ord_args List[syntax.ExprId],
     self_eid syntax.ExprId,
     env L0Env
-) Bool {
+) bool {
     if !cid.is_some() { return false }
     var snames List[Text] = []
     var sexprs List[syntax.ExprId] = []
@@ -653,8 +653,8 @@ pure fn prove_subst_req_conjunct(
     snames List[Text],
     sexprs List[syntax.ExprId],
     env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 32 || !cid.is_some() { return false }
     let en = match arena_get_expr(arena, cid) { Some(n) => n, None => { return false } }
     if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return false }
@@ -705,10 +705,10 @@ pure fn prove_subst_req_conjunct(
 // ============================================================================
 
 pub record VerifyOrderEntry {
-    pub is_method  Bool
-    pub decl_idx   Int
-    pub impl_idx   Int
-    pub method_idx Int
+    pub is_method  bool
+    pub decl_idx   int
+    pub impl_idx   int
+    pub method_idx int
     pub qname      Text
 }
 
@@ -776,7 +776,7 @@ pub pure fn compute_callee_first_verify_order(
     if n <= 1 {
         return entries
     }
-    var rev_edges List[List[Int]] = []
+    var rev_edges List[List[int]] = []
     var indeg = List.filled(n, 0)
     var ei = 0
     while ei < n {
@@ -787,7 +787,7 @@ pub pure fn compute_callee_first_verify_order(
     while ei < n {
         let ent = entries[ei]
         let (owner_ty, body) = get_verify_entry_body(arena, prog, ent)
-        var callees List[Int] = []
+        var callees List[int] = []
         collect_verify_order_callees_stmts(
             arena, body, owner_ty, ei, name_idx, short_counts, short_first, callees, 0
         )
@@ -867,12 +867,12 @@ pure fn collect_verify_order_callees_stmts(
     arena syntax.AstArena,
     stmts List[syntax.StmtId],
     owner_ty Text,
-    self_id Int,
+    self_id int,
     name_idx StrIndex,
     short_counts StrIndex,
     short_first StrIndex,
-    inout out List[Int],
-    depth Int
+    inout out List[int],
+    depth int
 ) {
     if depth > 18 { return }
     let nd = v_inc(depth)
@@ -911,12 +911,12 @@ pure fn collect_verify_order_callees_expr(
     arena syntax.AstArena,
     eid syntax.ExprId,
     owner_ty Text,
-    self_id Int,
+    self_id int,
     name_idx StrIndex,
     short_counts StrIndex,
     short_first StrIndex,
-    inout out List[Int],
-    depth Int
+    inout out List[int],
+    depth int
 ) {
     if depth > 18 || !eid.is_some() { return }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
@@ -1003,7 +1003,7 @@ impl L0Verifier {
         pre_env L0Env,
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) {
         var ti = 0
         while ti < rn.args.len() {
@@ -1056,7 +1056,7 @@ impl L0Verifier {
         }
     }
 
-    pure fn lookup_active_fn_inouts(self, name Text) Option[List[Bool]] {
+    pure fn lookup_active_fn_inouts(self, name Text) Option[List[bool]] {
         var i = self.active_fn_inouts.len()
         while i > 0 {
             let idx = v_dec(i)
@@ -1116,7 +1116,7 @@ impl L0Verifier {
         env L0Env,
         types TypeTable,
         sp syntax.Span
-    ) Bool {
+    ) bool {
         if self.suppress_diags {
             return true
         }
@@ -1162,7 +1162,7 @@ impl L0Verifier {
         arena syntax.AstArena,
         qname Text,
         md syntax.DeclNode,
-        has_self Bool,
+        has_self bool,
         recv_eid syntax.ExprId,
         args List[syntax.ExprId],
         pre_env L0Env,
@@ -1194,11 +1194,11 @@ impl L0Verifier {
 pure fn record_where_bool_lit_matches(
     arena syntax.AstArena,
     lhs_eid syntax.ExprId,
-    want Bool,
+    want bool,
     prefix Text,
     rec_fields List[Text],
     env L0Env
-) Bool {
+) bool {
     match arena_get_expr(arena, lhs_eid) {
         Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExUnary.tag()
             && ln.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
@@ -1222,8 +1222,8 @@ pure fn refine_env_from_record_where_cond(
     prefix Text,
     rec_fields List[Text],
     inout env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if en.kind.tag() == syntax.ExprKind.ExImplies.tag() {
         if record_where_bool_lit_matches(arena, en.lhs, true, prefix, rec_fields, env) {
             refine_env_from_record_where(arena, en.rhs, prefix, rec_fields, env, v_inc(depth))
@@ -1248,8 +1248,8 @@ pure fn expr_struct_eq_with_subst(
     pnames List[Text],
     pexprs List[syntax.ExprId],
     env L0Env,
-    depth Int
-) Bool {
+    depth int
+) bool {
     if depth > 12 || !pat_eid.is_some() || !target_eid.is_some() { return false }
     let pn = match arena_get_expr(arena, pat_eid) { Some(v) => v, None => { return false } }
     if pn.kind.tag() == syntax.ExprKind.ExIdent.tag() {

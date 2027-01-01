@@ -5,7 +5,7 @@ import std.core as ops
 import std.collections as algo
 import std.random as rngmod
 
-pub fn main() Int {
+pub fn main() int {
     let n = 200000
     var rng = rngmod.Rng.from_seed(987654321)
     var xs = List.filled(n, 0)

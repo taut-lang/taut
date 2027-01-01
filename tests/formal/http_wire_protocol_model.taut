@@ -27,25 +27,25 @@ import std.ffi
 import std.net.http
 import std.verify
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum WireScenario {
     Pipeline200Then400 = 0
     OversizedHeader431 = 1
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum WireCloseMode {
     StagedClose = 0
     ImmediateClose = 1
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum WirePipelineMode {
     HaltOnErrorOrClose = 0
     ContinuePastError = 1
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum WireServerPhase {
     SrvIdle = 0
     SrvBatchDraining = 1
@@ -54,7 +54,7 @@ pub enum WireServerPhase {
     SrvClosed = 4
 }
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum WireClientPhase {
     CliSending = 0
     CliReading = 1
@@ -85,36 +85,36 @@ pub record HttpWireState {
     scenario                      WireScenario
     close_mode                    WireCloseMode
     pipe_mode                     WirePipelineMode
-    c2s_sent                      Int
-    c2s_read                      Int
-    c2s_fin                       Bool
-    s2c_sent                      Int
-    s2c_read                      Int
-    s2c_fin                       Bool
-    rst_sent                      Bool
-    rst_delivered                 Bool
+    c2s_sent                      int
+    c2s_read                      int
+    c2s_fin                       bool
+    s2c_sent                      int
+    s2c_read                      int
+    s2c_fin                       bool
+    rst_sent                      bool
+    rst_delivered                 bool
     server_phase                  WireServerPhase
     client_phase                  WireClientPhase
-    parsed_frames                 Int
-    batch_close                   Bool
-    dispatched_after_close_or_err Bool
-    server_wrote_batch            Bool
-    server_expected_replies       Int
-    client_decoded_replies        Int
-    first_status                  Int
-    second_status                 Int
-    where self.c2s_sent >= 0 && self.c2s_sent <= 3
-    where self.c2s_read >= 0 && self.c2s_read <= self.c2s_sent
-    where self.s2c_sent >= 0 && self.s2c_sent <= 1
-    where self.s2c_read >= 0 && self.s2c_read <= self.s2c_sent
-    where self.parsed_frames >= 0 && self.parsed_frames <= 3
-    where self.server_expected_replies >= 0 && self.server_expected_replies <= 2
-    where self.client_decoded_replies >= 0 && self.client_decoded_replies <= 2
+    parsed_frames                 int
+    batch_close                   bool
+    dispatched_after_close_or_err bool
+    server_wrote_batch            bool
+    server_expected_replies       int
+    client_decoded_replies        int
+    first_status                  int
+    second_status                 int
+        where self.c2s_sent >= 0 && self.c2s_sent <= 3
+        where self.c2s_read >= 0 && self.c2s_read <= self.c2s_sent
+        where self.s2c_sent >= 0 && self.s2c_sent <= 1
+        where self.s2c_read >= 0 && self.s2c_read <= self.s2c_sent
+        where self.parsed_frames >= 0 && self.parsed_frames <= 3
+        where self.server_expected_replies >= 0 && self.server_expected_replies <= 2
+        where self.client_decoded_replies >= 0 && self.client_decoded_replies <= 2
 }
 
 // --- Real Production `std.net.http` Wire Drivers ---
 
-pub pure fn wire_pipeline_prefix(scenario WireScenario, frames Int) Bytes
+pub pure fn wire_pipeline_prefix(scenario WireScenario, frames int) Bytes
     requires frames >= 0 && frames <= 3
 {
     match scenario {
@@ -127,14 +127,14 @@ pub pure fn wire_pipeline_prefix(scenario WireScenario, frames Int) Bytes
             // Frame 1 + Frame 2: pipelined RFC 9112 §6.3 CL+TE smuggling request -> WireBadRequest (400)
             Bytes.from_text(
                 "GET /ping HTTP/1.1\r\nHost: local\r\n\r\n"
-                ++ "POST /upload HTTP/1.1\r\nHost: local\r\nContent-Length: 16\r\nTransfer-Encoding: chunked\r\n\r\n"
+                    ++ "POST /upload HTTP/1.1\r\nHost: local\r\nContent-Length: 16\r\nTransfer-Encoding: chunked\r\n\r\n"
             )
         } else {
             // Frame 1 + Frame 2 + Frame 3: trailing pipelined request that MUST NOT be dispatched after 400!
             Bytes.from_text(
                 "GET /ping HTTP/1.1\r\nHost: local\r\n\r\n"
-                ++ "POST /upload HTTP/1.1\r\nHost: local\r\nContent-Length: 16\r\nTransfer-Encoding: chunked\r\n\r\n"
-                ++ "GET /after-error HTTP/1.1\r\nHost: local\r\n\r\n"
+                    ++ "POST /upload HTTP/1.1\r\nHost: local\r\nContent-Length: 16\r\nTransfer-Encoding: chunked\r\n\r\n"
+                    ++ "GET /after-error HTTP/1.1\r\nHost: local\r\n\r\n"
             )
         }
         OversizedHeader431 => if frames == 0 {
@@ -147,13 +147,13 @@ pub pure fn wire_pipeline_prefix(scenario WireScenario, frames Int) Bytes
         } else {
             Bytes.from_text(
                 "POST /big HTTP/1.1\r\nHost: local\r\nX-Pad: 0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\r\n\r\n"
-                ++ "trailing-upload-body-bytes"
+                    ++ "trailing-upload-body-bytes"
             )
         }
     }
 }
 
-pub pure fn wire_max_header_bytes(scenario WireScenario) Int
+pub pure fn wire_max_header_bytes(scenario WireScenario) int
     ensures result >= 64 && result <= 8192
 {
     match scenario {
@@ -162,7 +162,7 @@ pub pure fn wire_max_header_bytes(scenario WireScenario) Int
     }
 }
 
-pub pure fn wire_target_frames(scenario WireScenario) Int
+pub pure fn wire_target_frames(scenario WireScenario) int
     ensures result >= 2 && result <= 3
 {
     match scenario {
@@ -171,7 +171,7 @@ pub pure fn wire_target_frames(scenario WireScenario) Int
     }
 }
 
-pub pure fn wire_bytes_tail(raw Bytes, start Int) Bytes
+pub pure fn wire_bytes_tail(raw Bytes, start int) Bytes
     requires start >= 0
 {
     var out = Bytes.new(0)
@@ -214,7 +214,7 @@ pub pure fn encode_production_wire_batch(scenario WireScenario) Bytes {
 
 // --- Pure Phase Helpers ---
 
-pub pure fn is_wire_client_terminal(p WireClientPhase) Bool {
+pub pure fn is_wire_client_terminal(p WireClientPhase) bool {
     match p {
         CliDoneOk => true
         CliDoneErr => true
@@ -223,7 +223,7 @@ pub pure fn is_wire_client_terminal(p WireClientPhase) Bool {
     }
 }
 
-pub pure fn is_wire_server_closed(p WireServerPhase) Bool {
+pub pure fn is_wire_server_closed(p WireServerPhase) bool {
     match p {
         SrvClosed => true
         SrvIdle => false
@@ -329,20 +329,20 @@ pub pure fn fault_continue_pipeline_wire_events(s HttpWireState) List[HttpWireEv
 
 /// RFC 9112 §9.6 / `HttpWireHandler` safety: once server wrote its complete response batch
 /// (`200 + 400` or `431`), client MUST NOT terminate without decoding every response in that batch.
-pub pure fn inv_no_lost_wire_replies(s HttpWireState) Bool {
+pub pure fn inv_no_lost_wire_replies(s HttpWireState) bool {
     !(s.server_wrote_batch && is_wire_client_terminal(s.client_phase)
-        && s.client_decoded_replies < s.server_expected_replies)
+            && s.client_decoded_replies < s.server_expected_replies)
 }
 
 /// Pipelining safety: once `WireBadRequest` / `WireHeaderTooLarge` / `Connection: close` sets
 /// `batch_close = true`, the wire handler MUST NEVER dispatch any trailing pipelined frame!
-pub pure fn inv_no_post_close_or_post_error_dispatch(s HttpWireState) Bool {
+pub pure fn inv_no_post_close_or_post_error_dispatch(s HttpWireState) bool {
     !s.dispatched_after_close_or_err
 }
 
 /// FIFO & exact status fidelity: real production `parse_http_response_bytes_ex` decodes
 /// `[200, 400]` for `Pipeline200Then400` and `[431]` for `OversizedHeader431`.
-pub pure fn inv_fifo_wire_response_order(s HttpWireState) Bool {
+pub pure fn inv_fifo_wire_response_order(s HttpWireState) bool {
     match s.scenario {
         Pipeline200Then400 => (s.client_decoded_replies < 1 || s.first_status == 200)
             && (s.client_decoded_replies < 2 || s.second_status == 400)
@@ -351,7 +351,7 @@ pub pure fn inv_fifo_wire_response_order(s HttpWireState) Bool {
 }
 
 /// Under `StagedClose` (`SHUT_WR` + bounded drain), server NEVER emits TCP `RST`.
-pub pure fn inv_staged_close_no_rst(s HttpWireState) Bool {
+pub pure fn inv_staged_close_no_rst(s HttpWireState) bool {
     match s.close_mode {
         StagedClose => !s.rst_sent
         ImmediateClose => true
@@ -360,7 +360,7 @@ pub pure fn inv_staged_close_no_rst(s HttpWireState) Bool {
 
 /// Liveness: under fair scheduling, all expected wire replies are decoded in FIFO order
 /// and both endpoints close cleanly without post-error dispatch or RST.
-pub pure fn ev_wire_cleanly_completed(s HttpWireState) Bool {
+pub pure fn ev_wire_cleanly_completed(s HttpWireState) bool {
     s.server_wrote_batch
         && s.client_decoded_replies == s.server_expected_replies
         && s.server_expected_replies > 0
@@ -371,7 +371,7 @@ pub pure fn ev_wire_cleanly_completed(s HttpWireState) Bool {
 
 /// Non-vacuous reachability witness: full 3-frame pipelined `GET + CL/TE-400 + trailing-GET`
 /// delivers both `200` and `400` via staged half-close drain with 0 RST and 0 post-error dispatch.
-pub pure fn witness_pipelined_200_then_400_delivered(s HttpWireState) Bool {
+pub pure fn witness_pipelined_200_then_400_delivered(s HttpWireState) bool {
     ev_wire_cleanly_completed(s)
         && s.first_status == 200
         && s.second_status == 400
@@ -381,7 +381,7 @@ pub pure fn witness_pipelined_200_then_400_delivered(s HttpWireState) Bool {
         && !s.rst_sent
 }
 
-pub pure fn witness_header_431_delivered(s HttpWireState) Bool {
+pub pure fn witness_header_431_delivered(s HttpWireState) bool {
     ev_wire_cleanly_completed(s)
         && s.first_status == 431
         && s.c2s_sent == 2
@@ -772,7 +772,7 @@ impl ops.StateMachine for HttpWireState {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let trace_400 = [
         ClientSendFrame,
         ClientSendFrame,

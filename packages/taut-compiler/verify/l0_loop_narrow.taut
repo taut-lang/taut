@@ -17,8 +17,8 @@ impl L0Verifier {
         coupled_v Text,
         coupled_u Text,
         types TypeTable,
-        depth Int
-    ) (Bool, L0Env) {
+        depth int
+    ) (bool, L0Env) {
         self.has_loop_break = false
         self.has_loop_break_lbl = false
         self.loop_break_env = L0Env.new()
@@ -54,7 +54,8 @@ impl L0Verifier {
             }
             ri = v_inc(ri)
         }
-        var lri = 0; let n_lrl = body_env.ext.local_rel_le.len()
+        var lri = 0
+        let n_lrl = body_env.ext.local_rel_le.len()
         while lri < n_lrl && lri < body_env.ext.local_rel_le.len() {
             let rb = body_env.ext.local_rel_le[lri]
             let r_iv = body_env.get(rb.rhs)
@@ -97,10 +98,10 @@ impl L0Verifier {
     /// across intervals AND retained relational/symbolic length invariants.
     pure fn verify_post_fixpoint_full(
         entry_env L0Env,
-        has_step Bool,
+        has_step bool,
         step_env L0Env,
         cand L0Env
-    ) Bool {
+    ) bool {
         var vi = 0
         while vi < cand.bindings.len() {
             let nm = cand.bindings[vi].name
@@ -185,7 +186,7 @@ impl L0Verifier {
         body_locals List[Text],
         body_writes List[Text],
         types TypeTable,
-        depth Int
+        depth int
     ) {
         let step1 = self.eval_while_step_once(arena, st, loop_env, body_locals, body_writes, "", "", types, depth)
         var cand = if step1.0 { entry_env.join(step1.1) } else { entry_env.clone_env() }
@@ -302,9 +303,9 @@ pure fn coupled_stmts_are_pure_acyclic(
     stmts List[syntax.StmtId],
     v_name Text,
     u_name Text,
-    in_wrap Bool,
-    depth Int
-) Bool {
+    in_wrap bool,
+    depth int
+) bool {
     if depth > 12 {
         return false
     }
@@ -384,10 +385,10 @@ pure fn coupled_expr_is_pure_acyclic(
     eid syntax.ExprId,
     v_name Text,
     u_name Text,
-    in_wrap Bool,
-    allow_wrap Bool,
-    depth Int
-) Bool {
+    in_wrap bool,
+    allow_wrap bool,
+    depth int
+) bool {
     if depth > 12 {
         return false
     }
@@ -437,7 +438,7 @@ pure fn coupled_expr_is_pure_acyclic(
 }
 
 /// Extracts constant non-negative increment `c` from either `v += c` or `v = v + c` (or `v = c + v`).
-pure fn coupled_assign_const_inc(arena syntax.AstArena, s syntax.StmtNode, target Text) Option[Int] {
+pure fn coupled_assign_const_inc(arena syntax.AstArena, s syntax.StmtNode, target Text) Option[int] {
     if s.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
         match eval_const_int_expr(arena, s.expr, 0) {
             Some(c) => if c >= 0 { Some(c) } else { None }
@@ -482,7 +483,7 @@ pure fn coupled_assign_const_inc(arena syntax.AstArena, s syntax.StmtNode, targe
 
 /// Computes a sound syntactic upper bound on the net non-negative increment of `v` across one execution
 /// of pure acyclic `stmts`. Fails closed (`None`) on any shadowing, unknown expression, or non-additive write.
-pure fn coupled_max_const_inc(arena syntax.AstArena, stmts List[syntax.StmtId], v Text, depth Int) Option[Int] {
+pure fn coupled_max_const_inc(arena syntax.AstArena, stmts List[syntax.StmtId], v Text, depth int) Option[int] {
     if depth > 12 {
         return None
     }
@@ -577,7 +578,7 @@ pure fn coupled_max_const_inc(arena syntax.AstArena, stmts List[syntax.StmtId], 
 
 /// Computes a sound syntactic lower bound on the guaranteed unconditional increment of `u` across
 /// one non-exiting execution of pure acyclic `stmts`. Fails closed (`None`) on any shadowing or branch write.
-pure fn coupled_min_uncond_inc(arena syntax.AstArena, stmts List[syntax.StmtId], u Text) Option[Int] {
+pure fn coupled_min_uncond_inc(arena syntax.AstArena, stmts List[syntax.StmtId], u Text) Option[int] {
     var total = 0
     var i = 0
     while i < stmts.len() {
@@ -624,11 +625,11 @@ pure fn coupled_min_uncond_inc(arena syntax.AstArena, stmts List[syntax.StmtId],
 }
 
 /// Helper: returns `true` iff `eid` is syntactically `<param> - 1` (not in wrapping mode).
-pure fn expr_is_param_minus_one(arena syntax.AstArena, eid syntax.ExprId, param Text) Bool {
+pure fn expr_is_param_minus_one(arena syntax.AstArena, eid syntax.ExprId, param Text) bool {
     expr_is_param_minus_one_d(arena, eid, param, 0)
 }
 
-pure fn expr_is_param_minus_one_d(arena syntax.AstArena, eid syntax.ExprId, param Text, depth Int) Bool {
+pure fn expr_is_param_minus_one_d(arena syntax.AstArena, eid syntax.ExprId, param Text, depth int) bool {
     if depth > 16 || !eid.is_some() { return false }
     match arena_get_expr(arena, eid) {
         Some(en) => {
@@ -662,7 +663,7 @@ pure fn expr_is_param_minus_one_d(arena syntax.AstArena, eid syntax.ExprId, para
 }
 
 /// Helper: checks whether a condition tests `param <= 0` / `param < 1` (false when `param >= 1`).
-pure fn cond_is_nonpos_param(arena syntax.AstArena, eid syntax.ExprId, param Text) Bool {
+pure fn cond_is_nonpos_param(arena syntax.AstArena, eid syntax.ExprId, param Text) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
@@ -684,7 +685,7 @@ pure fn cond_is_nonpos_param(arena syntax.AstArena, eid syntax.ExprId, param Tex
 }
 
 /// Helper: checks whether a condition tests `param > 0` / `param >= 1` (true when `param >= 1`).
-pure fn cond_is_pos_param(arena syntax.AstArena, eid syntax.ExprId, param Text) Bool {
+pure fn cond_is_pos_param(arena syntax.AstArena, eid syntax.ExprId, param Text) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
@@ -719,7 +720,7 @@ pure fn precompute_verified_pos_dec_fns(arena syntax.AstArena) List[Text] {
             let p = d.params[0].name
             let p_is_int = if d.params[0].ty.is_some() {
                 let tidx = d.params[0].ty.raw() - 1
-                tidx >= 0 && tidx < arena.types.len() && is_canon_i64_ty(arena.types[tidx].name)
+                tidx >= 0 && tidx < arena.types.len() && canonical_prim_type_name(arena.types[tidx].name).match("Int" | "Int64")
             } else {
                 false
             }
@@ -851,7 +852,7 @@ impl L0Verifier {
         arg_ivs List[Interval],
         inout env L0Env,
         types TypeTable
-    ) (Bool, Bool, Interval) {
+    ) (bool, bool, Interval) {
         let np = psum.param_names.len()
         if en.args.len() != np || arg_ivs.len() != np {
             return (false, false, Interval.top())
@@ -1171,7 +1172,7 @@ impl L0Verifier {
 
         // 2. Pre-compute substituted post-call transitions & intervals BEFORE invalidation
         var out_keys List[Text] = []
-        var out_has_lin List[Bool] = []
+        var out_has_lin List[bool] = []
         var out_lins List[LinExpr] = []
         var out_ivs List[Interval] = []
         ti = 0
@@ -1276,7 +1277,7 @@ impl L0Verifier {
         eid syntax.ExprId,
         env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) Parity {
         if depth > 16 || !eid.is_some() { return Parity.Unknown }
         match eval_const_int_in_env(arena, eid, env, 0) {

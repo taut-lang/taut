@@ -9,7 +9,7 @@ import taut_ai.layers
 
 @test
 fn test_optim_ftdd_muon_config_and_ortho_shapes() {
-    let nan32 Float32 = 0.0f32 / 0.0f32
+    let nan32 f32 = 0.0f32 / 0.0f32
     let base = MuonConfig.default_cfg()
     testing.assert_eq(base.ns_steps, 5, "default ns_steps == 5")
 
@@ -37,7 +37,7 @@ fn test_optim_ftdd_muon_config_and_ortho_shapes() {
             testing.assert_eq(st.step_count, 0, "initial step_count == 0")
 
             // Tall 6x3 matrix: O^T O ~= I_3
-            let tall List[Float32] = [
+            let tall List[f32] = [
                 1.2f32, -0.3f32, 0.5f32,
                 -0.4f32, 1.5f32, 0.2f32,
                 0.7f32, 0.1f32, -1.1f32,
@@ -87,7 +87,7 @@ fn test_optim_ftdd_muon_config_and_ortho_shapes() {
 
 @test
 fn test_optim_ftdd_fail_closed_nan_and_vector_fallbacks() {
-    let nan32 Float32 = 0.0f32 / 0.0f32
+    let nan32 f32 = 0.0f32 / 0.0f32
     let cfg = MuonConfig.default_cfg()
     testing.assert_true(MuonState.new(cfg, 0, 4).is_err(), "rows=0 rejected")
     testing.assert_true(MuonState.new(cfg, 4, 257).is_err(), "cols=257 rejected")
@@ -96,13 +96,13 @@ fn test_optim_ftdd_fail_closed_nan_and_vector_fallbacks() {
     match MuonState.new(cfg, 2, 2, 4) {
         Ok(st_init) => {
             var st = st_init
-            var w List[Float32] = [1.0f32, -1.0f32, 0.5f32, -0.5f32]
-            let g_bad List[Float32] = [0.1f32, nan32, 0.1f32, 0.1f32]
+            var w List[f32] = [1.0f32, -1.0f32, 0.5f32, -0.5f32]
+            let g_bad List[f32] = [0.1f32, nan32, 0.1f32, 0.1f32]
             testing.assert_true(st.step_matrix(w, g_bad, 2, 2).is_err(), "step_matrix rejects NaN grad")
             testing.assert_true(st.step_vector(w, g_bad).is_err(), "step_vector rejects NaN grad")
             testing.assert_eq(w.len(), 4, "failed step preserves weight length")
 
-            let g_ok List[Float32] = [2.0f32, -2.0f32, 1.0f32, -1.0f32]
+            let g_ok List[f32] = [2.0f32, -2.0f32, 1.0f32, -1.0f32]
             if w.len() == 4 {
                 let before_sq = layers.dot_slice(w, 0, w, 0, 4)
                 testing.assert_true(st.step_vector(w, g_ok).is_ok(), "AdamW step_vector succeeds")
@@ -121,8 +121,8 @@ fn test_optim_ftdd_fail_closed_nan_and_vector_fallbacks() {
     match MuonState.new(sgd_cfg, 2, 2, 4) {
         Ok(st_init) => {
             var st = st_init
-            var w List[Float32] = [2.0f32, -2.0f32, 1.0f32, -1.0f32]
-            let g List[Float32] = [4.0f32, -4.0f32, 2.0f32, -2.0f32]
+            var w List[f32] = [2.0f32, -2.0f32, 1.0f32, -1.0f32]
+            let g List[f32] = [4.0f32, -4.0f32, 2.0f32, -2.0f32]
             if w.len() == 4 {
                 let before_sq = layers.dot_slice(w, 0, w, 0, 4)
                 testing.assert_true(st.step_vector_at(w, g, 0, 0, 4, 1.0f32, true).is_ok(), "SGD step_vector_at succeeds")

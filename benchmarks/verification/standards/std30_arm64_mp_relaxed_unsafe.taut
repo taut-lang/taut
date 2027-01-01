@@ -23,14 +23,14 @@ pub enum MpRelRej {
 }
 
 pub record MpRelState {
-    buf_data Int
-    buf_flag Bool
-    vis_data Int
-    vis_flag Bool
-    pc0 Int
-    pc1 Int
-    obs_data Int
-    where (buf_data == 0 || buf_data == 42)
+    buf_data int
+    buf_flag bool
+    vis_data int
+    vis_flag bool
+    pc0 int
+    pc1 int
+    obs_data int
+        where (buf_data == 0 || buf_data == 42)
         && (vis_data == 0 || vis_data == 42)
         && (obs_data == 0 || obs_data == 42)
         && 0 <= pc0 && pc0 <= 2
@@ -62,7 +62,7 @@ pub pure fn mp_rel_evs(s MpRelState) List[MpRelEv] {
 
 // Safety property: once Consumer observed `flag == 1` and read `data`, it MUST see 42.
 // Violated under ARMv8/C11 Relaxed when `PropagateFlag` overtakes `PropagateData`!
-pub pure fn inv_mp_relaxed_data_visible(s MpRelState) Bool {
+pub pure fn inv_mp_relaxed_data_visible(s MpRelState) bool {
     !(s.pc1 == 2 && s.obs_data != 42)
 }
 

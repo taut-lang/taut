@@ -25,7 +25,7 @@ pub fn new_pg_pool(
 ) pool.DbPool[postgres.PgClient] {
     pool.DbPool[postgres.PgClient].new(
         cfg,
-        || {
+            || {
             match postgres.PgClient.connect_with_timeouts(
                 host_port,
                 user,

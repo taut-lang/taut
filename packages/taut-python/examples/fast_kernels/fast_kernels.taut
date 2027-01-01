@@ -7,7 +7,7 @@ import std.ffi
 import taut_python as py
 
 /// Verified iterative Fibonacci kernel (`0 <= n <= 92`, fits strictly in signed 64-bit `Int`).
-pub pure fn fib_core(n Int) Int
+pub pure fn fib_core(n int) int
     requires 0 <= n && n <= 92
     ensures result >= 0
 {
@@ -30,7 +30,7 @@ pub pure fn fib_core(n Int) Int
 }
 
 /// Python `fast_kernels.fib(n: int) -> int` (`METH_O`).
-fn py_fib(_self Ptr[UInt8], arg Ptr[UInt8]) Ptr[UInt8] {
+fn py_fib(_self Ptr[u8], arg Ptr[u8]) Ptr[u8] {
     let n = match py.PyObject.borrowed_to_int(arg) {
         Ok(v) => v
         Err(_) => { return py.Python.raise_type_error("fib(n) expects an int") }
@@ -42,7 +42,7 @@ fn py_fib(_self Ptr[UInt8], arg Ptr[UInt8]) Ptr[UInt8] {
 }
 
 /// Python `fast_kernels.sum_i64_buf(buf) -> int` (`METH_O`, zero-copy contiguous `Int64` buffer).
-fn py_sum_i64_buf(_self Ptr[UInt8], arg Ptr[UInt8]) Ptr[UInt8] {
+fn py_sum_i64_buf(_self Ptr[u8], arg Ptr[u8]) Ptr[u8] {
     let view = match py.PyBufferView.acquire_raw(arg, false) {
         Ok(v) => v
         Err(e) => { return py.Python.raise_type_error(e) }
@@ -58,7 +58,7 @@ fn py_sum_i64_buf(_self Ptr[UInt8], arg Ptr[UInt8]) Ptr[UInt8] {
     while i < n
         invariant 0 <= i && i <= n
     {
-        let v = unsafe { ptr.add(i).read() }.as(Int)
+        let v = unsafe { ptr.add(i).read() }.as(int)
         acc = acc.wrapping_add(v)
         i += 1
     }
@@ -67,7 +67,7 @@ fn py_sum_i64_buf(_self Ptr[UInt8], arg Ptr[UInt8]) Ptr[UInt8] {
 }
 
 /// Python `fast_kernels.dot_f64_buf(x, y) -> float` (`METH_VARARGS`, zero-copy `Float64` dot product).
-fn py_dot_f64_buf(_self Ptr[UInt8], raw_args Ptr[UInt8]) Ptr[UInt8] {
+fn py_dot_f64_buf(_self Ptr[u8], raw_args Ptr[u8]) Ptr[u8] {
     let args = py.PyArgs.from_raw(raw_args)
     if args.len() != 2 {
         return py.Python.raise_type_error("dot_f64_buf(x, y) expects exactly 2 arguments")
@@ -108,7 +108,7 @@ fn py_dot_f64_buf(_self Ptr[UInt8], raw_args Ptr[UInt8]) Ptr[UInt8] {
 
 /// Python `fast_kernels.saxpy_f64_buf(a: float, x, y) -> None` (`METH_VARARGS`).
 /// Computes `y[i] = a * x[i] + y[i]` zero-copy in-place on `Float64` buffers.
-fn py_saxpy_f64_buf(_self Ptr[UInt8], raw_args Ptr[UInt8]) Ptr[UInt8] {
+fn py_saxpy_f64_buf(_self Ptr[u8], raw_args Ptr[u8]) Ptr[u8] {
     let args = py.PyArgs.from_raw(raw_args)
     if args.len() != 3 {
         return py.Python.raise_type_error("saxpy_f64_buf(a, x, y) expects exactly 3 arguments")
@@ -159,7 +159,7 @@ fn py_saxpy_f64_buf(_self Ptr[UInt8], raw_args Ptr[UInt8]) Ptr[UInt8] {
 
 /// Python `fast_kernels.xor_bytes_buf(buf, key: int) -> None` (`METH_VARARGS`).
 /// XORs every byte of writable buffer `buf` in-place with `key & 0xFF` zero-copy.
-fn py_xor_bytes_buf(_self Ptr[UInt8], raw_args Ptr[UInt8]) Ptr[UInt8] {
+fn py_xor_bytes_buf(_self Ptr[u8], raw_args Ptr[u8]) Ptr[u8] {
     let args = py.PyArgs.from_raw(raw_args)
     if args.len() != 2 {
         return py.Python.raise_type_error("xor_bytes_buf(buf, key) expects exactly 2 arguments")
@@ -192,8 +192,8 @@ fn py_xor_bytes_buf(_self Ptr[UInt8], raw_args Ptr[UInt8]) Ptr[UInt8] {
     while i < n
         invariant 0 <= i && i <= n
     {
-        let b = (unsafe { ptr.add(i).read() }.as(Int)) ^ mask
-        unsafe { ptr.add(i).write((b & 255).as(UInt8)) }
+        let b = (unsafe { ptr.add(i).read() }.as(int)) ^ mask
+        unsafe { ptr.add(i).write((b & 255).as(u8)) }
         i += 1
     }
     view.release()
@@ -202,7 +202,7 @@ fn py_xor_bytes_buf(_self Ptr[UInt8], raw_args Ptr[UInt8]) Ptr[UInt8] {
 
 /// Native CPython extension entrypoint (`PyInit_fast_kernels`) exported directly from pure Taut.
 @ffi.export("PyInit_fast_kernels")
-pub fn py_init_fast_kernels() Ptr[UInt8] {
+pub fn py_init_fast_kernels() Ptr[u8] {
     let builder = py.PyModuleBuilder.new(
         "fast_kernels",
         "Zero-copy native Python kernels compiled from Taut"

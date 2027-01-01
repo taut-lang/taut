@@ -10,18 +10,18 @@ import taut_compiler.syntax
 /// Pre-resolved `@embed("<rel_path>")` const byte-length entry for L0 bounds-check elimination.
 pub record EmbedLenEntry {
     pub name     Text
-    pub byte_len Int
+    pub byte_len int
 }
 
 /// Verification pipeline options (`max_z3_per_fn == 0` disables budget gating; `ptr_width_bits` in `{32, 64}`).
 pub record VerifyOptions {
-    pub strict_overflow          Bool
-    pub max_z3_per_fn            Int
-    pub ptr_width_bits           Int
+    pub strict_overflow          bool
+    pub max_z3_per_fn            int
+    pub ptr_width_bits           int
     pub embed_lens               List[EmbedLenEntry]
     pub lean_pkgs                List[LeanPkgInput]
-    pub is_defining_std_proof_pkg Bool
-    pub no_runtime               Bool
+    pub is_defining_std_proof_pkg bool
+    pub no_runtime               bool
 }
 
 impl VerifyOptions {
@@ -49,7 +49,7 @@ impl VerifyOptions {
         }
     }
 
-    pub pure fn with_max_z3_per_fn(self, limit Int) VerifyOptions
+    pub pure fn with_max_z3_per_fn(self, limit int) VerifyOptions
         ensures result.max_z3_per_fn >= 0
     {
         VerifyOptions {
@@ -63,7 +63,7 @@ impl VerifyOptions {
         }
     }
 
-    pub pure fn with_ptr_width_bits(self, bits Int) VerifyOptions
+    pub pure fn with_ptr_width_bits(self, bits int) VerifyOptions
         ensures result.ptr_width_bits == 32 || result.ptr_width_bits == 64
     {
         if bits == 32 {
@@ -100,7 +100,7 @@ impl VerifyOptions {
         }
     }
 
-    pub pure fn with_no_runtime(self, no_runtime Bool) VerifyOptions
+    pub pure fn with_no_runtime(self, no_runtime bool) VerifyOptions
         ensures result.no_runtime == no_runtime
     {
         VerifyOptions {
@@ -116,13 +116,13 @@ impl VerifyOptions {
 }
 
 impl L0Verifier {
-    pub pure fn with_max_z3_per_fn(inout self, limit Int)
+    pub pure fn with_max_z3_per_fn(inout self, limit int)
         ensures self.max_z3_per_fn >= 0
     {
         self.max_z3_per_fn = if limit < 0 { 0 } else { limit }
     }
 
-    pure fn with_target_ptr_width(inout self, bits Int) {
+    pure fn with_target_ptr_width(inout self, bits int) {
         self.ptr_width_bits = if bits == 32 { 32 } else { 64 }
     }
 
@@ -166,7 +166,7 @@ impl L0Verifier {
                                         self.add_diag(
                                             DiagCode.E0414,
                                             "unsafe or malformed `@" ++ a.path ++ "` path `" ++ en.text
-                                            ++ "` (absolute paths, backslashes, and `..` traversal are forbidden)",
+                                                ++ "` (absolute paths, backslashes, and `..` traversal are forbidden)",
                                             "use a normalized relative path inside the declaring package directory",
                                             en.span
                                         )
@@ -198,10 +198,74 @@ impl L0Verifier {
         {
             let e = self.embed_lens[i]
             if !e.name.is_empty() && e.byte_len >= 0 {
-                env.set_len(e.name, Interval.point(e.byte_len))
+                let pt = Interval.point(e.byte_len)
+                env.set_len(e.name, pt)
+                env.set(e.name ++ ".len", pt)
             }
             i = v_inc(i)
         }
+    }
+
+    /// Returns unsigned integer bit-width (`8`, `16`, `32`, `64`) for `head`, or `0` if signed/other.
+    pure fn unsigned_shl_bits(self, head Text) int {
+        let ch = canonical_prim_type_name(head)
+        if ch == "UInt64" { return 64 }
+        if ch == "USize" { return if self.ptr_width_bits == 32 { 32 } else { 64 } }
+        if ch == "UInt32" { return 32 }
+        if ch == "UInt16" { return 16 }
+        if ch == "UInt8" || ch == "Byte" { return 8 }
+        0
+    }
+
+    /// Soundly proves unsigned `a << b` does not shift out any 1-bit or exceed shift width `bits`.
+    pure fn unsigned_shl_fits(a Interval, b Interval, bits int) bool {
+        if a.empty || b.empty || a.lo < 0 || b.lo < 0 || b.hi >= bits {
+            return false
+        }
+        if b.hi == 0 {
+            return true
+        }
+        if bits == 64 {
+            if b.hi == 1 {
+                return a.hi <= VERIFY_I64_MAX
+            }
+            let rem = 64 - b.hi
+            if rem >= 1 && rem <= 62 {
+                let max_a = (1 << rem) - 1
+                return a.hi <= max_a
+            }
+            return false
+        }
+        let rem = bits - b.hi
+        if rem >= 1 && rem <= 31 {
+            let max_a = (1 << rem) - 1
+            return a.hi <= max_a
+        }
+        false
+    }
+
+    /// Returns `true` iff `eid` is statically boolean-typed (`bool` literal, comparison/logical op, `!`, or `TyBool`).
+    pure fn expr_is_bool_typed(self, arena syntax.AstArena, eid syntax.ExprId, types TypeTable) bool {
+        match arena_get_expr(arena, eid) {
+            Some(ln) => {
+                if ln.kind.tag() == syntax.ExprKind.ExBool.tag() { return true }
+                if ln.kind.tag() == syntax.ExprKind.ExUnary.tag()
+                    && ln.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+                    return true
+                }
+                if ln.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                    && ln.bin_op.match(
+                    syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe
+                        | syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe
+                        | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                        | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr
+                ) {
+                    return true
+                }
+            }
+            None => {}
+        }
+        types.get(self.infer_l0_ty_id(arena, eid, types, 0)).kind.tag() == TyKind.TyBool.tag()
     }
 }
 
@@ -210,7 +274,7 @@ impl L0Verifier {
 // ============================================================================
 
 /// Closed classification of top-level executable `fn main()` return types (0 `_ =>` wildcards).
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 @derive(Eq)
 pub enum MainReturnKind {
     MainUnit       = 0
@@ -221,7 +285,7 @@ pub enum MainReturnKind {
 }
 
 impl MainReturnKind {
-    pub pure fn is_valid_hosted(self) Bool
+    pub pure fn is_valid_hosted(self) bool
         ensures result == (self.tag() <= 3u8)
     {
         match self {
@@ -231,7 +295,7 @@ impl MainReturnKind {
         }
     }
 
-    pub pure fn is_valid_freestanding(self) Bool
+    pub pure fn is_valid_freestanding(self) bool
         ensures result == (self.tag() <= 1u8)
     {
         match self {
@@ -240,7 +304,7 @@ impl MainReturnKind {
         }
     }
 
-    pub pure fn is_result_mode(self) Bool
+    pub pure fn is_result_mode(self) bool
         ensures result == (self.tag() == 2u8 || self.tag() == 3u8)
     {
         match self {
@@ -249,7 +313,7 @@ impl MainReturnKind {
         }
     }
 
-    pub pure fn is_valid_for_mode(self, hosted Bool) Bool
+    pub pure fn is_valid_for_mode(self, hosted bool) bool
         ensures hosted => result == (self.tag() <= 3u8)
         ensures !hosted => result == (self.tag() <= 1u8)
     {
@@ -276,14 +340,14 @@ impl TypeTable {
         match t.kind {
             TyKind.TyUnit => MainReturnKind.MainUnit
             TyKind.TyInt | TyKind.TyInt32 | TyKind.TyInt64 => {
-                if t.name == "ISize" { MainReturnKind.MainInvalid } else { MainReturnKind.MainInt }
+                if canonical_prim_type_name(t.name) == "ISize" { MainReturnKind.MainInvalid } else { MainReturnKind.MainInt }
             }
             TyKind.TyResult => {
                 let ok_t = self.get(t.elem)
                 match ok_t.kind {
                     TyKind.TyUnit => MainReturnKind.MainResultUnit
                     TyKind.TyInt | TyKind.TyInt32 | TyKind.TyInt64 => {
-                        if ok_t.name == "ISize" { MainReturnKind.MainInvalid } else { MainReturnKind.MainResultInt }
+                        if canonical_prim_type_name(ok_t.name) == "ISize" { MainReturnKind.MainInvalid } else { MainReturnKind.MainResultInt }
                     }
                     TyKind.TyUnknown | TyKind.TyBool | TyKind.TyInt8 | TyKind.TyInt16 | TyKind.TyUInt8
                         | TyKind.TyUInt16 | TyKind.TyUInt32 | TyKind.TyUInt64 | TyKind.TyFloat | TyKind.TyFloat32
@@ -307,7 +371,7 @@ pure fn format_main_ret_type_name(
     types TypeTable,
     ret_ast syntax.TypeId,
     ret_tid SemTypeId,
-    depth Int
+    depth int
 ) Text
     ensures result.len() >= 0
 {
@@ -350,7 +414,7 @@ pure fn format_main_ret_type_name(
     if t.name.is_empty() { "Any" } else { t.name }
 }
 
-pure fn ast_type_is_empty_unit_tuple(arena syntax.AstArena, tid syntax.TypeId) Bool {
+pure fn ast_type_is_empty_unit_tuple(arena syntax.AstArena, tid syntax.TypeId) bool {
     if !tid.is_some() { return false }
     let idx = tid.raw() - 1
     if idx < 0 || idx >= arena.types.len() { return false }
@@ -407,7 +471,7 @@ impl MainReturnValidator {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         types TypeTable,
-        hosted Bool,
+        hosted bool,
         inout diags List[Diag]
     )
         ensures diags.len() >= old(diags.len())
@@ -440,7 +504,7 @@ impl MainReturnValidator {
                                 diags.push(Diag.new(
                                         DiagCode.E0205,
                                         "freestanding/`--no-runtime` `main()` cannot return `" ++ rname
-                                        ++ "` (requires hosted `stderr` runtime)",
+                                            ++ "` (requires hosted `stderr` runtime)",
                                         "use `fn main()` or `fn main() Int` in freestanding/`--no-runtime` mode",
                                         d.span
                                 ))
@@ -459,5 +523,52 @@ impl MainReturnValidator {
             }
             i = v_inc(i)
         }
+    }
+}
+
+impl Resolver {
+    pure fn resolve_assoc_const_or_enum_count(self, owner Text, name Text) Option[SemTypeId] {
+        match self.types.find_assoc_const(owner, name) {
+            Some(ac) => Some(ac.ty)
+            None => if name == "COUNT" {
+                match self.types.find_enum(owner) {
+                    Some(einfo) => if !list_has_text(einfo.variants, "COUNT") { Some(self.types.ty_int()) } else { None }
+                    None => None
+                }
+            } else { None }
+        }
+    }
+
+    pure fn resolve_embed_dir_method_ty(inout self, recv_name Text, mname Text) Option[SemTypeId] {
+        if recv_name != "EmbedDir" { return None }
+        if mname == "get" {
+            let u8_id = self.types.lookup_named_type("UInt8")
+            let sp_id = self.types.intern_compound(TyKind.TyRecord, "Span", u8_id, self.types.ty_unknown())
+            return Some(self.types.intern_compound(TyKind.TyOption, "Option", sp_id, self.types.ty_unknown()))
+        }
+        if mname.match("has" | "contains" | "is_empty") { return Some(self.types.ty_bool()) }
+        if mname.match("entries" | "keys") {
+            return Some(self.types.intern_compound(TyKind.TyList, "List", self.types.ty_text(), self.types.ty_unknown()))
+        }
+        None
+    }
+}
+
+pub record AssocConstInfo {
+    pub owner Text
+    pub name  Text
+    pub ty    SemTypeId
+    pub expr  syntax.ExprId
+}
+
+impl TypeTable {
+    pub pure fn find_assoc_const(self, owner Text, name Text) Option[AssocConstInfo] {
+        var i = 0
+        while i < self.assoc_consts.len() {
+            let ac = self.assoc_consts[i]
+            if ac.owner == owner && ac.name == name { return Some(ac) }
+            i = v_inc(i)
+        }
+        None
     }
 }

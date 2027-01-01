@@ -36,19 +36,19 @@ tautc verify-proofs --pins proofs/pins.txt --root .
 import std.verify
 
 @verify.gate
-pub pure fn auth_check(token_id Int) Bool {
+pub pure fn auth_check(token_id int) bool {
     token_id > 0
 }
 
 @verify.requires_gate(auth_check)
-pub pure fn privileged_op(token_id Int) Int
+pub pure fn privileged_op(token_id int) int
     requires token_id > 0
     ensures result == token_id
 {
     token_id
 }
 
-pub pure fn audited_entry(token_id Int) Option[Int] {
+pub pure fn audited_entry(token_id int) Option[int] {
     if auth_check(token_id) && token_id > 0 {
         Some(privileged_op(token_id))
     } else {

@@ -19,14 +19,14 @@ pub enum AbqlRej {
 
 // 2-thread ABQL over ring of size N=2 (slot0, slot1): initially slot0=1 (granted), slot1=0
 pub record AbqlState {
-    next_slot Int
-    s0 Int
-    s1 Int
-    pc0 Int // 0=idle, 1=waiting, 2=in_cs
-    tok0 Int
-    pc1 Int
-    tok1 Int
-    where (next_slot == 0 || next_slot == 1)
+    next_slot int
+    s0 int
+    s1 int
+    pc0 int // 0=idle, 1=waiting, 2=in_cs
+    tok0 int
+    pc1 int
+    tok1 int
+        where (next_slot == 0 || next_slot == 1)
         && (s0 == 0 || s0 == 1) && (s1 == 0 || s1 == 1)
         && 0 <= pc0 && pc0 <= 2 && 0 <= pc1 && pc1 <= 2
         && (tok0 == 0 || tok0 == 1) && (tok1 == 0 || tok1 == 1)
@@ -40,7 +40,7 @@ pub pure fn abql_evs(_s AbqlState) List[AbqlEv] {
     [T0AcquireTicket, T0EnterCS, T0Release, T1AcquireTicket, T1EnterCS, T1Release]
 }
 
-pub pure fn inv_abql_mutex(s AbqlState) Bool {
+pub pure fn inv_abql_mutex(s AbqlState) bool {
     !(s.pc0 == 2 && s.pc1 == 2)
 }
 
@@ -87,4 +87,4 @@ impl StateMachine for AbqlState {
     }
 }
 
-pub fn main() Int { 0 }
+pub fn main() int { 0 }

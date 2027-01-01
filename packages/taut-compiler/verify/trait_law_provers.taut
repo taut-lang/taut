@@ -12,7 +12,7 @@ import taut_compiler.syntax
 // 1. Structural Field Analysis Helpers (0 `_ =>` wildcards)
 // ============================================================================
 
-pure fn law_expr_is_bool_shape(arena syntax.AstArena, eid syntax.ExprId) Bool {
+pure fn law_expr_is_bool_shape(arena syntax.AstArena, eid syntax.ExprId) bool {
     match arena_get_expr(arena, eid) {
         Some(en) => {
             if en.kind.tag() == syntax.ExprKind.ExBool.tag()
@@ -26,8 +26,8 @@ pure fn law_expr_is_bool_shape(arena syntax.AstArena, eid syntax.ExprId) Bool {
             if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
                 return en.bin_op.match(
                     syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
-                    | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
-                    | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr
+                        | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                        | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr
                 )
             }
             false
@@ -43,7 +43,7 @@ pure fn collect_eq_guaranteed_fields_expr(
     p0 Text,
     p1 Text,
     inout fields List[Text],
-    depth Int
+    depth int
 ) {
     if depth > 12 || !eid.is_some() { return }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
@@ -66,7 +66,7 @@ pure fn collect_eq_guaranteed_fields_expr(
                             && rf.kind.tag() == syntax.ExprKind.ExField.tag()
                             && lf.text == rf.text
                             && ((expr_is_ident_named(arena, lf.lhs, p0) && expr_is_ident_named(arena, rf.lhs, p1))
-                            || (expr_is_ident_named(arena, lf.lhs, p1) && expr_is_ident_named(arena, rf.lhs, p0))) {
+                                || (expr_is_ident_named(arena, lf.lhs, p1) && expr_is_ident_named(arena, rf.lhs, p0))) {
                             if !list_has_text(fields, lf.text) {
                                 fields.push(lf.text)
                             }
@@ -86,7 +86,7 @@ pure fn collect_eq_guaranteed_fields_expr(
                         && rf.kind.tag() == syntax.ExprKind.ExField.tag()
                         && lf.text == rf.text
                         && ((expr_is_ident_named(arena, lf.lhs, p0) && expr_is_ident_named(arena, rf.lhs, p1))
-                        || (expr_is_ident_named(arena, lf.lhs, p1) && expr_is_ident_named(arena, rf.lhs, p0))) {
+                            || (expr_is_ident_named(arena, lf.lhs, p1) && expr_is_ident_named(arena, rf.lhs, p0))) {
                         if !list_has_text(fields, lf.text) {
                             fields.push(lf.text)
                         }
@@ -100,7 +100,7 @@ pure fn collect_eq_guaranteed_fields_expr(
 }
 
 /// Checks if `eid` is purely a conjunction of transitive field equalities `self.f == other.f` (or `true`).
-pure fn expr_is_conj_of_field_eqs(arena syntax.AstArena, eid syntax.ExprId, p0 Text, p1 Text, depth Int) Bool {
+pure fn expr_is_conj_of_field_eqs(arena syntax.AstArena, eid syntax.ExprId, p0 Text, p1 Text, depth int) bool {
     if depth > 12 || !eid.is_some() { return false }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return false } }
     if en.kind.tag() == syntax.ExprKind.ExBool.tag() && en.text == "true" { return true }
@@ -120,7 +120,7 @@ pure fn expr_is_conj_of_field_eqs(arena syntax.AstArena, eid syntax.ExprId, p0 T
                             && rf.kind.tag() == syntax.ExprKind.ExField.tag()
                             && lf.text == rf.text
                             && ((expr_is_ident_named(arena, lf.lhs, p0) && expr_is_ident_named(arena, rf.lhs, p1))
-                            || (expr_is_ident_named(arena, lf.lhs, p1) && expr_is_ident_named(arena, rf.lhs, p0)))
+                                || (expr_is_ident_named(arena, lf.lhs, p1) && expr_is_ident_named(arena, rf.lhs, p0)))
                     }
                     None => { return false }
                 }
@@ -136,7 +136,7 @@ pure fn expr_is_conj_of_field_eqs(arena syntax.AstArena, eid syntax.ExprId, p0 T
                         && rf.kind.tag() == syntax.ExprKind.ExField.tag()
                         && lf.text == rf.text
                         && ((expr_is_ident_named(arena, lf.lhs, p0) && expr_is_ident_named(arena, rf.lhs, p1))
-                        || (expr_is_ident_named(arena, lf.lhs, p1) && expr_is_ident_named(arena, rf.lhs, p0)))
+                            || (expr_is_ident_named(arena, lf.lhs, p1) && expr_is_ident_named(arena, rf.lhs, p0)))
                 }
                 None => { return false }
             }
@@ -147,7 +147,7 @@ pure fn expr_is_conj_of_field_eqs(arena syntax.AstArena, eid syntax.ExprId, p0 T
 }
 
 /// Checks if `md` is a structural enum variant equality `match self { V(a) => match other { V(b) => a == b, _ => false } }`.
-pure fn eq_body_is_structural_enum_match(arena syntax.AstArena, md syntax.DeclNode) Bool {
+pure fn eq_body_is_structural_enum_match(arena syntax.AstArena, md syntax.DeclNode) bool {
     if len(md.params) != 2 { return false }
     let be = trait_law_body_expr(arena, md.body)
     let en = match arena_get_expr(arena, be) { Some(n) => n, None => { return false } }
@@ -184,8 +184,8 @@ pure fn collect_self_field_reads_expr(
     eid syntax.ExprId,
     self_nm Text,
     inout read_fields List[Text],
-    inout saw_opaque_self Bool,
-    depth Int
+    inout saw_opaque_self bool,
+    depth int
 ) {
     if depth > 20 || !eid.is_some() { return }
     let en = match arena_get_expr(arena, eid) { Some(n) => n, None => { return } }
@@ -265,8 +265,8 @@ pure fn collect_self_field_reads_stmts(
     stmts List[syntax.StmtId],
     self_nm Text,
     inout read_fields List[Text],
-    inout saw_opaque_self Bool,
-    depth Int
+    inout saw_opaque_self bool,
+    depth int
 ) {
     if depth > 20 { return }
     let d1 = v_inc(depth)
@@ -353,7 +353,7 @@ impl L0Verifier {
         env L0Env,
         pnames List[Text],
         types TypeTable,
-        splits Int
+        splits int
     ) AtomicCheckRes {
         if splits >= 8 {
             return AtomicCheckRes.unsupported("inlined law exceeded path-split depth limit (fail-closed)")
@@ -519,7 +519,7 @@ impl L0Verifier {
         target_ty Text,
         types TypeTable,
         impl_sp syntax.Span
-    ) Bool {
+    ) bool {
         if target_type_is_reflexive_builtin(target_ty, types)
             || record_has_derived_reflexive_eq(arena, target_ty, types) {
             self.add_proof(
@@ -535,7 +535,7 @@ impl L0Verifier {
                     self.add_diag(
                         DiagCode.E0411,
                         "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                        ++ "`: concrete `eq` lacks verifiable body",
+                            ++ "`: concrete `eq` lacks verifiable body",
                         "implement transitive `pure fn eq(self, other " ++ target_ty ++ ") Bool`",
                         impl_sp
                     )
@@ -600,7 +600,7 @@ impl L0Verifier {
                 self.add_diag(
                     code,
                     "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates `@verify.law " ++ law.name
-                    ++ "` (transitivity `x.eq(y) && y.eq(z) => x.eq(z)` failed: " ++ chk.detail ++ ")",
+                        ++ "` (transitivity `x.eq(y) && y.eq(z) => x.eq(z)` failed: " ++ chk.detail ++ ")",
                     "ensure `eq` defines a transitive equivalence relation",
                     impl_sp
                 )
@@ -610,7 +610,7 @@ impl L0Verifier {
                 self.add_diag(
                     DiagCode.E0411,
                     "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                    ++ "`: missing concrete `eq` implementation",
+                        ++ "`: missing concrete `eq` implementation",
                     "implement transitive `eq(self, other " ++ target_ty ++ ") Bool`",
                     impl_sp
                 )
@@ -628,7 +628,7 @@ impl L0Verifier {
         target_ty Text,
         types TypeTable,
         impl_sp syntax.Span
-    ) Bool {
+    ) bool {
         if target_type_is_reflexive_builtin(target_ty, types) {
             return true
         }
@@ -640,7 +640,7 @@ impl L0Verifier {
                 self.add_diag(
                     DiagCode.E0411,
                     "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                    ++ "`: missing concrete `cmp` implementation",
+                        ++ "`: missing concrete `cmp` implementation",
                     "implement `cmp(self, other " ++ target_ty ++ ") Int` consistent with `eq`",
                     impl_sp
                 )
@@ -651,7 +651,7 @@ impl L0Verifier {
             self.add_diag(
                 DiagCode.E0411,
                 "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                ++ "`: concrete `cmp` lacks verifiable body",
+                    ++ "`: concrete `cmp` lacks verifiable body",
                 "implement `cmp(self, other " ++ target_ty ++ ") Int` consistent with `eq`",
                 impl_sp
             )
@@ -693,7 +693,7 @@ impl L0Verifier {
         self.add_diag(
             code,
             "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates `@verify.law " ++ law.name
-            ++ "` (`(x.cmp(y) == 0) == x.eq(y)` failed: " ++ chk.detail ++ ")",
+                ++ "` (`(x.cmp(y) == 0) == x.eq(y)` failed: " ++ chk.detail ++ ")",
             "ensure `cmp(x, y) == 0` holds iff `x.eq(y)` holds",
             impl_sp
         )
@@ -709,7 +709,7 @@ impl L0Verifier {
         target_ty Text,
         types TypeTable,
         impl_sp syntax.Span
-    ) Bool {
+    ) bool {
         if target_type_is_reflexive_builtin(target_ty, types) {
             return true
         }
@@ -721,7 +721,7 @@ impl L0Verifier {
                 self.add_diag(
                     DiagCode.E0411,
                     "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                    ++ "`: missing concrete `cmp` implementation",
+                        ++ "`: missing concrete `cmp` implementation",
                     "implement transitive `cmp(self, other " ++ target_ty ++ ") Int`",
                     impl_sp
                 )
@@ -732,7 +732,7 @@ impl L0Verifier {
             self.add_diag(
                 DiagCode.E0411,
                 "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                ++ "`: concrete `cmp` lacks verifiable body",
+                    ++ "`: concrete `cmp` lacks verifiable body",
                 "implement transitive `cmp(self, other " ++ target_ty ++ ") Int`",
                 impl_sp
             )
@@ -780,7 +780,7 @@ impl L0Verifier {
         self.add_diag(
             code,
             "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates `@verify.law " ++ law.name
-            ++ "` (order transitivity `x.cmp(y) <= 0 && y.cmp(z) <= 0 => x.cmp(z) <= 0` failed: " ++ chk.detail ++ ")",
+                ++ "` (order transitivity `x.cmp(y) <= 0 && y.cmp(z) <= 0 => x.cmp(z) <= 0` failed: " ++ chk.detail ++ ")",
             "ensure `cmp` defines a transitive total order",
             impl_sp
         )
@@ -796,7 +796,7 @@ impl L0Verifier {
         target_ty Text,
         types TypeTable,
         impl_sp syntax.Span
-    ) Bool {
+    ) bool {
         if target_type_is_reflexive_builtin(target_ty, types)
             || canonical_prim_type_name(target_ty).match("Float" | "Float32" | "Float64") {
             self.add_proof(
@@ -814,7 +814,7 @@ impl L0Verifier {
                 self.add_diag(
                     DiagCode.E0411,
                     "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                    ++ "`: missing concrete `hash` implementation",
+                        ++ "`: missing concrete `hash` implementation",
                     "implement `pure fn hash(self) NonNegative[Int]` consistent with `eq`",
                     impl_sp
                 )
@@ -825,7 +825,7 @@ impl L0Verifier {
             self.add_diag(
                 DiagCode.E0411,
                 "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                ++ "`: `hash` must be a concrete `pure` method",
+                    ++ "`: `hash` must be a concrete `pure` method",
                 "mark `hash` as `pure fn hash(self) NonNegative[Int]`",
                 impl_sp
             )
@@ -882,7 +882,7 @@ impl L0Verifier {
                     self.add_diag(
                         DiagCode.E0414,
                         "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates `@verify.law " ++ law.name
-                        ++ "`: `hash` passes `self` opaquely while `eq` does not equate all fields",
+                            ++ "`: `hash` passes `self` opaquely while `eq` does not equate all fields",
                         "ensure `hash` depends exclusively on fields equated by `eq`",
                         impl_sp
                     )
@@ -895,7 +895,7 @@ impl L0Verifier {
                         self.add_diag(
                             DiagCode.E0414,
                             "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates `@verify.law " ++ law.name
-                            ++ "`: `hash` reads field `" ++ rf ++ "` which is not equated by `eq`",
+                                ++ "`: `hash` reads field `" ++ rf ++ "` which is not equated by `eq`",
                             "only hash fields guaranteed equal when `x == y` holds",
                             impl_sp
                         )
@@ -922,7 +922,7 @@ impl L0Verifier {
                 self.add_diag(
                     DiagCode.E0411,
                     "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                    ++ "`: cannot prove `x == y => x.hash() == y.hash()`",
+                        ++ "`: cannot prove `x == y => x.hash() == y.hash()`",
                     "provide consistent `Eq` and pure `Hash` implementations",
                     impl_sp
                 )
@@ -940,7 +940,7 @@ impl L0Verifier {
         target_ty Text,
         types TypeTable,
         impl_sp syntax.Span
-    ) Bool {
+    ) bool {
         if law.kind.tag() == TraitLawKind.TlBounds.tag() {
             if target_type_is_reflexive_builtin(target_ty, types) {
                 return true
@@ -963,7 +963,7 @@ impl L0Verifier {
             self.add_diag(
                 DiagCode.E0411,
                 "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` fails `@verify.law " ++ law.name
-                ++ "`: law has no verifiable proposition body (fail-closed)",
+                    ++ "`: law has no verifiable proposition body (fail-closed)",
                 "provide a verifiable `@verify.law` body expression",
                 impl_sp
             )
@@ -991,7 +991,7 @@ impl L0Verifier {
         self.add_diag(
             code,
             "impl `" ++ trait_nm ++ "` for `" ++ target_ty ++ "` violates `@verify.law " ++ law.name
-            ++ "` (" ++ chk.detail ++ ")",
+                ++ "` (" ++ chk.detail ++ ")",
             "ensure implementation satisfies trait `@verify.law " ++ law.name ++ "`",
             impl_sp
         )

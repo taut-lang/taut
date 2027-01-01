@@ -68,7 +68,7 @@ impl TautcDriver {
 
     /// Live self-test exercising all 6 pinned driver kernels, fail-closed verification
     /// rejection, MIR -> Perceus RC (`DEF-134`) -> KBC v1 determinism, formatter, LSP, and receipt auditor.
-    pub pure fn run_self_test(skip_test Bool = false) Result[Text, Text]
+    pub pure fn run_self_test(skip_test bool = false) Result[Text, Text]
         ensures match result { Ok(_) => true, Err(_) => !skip_test }
     {
         if skip_test {
@@ -113,16 +113,16 @@ impl TautcDriver {
             return Err("proof_bundle_gate_ok invariant failed")
         }
         if spec.ddc_status_from_evidence(spec.BootstrapEvidenceKind.EvUntested, true, true, true).tag()
-        != spec.DdcStatus.DdcUnchecked.tag()
+            != spec.DdcStatus.DdcUnchecked.tag()
             || spec.ddc_status_from_evidence(spec.BootstrapEvidenceKind.SameDriverDoubleBuild, true, true, true).tag()
-        != spec.DdcStatus.DdcSameDriverOnly.tag()
+            != spec.DdcStatus.DdcSameDriverOnly.tag()
             || spec.ddc_status_from_evidence(spec.BootstrapEvidenceKind.TrueS2ToS3Bootstrap, true, true, true).tag()
-        != spec.DdcStatus.DdcBitExact.tag() {
+            != spec.DdcStatus.DdcBitExact.tag() {
             return Err("ddc_status_from_evidence invariant failed")
         }
 
         // 2. Positive verify -> MIR -> Perceus RC -> KBC v1 deterministic SHA-256
-        let ok_src = "pub pure fn add_safe(a Int, b Int) Int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result >= 0\n{\n    a + b\n}\n\npub fn main() Int {\n    add_safe(20, 22)\n}\n"
+        let ok_src = "pub pure fn add_safe(a int, b int) int\n    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000\n    ensures result >= 0\n{\n    a + b\n}\n\npub fn main() int {\n    add_safe(20, 22)\n}\n"
         let r1 = match CompilerPipeline.compile_source_to_kbc("self_ok", ok_src, true, false) {
             Ok(v) => v
             Err(e) => { return Err("positive compile failed: " ++ e) }
@@ -143,26 +143,33 @@ impl TautcDriver {
         }
 
         // 3. Fail-closed negative controls: refinement violation, relational postcondition (`DEF-228`),
-        //    @linear double-consume, @verify.gate bypass
-        let bad_ref = "pub pure fn remaining(x Int) Int\n    requires x >= 0 && x <= 110\n    ensures result >= 0\n{\n    100 - x\n}\n"
+        //    @linear double-consume, @verify.gate bypass, and D-90 zero-legacy E0460 rejection
+        let bad_ref = "pub pure fn remaining(x int) int\n    requires x >= 0 && x <= 110\n    ensures result >= 0\n{\n    100 - x\n}\n"
         match CompilerPipeline.compile_source_to_kbc("bad_ref", bad_ref, false, false) {
             Ok(_) => { return Err("fail-closed gate allowed refinement violation!") }
             Err(_) => {}
         }
-        let bad_rel = "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    0\n}\n"
+        let bad_rel = "pub pure fn f(x int) int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    0\n}\n"
         match CompilerPipeline.compile_source_to_kbc("bad_rel", bad_rel, false, false) {
             Ok(_) => { return Err("fail-closed gate allowed DEF-228 relational ensures violation!") }
             Err(_) => {}
         }
-        let bad_lin = "@linear\npub record Tok { pub v Int }\n@mem.consume\npub fn drop_tok(t Tok) Int { t.v }\npub fn bad(t Tok) Int { let a = drop_tok(t); let b = drop_tok(t); a + b }\n"
+        let bad_lin = "@linear\npub record Tok { pub v int }\n@mem.consume\npub fn drop_tok(t Tok) int { t.v }\npub fn bad(t Tok) int { let a = drop_tok(t); let b = drop_tok(t); a + b }\n"
         match CompilerPipeline.compile_source_to_kbc("bad_lin", bad_lin, false, false) {
             Ok(_) => { return Err("fail-closed gate allowed @linear double-consume!") }
             Err(_) => {}
         }
-        let bad_gate = "@verify.gate\npub fn auth(u Int) Bool { u > 0 }\n@verify.requires_gate(auth)\npub fn admin(u Int) Int { u }\npub fn bypass(u Int) Int { admin(u) }\n"
+        let bad_gate = "@verify.gate\npub fn auth(u int) bool { u > 0 }\n@verify.requires_gate(auth)\npub fn admin(u int) int { u }\npub fn bypass(u int) int { admin(u) }\n"
         match CompilerPipeline.compile_source_to_kbc("bad_gate", bad_gate, false, false) {
             Ok(_) => { return Err("fail-closed gate allowed @verify.gate bypass!") }
             Err(_) => {}
+        }
+        let bad_legacy = "pub pure fn legacy(x Int64) Bool { x > 0i64 }\n"
+        match CompilerPipeline.compile_source_to_kbc("bad_legacy", bad_legacy, false, false) {
+            Ok(_) => { return Err("fail-closed D-90 zero-legacy gate allowed retired PascalCase primitives!") }
+            Err(e) => if !e.contains("E0460") {
+                return Err("fail-closed D-90 zero-legacy gate missing E0460 diagnostic: " ++ e)
+            }
         }
 
         // 4. Smoke-check SyntaxFmt, LspServer, and taut_kernel.ReceiptAuditor
@@ -203,13 +210,13 @@ impl TautcDriver {
         Ok(b.finish())
     }
 
-    pure fn clamp_nonneg_exit(code Int) Int
+    pure fn clamp_nonneg_exit(code int) int
         ensures result >= 0
     {
         if code >= 0 { code } else { 1 }
     }
 
-    pub fn run_argv(argv List[Text]) Int
+    pub fn run_argv(argv List[Text]) int
         ensures result >= 0
     {
         if argv.len() == 0 {
@@ -339,7 +346,7 @@ impl TautcDriver {
         }
         if cmd.match(
             spec.DriverCmd.CmdCheck | spec.DriverCmd.CmdBuild | spec.DriverCmd.CmdRun
-            | spec.DriverCmd.CmdTest | spec.DriverCmd.CmdVerifyProofs | spec.DriverCmd.CmdBootstrapCheck
+                | spec.DriverCmd.CmdTest | spec.DriverCmd.CmdVerifyProofs | spec.DriverCmd.CmdBootstrapCheck
         ) {
             match Z3SlotPool.resolve_limit(opts.z3_jobs) {
                 Ok(_) => {}
@@ -374,7 +381,7 @@ impl TautcDriver {
         if opts.use_daemon
             && cmd.match(
             spec.DriverCmd.CmdCheck | spec.DriverCmd.CmdBuild
-            | spec.DriverCmd.CmdRun | spec.DriverCmd.CmdTest
+                | spec.DriverCmd.CmdRun | spec.DriverCmd.CmdTest
         ) {
             match TautDaemon.try_send_request(argv, opts) {
                 Some(resp) => {
@@ -463,10 +470,10 @@ impl TautcDriver {
                             } else {
                                 io.println(
                                     "EMITTED VIEW INTERFACE: " ++ opts.emit_view_iface_path
-                                    ++ " (module=" ++ mf.module_name
-                                    ++ ", records=" ++ text.from_int(mf.records.len())
-                                    ++ ", fns=" ++ text.from_int(mf.fns.len())
-                                    ++ ", payload_sha256=" ++ mf.payload_sha256 ++ ")"
+                                        ++ " (module=" ++ mf.module_name
+                                        ++ ", records=" ++ text.from_int(mf.records.len())
+                                        ++ ", fns=" ++ text.from_int(mf.fns.len())
+                                        ++ ", payload_sha256=" ++ mf.payload_sha256 ++ ")"
                                 )
                             }
                             return 0
@@ -610,7 +617,7 @@ impl TautcDriver {
                                     Err(e) => {
                                         io.eprintln(
                                             "error: failed to write proof coverage `"
-                                            ++ opts.proof_coverage_out ++ "`: " ++ e.message()
+                                                ++ opts.proof_coverage_out ++ "`: " ++ e.message()
                                         )
                                         return 1
                                     }
@@ -652,10 +659,10 @@ impl TautcDriver {
                                 io.println(summary.format_human())
                                 io.println(
                                     "EXPORTED LEAN4: " ++ exp.out_dir
-                                    ++ " (obligations=" ++ text.from_int(exp.obligation_count)
-                                    ++ ", frames=" ++ text.from_int(exp.frame_theorem_count)
-                                    ++ ", contracts=" ++ text.from_int(exp.contract_theorem_count)
-                                    ++ ", manifest_sha256=" ++ exp.manifest_sha256 ++ ")"
+                                        ++ " (obligations=" ++ text.from_int(exp.obligation_count)
+                                        ++ ", frames=" ++ text.from_int(exp.frame_theorem_count)
+                                        ++ ", contracts=" ++ text.from_int(exp.contract_theorem_count)
+                                        ++ ", manifest_sha256=" ++ exp.manifest_sha256 ++ ")"
                                 )
                             }
                             0
@@ -921,7 +928,7 @@ impl TautcDriver {
                         } else {
                             io.println(
                                 "EMIT-SIG OK: " ++ opts.out_path ++ " (src=" ++ text.from_int(rep.source_bytes)
-                                ++ "B -> sig=" ++ text.from_int(rep.sig_bytes) ++ "B)"
+                                    ++ "B -> sig=" ++ text.from_int(rep.sig_bytes) ++ "B)"
                             )
                         }
                         0
@@ -995,7 +1002,7 @@ impl TautcDriver {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let cli_args = args.program_args()
     TautcDriver.run_argv(cli_args)
 }

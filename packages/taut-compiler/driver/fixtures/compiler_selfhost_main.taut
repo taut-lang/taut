@@ -72,6 +72,7 @@ import "../../mir/kbc_mcu32_emit.taut"
 import "../../mir/kbc_freestanding.taut"
 import "../../mir/kbc_rt_abi.taut"
 import "../../mir/kbc_os_abi.taut"
+import "../../mir/kbc_os_sync_abi.taut"
 import "../../mir/kbc_emit.taut"
 import "../../mir/kbc_simd_emit.taut"
 import "../../mir/kbc_pkg_merge.taut"
@@ -87,6 +88,8 @@ import "../../mir/lower_gpu_graph.taut"
 import "../../mir/lower_import_qual.taut"
 import "../../mir/lower_std_extra_shims.taut"
 import "../../mir/lower_std_shims.taut"
+import "../../mir/lower_sync_shims.taut"
+import "../../mir/lower_composite.taut"
 import "../../mir/lower_expr.taut"
 import "../../mir/lower_fstr.taut"
 import "../../mir/lower_algebraic.taut"
@@ -99,6 +102,7 @@ import "../../mir/d84_stack_list_promo.taut"
 import "../../verify/types.taut"
 import "../../verify/main_return.taut"
 import "../../verify/math_machine_bridge.taut"
+import "../../verify/zero_legacy_guard.taut"
 import "../../verify/coherence_guard.taut"
 import "../../verify/requires_vacuity.taut"
 import "../../verify/file_attrs.taut"
@@ -223,46 +227,46 @@ import "../tautpkg_model.taut"
 /// Standalone `Bytes` little-endian word-load shim for self-hosted Stage-2 execution
 /// (mirrors `std.collections.Bytes.{read_u64_le, read_u32_le}` without pulling full `std.collections`).
 impl Bytes {
-    pub pure fn read_u64_le(self, off Int) UInt64
+    pub pure fn read_u64_le(self, off int) u64
         ensures (off < 0 || off + 8 > self.len()) => result == 0u64
     {
         if off < 0 || off + 8 > self.len() {
             return 0u64
         }
-        let b0 = self[off].as(Int)
-        let b1 = self[off + 1].as(Int)
-        let b2 = self[off + 2].as(Int)
-        let b3 = self[off + 3].as(Int)
-        let b4 = self[off + 4].as(Int)
-        let b5 = self[off + 5].as(Int)
-        let b6 = self[off + 6].as(Int)
-        let b7 = self[off + 7].as(Int)
+        let b0 = self[off].as(int)
+        let b1 = self[off + 1].as(int)
+        let b2 = self[off + 2].as(int)
+        let b3 = self[off + 3].as(int)
+        let b4 = self[off + 4].as(int)
+        let b5 = self[off + 5].as(int)
+        let b6 = self[off + 6].as(int)
+        let b7 = self[off + 7].as(int)
         (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) | (b4 << 32) | (b5 << 40) | (b6 << 48) |
-            (b7 << 56)).wrapping_as(UInt64)
+            (b7 << 56)).wrapping_as(u64)
     }
 
-    pub pure fn read_u32_le(self, off Int) UInt32
+    pub pure fn read_u32_le(self, off int) u32
         ensures (off < 0 || off + 4 > self.len()) => result == 0u32
     {
         if off < 0 || off + 4 > self.len() {
             return 0u32
         }
-        let b0 = self[off].as(Int)
-        let b1 = self[off + 1].as(Int)
-        let b2 = self[off + 2].as(Int)
-        let b3 = self[off + 3].as(Int)
-        (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)).wrapping_as(UInt32)
+        let b0 = self[off].as(int)
+        let b1 = self[off + 1].as(int)
+        let b2 = self[off + 2].as(int)
+        let b3 = self[off + 3].as(int)
+        (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)).wrapping_as(u32)
     }
 }
 
 /// Self-hosted 64-bit Farkas + BV bounds certification bridge for standalone Stage-2 execution
 /// (zero `BigInt` / `StdIntrinsic` dependency; exact mathematical 2-row Farkas & BV checks).
 pub record KernelProofBridge {
-    pub dummy Int
+    pub dummy int
 }
 
 impl KernelProofBridge {
-    pub pure fn certify_upper_farkas(var_name Text, x_hi Int, limit Int) Bool {
+    pub pure fn certify_upper_farkas(var_name Text, x_hi int, limit int) bool {
         if var_name.is_empty() || x_hi > limit || limit == VERIFY_I64_MAX || x_hi == VERIFY_I64_MIN {
             return false
         }
@@ -275,7 +279,7 @@ impl KernelProofBridge {
         }
     }
 
-    pub pure fn certify_lower_farkas(var_name Text, x_lo Int, min_val Int) Bool {
+    pub pure fn certify_lower_farkas(var_name Text, x_lo int, min_val int) bool {
         if var_name.is_empty() || x_lo < min_val || min_val == VERIFY_I64_MIN || x_lo == VERIFY_I64_MIN {
             return false
         }
@@ -288,7 +292,7 @@ impl KernelProofBridge {
         }
     }
 
-    pub pure fn certify_range_farkas(var_name Text, x_lo Int, x_hi Int, req_lo Int, req_hi Int) Bool {
+    pub pure fn certify_range_farkas(var_name Text, x_lo int, x_hi int, req_lo int, req_hi int) bool {
         if !iv_subset(x_lo, x_hi, req_lo, req_hi) {
             return false
         }
@@ -297,11 +301,11 @@ impl KernelProofBridge {
         lo_ok && hi_ok
     }
 
-    pub pure fn certify_relational_lt_farkas(idx_var Text, arr_len_var Text) Bool {
+    pub pure fn certify_relational_lt_farkas(idx_var Text, arr_len_var Text) bool {
         !idx_var.is_empty() && !arr_len_var.is_empty() && idx_var != arr_len_var
     }
 
-    pub pure fn certify_bv_no_overflow(op L0BvOp, a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool {
+    pub pure fn certify_bv_no_overflow(op L0BvOp, a_lo int, a_hi int, b_lo int, b_hi int) bool {
         if a_lo > a_hi || b_lo > b_hi {
             return false
         }
@@ -317,7 +321,7 @@ impl KernelProofBridge {
             && v_checked_mul(a_hi, b_hi).is_some()
     }
 
-    pub pure fn certify_diff_farkas(lhs_var Text, rhs_var Text, actual_max_diff Int, req_max_diff Int) Bool {
+    pub pure fn certify_diff_farkas(lhs_var Text, rhs_var Text, actual_max_diff int, req_max_diff int) bool {
         if lhs_var == rhs_var || actual_max_diff > req_max_diff || req_max_diff == VERIFY_I64_MAX {
             return false
         }
@@ -333,12 +337,12 @@ impl KernelProofBridge {
         }
     }
 
-    pub pure fn certify_bv_nonzero_divisor(d_lo Int, d_hi Int) Bool {
+    pub pure fn certify_bv_nonzero_divisor(d_lo int, d_hi int) bool {
         iv_div_nonzero(d_lo, d_hi)
     }
 }
 
-pure fn fnv1a_kbc_checksum(bs Bytes) Int {
+pure fn fnv1a_kbc_checksum(bs Bytes) int {
     var h = 1469598103934665603
     var i = 0
     while i < bs.len() {
@@ -348,7 +352,7 @@ pure fn fnv1a_kbc_checksum(bs Bytes) Int {
     h
 }
 
-pub fn main() Int {
+pub fn main() int {
     // 1. Exercise `ddc_spec` + `driver/types` + `loader/{types,toml,topo}` + `verify_watchdog` formal kernels LIVE!
     let wd_z3 = Z3VersionInfo.parse("Z3 version 4.8.12 - 64 bit")
     let wd_ok = VerifyWatchdog.default()
@@ -374,10 +378,10 @@ pub fn main() Int {
     }
     // 1b. Exercise Stage-2 Pure-Taut `comptime/` (`ComptimeExpander` + `ExpandFmt`) LIVE
     //     and PIPE its ACTUAL expanded output directly into Stage-2 `verify -> MIR -> KBC`!
-    let ct_src = "import std.text\npub comptime fn make_const(nm Text, val Int) {\n    quote items {\n        pub const unquote_ident(nm) Int = unquote(val)\n    }\n}\nmacro double_it(x) {\n    quote expr { unquote(x) + unquote(x) }\n}\nmake_const!(\"STAGE2_MAGIC\", 40 + 2)\npub pure fn fib(n Int) Int {\n    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }\n}\npub pure fn doubled(n Int) Int { double_it!(n) }\npub fn main() Int {\n    println(\"FIB=\" ++ text.from_int(fib(10) + doubled(STAGE2_MAGIC)))\n    0\n}\n"
+    let ct_src = "import std.text\npub comptime fn make_const(nm Text, val int) {\n    quote items {\n        pub const unquote_ident(nm) int = unquote(val)\n    }\n}\nmacro double_it(x) {\n    quote expr { unquote(x) + unquote(x) }\n}\nmake_const!(\"STAGE2_MAGIC\", 40 + 2)\npub pure fn fib(n int) int {\n    if n <= 1 { n } else { fib(n - 1) + fib(n - 2) }\n}\npub pure fn doubled(n int) int { double_it!(n) }\npub fn main() int {\n    println(\"FIB=\" ++ text.from_int(fib(10) + doubled(STAGE2_MAGIC)))\n    0\n}\n"
     let sample = match expand_program_to_source_with_opts(ct_src, ExpandFormatOptions.clean()) {
         Ok(ct_exp) => {
-            if !ct_exp.contains("pub const STAGE2_MAGIC Int = 42") || !ct_exp.contains("n + n") {
+            if !ct_exp.contains("pub const STAGE2_MAGIC int = 42") || !ct_exp.contains("n + n") {
                 println("SELFHOST_COMPILER_FAIL: comptime_expand_content")
                 return 15
             }
@@ -449,7 +453,7 @@ pub fn main() Int {
         return 10
     }
     // 2c. Exercise Stage-2 D-82 Slice 4b/4c (`FnSummaryAnalyzer` + `LeanExporter`) LIVE on `stock.taut`!
-    let stock_src = "pub record Stock {\n    sku Int\n    available Int\n}\nfn take(inout s Stock, qty Positive[Int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[Int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
+    let stock_src = "pub record Stock {\n    sku int\n    available int\n}\nfn take(inout s Stock, qty Positive[int]) {\n    s.available = s.available - qty\n}\npub fn reserve(inout s Stock, qty Positive[int])\n    requires s.available >= qty\n    ensures s.available == old(s.available) - qty\n    ensures s.sku == old(s.sku)\n{\n    take(s, qty)\n}\n"
     match Parser.parse_source(stock_src) {
         Ok(sp) => {
             var sres = Resolver.new()

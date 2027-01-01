@@ -16,128 +16,128 @@ attr lean_model(pin Text)
 @ffi.link(os = "macos", framework = "Foundation")
 @ffi.c_src(os = "non_macos", path = "../cuda/cuda_hal.c")
 extern "C" {
-    fn tn_gpu_backend_kind() Int
-    fn tn_gpu_init() Int
-    fn tn_gpu_device_name() Ptr[UInt8]
-    fn tn_gpu_total_vram_mb() Int
-    fn tn_gpu_mmap_file(path_cstr Ptr[UInt8]) Int
-    fn tn_gpu_mmap_size(h Int) Int
-    fn tn_gpu_mmap_read(h Int, byte_off Int, dst_ptr Ptr[UInt8], byte_len Int) Int
-    fn tn_gpu_buf_alloc(byte_len Int) Int
-    fn tn_gpu_buf_write(h Int, byte_off Int, src_ptr Ptr[UInt8], byte_len Int) Int
-    fn tn_gpu_buf_read(h Int, byte_off Int, dst_ptr Ptr[UInt8], byte_len Int) Int
-    fn tn_gpu_buf_free(h Int) Int
-    fn tn_gpu_lib_compile(src_cstr Ptr[UInt8]) Int
-    fn tn_gpu_pipe_get(lib_h Int, fn_cstr Ptr[UInt8]) Int
-    fn tn_gpu_cmd_begin() Int
+    fn tn_gpu_backend_kind() int
+    fn tn_gpu_init() int
+    fn tn_gpu_device_name() Ptr[u8]
+    fn tn_gpu_total_vram_mb() int
+    fn tn_gpu_mmap_file(path_cstr Ptr[u8]) int
+    fn tn_gpu_mmap_size(h int) int
+    fn tn_gpu_mmap_read(h int, byte_off int, dst_ptr Ptr[u8], byte_len int) int
+    fn tn_gpu_buf_alloc(byte_len int) int
+    fn tn_gpu_buf_write(h int, byte_off int, src_ptr Ptr[u8], byte_len int) int
+    fn tn_gpu_buf_read(h int, byte_off int, dst_ptr Ptr[u8], byte_len int) int
+    fn tn_gpu_buf_free(h int) int
+    fn tn_gpu_lib_compile(src_cstr Ptr[u8]) int
+    fn tn_gpu_pipe_get(lib_h int, fn_cstr Ptr[u8]) int
+    fn tn_gpu_cmd_begin() int
     fn tn_gpu_dispatch(
-        pipe_h Int,
-        b0 Int, o0 Int, b1 Int, o1 Int, b2 Int, o2 Int,
-        b3 Int, o3 Int, b4 Int, o4 Int, b5 Int, o5 Int,
-        n_bufs Int,
-        p0 Int, p1 Int, p2 Int, p3 Int,
-        p4 Int, p5 Int, p6 Int, p7 Int,
-        f0 Float, f1 Float, f2 Float, f3 Float,
-        gx Int, gy Int, gz Int,
-        tx Int, ty Int, tz Int,
-    ) Int
+        pipe_h int,
+        b0 int, o0 int, b1 int, o1 int, b2 int, o2 int,
+        b3 int, o3 int, b4 int, o4 int, b5 int, o5 int,
+        n_bufs int,
+        p0 int, p1 int, p2 int, p3 int,
+        p4 int, p5 int, p6 int, p7 int,
+        f0 float, f1 float, f2 float, f3 float,
+        gx int, gy int, gz int,
+        tx int, ty int, tz int,
+    ) int
     fn tn_gpu_dispatch_typed(
-        pipe_h Int,
-        b0 Int, o0 Int, b1 Int, o1 Int, b2 Int, o2 Int,
-        b3 Int, o3 Int, b4 Int, o4 Int, b5 Int, o5 Int,
-        n_bufs Int,
-        params_ptr Ptr[UInt8], params_len Int,
-        gx Int, gy Int, gz Int,
-        tx Int, ty Int, tz Int,
-    ) Int
-    fn tn_gpu_cmd_commit_wait() Int
-    fn tn_gpu_now_ms() Float
-    fn tn_gpu_rss_mb() Int
-    fn tn_gpu_file_write(path_cstr Ptr[UInt8], ptr Ptr[UInt8], len Int) Int
-    fn tn_gpu_fd_open(path_cstr Ptr[UInt8], nocache Int) Int
-    fn tn_gpu_fd_pread_buf(fd Int, file_off Int, buf_h Int, buf_off Int, byte_len Int) Int
-    fn tn_gpu_fd_close(fd Int) Int
+        pipe_h int,
+        b0 int, o0 int, b1 int, o1 int, b2 int, o2 int,
+        b3 int, o3 int, b4 int, o4 int, b5 int, o5 int,
+        n_bufs int,
+        params_ptr Ptr[u8], params_len int,
+        gx int, gy int, gz int,
+        tx int, ty int, tz int,
+    ) int
+    fn tn_gpu_cmd_commit_wait() int
+    fn tn_gpu_now_ms() float
+    fn tn_gpu_rss_mb() int
+    fn tn_gpu_file_write(path_cstr Ptr[u8], ptr Ptr[u8], len int) int
+    fn tn_gpu_fd_open(path_cstr Ptr[u8], nocache int) int
+    fn tn_gpu_fd_pread_buf(fd int, file_off int, buf_h int, buf_off int, byte_len int) int
+    fn tn_gpu_fd_close(fd int) int
 }
 
-pub fn gpu_backend_kind() Int { unsafe { tn_gpu_backend_kind() } }
-pub fn gpu_init() Bool { unsafe { tn_gpu_init() != 0 } }
+pub fn gpu_backend_kind() int { unsafe { tn_gpu_backend_kind() } }
+pub fn gpu_init() bool { unsafe { tn_gpu_init() != 0 } }
 pub fn gpu_device_name() Text { unsafe { cstr_to_text(tn_gpu_device_name()) } }
-pub fn gpu_vram_mb() Int { unsafe { tn_gpu_total_vram_mb() } }
-pub fn gpu_now_ms() Float { unsafe { tn_gpu_now_ms() } }
-pub fn gpu_rss_mb() Int { unsafe { tn_gpu_rss_mb() } }
-pub fn gpu_mmap_file(path Text) Int { unsafe { tn_gpu_mmap_file(text_cstr_ptr(path)) } }
-pub fn gpu_mmap_size(h Int) Int { unsafe { tn_gpu_mmap_size(h) } }
-pub fn gpu_buf_alloc(byte_len Int) Int { unsafe { tn_gpu_buf_alloc(byte_len) } }
-pub fn gpu_buf_free(h Int) { unsafe { tn_gpu_buf_free(h) } }
-pub fn gpu_cmd_begin() Bool { unsafe { tn_gpu_cmd_begin() != 0 } }
-pub fn gpu_cmd_commit_wait() Bool { unsafe { tn_gpu_cmd_commit_wait() != 0 } }
-pub fn gpu_fd_open(path Text, nocache Bool) Int {
+pub fn gpu_vram_mb() int { unsafe { tn_gpu_total_vram_mb() } }
+pub fn gpu_now_ms() float { unsafe { tn_gpu_now_ms() } }
+pub fn gpu_rss_mb() int { unsafe { tn_gpu_rss_mb() } }
+pub fn gpu_mmap_file(path Text) int { unsafe { tn_gpu_mmap_file(text_cstr_ptr(path)) } }
+pub fn gpu_mmap_size(h int) int { unsafe { tn_gpu_mmap_size(h) } }
+pub fn gpu_buf_alloc(byte_len int) int { unsafe { tn_gpu_buf_alloc(byte_len) } }
+pub fn gpu_buf_free(h int) { unsafe { tn_gpu_buf_free(h) } }
+pub fn gpu_cmd_begin() bool { unsafe { tn_gpu_cmd_begin() != 0 } }
+pub fn gpu_cmd_commit_wait() bool { unsafe { tn_gpu_cmd_commit_wait() != 0 } }
+pub fn gpu_fd_open(path Text, nocache bool) int {
     unsafe { tn_gpu_fd_open(text_cstr_ptr(path), if nocache { 1 } else { 0 }) }
 }
-pub fn gpu_fd_pread_buf(fd Int, file_off Int, buf_h Int, buf_off Int, byte_len Int) Int {
+pub fn gpu_fd_pread_buf(fd int, file_off int, buf_h int, buf_off int, byte_len int) int {
     unsafe { tn_gpu_fd_pread_buf(fd, file_off, buf_h, buf_off, byte_len) }
 }
-pub fn gpu_fd_close(fd Int) { unsafe { tn_gpu_fd_close(fd) } }
-pub fn gpu_lib_compile(src Text) Int { unsafe { tn_gpu_lib_compile(text_cstr_ptr(src)) } }
-pub fn gpu_pipe_get(lib Int, name Text) Int { unsafe { tn_gpu_pipe_get(lib, text_cstr_ptr(name)) } }
+pub fn gpu_fd_close(fd int) { unsafe { tn_gpu_fd_close(fd) } }
+pub fn gpu_lib_compile(src Text) int { unsafe { tn_gpu_lib_compile(text_cstr_ptr(src)) } }
+pub fn gpu_pipe_get(lib int, name Text) int { unsafe { tn_gpu_pipe_get(lib, text_cstr_ptr(name)) } }
 
-pub fn gpu_mmap_read_bytes(h Int, byte_off Int, byte_len Int) Bytes {
+pub fn gpu_mmap_read_bytes(h int, byte_off int, byte_len int) Bytes {
     let out = bytes_filled(byte_len, 0)
     unsafe { tn_gpu_mmap_read(h, byte_off, bytes_ptr(out), byte_len) }
     out
 }
 
-pub fn gpu_buf_write_f32(h Int, byte_off Int, xs List[Float32]) {
+pub fn gpu_buf_write_f32(h int, byte_off int, xs List[f32]) {
     unsafe { tn_gpu_buf_write(h, byte_off, list_data_ptr(xs), xs.len() * 4) }
 }
 
-pub fn gpu_buf_read_f32(h Int, byte_off Int, count Int) List[Float32] {
-    let out List[Float32] = list_filled(count, 0.0)
+pub fn gpu_buf_read_f32(h int, byte_off int, count int) List[f32] {
+    let out List[f32] = list_filled(count, 0.0)
     unsafe { tn_gpu_buf_read(h, byte_off, list_data_ptr(out), count * 4) }
     out
 }
 
-pub fn gpu_buf_write_i32(h Int, byte_off Int, xs List[Int32]) {
+pub fn gpu_buf_write_i32(h int, byte_off int, xs List[i32]) {
     unsafe { tn_gpu_buf_write(h, byte_off, list_data_ptr(xs), xs.len() * 4) }
 }
 
-pub fn gpu_buf_read_i32(h Int, byte_off Int, count Int) List[Int32] {
-    let out List[Int32] = list_filled(count, 0)
+pub fn gpu_buf_read_i32(h int, byte_off int, count int) List[i32] {
+    let out List[i32] = list_filled(count, 0)
     unsafe { tn_gpu_buf_read(h, byte_off, list_data_ptr(out), count * 4) }
     out
 }
 
-pub fn gpu_buf_read_bytes(h Int, byte_off Int, count Int) Bytes {
+pub fn gpu_buf_read_bytes(h int, byte_off int, count int) Bytes {
     let out = bytes_filled(count, 0)
     unsafe { tn_gpu_buf_read(h, byte_off, bytes_ptr(out), count) }
     out
 }
 
-pub fn gpu_buf_write_bytes(h Int, byte_off Int, data Bytes) {
+pub fn gpu_buf_write_bytes(h int, byte_off int, data Bytes) {
     unsafe { tn_gpu_buf_write(h, byte_off, bytes_ptr(data), data.len()) }
 }
 
-pub fn gpu_write_file_bytes(path Text, data Bytes) Bool {
+pub fn gpu_write_file_bytes(path Text, data Bytes) bool {
     unsafe { tn_gpu_file_write(text_cstr_ptr(path), bytes_ptr(data), data.len()) != 0 }
 }
 
 /// Ergonomic safe GPU compute dispatch wrapper with named default arguments.
 /// When `n_bufs == 0`, automatically derives buffer count from the highest non-zero buffer handle.
 pub fn gpu_dispatch(
-    pipe_h Int,
-    b0 Int = 0, o0 Int = 0,
-    b1 Int = 0, o1 Int = 0,
-    b2 Int = 0, o2 Int = 0,
-    b3 Int = 0, o3 Int = 0,
-    b4 Int = 0, o4 Int = 0,
-    b5 Int = 0, o5 Int = 0,
-    n_bufs Int = 0,
-    p0 Int = 0, p1 Int = 0, p2 Int = 0, p3 Int = 0,
-    p4 Int = 0, p5 Int = 0, p6 Int = 0, p7 Int = 0,
-    f0 Float = 0.0, f1 Float = 0.0, f2 Float = 0.0, f3 Float = 0.0,
-    gx Int = 1, gy Int = 1, gz Int = 1,
-    tx Int = 1, ty Int = 1, tz Int = 1,
-) Bool {
+    pipe_h int,
+    b0 int = 0, o0 int = 0,
+    b1 int = 0, o1 int = 0,
+    b2 int = 0, o2 int = 0,
+    b3 int = 0, o3 int = 0,
+    b4 int = 0, o4 int = 0,
+    b5 int = 0, o5 int = 0,
+    n_bufs int = 0,
+    p0 int = 0, p1 int = 0, p2 int = 0, p3 int = 0,
+    p4 int = 0, p5 int = 0, p6 int = 0, p7 int = 0,
+    f0 float = 0.0, f1 float = 0.0, f2 float = 0.0, f3 float = 0.0,
+    gx int = 1, gy int = 1, gz int = 1,
+    tx int = 1, ty int = 1, tz int = 1,
+) bool {
     let nb = if n_bufs > 0 {
         n_bufs
     } else if b5 != 0 { 6 }
@@ -162,18 +162,18 @@ pub fn gpu_dispatch(
 /// Ergonomic typed `@gpu.struct` compute dispatch wrapper with named default arguments.
 /// Passes a packed std430 `Bytes` parameter payload directly to the kernel's uniform buffer.
 pub fn gpu_dispatch_typed(
-    pipe_h Int,
+    pipe_h int,
     params Bytes,
-    b0 Int = 0, o0 Int = 0,
-    b1 Int = 0, o1 Int = 0,
-    b2 Int = 0, o2 Int = 0,
-    b3 Int = 0, o3 Int = 0,
-    b4 Int = 0, o4 Int = 0,
-    b5 Int = 0, o5 Int = 0,
-    n_bufs Int = 0,
-    gx Int = 1, gy Int = 1, gz Int = 1,
-    tx Int = 1, ty Int = 1, tz Int = 1,
-) Bool {
+    b0 int = 0, o0 int = 0,
+    b1 int = 0, o1 int = 0,
+    b2 int = 0, o2 int = 0,
+    b3 int = 0, o3 int = 0,
+    b4 int = 0, o4 int = 0,
+    b5 int = 0, o5 int = 0,
+    n_bufs int = 0,
+    gx int = 1, gy int = 1, gz int = 1,
+    tx int = 1, ty int = 1, tz int = 1,
+) bool {
     let nb = if n_bufs > 0 {
         n_bufs
     } else if b5 != 0 { 6 }
@@ -196,30 +196,30 @@ pub fn gpu_dispatch_typed(
 
 /// Opaque GPU device buffer handle, nominally distinct from kernel pipelines, libraries, and byte offsets.
 @derive(Eq, Ord, Hash, Display)
-pub type GpuBufHandle = Int
+pub type GpuBufHandle = int
 
 /// Opaque GPU compute pipeline/kernel handle, nominally distinct from buffer handles and offsets.
 @derive(Eq, Ord, Hash, Display)
-pub type GpuKernelHandle = Int
+pub type GpuKernelHandle = int
 
 /// Opaque compiled GPU shader library handle, nominally distinct from buffers and pipelines.
 @derive(Eq, Ord, Hash, Display)
-pub type GpuLibHandle = Int
+pub type GpuLibHandle = int
 
 /// Opaque GPU memory-mapped file handle, nominally distinct from device buffers.
 @derive(Eq, Ord, Hash, Display)
-pub type GpuMmapHandle = Int
+pub type GpuMmapHandle = int
 
 pub const NULL_GPU_BUF    GpuBufHandle    = GpuBufHandle.from(0)
 pub const NULL_GPU_KERNEL GpuKernelHandle = GpuKernelHandle.from(0)
 
 impl GpuBufHandle {
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-    pub fn alloc(byte_len Int) GpuBufHandle {
+    pub fn alloc(byte_len int) GpuBufHandle {
         GpuBufHandle.from(gpu_buf_alloc(byte_len))
     }
 
-    pub pure fn is_valid(self) Bool {
+    pub pure fn is_valid(self) bool {
         self.raw() > 0
     }
 
@@ -231,32 +231,32 @@ impl GpuBufHandle {
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-    pub fn write_f32(self, byte_off Int, xs List[Float32]) {
+    pub fn write_f32(self, byte_off int, xs List[f32]) {
         gpu_buf_write_f32(self.raw(), byte_off, xs)
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-    pub fn read_f32(self, byte_off Int, count Int) List[Float32] {
+    pub fn read_f32(self, byte_off int, count int) List[f32] {
         gpu_buf_read_f32(self.raw(), byte_off, count)
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-    pub fn write_i32(self, byte_off Int, xs List[Int32]) {
+    pub fn write_i32(self, byte_off int, xs List[i32]) {
         gpu_buf_write_i32(self.raw(), byte_off, xs)
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-    pub fn read_i32(self, byte_off Int, count Int) List[Int32] {
+    pub fn read_i32(self, byte_off int, count int) List[i32] {
         gpu_buf_read_i32(self.raw(), byte_off, count)
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-    pub fn write_bytes(self, byte_off Int, data Bytes) {
+    pub fn write_bytes(self, byte_off int, data Bytes) {
         gpu_buf_write_bytes(self.raw(), byte_off, data)
     }
 
     @lean_model("proofs/lean4/Tier2AiGpuNnSoundness.lean#thm_gpu_hal_handle_contract")
-    pub fn read_bytes(self, byte_off Int, count Int) Bytes {
+    pub fn read_bytes(self, byte_off int, count int) Bytes {
         gpu_buf_read_bytes(self.raw(), byte_off, count)
     }
 }
@@ -267,7 +267,7 @@ impl GpuLibHandle {
         GpuLibHandle.from(gpu_lib_compile(src))
     }
 
-    pub pure fn is_valid(self) Bool {
+    pub pure fn is_valid(self) bool {
         self.raw() > 0
     }
 
@@ -278,7 +278,7 @@ impl GpuLibHandle {
 }
 
 impl GpuKernelHandle {
-    pub pure fn is_valid(self) Bool {
+    pub pure fn is_valid(self) bool {
         self.raw() > 0
     }
 
@@ -286,16 +286,16 @@ impl GpuKernelHandle {
     pub fn dispatch_typed(
         self,
         params Bytes,
-        b0 GpuBufHandle = NULL_GPU_BUF, o0 Int = 0,
-        b1 GpuBufHandle = NULL_GPU_BUF, o1 Int = 0,
-        b2 GpuBufHandle = NULL_GPU_BUF, o2 Int = 0,
-        b3 GpuBufHandle = NULL_GPU_BUF, o3 Int = 0,
-        b4 GpuBufHandle = NULL_GPU_BUF, o4 Int = 0,
-        b5 GpuBufHandle = NULL_GPU_BUF, o5 Int = 0,
-        n_bufs Int = 0,
-        gx Int = 1, gy Int = 1, gz Int = 1,
-        tx Int = 1, ty Int = 1, tz Int = 1,
-    ) Bool {
+        b0 GpuBufHandle = NULL_GPU_BUF, o0 int = 0,
+        b1 GpuBufHandle = NULL_GPU_BUF, o1 int = 0,
+        b2 GpuBufHandle = NULL_GPU_BUF, o2 int = 0,
+        b3 GpuBufHandle = NULL_GPU_BUF, o3 int = 0,
+        b4 GpuBufHandle = NULL_GPU_BUF, o4 int = 0,
+        b5 GpuBufHandle = NULL_GPU_BUF, o5 int = 0,
+        n_bufs int = 0,
+        gx int = 1, gy int = 1, gz int = 1,
+        tx int = 1, ty int = 1, tz int = 1,
+    ) bool {
         gpu_dispatch_typed(
             self.raw(),
             params,
@@ -312,7 +312,7 @@ impl GpuKernelHandle {
     }
 }
 
-pub pure fn ceil_div(a Int, b Int) Int
+pub pure fn ceil_div(a int, b int) int
     ensures result >= 1
 {
     if b <= 0 || a <= 0 { return 1 }

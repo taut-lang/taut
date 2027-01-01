@@ -13,7 +13,7 @@ import std.text
 
 attr lean_model(pin Text)
 
-@ffi.repr(UInt8)
+@ffi.repr(u8)
 pub enum PkgCliCmd {
     CmdCheckManifest = 0
     CmdResolve       = 1
@@ -68,7 +68,7 @@ pub record PkgCliConfig {
     pub cmd     PkgCliCmd
     pub dir     Text
     pub out     Text
-    pub as_json Bool
+    pub as_json bool
 }
 
 pub record PkgCli {
@@ -140,7 +140,7 @@ impl PkgCli {
 
     /// Executes the parsed subcommand against disk files and returns process exit code.
     @lean_model("proofs/lean4/Tier2PackagesSoundness.lean#thm_pkg_cli_execute_contract")
-    pub fn execute(self, cfg PkgCliConfig) Int {
+    pub fn execute(self, cfg PkgCliConfig) int {
         let resolver = PkgResolver.new()
         match cfg.cmd {
             CmdHelp => {
@@ -155,20 +155,20 @@ impl PkgCli {
                         } else if m.is_workspace_only() {
                             io.Console.println(
                                 "PASS: valid workspace manifest at `"
-                                ++ cfg.dir
-                                ++ "` ("
-                                ++ m.workspace_members.len().to_text()
-                                ++ " member(s))"
+                                    ++ cfg.dir
+                                    ++ "` ("
+                                    ++ m.workspace_members.len().to_text()
+                                    ++ " member(s))"
                             )
                         } else {
                             io.Console.println(
                                 "PASS: valid package `"
-                                ++ m.name
-                                ++ "` v"
-                                ++ m.version
-                                ++ " ("
-                                ++ m.dependencies.len().to_text()
-                                ++ " dep(s))"
+                                    ++ m.name
+                                    ++ "` v"
+                                    ++ m.version
+                                    ++ " ("
+                                    ++ m.dependencies.len().to_text()
+                                    ++ " dep(s))"
                             )
                         }
                         0
@@ -227,10 +227,10 @@ impl PkgCli {
                                 } else {
                                     io.Console.println(
                                         "Locked "
-                                        ++ lf.packages.len().to_text()
-                                        ++ " package(s) -> `"
-                                        ++ dst
-                                        ++ "`"
+                                            ++ lf.packages.len().to_text()
+                                            ++ " package(s) -> `"
+                                            ++ dst
+                                            ++ "`"
                                     )
                                 }
                                 0
@@ -279,7 +279,7 @@ impl PkgCli {
     }
 }
 
-pub fn main() Int {
+pub fn main() int {
     let cli = PkgCli.new()
     let raw_argv = args.argv()
     var cli_args List[Text] = []

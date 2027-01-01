@@ -4,7 +4,7 @@
 
 import taut_compiler.syntax
 
-const L0_MAX_REC_DEPTH Int = 192
+const L0_MAX_REC_DEPTH int = 192
 
 impl L0Verifier {
     pure fn eval_stmt_list(
@@ -13,7 +13,7 @@ impl L0Verifier {
         stmts List[syntax.StmtId],
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) Interval {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH { return Interval.top() }
         let saved = self.eval_rec_depth
@@ -29,7 +29,7 @@ impl L0Verifier {
         eid syntax.ExprId,
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) Interval {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH { return Interval.top() }
         let saved = self.eval_rec_depth
@@ -43,13 +43,13 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
             return AtomicCheckRes.unsupported("verification recursion depth limit exceeded")
@@ -69,7 +69,7 @@ impl L0Verifier {
         ret_eid syntax.ExprId,
         ret_iv Interval,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
             return AtomicCheckRes.unsupported("verification recursion depth limit exceeded")
@@ -89,7 +89,7 @@ impl L0Verifier {
         pre_env L0Env,
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH { return }
         let saved = self.eval_rec_depth
@@ -105,7 +105,7 @@ impl L0Verifier {
         stmts List[syntax.StmtId],
         env L0Env,
         types TypeTable,
-        split_depth Int
+        split_depth int
     ) AtomicCheckRes {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
             return AtomicCheckRes.unsupported("verification recursion depth limit exceeded")
@@ -120,13 +120,13 @@ impl L0Verifier {
     pure fn sym_exec_let_chain_cmp(
         inout self,
         arena syntax.AstArena,
-        stmt_idx Int,
+        stmt_idx int,
         ul syntax.ExprId,
         ur syntax.ExprId,
-        op_tag UInt8,
+        op_tag u8,
         env L0Env,
         types TypeTable,
-        splits Int
+        splits int
     ) AtomicCheckRes {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
             return AtomicCheckRes.unsupported("verification recursion depth limit exceeded")
@@ -148,7 +148,7 @@ impl L0Verifier {
         rest List[syntax.StmtId],
         cur_env L0Env,
         types TypeTable,
-        split_depth Int
+        split_depth int
     ) AtomicCheckRes {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
             return AtomicCheckRes.unsupported("verification recursion depth limit exceeded")
@@ -177,7 +177,7 @@ impl L0Verifier {
         env L0Env,
         types TypeTable,
         target_fmt FloatFmt,
-        depth Int
+        depth int
     ) FloatValFact {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH { return FloatValFact.unknown(target_fmt) }
         let saved = self.eval_rec_depth
@@ -191,16 +191,16 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         cond_eid syntax.ExprId,
-        cond_pol Bool,
+        cond_pol bool,
         lhs_eid syntax.ExprId,
         rhs_eid syntax.ExprId,
-        op_tag UInt8,
+        op_tag u8,
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
             return AtomicCheckRes.unsupported("verification recursion depth limit exceeded")
@@ -229,12 +229,12 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         eid syntax.ExprId,
-        polarity Bool,
+        polarity bool,
         snames List[Text],
         sexprs List[syntax.ExprId],
         env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
             return AtomicCheckRes.unsupported("verification recursion depth limit exceeded")
@@ -250,14 +250,14 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         ant_eid syntax.ExprId,
-        ant_pol Bool,
+        ant_pol bool,
         cons_eid syntax.ExprId,
         env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
             return AtomicCheckRes.unsupported("verification recursion depth limit exceeded")
@@ -286,7 +286,7 @@ impl L0Verifier {
         eid syntax.ExprId,
         env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) KnownBits {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH { return KnownBits.invalid() }
         let saved = self.eval_rec_depth
@@ -304,7 +304,7 @@ impl L0Verifier {
         pre_env L0Env,
         inout env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH { return }
         let saved = self.eval_rec_depth
@@ -317,14 +317,14 @@ impl L0Verifier {
         inout self,
         arena syntax.AstArena,
         cond_eid syntax.ExprId,
-        cond_pol Bool,
+        cond_pol bool,
         branch_eid syntax.ExprId,
         ul syntax.ExprId,
         ur syntax.ExprId,
-        op_tag UInt8,
+        op_tag u8,
         env L0Env,
         types TypeTable,
-        splits Int
+        splits int
     ) AtomicCheckRes {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
             return AtomicCheckRes.unsupported("verification recursion depth limit exceeded")
@@ -356,7 +356,7 @@ impl L0Verifier {
         rest List[syntax.StmtId],
         cur_env L0Env,
         types TypeTable,
-        split_depth Int
+        split_depth int
     ) Option[AtomicCheckRes] {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH { return None }
         let saved = self.eval_rec_depth
@@ -374,7 +374,7 @@ impl L0Verifier {
         rest List[syntax.StmtId],
         cur_env L0Env,
         types TypeTable,
-        split_depth Int
+        split_depth int
     ) AtomicCheckRes {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
             return AtomicCheckRes.unsupported("verification recursion depth limit exceeded")
@@ -391,13 +391,13 @@ impl L0Verifier {
         arena syntax.AstArena,
         en syntax.ExprNode,
         scrut_name Text,
-        polarity Bool,
+        polarity bool,
         cur_env L0Env,
         ret_eid syntax.ExprId,
         ret_iv Interval,
-        allow_result Bool,
+        allow_result bool,
         types TypeTable,
-        depth Int
+        depth int
     ) Option[AtomicCheckRes] {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH { return None }
         let saved = self.eval_rec_depth
@@ -427,7 +427,7 @@ impl L0Verifier {
         val_iv Interval,
         env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
             return AtomicCheckRes.unsupported("verification recursion depth limit exceeded")
@@ -445,10 +445,10 @@ impl L0Verifier {
         eid syntax.ExprId,
         snames List[Text],
         sexprs List[syntax.ExprId],
-        is_callee_expr Bool,
+        is_callee_expr bool,
         env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) Interval {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH { return Interval.top() }
         let saved = self.eval_rec_depth
@@ -483,8 +483,8 @@ impl L0Verifier {
         eid syntax.ExprId,
         env L0Env,
         types TypeTable,
-        max_width_bits Int,
-        depth Int
+        max_width_bits int,
+        depth int
     ) BitPackDecomp {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH { return BitPackDecomp.invalid() }
         let saved = self.eval_rec_depth
@@ -499,8 +499,8 @@ impl L0Verifier {
         arena syntax.AstArena,
         inout env L0Env,
         types TypeTable,
-        check_diags Bool,
-        start_steps Int
+        check_diags bool,
+        start_steps int
     ) {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH { return }
         let saved = self.eval_rec_depth
@@ -517,7 +517,7 @@ impl L0Verifier {
         w_env L0Env,
         entry_w_env L0Env,
         types TypeTable,
-        depth Int
+        depth int
     ) AtomicCheckRes {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
             return AtomicCheckRes.unsupported("verification recursion depth limit exceeded")
@@ -538,7 +538,7 @@ impl L0Verifier {
         stmts List[syntax.StmtId],
         env L0Env,
         types TypeTable,
-        split_depth Int
+        split_depth int
     ) AtomicCheckRes {
         if self.eval_rec_depth >= L0_MAX_REC_DEPTH {
             return AtomicCheckRes.unsupported("verification recursion depth limit exceeded")
@@ -554,7 +554,7 @@ impl L0Verifier {
 
 // Bounded-depth internal recursive helpers moved out of near-1450L modules (`H15`).
 impl TypeTable {
-    pure fn is_linear_type_d(self, id SemTypeId, depth Int) Bool {
+    pure fn is_linear_type_d(self, id SemTypeId, depth int) bool {
         if depth > 32 { return false }
         let t = self.get(id)
         if t.kind.tag() == TyKind.TyRecord.tag() {
@@ -569,7 +569,7 @@ impl TypeTable {
         false
     }
 
-    pure fn resolve_ast_type_d(inout self, arena syntax.AstArena, tid syntax.TypeId, depth Int) SemTypeId {
+    pure fn resolve_ast_type_d(inout self, arena syntax.AstArena, tid syntax.TypeId, depth int) SemTypeId {
         if depth > 32 || !tid.is_some() {
             return self.ty_unknown()
         }
@@ -658,8 +658,8 @@ pure fn resolve_repr_enum_variant_discr_d(
     arena syntax.AstArena,
     eid syntax.ExprId,
     env L0Env,
-    depth Int
-) Option[(Text, Int)] {
+    depth int
+) Option[(Text, int)] {
     if depth > 16 || !eid.is_some() { return None }
     let en = match arena_get_expr(arena, eid) {
         Some(n) => n
@@ -698,7 +698,7 @@ pure fn resolve_repr_enum_variant_discr_d(
 }
 
 /// Strict fail-closed `@embed("<rel_path>")` relative path safety check (rejects `..`, absolute, `\`, NUL).
-pure fn verify_embed_rel_path_safe(raw Text) Bool {
+pure fn verify_embed_rel_path_safe(raw Text) bool {
     let n = raw.len()
     if n == 0 || raw.starts_with("/") || raw.starts_with("\\") || raw.contains("\\") {
         return false
@@ -762,7 +762,7 @@ pub pure fn arena_get_pat(arena syntax.AstArena, pid syntax.PatId) Option[syntax
     if idx >= 0 && idx < arena.pats.len() { Some(arena.pats[idx]) } else { None }
 }
 
-pure fn eval_iv_cmp_pred(op_tag UInt8, liv Interval, riv Interval) Option[AtomicCheckRes] {
+pure fn eval_iv_cmp_pred(op_tag u8, liv Interval, riv Interval) Option[AtomicCheckRes] {
     if op_tag == syntax.BinOpKind.BinLe.tag() {
         if liv.hi <= riv.lo {
             return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "interval <= proved", false))
@@ -802,13 +802,13 @@ pure fn eval_iv_cmp_pred(op_tag UInt8, liv Interval, riv Interval) Option[Atomic
 
 record FailedFnSpanRec {
     qn    Text
-    d0    Int
-    d1    Int
-    c0    Int
-    c1    Int
-    m_idx Int
-    s_idx Int
-    t_idx Int
+    d0    int
+    d1    int
+    c0    int
+    c1    int
+    m_idx int
+    s_idx int
+    t_idx int
 }
 
 pure fn record_assign_bool_facts(
@@ -817,7 +817,7 @@ pure fn record_assign_bool_facts(
     rhs_eid syntax.ExprId,
     pre_env L0Env,
     inout env L0Env,
-    record_pair Bool
+    record_pair bool
 ) {
     if lhs_key.is_empty() || !rhs_eid.is_some() { return }
     match arena_get_expr(arena, rhs_eid) {
@@ -877,7 +877,7 @@ pure fn copy_ret_ident_ext_facts(var_name Text, pfx Text, pre_env L0Env, inout e
     }
 }
 
-pure fn expr_contains_old_node(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+pure fn expr_contains_old_node(arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
     if depth > 24 || !eid.is_some() { return depth > 24 }
     let en = match arena_get_expr(arena, eid) { Some(v) => v, None => { return false } }
     if en.kind.tag() == syntax.ExprKind.ExOld.tag() { return true }
@@ -893,7 +893,7 @@ pure fn expr_contains_old_node(arena syntax.AstArena, eid syntax.ExprId, depth I
     false
 }
 
-pure fn expr_places_disjoint_from(arena syntax.AstArena, eid syntax.ExprId, mut_keys List[Text], depth Int) Bool {
+pure fn expr_places_disjoint_from(arena syntax.AstArena, eid syntax.ExprId, mut_keys List[Text], depth int) bool {
     if depth > 16 || !eid.is_some() { return false }
     let en = match arena_get_expr(arena, eid) { Some(v) => v, None => { return false } }
     match en.kind {
@@ -934,7 +934,7 @@ pure fn expr_places_disjoint_from(arena syntax.AstArena, eid syntax.ExprId, mut_
     }
 }
 
-pure fn span_index_in_cleared(spans List[FailedFnSpanRec], cleared List[Text], idx Int, kind Int) Bool {
+pure fn span_index_in_cleared(spans List[FailedFnSpanRec], cleared List[Text], idx int, kind int) bool {
     var i = 0
     while i < spans.len() {
         let s = spans[i]
@@ -953,14 +953,14 @@ pure fn span_index_in_cleared(spans List[FailedFnSpanRec], cleared List[Text], i
 pure fn build_safe_post_call_subst(
     arena syntax.AstArena,
     md syntax.DeclNode,
-    has_self Bool,
+    has_self bool,
     recv_eid syntax.ExprId,
     args List[syntax.ExprId],
     pre_env L0Env,
-    include_result Bool
+    include_result bool
 ) Option[(List[Text], List[syntax.ExprId], List[Text], List[syntax.ExprId])] {
     var mut_keys List[Text] = []
-    var mut_pos List[Int] = []
+    var mut_pos List[int] = []
     var pi = 0
     var ai = 0
     while pi < md.params.len() {
@@ -994,8 +994,10 @@ pure fn build_safe_post_call_subst(
     var post_n List[Text] = []
     var post_e List[syntax.ExprId] = []
     if include_result {
-        pre_n.push("result"); pre_e.push(syntax.ExprId.none())
-        post_n.push("result"); post_e.push(syntax.ExprId.none())
+        pre_n.push("result")
+        pre_e.push(syntax.ExprId.none())
+        post_n.push("result")
+        post_e.push(syntax.ExprId.none())
     }
     pi = 0
     ai = 0
@@ -1005,7 +1007,8 @@ pure fn build_safe_post_call_subst(
         let ae = if is_self { recv_eid } else if ai < args.len() { args[ai] } else { syntax.ExprId.none() }
         if !is_self && ai < args.len() { ai = v_inc(ai) }
         if ae.is_some() && expr_is_pure_subst_arg(arena, ae, pre_env, 0) {
-            pre_n.push(p.name); pre_e.push(ae)
+            pre_n.push(p.name)
+            pre_e.push(ae)
             var ok_post = true
             if p.is_inout {
                 var mi = 0
@@ -1019,7 +1022,8 @@ pure fn build_safe_post_call_subst(
                 ok_post = false
             }
             if ok_post {
-                post_n.push(p.name); post_e.push(ae)
+                post_n.push(p.name)
+                post_e.push(ae)
             }
         }
         pi = v_inc(pi)
@@ -1032,7 +1036,7 @@ pure fn clause_safe_for_post_subst(
     cid syntax.ExprId,
     md syntax.DeclNode,
     post_names List[Text]
-) Bool {
+) bool {
     if expr_contains_old_node(arena, cid, 0) { return false }
     var pi = 0
     while pi < md.params.len() {
@@ -1082,19 +1086,19 @@ impl L0Verifier {
 
     pure fn rollback_retry_fn_state(
         inout self,
-        snap_d Int,
-        snap_c Int,
-        snap_p Int,
-        snap_m Int,
-        snap_s Int,
-        snap_t Int,
-        snap_fsp Int,
-        snap_ref Int,
-        snap_unsup Int,
-        snap_pr Int,
-        snap_l0 Int,
-        snap_fk Int,
-        snap_bv Int
+        snap_d int,
+        snap_c int,
+        snap_p int,
+        snap_m int,
+        snap_s int,
+        snap_t int,
+        snap_fsp int,
+        snap_ref int,
+        snap_unsup int,
+        snap_pr int,
+        snap_l0 int,
+        snap_fk int,
+        snap_bv int
     ) {
         var nd List[Diag] = []
         var i = 0
@@ -1156,7 +1160,7 @@ impl L0Verifier {
     pure fn compact_cleared_retry_spans(inout self, cleared List[Text]) {
         if cleared.len() == 0 { return }
         let old_spans = self.failed_fn_spans
-        var d_map List[Int] = []
+        var d_map List[int] = []
         var nd List[Diag] = []
         var i = 0
         while i < self.diagnostics.len() {
@@ -1166,7 +1170,7 @@ impl L0Verifier {
         }
         d_map.push(nd.len())
         self.diagnostics = nd
-        var c_map List[Int] = []
+        var c_map List[int] = []
         var nc List[ClauseOutcome] = []
         i = 0
         while i < self.clause_outcomes.len() {
@@ -1183,7 +1187,7 @@ impl L0Verifier {
         }
         c_map.push(nc.len())
         self.clause_outcomes = nc
-        var m_map List[Int] = []
+        var m_map List[int] = []
         var nm List[FnVerifyMetric] = []
         i = 0
         while i < self.fn_metrics.len() {
@@ -1192,7 +1196,7 @@ impl L0Verifier {
             i = v_inc(i)
         }
         self.fn_metrics = nm
-        var s_map List[Int] = []
+        var s_map List[int] = []
         var ns List[FnSafetySummary] = []
         i = 0
         while i < self.fn_safety_summaries.len() {
@@ -1201,7 +1205,7 @@ impl L0Verifier {
             i = v_inc(i)
         }
         self.fn_safety_summaries = ns
-        var t_map List[Int] = []
+        var t_map List[int] = []
         var nt List[FnTrapInfo] = []
         i = 0
         while i < self.fn_may_trap.len() {
@@ -1253,10 +1257,19 @@ impl L0Verifier {
                 match arena_get_decl(arena, prog.decls[di]) {
                     Some(d) => match d.kind {
                         syntax.DeclKind.DkFn => if list_has_text(targets, d.name) {
-                            let sd = self.diagnostics.len(); let sc = self.clause_outcomes.len(); let sp = self.proofs.len()
-                            let sm = self.fn_metrics.len(); let ss = self.fn_safety_summaries.len(); let st = self.fn_may_trap.len()
-                            let sf = self.failed_fn_spans.len(); let sr = self.clauses_refuted; let su = self.clauses_unsupported
-                            let spr = self.clauses_proved; let sl0 = self.l0_proofs; let sfk = self.farkas_certified; let sbv = self.bv_certified
+                            let sd = self.diagnostics.len()
+                            let sc = self.clause_outcomes.len()
+                            let sp = self.proofs.len()
+                            let sm = self.fn_metrics.len()
+                            let ss = self.fn_safety_summaries.len()
+                            let st = self.fn_may_trap.len()
+                            let sf = self.failed_fn_spans.len()
+                            let sr = self.clauses_refuted
+                            let su = self.clauses_unsupported
+                            let spr = self.clauses_proved
+                            let sl0 = self.l0_proofs
+                            let sfk = self.farkas_certified
+                            let sbv = self.bv_certified
                             self.active_self_ty = ""
                             self.verify_fn_decl(arena, d, types_idx)
                             if self.diagnostics.len() == sd && self.clauses_refuted == sr
@@ -1284,10 +1297,19 @@ impl L0Verifier {
                                     Some(md) => {
                                         let mqn = d.name ++ "." ++ md.name
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() && list_has_text(targets, mqn) {
-                                            let sd = self.diagnostics.len(); let sc = self.clause_outcomes.len(); let sp = self.proofs.len()
-                                            let sm = self.fn_metrics.len(); let ss = self.fn_safety_summaries.len(); let st = self.fn_may_trap.len()
-                                            let sf = self.failed_fn_spans.len(); let sr = self.clauses_refuted; let su = self.clauses_unsupported
-                                            let spr = self.clauses_proved; let sl0 = self.l0_proofs; let sfk = self.farkas_certified; let sbv = self.bv_certified
+                                            let sd = self.diagnostics.len()
+                                            let sc = self.clause_outcomes.len()
+                                            let sp = self.proofs.len()
+                                            let sm = self.fn_metrics.len()
+                                            let ss = self.fn_safety_summaries.len()
+                                            let st = self.fn_may_trap.len()
+                                            let sf = self.failed_fn_spans.len()
+                                            let sr = self.clauses_refuted
+                                            let su = self.clauses_unsupported
+                                            let spr = self.clauses_proved
+                                            let sl0 = self.l0_proofs
+                                            let sfk = self.farkas_certified
+                                            let sbv = self.bv_certified
                                             self.verify_fn_decl(arena, md, types_idx)
                                             if self.diagnostics.len() == sd && self.clauses_refuted == sr
                                                 && self.clauses_unsupported == su {
@@ -1335,7 +1357,7 @@ impl L0Verifier {
     }
 }
 
-pure fn pat_is_irrefutable_match(arena syntax.AstArena, pid syntax.PatId, depth Int) Bool {
+pure fn pat_is_irrefutable_match(arena syntax.AstArena, pid syntax.PatId, depth int) bool {
     if depth > 12 || !pid.is_some() { return false }
     let pn = match arena_get_pat(arena, pid) { Some(v) => v, None => { return false } }
     match pn.kind {
@@ -1355,7 +1377,7 @@ pure fn pat_is_irrefutable_match(arena syntax.AstArena, pid syntax.PatId, depth 
     }
 }
 
-pure fn user_enum_defines_variant(types TypeTable, vname Text) Bool {
+pure fn user_enum_defines_variant(types TypeTable, vname Text) bool {
     var i = 0
     while i < types.enums.len() {
         if list_has_text(types.enums[i].variants, vname) { return true }
@@ -1372,7 +1394,7 @@ pure fn match_arms_exhaust_opt_or_res(
     re syntax.ExprNode,
     types TypeTable,
     scrut_tid SemTypeId
-) Bool {
+) bool {
     let st = types.get(scrut_tid)
     let allow_opt = st.kind.tag() == TyKind.TyOption.tag()
         || (st.kind.tag() == TyKind.TyUnknown.tag() && !user_enum_defines_variant(types, "Some") && !user_enum_defines_variant(types, "None"))

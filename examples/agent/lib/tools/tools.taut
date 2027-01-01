@@ -22,11 +22,11 @@ pub trait Tool {
 
     pure fn openai_schema(self) json.JsonValue {
         json.JsonValue.object()
-            .set("type", JStr("function"))
-            .set("name", JStr(self.name()))
-            .set("description", JStr(self.description()))
-            .set("strict", JBool(false))
-            .set("parameters", self.params_schema())
+        .set("type", JStr("function"))
+        .set("name", JStr(self.name()))
+        .set("description", JStr(self.description()))
+        .set("strict", JBool(false))
+        .set("parameters", self.params_schema())
     }
 }
 
@@ -150,7 +150,7 @@ impl Tool for ReadFileTool {
     }
 }
 
-pub record WriteFileTool { tag Int }
+pub record WriteFileTool { tag int }
 
 impl Tool for WriteFileTool {
     pub pure fn name(self) Text { "write_file" }
@@ -173,7 +173,7 @@ impl Tool for WriteFileTool {
     }
 }
 
-pub record EditFileTool { tag Int }
+pub record EditFileTool { tag int }
 
 impl Tool for EditFileTool {
     pub pure fn name(self) Text { "edit_file" }
@@ -301,7 +301,7 @@ impl ToolRegistry {
         self.tools.push(tool)
     }
 
-    pub pure fn len(self) types.NonNegative[Int] {
+    pub pure fn len(self) types.NonNegative[int] {
         self.tools.len()
     }
 

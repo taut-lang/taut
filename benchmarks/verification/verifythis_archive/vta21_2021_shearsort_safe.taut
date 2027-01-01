@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2021 Challenge 3 (`shearsort`).
 // License: MIT
 
-pub pure fn shearsort_2d(grid List[Int], rows Int, cols Int) List[Int]
+pub pure fn shearsort_2d(grid List[int], rows int, cols int) List[int]
     requires 1 <= rows && rows <= 16 && 1 <= cols && cols <= 16
     requires len(grid) == rows * cols
     ensures len(result) == rows * cols
@@ -85,7 +85,7 @@ pub pure fn shearsort_2d(grid List[Int], rows Int, cols Int) List[Int]
     a
 }
 
-pub fn main() Int {
+pub fn main() int {
     let g = shearsort_2d([4, 3, 2, 1], 2, 2)
     assert len(g) == 4 && g[0] == 1 && g[1] == 2
     0

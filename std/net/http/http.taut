@@ -18,20 +18,20 @@ pub record HttpRequest {
     pub query      Text
     pub headers    List[HttpHeader]
     pub body       Text
-    pub keep_alive Bool
+    pub keep_alive bool
     pub body_bytes Option[Bytes] = None
 }
 
 pub record HttpResponse {
-    pub status     Int
+    pub status     int
     pub reason     Text
     pub headers    List[HttpHeader]
     pub body       Text
-    pub keep_alive Bool
+    pub keep_alive bool
     pub body_bytes Option[Bytes] = None
 }
 
-pub pure fn http_status_reason(code Int) Text {
+pub pure fn http_status_reason(code int) Text {
     match code {
         200 => "OK"
         201 => "Created"
@@ -54,7 +54,7 @@ pub pure fn http_status_reason(code Int) Text {
     }
 }
 
-pub pure fn http_response(status Int, content_type Text, body Text) HttpResponse
+pub pure fn http_response(status int, content_type Text, body Text) HttpResponse
     ensures result.status == status && result.keep_alive
 {
     HttpResponse {
@@ -72,13 +72,13 @@ pub pure fn http_ok(body Text) HttpResponse
     http_response(200, "text/plain; charset=utf-8", body)
 }
 
-pub pure fn http_json(status Int, body Text) HttpResponse
+pub pure fn http_json(status int, body Text) HttpResponse
     ensures result.status == status && result.keep_alive
 {
     http_response(status, "application/json", body)
 }
 
-pub pure fn http_text(status Int, body Text) HttpResponse
+pub pure fn http_text(status int, body Text) HttpResponse
     ensures result.status == status && result.keep_alive
 {
     http_response(status, "text/plain; charset=utf-8", body)
@@ -96,7 +96,7 @@ pub pure fn http_bad_request(msg Text) HttpResponse
     http_json(400, "{\"error\":\"" ++ msg ++ "\"}")
 }
 
-pure fn ascii_lower_byte(b Int) Int
+pure fn ascii_lower_byte(b int) int
     ensures (b >= b'A' && b <= b'Z') || result == b
 {
     if b >= b'A' && b <= b'Z' {
@@ -106,7 +106,7 @@ pure fn ascii_lower_byte(b Int) Int
     }
 }
 
-pub pure fn ascii_eq_ignore_case(a Text, b Text) Bool
+pub pure fn ascii_eq_ignore_case(a Text, b Text) bool
     ensures !result || a.len() == b.len()
 {
     let n = len(a)
@@ -198,17 +198,17 @@ impl HttpRequest {
         }
     }
 
-    pub pure fn body_len(self) Int
+    pub pure fn body_len(self) int
         ensures result >= 0
     {
-        let n Int = self.body_as_bytes().len()
+        let n int = self.body_as_bytes().len()
         if n < 0 { 0 } else { n }
     }
 }
 
 impl HttpResponse {
     /// Builds a binary-safe HTTP response carrying arbitrary raw `Bytes` (lossless for NUL/non-UTF8 bytes).
-    pub pure fn bytes(status Int, content_type Text, data Bytes) HttpResponse
+    pub pure fn bytes(status int, content_type Text, data Bytes) HttpResponse
         ensures result.status == status && result.keep_alive
     {
         HttpResponse {
@@ -242,10 +242,10 @@ impl HttpResponse {
         }
     }
 
-    pub pure fn body_len(self) Int
+    pub pure fn body_len(self) int
         ensures result >= 0
     {
-        let n Int = self.body_as_bytes().len()
+        let n int = self.body_as_bytes().len()
         if n < 0 { 0 } else { n }
     }
 
@@ -367,7 +367,7 @@ impl HttpResponse {
     }
 }
 
-pure fn find_crlf(s Text, from Int) Int
+pure fn find_crlf(s Text, from int) int
     ensures result >= -1 && result < s.len()
 {
     let n = len(s)
@@ -386,7 +386,7 @@ pure fn find_crlf(s Text, from Int) Int
     -1
 }
 
-pure fn find_header_end(s Text) Int
+pure fn find_header_end(s Text) int
     ensures result >= -1 && result < s.len()
 {
     let n = len(s)
@@ -406,7 +406,7 @@ pure fn find_header_end(s Text) Int
     -1
 }
 
-pure fn parse_decimal_int(s Text) Int
+pure fn parse_decimal_int(s Text) int
     ensures result >= 0
 {
     let n = len(s)
@@ -439,7 +439,7 @@ pure fn parse_decimal_int(s Text) Int
     if acc < 0 { 0 } else { acc }
 }
 
-pure fn parse_hex_int(s Text) Int
+pure fn parse_hex_int(s Text) int
     ensures result >= 0
 {
     let n = len(s)
@@ -477,7 +477,7 @@ pure fn parse_hex_int(s Text) Int
     if acc < 0 { 0 } else { acc }
 }
 
-pure fn trim_slice(s Text, start Int, end Int) Text {
+pure fn trim_slice(s Text, start int, end int) Text {
     let n = s.len()
     var a = if start < 0 { 0 } else if start > n { n } else { start }
     var b = if end < a { a } else if end > n { n } else { end }
@@ -498,7 +498,7 @@ pure fn trim_ascii(s Text) Text {
     trim_slice(s, 0, len(s))
 }
 
-pure fn decode_chunked_body(raw Text, start Int) Option[(Text, Int)] {
+pure fn decode_chunked_body(raw Text, start int) Option[(Text, int)] {
     let n = len(raw)
     let s = if start < 0 { 0 } else if start > n { n } else { start }
     match decode_chunked_body_strict(raw, s) {
@@ -511,7 +511,7 @@ pure fn decode_chunked_body(raw Text, start Int) Option[(Text, Int)] {
 // Parse one HTTP/1.1 request from buffer using strict RFC 9112 validation.
 // Returns `Some((req, bytes_consumed))` when complete and valid; `None` if incomplete or malformed.
 // For server loops distinguishing incomplete reads from `400 Bad Request`, use `parse_http_request_strict`.
-pub pure fn parse_http_request(raw Text) Option[(HttpRequest, Int)]
+pub pure fn parse_http_request(raw Text) Option[(HttpRequest, int)]
     ensures match result {
     Some(_) => raw.len() >= 4
     None => true
@@ -597,7 +597,7 @@ pub pure fn encode_http_request_bytes(
     target Text,
     headers List[HttpHeader],
     body Bytes,
-    keep_alive Bool
+    keep_alive bool
 ) Bytes
     ensures result.len() >= 1
 {
@@ -648,7 +648,7 @@ pub pure fn encode_http_request_bytes(
 
 /// Binary-safe HTTP/1.1 response parser over raw `Bytes`.
 /// Preserves arbitrary binary payloads (including NUL `0x00`) in `HttpResponse.body_bytes`.
-pub pure fn parse_http_response_bytes(raw Bytes) Option[(HttpResponse, Int)]
+pub pure fn parse_http_response_bytes(raw Bytes) Option[(HttpResponse, int)]
     ensures match result {
     Some(_) => raw.len() >= 4
     None => true
@@ -663,7 +663,7 @@ pub pure fn parse_http_response_bytes(raw Bytes) Option[(HttpResponse, Int)]
     }
 }
 
-pure fn http_trim_ows_slice(s Text, start Int, end Int) Text {
+pure fn http_trim_ows_slice(s Text, start int, end int) Text {
     let n = len(s)
     var a = if start < 0 { 0 } else if start > n { n } else { start }
     var b = if end < a { a } else if end > n { n } else { end }
@@ -690,10 +690,10 @@ pure fn http_trim_ows(s Text) Text {
 /// Callers handle the non-folded fast path inline with `http_trim_ows_slice` (1 alloc, 0 tuples).
 pure fn http_unfold_header_value(
     hdr_text Text,
-    val_start Int,
-    lend Int,
-    hend Int
-) (Text, Int) {
+    val_start int,
+    lend int,
+    hend int
+) (Text, int) {
     var next_pos = lend + 2
     var tb = builder.TextBuilder.new()
     if val_start < lend {
@@ -723,7 +723,7 @@ pure fn http_unfold_header_value(
     (http_trim_ows(tb.finish()), next_pos)
 }
 
-pub pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) Option[(HttpResponse, Int)]
+pub pure fn parse_http_response_bytes_ex(raw Bytes, at_eof bool, is_head bool) Option[(HttpResponse, int)]
     ensures match result {
     Some(_) => raw.len() >= 4
     None => true
@@ -911,7 +911,7 @@ pub pure fn encode_http_request(
     target Text,
     headers List[HttpHeader],
     body Text,
-    keep_alive Bool
+    keep_alive bool
 ) Text {
     var tb = builder.TextBuilder.new()
     tb.push(method)
@@ -948,7 +948,7 @@ pub pure fn encode_http_request(
     tb.finish()
 }
 
-pub pure fn parse_http_response(raw Text) Option[(HttpResponse, Int)]
+pub pure fn parse_http_response(raw Text) Option[(HttpResponse, int)]
     ensures match result {
     Some(_) => raw.len() >= 4
     None => true

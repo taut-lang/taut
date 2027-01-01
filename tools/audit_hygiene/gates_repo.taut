@@ -7,7 +7,7 @@ import std.os.process
 import sync_skills
 
 pub record RepoGates {
-    pub unit Int
+    pub unit int
 }
 
 impl RepoGates {
@@ -27,19 +27,19 @@ impl RepoGates {
             if p.ends_with(".wasm") {
                 errors.push(
                     "[H12:tracked-wasm] " ++ p
-                    ++ ": compiled .wasm binary must not be committed to Git (built fresh in CI/Pages)"
+                        ++ ": compiled .wasm binary must not be committed to Git (built fresh in CI/Pages)"
                 )
             } else if p.ends_with(".ll") {
                 errors.push(
                     "[H17:no-checked-in-ll] " ++ p
-                    ++ ": generated .ll blob must not be committed to Git (D-74/D-79: Pure-Taut runtime compiles on demand from .taut sources)"
+                        ++ ": generated .ll blob must not be committed to Git (D-74/D-79: Pure-Taut runtime compiles on demand from .taut sources)"
                 )
             }
             i += 1
         }
     }
 
-    pure fn is_forbidden_decisions_heading(heading Text) Bool {
+    pure fn is_forbidden_decisions_heading(heading Text) bool {
         let lower = heading.to_ascii_lower()
         let words = [
             "pros", "cons", "comparison", "discussion", "debate", "rejected", "superseded",
@@ -143,8 +143,8 @@ impl RepoGates {
                     let lineno = i + 1
                     errors.push(
                         "[H14:decisions-governance] docs/DECISIONS.md:" ++ lineno.to_text()
-                        ++ ": non-normative heading `" ++ line.trim()
-                        ++ "` (move discussions/comparisons/old proposals to docs/decision-log.md)"
+                            ++ ": non-normative heading `" ++ line.trim()
+                            ++ "` (move discussions/comparisons/old proposals to docs/decision-log.md)"
                     )
                 }
             }
@@ -188,7 +188,7 @@ impl RepoGates {
                         if n_lines > 1450 {
                             errors.push(
                                 "[H15:arch-monolith] " ++ f.rel_path ++ ": " ++ n_lines.to_text()
-                                ++ " lines exceeds cap of 1450 lines (decompose into focused submodules per AGENTS.md §2.5)"
+                                    ++ " lines exceeds cap of 1450 lines (decompose into focused submodules per AGENTS.md §2.5)"
                             )
                         }
                     }
@@ -255,13 +255,13 @@ impl RepoGates {
                         if txt.contains("import std.os.process") {
                             errors.push(
                                 "[H16:tcb-boundary] pure TCB kernel `" ++ rel
-                                ++ "` must not reference `import std.os.process`"
+                                    ++ "` must not reference `import std.os.process`"
                             )
                         }
                         if txt.contains("import std.net") {
                             errors.push(
                                 "[H16:tcb-boundary] pure TCB kernel `" ++ rel
-                                ++ "` must not reference `import std.net`"
+                                    ++ "` must not reference `import std.net`"
                             )
                         }
                     }
@@ -282,7 +282,7 @@ impl RepoGates {
         {
             errors.push(
                 "[H18:c11-rt-ceiling] " ++ files[i].rel_path
-                ++ ": C source file forbidden under std/ (use Pure-Taut extern \"C\" / PAL)"
+                    ++ ": C source file forbidden under std/ (use Pure-Taut extern \"C\" / PAL)"
             )
             i += 1
         }
@@ -313,7 +313,7 @@ impl RepoGates {
             if forbidden {
                 errors.push(
                     "[H23:zero-rust-pure-taut-repo] " ++ f.rel_path
-                    ++ ": Rust/Cargo files are strictly forbidden in `taut-lang/taut` (`D-79`); implement all compiler, verifier, runtime, and stdlib work in Pure Taut (`packages/`, `std/`)"
+                        ++ ": Rust/Cargo files are strictly forbidden in `taut-lang/taut` (`D-79`); implement all compiler, verifier, runtime, and stdlib work in Pure Taut (`packages/`, `std/`)"
                 )
             }
             i += 1
@@ -346,7 +346,7 @@ impl RepoGates {
         None
     }
 
-    pure fn find_comp_imps_assertion(src Text) Option[Int] {
+    pure fn find_comp_imps_assertion(src Text) Option[int] {
         let n = src.len()
         var pos = 0
         while pos >= 0 && pos <= n {
@@ -449,8 +449,8 @@ impl RepoGates {
                     if !imp_set.contains(rel) && !allow_excl.contains(rel) {
                         errors.push(
                             "[H25:selfhost-fixture-sync] production module `packages/taut-compiler/" ++ rel
-                            ++ "` is missing from `compiler_selfhost_main.taut` (add `import \"../../"
-                            ++ rel ++ "\"` and update `driver_selfhost_test.taut`)"
+                                ++ "` is missing from `compiler_selfhost_main.taut` (add `import \"../../"
+                                ++ rel ++ "\"` and update `driver_selfhost_test.taut`)"
                         )
                     }
                 }
@@ -467,7 +467,7 @@ impl RepoGates {
             if !fs.is_file(walker.join_root("packages/taut-compiler/" ++ rel)) {
                 errors.push(
                     "[H25:selfhost-fixture-sync] `compiler_selfhost_main.taut` imports missing file `packages/taut-compiler/"
-                    ++ rel ++ "`"
+                        ++ rel ++ "`"
                 )
             }
             ii += 1
@@ -482,8 +482,8 @@ impl RepoGates {
                             if expected != all_imps {
                                 errors.push(
                                     "[H25:selfhost-fixture-sync] `driver_selfhost_test.taut` asserts len(comp_imps)=="
-                                    ++ expected.to_text() ++ " but `compiler_selfhost_main.taut` has "
-                                    ++ all_imps.to_text() ++ " top-level imports"
+                                        ++ expected.to_text() ++ " but `compiler_selfhost_main.taut` has "
+                                        ++ all_imps.to_text() ++ " top-level imports"
                                 )
                             }
                         }

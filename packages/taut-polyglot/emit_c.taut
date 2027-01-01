@@ -33,7 +33,7 @@ pure fn c_repr_scalar_type(repr Text) Text {
     "int32_t"
 }
 
-pure fn c_enum_is_unit(en AbiEnum) Bool {
+pure fn c_enum_is_unit(en AbiEnum) bool {
     for v in en.variants {
         if v.payload_types.len() > 0 {
             return false

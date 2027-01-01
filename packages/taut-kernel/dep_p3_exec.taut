@@ -7,12 +7,12 @@ import std.text
 pub record DepP3ExecError {
     pub code       Text
     pub message    Text
-    pub span_start Int
-    pub span_end   Int
+    pub span_start int
+    pub span_end   int
 }
 
 impl DepP3ExecError {
-    pub pure fn new(code Text, message Text, span_start Int, span_end Int) DepP3ExecError {
+    pub pure fn new(code Text, message Text, span_start int, span_end int) DepP3ExecError {
         DepP3ExecError { code, message, span_start, span_end }
     }
 }
@@ -21,18 +21,18 @@ pub record DepP3VerifiedItem {
     pub kind       Text
     pub fn_name    Text
     pub cert_name  Text
-    pub clause_idx Int
+    pub clause_idx int
     pub detail     Text
 }
 
 pub record DepP3ExecReport {
-    pub ok             Bool
+    pub ok             bool
     pub verified_items List[DepP3VerifiedItem]
     pub axioms         List[Text]
     pub errors         List[DepP3ExecError]
     pub bundle_json    Text
     pub bundle_sha256  Text
-    pub decl_count     Int
+    pub decl_count     int
 }
 
 impl DepP3ExecReport {
@@ -50,7 +50,7 @@ impl DepP3ExecReport {
 }
 
 pub record DepP3KernelExecutor {
-    pub strict Bool
+    pub strict bool
 }
 
 impl DepP3KernelExecutor {
@@ -284,7 +284,7 @@ impl DepP3KernelExecutor {
         inout decls List[json.JsonValue],
         ind_metas List[P3IndMeta],
         item json.JsonValue,
-        seq_idx Int
+        seq_idx int
     ) Result[Text, KernelErr] {
         let fn_name = item.get_str("fn_name") ?? "nat_thm"
         let lhs_str = item.get_str("lhs") ?? ""
@@ -330,7 +330,7 @@ impl DepP3KernelExecutor {
         inout decls List[json.JsonValue],
         ind_metas List[P3IndMeta],
         item json.JsonValue,
-        seq_idx Int
+        seq_idx int
     ) Result[Text, KernelErr] {
         let fn_name = item.get_str("fn_name") ?? "match_fn"
         let scrut_ty = item.get_str("scrutinee_ty") ?? ""
@@ -435,7 +435,7 @@ impl DepP3KernelExecutor {
                 KernelErr.new(
                     TypeMismatch,
                     "omitted match branch on `Fin[" ++ n_str
-                    ++ "]` is not provably impossible (no proof that `" ++ n_str ++ " == 0`)"
+                        ++ "]` is not provably impossible (no proof that `" ++ n_str ++ " == 0`)"
                 )
             )
         }
@@ -583,7 +583,7 @@ impl DepP3KernelExecutor {
                     KernelErr.new(
                         TypeMismatch,
                         "omitted constructor `" ++ ctor.name ++ "` in match on `" ++ scrut_ty
-                        ++ "` is reachable (no kernel impossibility witness)"
+                            ++ "` is reachable (no kernel impossibility witness)"
                     )
                 )
             }
@@ -599,7 +599,7 @@ impl DepP3KernelExecutor {
         inout kernel DepKernel,
         inout decls List[json.JsonValue],
         item json.JsonValue,
-        seq_idx Int
+        seq_idx int
     ) Result[Text, KernelErr] {
         let fn_name = item.get_str("fn_name") ?? "wf_fn"
         let valid = item.get_bool("valid_decrease") ?? false
