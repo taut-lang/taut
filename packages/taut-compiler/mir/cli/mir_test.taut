@@ -3683,3 +3683,72 @@ pub pure fn pkg_b__tag() Span[u8] { b"kbc-cert-sha256:" }
     }
     assert seen_a && seen_b
 }
+
+@test
+fn test_byte_str_span_does_not_collide_with_user_record_span() {
+    let src = """
+pub record Span {
+    pub file Text
+    pub start int
+    pub end int
+}
+
+impl Span {
+    pub pure fn len(self) int {
+        self.end - self.start
+    }
+
+    pub pure fn is_empty(self) bool {
+        self.start == self.end
+    }
+}
+
+pub pure fn user_span_len(s Span) int {
+    s.len()
+}
+
+pub pure fn byte_span_len(p Span[u8]) int {
+    p.len()
+}
+
+pub fn main() int {
+    let prefix = b"kbc-cert-sha256:"
+    if prefix.len() != 16 { return 1 }
+    if prefix.is_empty() { return 2 }
+    if prefix[0] != 107u8 || prefix[15] != 58u8 { return 3 }
+    if byte_span_len(prefix) != 16 { return 4 }
+    let empty_b = b""
+    if !empty_b.is_empty() || empty_b.len() != 0 { return 5 }
+    let s = Span { file = "source_map.taut", start = 10, end = 17 }
+    if s.len() != 7 || s.is_empty() { return 6 }
+    if user_span_len(s) != 7 { return 7 }
+    if s.file != "source_map.taut" { return 8 }
+    let es = Span { file = "empty.taut", start = 4, end = 4 }
+    if !es.is_empty() || es.len() != 0 { return 9 }
+    println("DUAL_SPAN_NO_COLLISION_OK")
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("dual_span_no_collision", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("dual_span_no_collision lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("dual_span_no_collision kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("dual_span_no_collision", kbc)
+    assert rc == 0 && out.contains("DUAL_SPAN_NO_COLLISION_OK")
+}

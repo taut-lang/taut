@@ -244,7 +244,7 @@ impl AstLowerer {
         }
         let dst = self.fresh_val(span_ty)
         var rec_ins = MirInst.make(dst, MirOpKind.OpAllocRecord, span_ty)
-        rec_ins.imm_str = "Span"
+        rec_ins.imm_str = "__taut_builtin_span"
         rec_ins.imm_int = 2
         rec_ins.args = [ptr_v, len_v]
         self.emit_inst(rec_ins)

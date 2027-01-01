@@ -65,6 +65,12 @@ impl AstLowerer {
 
     /// Dispatches `Map`/`Set` methods to RC-safe scalar (`_i`), 0-offset RC (`_p`), vs `-16`-offset `Text` (`_t`) variants.
     pure fn resolve_place_or_map_method(self, recv_ty MirType, method Text) Result[Text, Text] {
+        // Builtin parameterized `Span[T]` / `MutSpan[T]` methods must lower via `try_lower_span_method`
+        // rather than colliding with user-defined non-generic `record Span` methods (e.g. `diag.Span.len`).
+        if recv_ty.name.match("Span" | "MutSpan") && !recv_ty.elem_name.is_empty()
+            && method.match("len" | "is_empty" | "as_ptr") {
+            return Ok("")
+        }
         if recv_ty.name == "Map" && self.module.find_func("Map__get_i") >= 0 {
             match self.resolve_map_method_for_types(recv_ty, method) {
                 Some(mf) => { return Ok(mf) }
