@@ -863,7 +863,8 @@ impl LibArtifactLinker {
         }
 
         // Compile optional `--c-src` companion C/ObjC sources into `.o` objects inside an isolated dir.
-        let need_aux_dir = work_dir.is_empty() && (opts.c_srcs.len() > 0 || opts.lib_kind == BuildLibKind.LibShared)
+        let need_aux_dir = work_dir.is_empty()
+            && (opts.c_srcs.len() > 0 || opts.lib_kind == BuildLibKind.LibShared || LinkRspHelper.is_windows_target(target))
         let aux_dir = if need_aux_dir { make_unique_temp_dir("tautc_aux")? } else { work_dir }
         let c_objs = match CompanionBuildHelper.compile_c_companions(in_path, target, opts, aux_dir) {
             Ok(os) => os
@@ -909,8 +910,9 @@ impl LibArtifactLinker {
         }
 
         if opts.lib_kind == BuildLibKind.LibShared {
-            let cc_bin = CompanionBuildHelper.find_cc_bin()
+            let cc_bin = LinkRspHelper.find_cc_bin_for_target(target)
             var cc_args = LibArtifactLinker.build_shared_link_prefix_args(target, opts)
+            LinkRspHelper.append_windows_target_and_stack_flags(cc_args, target, cc_bin, false)
             CompanionBuildHelper.append_pre_obj_link_flags(cc_args, target, opts)
             CompanionBuildHelper.append_size_link_flags(cc_args, target, opts)
             let exp_args = match LibArtifactLinker.write_shared_export_spec(target, exported_syms, aux_dir) {
@@ -926,9 +928,8 @@ impl LibArtifactLinker {
                 ei = d_inc(ei)
             }
             cc_args.push(obj_path)
-            if zc_linked && !zc_obj.is_empty() {
-                cc_args.push(zc_obj)
-            }
+            if zc_linked && !zc_obj.is_empty() { cc_args.push(zc_obj) }
+            discard LinkRspHelper.append_win_shim_obj(cc_args, cc_bin, target, opts, aux_dir, need_aux_dir)?
             var ci = 0
             while ci < c_objs.len() {
                 cc_args.push(c_objs[ci])
@@ -979,19 +980,17 @@ impl LibArtifactLinker {
             if need_aux_dir { remove_temp_dir_best_effort(aux_dir) }
             discard zres?
         } else {
-            let cc_bin = CompanionBuildHelper.find_cc_bin()
+            let cc_bin = LinkRspHelper.find_cc_bin_for_target(target)
             var cc_args List[Text] = []
             if target == "x86_64-macos" {
                 cc_args.push("-arch")
                 cc_args.push("x86_64")
-            } else if target == "aarch64-windows" && cc_bin.contains("clang") {
-                cc_args.push("--target=aarch64-pc-windows-msvc")
-            } else if target == "x86_64-windows" && cc_bin.contains("clang") {
-                cc_args.push("--target=x86_64-pc-windows-msvc")
             }
+            LinkRspHelper.append_windows_target_and_stack_flags(cc_args, target, cc_bin, true)
             CompanionBuildHelper.append_pre_obj_link_flags(cc_args, target, opts)
             CompanionBuildHelper.append_size_link_flags(cc_args, target, opts)
             cc_args.push(obj_path)
+            discard LinkRspHelper.append_win_shim_obj(cc_args, cc_bin, target, opts, aux_dir, need_aux_dir)?
             var ci = 0
             while ci < c_objs.len() {
                 cc_args.push(c_objs[ci])

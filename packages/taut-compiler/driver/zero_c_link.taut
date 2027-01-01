@@ -367,16 +367,18 @@ impl ZeroCRuntimeLinker {
         if app_obj.len() == 0 || zero_c_obj.len() == 0 || out_bin.len() == 0 {
             Err("empty link object or output path")
         } else {
-            let cc_bin = CompanionBuildHelper.find_cc_bin()
+            let cc_bin = LinkRspHelper.find_cc_bin_for_target(target)
             var cc_args List[Text] = []
             if target == "x86_64-macos" {
                 cc_args.push("-arch")
                 cc_args.push("x86_64")
             }
+            LinkRspHelper.append_windows_target_and_stack_flags(cc_args, target, cc_bin, true)
             CompanionBuildHelper.append_pre_obj_link_flags(cc_args, target, opts)
             CompanionBuildHelper.append_size_link_flags(cc_args, target, opts)
             cc_args.push(app_obj)
             cc_args.push(zero_c_obj)
+            discard LinkRspHelper.append_win_shim_obj(cc_args, cc_bin, target, opts, "")?
             var ei = 0
             while ei < extra_objs.len() {
                 cc_args.push(extra_objs[ei])

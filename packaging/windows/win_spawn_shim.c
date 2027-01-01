@@ -21,6 +21,9 @@
 
 #ifdef _WIN32
 
+#ifdef __MINGW32__
+#define NO_OLDNAMES 1
+#endif
 #define _CRT_DECLARE_NONSTDC_NAMES 0
 #define _CRT_NONSTDC_NO_DEPRECATE 1
 #define _CRT_SECURE_NO_WARNINGS 1
@@ -36,8 +39,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Prevent MSVC UCRT invalid-parameter fast-fail (0xC0000409) on POSIX-style probes like
+/* Prevent MSVC/UCRT invalid-parameter fast-fail (0xC0000409) on POSIX-style probes like
  * `fopen("", "rb")`, `_close(-1)`, or `_read(-1, ...)` so UCRT returns NULL/-1 + errno. */
+#if defined(_MSC_VER) || defined(_UCRT)
 static void taut_win_invalid_param_handler(
     const wchar_t *expr,
     const wchar_t *func,
@@ -64,6 +68,7 @@ __attribute__((constructor, used)) static void taut_win_init_crt_ctor(void) {
 #elif defined(_MSC_VER)
 #pragma section(".CRT$XCU", read)
 __declspec(allocate(".CRT$XCU")) void (*taut_win_init_crt_ptr)(void) = taut_win_init_crt;
+#endif
 #endif
 
 extern int64_t __mir_list_len(void *list_ptr);

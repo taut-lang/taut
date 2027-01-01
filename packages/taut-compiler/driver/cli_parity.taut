@@ -64,7 +64,7 @@ impl CompanionBuildHelper {
             return Ok([])
         }
         discard CompanionBuildHelper.validate_c_srcs_exist(opts.c_srcs)?
-        let cc_bin = CompanionBuildHelper.find_cc_bin()
+        let cc_bin = LinkRspHelper.find_cc_bin_for_target(target)
         let is_mac = target.ends_with("-macos")
         let is_win = target.ends_with("-windows")
         let in_dir = if fs.is_dir(in_path) {
