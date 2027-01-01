@@ -137,7 +137,87 @@ def _validate_archive_member_path(member_name: str, dest_root: Path) -> Path:
     return resolved
 
 
-def extract_verified_archive(archive_path: Path, dest_dir: Path, target: str) -> Path:
+def _link_or_copy(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if dst.exists() or dst.is_symlink():
+        dst.unlink()
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def _extract_bin_only_from_archive(archive_path: Path, dest_dir: Path, target: str) -> Path:
+    prefix_name = f"taut-{STAGE0_TAG}-{target}"
+    is_win = "windows" in target
+    tautc_name = "tautc.exe" if is_win else "tautc"
+    taut_name = "taut.exe" if is_win else "taut"
+    legacy_stage0_name = "tautc-stage0.exe" if is_win else "tautc-stage0"
+
+    if dest_dir.exists():
+        shutil.rmtree(dest_dir)
+    (dest_dir / "bin").mkdir(parents=True, exist_ok=True)
+    installed_tautc = dest_dir / "bin" / tautc_name
+    installed_taut = dest_dir / "bin" / taut_name
+    legacy_stage0 = dest_dir / "bin" / legacy_stage0_name
+
+    wanted_tautc_suffixes = (f"{prefix_name}/bin/{tautc_name}", f"bin/{tautc_name}")
+    found_tautc = False
+    with tempfile.TemporaryDirectory(prefix="taut_seed_bin_") as td:
+        tmp_root = Path(td).resolve()
+        if archive_path.name.endswith(".tar.gz"):
+            with tarfile.open(archive_path, "r:gz") as tf:
+                members = tf.getmembers()
+                tautc_member = None
+                for m in members:
+                    if m.issym() or m.islnk():
+                        raise RuntimeError(f"FAIL-CLOSED unexpected symlink/hardlink in seed archive: {m.name!r}")
+                    _validate_archive_member_path(m.name, tmp_root)
+                    norm = m.name.replace("\\", "/").lstrip("./")
+                    if m.isfile() and norm in wanted_tautc_suffixes:
+                        tautc_member = m
+                if tautc_member is None:
+                    raise RuntimeError(f"extracted Pure-Taut seed archive missing `bin/{tautc_name}`")
+                src_f = tf.extractfile(tautc_member)
+                if src_f is None:
+                    raise RuntimeError(f"failed to read `bin/{tautc_name}` from {archive_path.name}")
+                with src_f, installed_tautc.open("wb") as out_f:
+                    shutil.copyfileobj(src_f, out_f)
+                found_tautc = True
+        elif archive_path.name.endswith(".zip"):
+            with zipfile.ZipFile(archive_path, "r") as zf:
+                tautc_info = None
+                for info in zf.infolist():
+                    _validate_archive_member_path(info.filename, tmp_root)
+                    norm = info.filename.replace("\\", "/").lstrip("./")
+                    if not info.is_dir() and norm in wanted_tautc_suffixes:
+                        tautc_info = info
+                if tautc_info is None:
+                    raise RuntimeError(f"extracted Pure-Taut seed archive missing `bin/{tautc_name}`")
+                with zf.open(tautc_info, "r") as src_f, installed_tautc.open("wb") as out_f:
+                    shutil.copyfileobj(src_f, out_f)
+                found_tautc = True
+        else:
+            raise RuntimeError(f"unsupported archive format: {archive_path.name}")
+
+    if not found_tautc or not installed_tautc.is_file():
+        raise RuntimeError(f"extracted Pure-Taut seed archive missing `bin/{tautc_name}`")
+    if legacy_stage0.exists():
+        legacy_stage0.unlink()
+    if not is_win:
+        mode = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+        installed_tautc.chmod(installed_tautc.stat().st_mode | mode)
+    _link_or_copy(installed_tautc, installed_taut)
+    if not is_win:
+        mode = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+        installed_taut.chmod(installed_taut.stat().st_mode | mode)
+    return installed_taut
+
+
+def extract_verified_archive(archive_path: Path, dest_dir: Path, target: str, bin_only: bool = False) -> Path:
+    if bin_only:
+        return _extract_bin_only_from_archive(archive_path, dest_dir, target)
+
     prefix_name = f"taut-{STAGE0_TAG}-{target}"
     is_win = "windows" in target
     tautc_name = "tautc.exe" if is_win else "tautc"
@@ -175,19 +255,21 @@ def extract_verified_archive(archive_path: Path, dest_dir: Path, target: str) ->
         if dest_dir.exists():
             shutil.rmtree(dest_dir)
         dest_dir.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(extracted_prefix, dest_dir)
+        shutil.move(str(extracted_prefix), str(dest_dir))
 
     installed_tautc = dest_dir / "bin" / tautc_name
     installed_taut = dest_dir / "bin" / taut_name
     legacy_stage0 = dest_dir / "bin" / legacy_stage0_name
     # Install Pure-Taut `bin/tautc(.exe)` as BOTH `bin/tautc(.exe)` and `bin/taut(.exe)` and
     # remove any legacy `bin/tautc-stage0(.exe)` so the retired Rust binary is NEVER executed!
-    shutil.copy2(installed_tautc, installed_taut)
     if legacy_stage0.exists():
         legacy_stage0.unlink()
     if not is_win:
         mode = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
         installed_tautc.chmod(installed_tautc.stat().st_mode | mode)
+    _link_or_copy(installed_tautc, installed_taut)
+    if not is_win:
+        mode = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
         installed_taut.chmod(installed_taut.stat().st_mode | mode)
     return installed_taut
 
@@ -199,6 +281,7 @@ def ensure_stage0(
     install_bin: Path | None,
     archive_out: Path | None,
     token: str | None,
+    bin_only: bool = False,
 ) -> dict[str, str]:
     if target not in PINNED_TARGETS:
         raise RuntimeError(
@@ -240,20 +323,19 @@ def ensure_stage0(
     }
 
     if dest_dir is not None:
-        bin_path = extract_verified_archive(cached_archive, dest_dir, target)
+        bin_path = extract_verified_archive(cached_archive, dest_dir, target, bin_only=bin_only)
         result["prefix"] = str(dest_dir.resolve())
         result["bin"] = str(bin_path.resolve())
         result["bin_dir"] = str(bin_path.parent.resolve())
         result["std_dir"] = str((dest_dir / "share" / "taut" / "std").resolve())
         if install_bin is not None:
-            install_bin.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(bin_path, install_bin)
+            _link_or_copy(bin_path, install_bin)
             if "windows" not in target:
                 install_bin.chmod(install_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
             result["installed_bin"] = str(install_bin.resolve())
     elif install_bin is not None:
         with tempfile.TemporaryDirectory(prefix="taut_stage0_bin_") as td:
-            bin_path = extract_verified_archive(cached_archive, Path(td) / "prefix", target)
+            bin_path = extract_verified_archive(cached_archive, Path(td) / "prefix", target, bin_only=True)
             install_bin.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(bin_path, install_bin)
             if "windows" not in target:
@@ -301,9 +383,11 @@ def run_self_test() -> int:
         syn_tgt = "aarch64-apple-darwin"
         syn_root = tmp / f"taut-{STAGE0_TAG}-{syn_tgt}"
         (syn_root / "bin").mkdir(parents=True)
+        (syn_root / "share" / "taut" / "std").mkdir(parents=True)
         (syn_root / "bin" / "tautc").write_bytes(b"PURE_TAUTC_BIN")
         (syn_root / "bin" / "taut").write_bytes(b"OLD_RUST_BIN")
         (syn_root / "bin" / "tautc-stage0").write_bytes(b"OLD_RUST_STAGE0")
+        (syn_root / "share" / "taut" / "std" / "core.taut").write_bytes(b"// std")
         syn_tgz = tmp / f"taut-{STAGE0_TAG}-{syn_tgt}.tar.gz"
         with tarfile.open(syn_tgz, "w:gz") as tf:
             tf.add(syn_root, arcname=syn_root.name)
@@ -312,8 +396,28 @@ def run_self_test() -> int:
         assert out_bin.read_bytes() == b"PURE_TAUTC_BIN", "expected bin/taut to be Pure-Taut tautc"
         assert (out_dir / "bin" / "tautc").read_bytes() == b"PURE_TAUTC_BIN"
         assert not (out_dir / "bin" / "tautc-stage0").exists(), "legacy tautc-stage0 must be removed"
+        assert (out_dir / "share" / "taut" / "std" / "core.taut").is_file()
 
-    print(f"fetch_stage0.py self-test PASS (6 pinned targets, tag={STAGE0_TAG}, Pure-Taut seed promotion + fail-closed verified)")
+        # 5. Slim `--bin-only` extraction (tar.gz + flat Windows zip) skips share/taut/ bloat
+        slim_dir = tmp / "extracted_slim"
+        slim_bin = extract_verified_archive(syn_tgz, slim_dir, syn_tgt, bin_only=True)
+        assert slim_bin.read_bytes() == b"PURE_TAUTC_BIN"
+        assert (slim_dir / "bin" / "tautc").read_bytes() == b"PURE_TAUTC_BIN"
+        assert not (slim_dir / "share").exists(), "--bin-only must skip share/taut/ files"
+
+        win_tgt = "x86_64-pc-windows-msvc"
+        win_zip = tmp / f"taut-{STAGE0_TAG}-{win_tgt}.zip"
+        with zipfile.ZipFile(win_zip, "w") as zf:
+            zf.writestr("bin/tautc.exe", b"PURE_WIN_TAUTC")
+            zf.writestr("bin/taut.exe", b"DUP_WIN_TAUT")
+            zf.writestr("share/taut/std/core.taut", b"// win std")
+        win_slim_dir = tmp / "win_slim"
+        win_slim_bin = extract_verified_archive(win_zip, win_slim_dir, win_tgt, bin_only=True)
+        assert win_slim_bin.read_bytes() == b"PURE_WIN_TAUTC"
+        assert (win_slim_dir / "bin" / "tautc.exe").read_bytes() == b"PURE_WIN_TAUTC"
+        assert not (win_slim_dir / "share").exists(), "Windows --bin-only must skip share/taut/ files"
+
+    print(f"fetch_stage0.py self-test PASS (6 pinned targets, tag={STAGE0_TAG}, Pure-Taut seed promotion + slim bin-only + fail-closed verified)")
     return 0
 
 
@@ -328,6 +432,7 @@ def main() -> int:
         help="Directory to cache verified Pure-Taut seed archives.",
     )
     ap.add_argument("--install-bin", type=Path, default=None, help="Copy the verified Pure-Taut `tautc(.exe)` binary to this path.")
+    ap.add_argument("--bin-only", action="store_true", help="Extract only `bin/tautc(.exe)` into --dest (skipping bundled share/taut/ files when overlaying repo std/).")
     ap.add_argument("--archive-out", type=Path, default=None, help="Copy the verified archive file to this path.")
     ap.add_argument("--json", action="store_true", help="Print JSON metadata to stdout.")
     ap.add_argument("--print-bin", action="store_true", help="Print resolved binary path to stdout.")
@@ -365,6 +470,7 @@ def main() -> int:
         install_bin=args.install_bin,
         archive_out=args.archive_out,
         token=token,
+        bin_only=args.bin_only,
     )
     if args.json:
         print(json.dumps(info, indent=2, sort_keys=True))

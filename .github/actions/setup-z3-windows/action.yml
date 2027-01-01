@@ -1,0 +1,157 @@
+name: 'Setup Slim Cached Z3 on Windows'
+description: 'Restore or download a SHA-256-verified slim Z3 binary (`z3.exe` + runtime DLLs only; skips 158+ MB `libz3.pdb`, `.lib`, and language bindings) and cache it across Windows CI, release, and nightly jobs.'
+author: 'Taut Language'
+
+inputs:
+  install-dir:
+    description: 'Directory where slim Z3 binaries are cached and installed.'
+    required: false
+    default: 'C:\taut-ci-z3'
+
+outputs:
+  z3-dir:
+    description: 'Directory containing the installed `z3.exe`.'
+    value: ${{ inputs.install-dir }}
+  z3-bin:
+    description: 'Absolute path to `z3.exe`.'
+    value: ${{ inputs.install-dir }}\z3.exe
+  cache-hit:
+    description: 'Whether the slim Z3 cache was restored cleanly.'
+    value: ${{ steps.z3-cache.outputs.cache-hit }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Restore slim cached Z3 binary (Windows)
+      if: runner.os == 'Windows'
+      id: z3-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ inputs.install-dir }}
+        key: windows-z3-slim-v2-5.4.2-${{ runner.arch }}
+
+    - name: Install slim SHA-256-verified Z3 binary (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        Z3_INSTALL_DIR: ${{ inputs.install-dir }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        $InstallDir = $env:Z3_INSTALL_DIR
+        $Z3Exe = Join-Path $InstallDir "z3.exe"
+
+        if (-not (Test-Path $Z3Exe)) {
+          $Z3Ver = "5.4.2"
+          switch ($env:RUNNER_ARCH) {
+            "ARM64" {
+              $Asset = "z3-$Z3Ver-arm64-win.zip"
+              $ExpectedSha = "a0aed633b676d8c27de92c6968ee66b7dcd5422bc3a84530f0ef5acfa4d4eb36"
+            }
+            "X86" {
+              $Asset = "z3-$Z3Ver-x86-win.zip"
+              $ExpectedSha = "914787bbf5a07df087153d8160e1935dc0951012918b4317b42cf1487f890344"
+            }
+            default {
+              $Asset = "z3-$Z3Ver-x64-win.zip"
+              $ExpectedSha = "f726a44748326d07a63fae4dfdd420b05b2995aca17a17bba821286b25a4bfc9"
+            }
+          }
+
+          $Url = "https://github.com/Z3Prover/z3/releases/download/z3-$Z3Ver/$Asset"
+          $TmpZip = Join-Path $env:RUNNER_TEMP ("z3-dl-" + [System.Guid]::NewGuid().ToString("N") + ".zip")
+          New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+
+          $Downloaded = $false
+          try {
+            & curl.exe -fsSL --retry 3 --retry-delay 2 -o $TmpZip $Url
+            if ($LASTEXITCODE -eq 0 -and (Test-Path $TmpZip)) {
+              $Downloaded = $true
+            }
+          } catch {
+            $Downloaded = $false
+          }
+
+          try {
+            if ($Downloaded) {
+              # Fail-closed SHA-256 verification before extracting a single byte.
+              $ActualSha = (Get-FileHash -Path $TmpZip -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($ActualSha -ne $ExpectedSha) {
+                throw "FAIL-CLOSED SHA-256 mismatch for ${Asset}: expected ${ExpectedSha}, got ${ActualSha}"
+              }
+              Write-Host "Verified ${Asset} SHA-256: ${ActualSha}"
+
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              $zip = [System.IO.Compression.ZipFile]::OpenRead($TmpZip)
+              try {
+                # Selective slim extraction: ONLY z3.exe + VC++/OpenMP runtime DLLs.
+                # Skips 158+ MB libz3.pdb, static/import .lib files, .NET/Java/Python bindings, and headers.
+                $runtimePattern = '^(z3\.exe|msvcp140.*\.dll|vcruntime140.*\.dll|vcomp140\.dll)$'
+                $libz3Entry = $null
+                foreach ($entry in $zip.Entries) {
+                  $norm = $entry.FullName.Replace('\', '/')
+                  if ($norm -notmatch '/bin/([^/]+)$') { continue }
+                  $leaf = $Matches[1]
+                  if ($leaf -ieq 'libz3.dll') {
+                    $libz3Entry = $entry
+                  }
+                  if ($leaf -imatch $runtimePattern) {
+                    $dst = Join-Path $InstallDir $leaf
+                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dst, $true)
+                  }
+                }
+                if (-not (Test-Path $Z3Exe)) {
+                  throw "z3.exe missing from ${Asset}"
+                }
+                $prevEap = $ErrorActionPreference
+                $ErrorActionPreference = "Continue"
+                & $Z3Exe --version *> $null
+                $smokeRc = $LASTEXITCODE
+                $ErrorActionPreference = $prevEap
+                if ($smokeRc -ne 0 -and $null -ne $libz3Entry) {
+                  $dstLib = Join-Path $InstallDir "libz3.dll"
+                  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($libz3Entry, $dstLib, $true)
+                }
+              } finally {
+                $zip.Dispose()
+              }
+            } else {
+              Write-Host "Direct Z3 download unavailable; falling back to slim Chocolatey extract..."
+              if (-not (Get-Command z3.exe -ErrorAction SilentlyContinue)) {
+                choco install -y z3 --no-progress
+                if ($LASTEXITCODE -ne 0) { throw "choco install z3 failed (exit=$LASTEXITCODE)" }
+              }
+              $realZ3 = Get-ChildItem -Path "C:\ProgramData\chocolatey\lib\z3" -Filter "z3.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+              $z3Dir = if ($realZ3) { $realZ3.DirectoryName } else { Split-Path -Parent (Get-Command z3.exe -ErrorAction Stop).Source }
+              foreach ($pat in @("z3.exe", "msvcp140*.dll", "vcruntime140*.dll", "vcomp140.dll")) {
+                Get-ChildItem -Path $z3Dir -Filter $pat -File -ErrorAction SilentlyContinue | ForEach-Object {
+                  Copy-Item -Path $_.FullName -Destination (Join-Path $InstallDir $_.Name) -Force
+                }
+              }
+              $prevEap = $ErrorActionPreference
+              $ErrorActionPreference = "Continue"
+              & $Z3Exe --version *> $null
+              $smokeRc = $LASTEXITCODE
+              $ErrorActionPreference = $prevEap
+              if ($smokeRc -ne 0 -and (Test-Path (Join-Path $z3Dir "libz3.dll"))) {
+                Copy-Item -Path (Join-Path $z3Dir "libz3.dll") -Destination (Join-Path $InstallDir "libz3.dll") -Force
+              }
+            }
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $TmpZip
+          }
+        }
+
+        $InstallDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        $env:PATH = "$InstallDir;$env:PATH"
+        & $Z3Exe --version
+        if ($LASTEXITCODE -ne 0) {
+          throw "z3 --version smoke test failed (exit=$LASTEXITCODE)"
+        }
+
+    - name: Save slim Z3 binary cache (Windows)
+      if: runner.os == 'Windows' && steps.z3-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      continue-on-error: true
+      with:
+        path: ${{ inputs.install-dir }}
+        key: windows-z3-slim-v2-5.4.2-${{ runner.arch }}

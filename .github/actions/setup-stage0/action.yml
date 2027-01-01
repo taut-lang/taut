@@ -1,5 +1,5 @@
 name: 'Setup Rolling Pure-Taut Bootstrap Seed'
-description: 'Download, SHA-256 verify, and cache the rolling 1-hop Pure-Taut bootstrap seed (`taut-lang/taut` v0.9.0-next.2 `bin/tautc`) with zero Rust Stage-0 and zero local compiler builds.'
+description: 'Download, SHA-256 verify, and slim-cache the rolling 1-hop Pure-Taut bootstrap seed (`taut-lang/taut` v0.9.0-next.2 `bin/tautc`) with zero Rust Stage-0 and zero redundant archive unpacks on cache hit.'
 author: 'Taut Language'
 
 inputs:
@@ -8,11 +8,11 @@ inputs:
     required: false
     default: 'auto'
   install-target-release:
-    description: 'Also copy the verified frozen binary into `target/release/taut(.exe)` for repo scripts.'
+    description: 'Also install the verified binary into `target/release/taut(.exe)` for repo scripts.'
     required: false
     default: 'true'
   use-repo-std:
-    description: 'Export `TAUT_STD_DIR=$GITHUB_WORKSPACE/std` to overlay this repo latest `std/` (else use frozen archive `std/`).'
+    description: 'Export `TAUT_STD_DIR=$GITHUB_WORKSPACE/std` to overlay this repo latest `std/` (enables slim bin-only cache; else use full archive `std/`).'
     required: false
     default: 'true'
   verify-exec:
@@ -47,14 +47,20 @@ outputs:
 runs:
   using: 'composite'
   steps:
-    - name: Resolve rolling Pure-Taut seed tag, target & cache directory
+    - name: Resolve rolling Pure-Taut seed tag, target & slim cache directory
       id: prep
       shell: bash
+      env:
+        USE_REPO_STD: ${{ inputs.use-repo-std }}
       run: |
         set -euo pipefail
         PY="python3"
         if ! "$PY" --version >/dev/null 2>&1; then PY="python"; fi
-        CACHE_DIR="$("$PY" -c 'import os, pathlib; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "taut-seed-archive-cache"; p.mkdir(parents=True, exist_ok=True); print(p.resolve())')"
+        CACHE_MODE="full"
+        if [ "${USE_REPO_STD}" = "true" ] && [ -d "${GITHUB_WORKSPACE}/std" ]; then
+          CACHE_MODE="slim"
+        fi
+        CACHE_DIR="$("$PY" -c 'import os, pathlib; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "taut-seed-extracted-cache"; p.mkdir(parents=True, exist_ok=True); print(p.resolve())')"
         PREFIX_DIR="$("$PY" -c 'import os, pathlib; p = pathlib.Path(os.environ["RUNNER_TEMP"]) / "taut-seed-prefix"; print(p.resolve())')"
         TAG="$("$PY" scripts/fetch_stage0.py --print-tag)"
         TARGET="$("$PY" scripts/fetch_stage0.py --target "${{ inputs.target }}" --print-target)"
@@ -64,15 +70,17 @@ runs:
           echo "tag=${TAG}"
           echo "target=${TARGET}"
           echo "sha=${SHA}"
+          echo "cache_mode=${CACHE_MODE}"
           echo "cache_dir=${CACHE_DIR}"
           echo "prefix_dir=${PREFIX_DIR}"
         } >> "$GITHUB_OUTPUT"
 
-    - name: Restore cached rolling Pure-Taut seed release archive
-      uses: actions/cache@v4
+    - name: Restore slim cached rolling Pure-Taut seed
+      id: seed_cache
+      uses: actions/cache/restore@v4
       with:
         path: ${{ steps.prep.outputs.cache_dir }}
-        key: taut-seed-v2-${{ steps.prep.outputs.tag }}-${{ steps.prep.outputs.target }}-${{ steps.prep.outputs.sha }}
+        key: taut-seed-${{ steps.prep.outputs.cache_mode }}-v3-${{ steps.prep.outputs.tag }}-${{ steps.prep.outputs.target }}-${{ steps.prep.outputs.sha }}
 
     - name: Fetch, SHA-256 verify & install Stage-0 seed compiler
       id: fetch
@@ -82,41 +90,145 @@ runs:
         USE_REPO_STD: ${{ inputs.use-repo-std }}
         VERIFY_EXEC: ${{ inputs.verify-exec }}
         INSTALL_TARGET_RELEASE: ${{ inputs.install-target-release }}
+        STAGE0_TAG: ${{ steps.prep.outputs.tag }}
         STAGE0_TARGET: ${{ steps.prep.outputs.target }}
+        STAGE0_EXPECTED_SHA: ${{ steps.prep.outputs.sha }}
+        STAGE0_CACHE_MODE: ${{ steps.prep.outputs.cache_mode }}
         STAGE0_CACHE_DIR: ${{ steps.prep.outputs.cache_dir }}
         STAGE0_PREFIX_DIR: ${{ steps.prep.outputs.prefix_dir }}
       run: |
         set -euo pipefail
         PY="${{ steps.prep.outputs.py }}"
         "$PY" - <<'PY'
-        import json, os, pathlib, subprocess, sys
+        import hashlib, json, os, pathlib, shutil, stat, subprocess, sys, tempfile
 
+        tag = os.environ["STAGE0_TAG"]
         target = os.environ["STAGE0_TARGET"]
-        cache_dir = os.environ["STAGE0_CACHE_DIR"]
-        prefix_dir = os.environ["STAGE0_PREFIX_DIR"]
-        cmd = [
-            sys.executable,
-            "scripts/fetch_stage0.py",
-            "--target", target,
-            "--cache-dir", cache_dir,
-            "--dest", prefix_dir,
-            "--json",
-        ]
+        expected_sha = os.environ["STAGE0_EXPECTED_SHA"]
+        cache_mode = os.environ["STAGE0_CACHE_MODE"]
+        cache_dir = pathlib.Path(os.environ["STAGE0_CACHE_DIR"])
+        prefix_dir = pathlib.Path(os.environ["STAGE0_PREFIX_DIR"])
+        is_win = "windows" in target
+        tautc_name = "tautc.exe" if is_win else "tautc"
+        taut_name = "taut.exe" if is_win else "taut"
+        meta_path = cache_dir / ".seed_meta.json"
+
+        def sha256_file(path: pathlib.Path) -> str:
+            h = hashlib.sha256()
+            with path.open("rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    h.update(chunk)
+            return h.hexdigest()
+
+        def link_or_copy(src: pathlib.Path, dst: pathlib.Path) -> None:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.exists() or dst.is_symlink():
+                dst.unlink()
+            try:
+                os.link(src, dst)
+            except OSError:
+                shutil.copy2(src, dst)
+
+        def cache_valid() -> bool:
+            if not meta_path.is_file():
+                return False
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except Exception:
+                return False
+            if (
+                meta.get("tag") != tag
+                or meta.get("target") != target
+                or meta.get("sha256") != expected_sha
+                or meta.get("mode") != cache_mode
+            ):
+                return False
+            cached_tautc = (cache_dir / tautc_name) if cache_mode == "slim" else (cache_dir / "prefix" / "bin" / tautc_name)
+            if not cached_tautc.is_file():
+                return False
+            expected_bin_sha = meta.get("tautc_sha256", "")
+            return len(expected_bin_sha) == 64 and sha256_file(cached_tautc) == expected_bin_sha
+
+        if not cache_valid():
+            if cache_dir.exists():
+                shutil.rmtree(cache_dir)
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="taut_seed_dl_") as td:
+                tmp_arc_cache = pathlib.Path(td) / "arc"
+                extract_dst = (pathlib.Path(td) / "slim_prefix") if cache_mode == "slim" else (cache_dir / "prefix")
+                cmd = [
+                    sys.executable,
+                    "scripts/fetch_stage0.py",
+                    "--target", target,
+                    "--cache-dir", str(tmp_arc_cache),
+                    "--dest", str(extract_dst),
+                    "--json",
+                ]
+                if cache_mode == "slim":
+                    cmd.append("--bin-only")
+                proc = subprocess.run(cmd, check=True, text=True, stdout=subprocess.PIPE)
+                print(proc.stdout.strip())
+                info = json.loads(proc.stdout)
+                if info["sha256"] != expected_sha:
+                    raise RuntimeError(f"FAIL-CLOSED seed SHA-256 mismatch: {info['sha256']} != {expected_sha}")
+                extracted_tautc = extract_dst / "bin" / tautc_name
+                if cache_mode == "slim":
+                    cached_tautc = cache_dir / tautc_name
+                    shutil.move(str(extracted_tautc), str(cached_tautc))
+                else:
+                    cached_tautc = cache_dir / "prefix" / "bin" / tautc_name
+                if not is_win:
+                    cached_tautc.chmod(cached_tautc.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                meta_path.write_text(
+                    json.dumps(
+                        {
+                            "tag": tag,
+                            "target": target,
+                            "sha256": expected_sha,
+                            "mode": cache_mode,
+                            "tautc_sha256": sha256_file(cached_tautc),
+                        },
+                        sort_keys=True,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+        else:
+            print(f"Restored verified {cache_mode} Pure-Taut seed from cache: {tag} ({target}, sha256={expected_sha[:16]}...)")
+
+        if cache_mode == "slim":
+            cached_tautc = cache_dir / tautc_name
+            if not is_win:
+                cached_tautc.chmod(cached_tautc.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            bin_dir_p = prefix_dir / "bin"
+            bin_dir_p.mkdir(parents=True, exist_ok=True)
+            tautc_p = bin_dir_p / tautc_name
+            taut_p = bin_dir_p / taut_name
+            link_or_copy(cached_tautc, tautc_p)
+            link_or_copy(cached_tautc, taut_p)
+            active_prefix = prefix_dir
+        else:
+            active_prefix = cache_dir / "prefix"
+            tautc_p = active_prefix / "bin" / tautc_name
+            taut_p = active_prefix / "bin" / taut_name
+            if not is_win:
+                tautc_p.chmod(tautc_p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+            if not taut_p.is_file():
+                link_or_copy(tautc_p, taut_p)
+
         if os.environ.get("INSTALL_TARGET_RELEASE") == "true":
-            rel_bin = "target/release/taut.exe" if "windows" in target else "target/release/taut"
-            cmd += ["--install-bin", rel_bin]
+            rel_bin = pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / "target" / "release" / taut_name
+            link_or_copy(taut_p, rel_bin)
+            if not is_win:
+                rel_bin.chmod(rel_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
 
-        proc = subprocess.run(cmd, check=True, text=True, stdout=subprocess.PIPE)
-        print(proc.stdout.strip())
-        info = json.loads(proc.stdout)
-
-        bin_path = info["bin"]
-        bin_dir = info["bin_dir"]
+        bin_path = str(taut_p.resolve())
+        bin_dir = str(taut_p.parent.resolve())
         ws_std = pathlib.Path(os.environ["GITHUB_WORKSPACE"]) / "std"
         if os.environ.get("USE_REPO_STD") == "true" and ws_std.is_dir():
             std_dir = str(ws_std.resolve())
         else:
-            std_dir = info["std_dir"]
+            std_dir = str((active_prefix / "share" / "taut" / "std").resolve())
 
         with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as f:
             f.write(bin_dir + "\n")
@@ -126,10 +238,10 @@ runs:
             f.write(f"TAUT_STAGE0_BIN={bin_path}\n")
             f.write(f"TAUT_STD_DIR={std_dir}\n")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-            f.write(f"stage0_tag={info['tag']}\n")
-            f.write(f"stage0_target={info['target']}\n")
-            f.write(f"stage0_sha256={info['sha256']}\n")
-            f.write(f"stage0_cache_key={info['cache_key']}\n")
+            f.write(f"stage0_tag={tag}\n")
+            f.write(f"stage0_target={target}\n")
+            f.write(f"stage0_sha256={expected_sha}\n")
+            f.write(f"stage0_cache_key={expected_sha[:16]}\n")
             f.write(f"taut_bin={bin_path}\n")
             f.write(f"std_dir={std_dir}\n")
 
@@ -138,3 +250,11 @@ runs:
             env["TAUT_STD_DIR"] = std_dir
             subprocess.run([bin_path, "--version"], check=True, env=env)
         PY
+
+    - name: Save slim rolling Pure-Taut seed cache
+      if: steps.seed_cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      continue-on-error: true
+      with:
+        path: ${{ steps.prep.outputs.cache_dir }}
+        key: taut-seed-${{ steps.prep.outputs.cache_mode }}-v3-${{ steps.prep.outputs.tag }}-${{ steps.prep.outputs.target }}-${{ steps.prep.outputs.sha }}

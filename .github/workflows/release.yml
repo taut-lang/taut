@@ -10,6 +10,8 @@ on:
       - 'scripts/fetch_stage0.py'
       - '.github/actions/setup-stage0/**'
       - '.github/actions/setup-kova/**'
+      - '.github/actions/win-defender-exclude/**'
+      - '.github/actions/setup-z3-windows/**'
       - '.github/workflows/release.yml'
   push:
     tags:
@@ -112,16 +114,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Exclude CI directories from Windows Defender (fail-safe)
+      - name: Exclude CI directories & toolchain processes from Windows Defender (fail-soft)
         if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Continue"
-          $paths = @($env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:GITHUB_WORKSPACE, $env:LOCALAPPDATA, "C:\t", "C:\tc", "C:\taut-ci-z3") | Where-Object { $_ } | Select-Object -Unique
-          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
-            try { Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue } catch {}
-          }
-          exit 0
+        uses: ./.github/actions/win-defender-exclude
 
       - name: Resolve release tag
         id: meta
@@ -168,36 +163,16 @@ jobs:
         run: |
           brew list --formula z3 >/dev/null 2>&1 || brew install z3
 
-      - name: Cache Z3 binary on Windows
+      - name: Setup slim cached Z3 binary (Windows)
         if: runner.os == 'Windows'
-        id: z3-cache
-        uses: actions/cache@v4
-        with:
-          path: C:\taut-ci-z3
-          key: windows-z3-bin-v1-${{ runner.arch }}
-
-      - name: Install Windows Z3 (for Pure-Taut `tautc.exe` verification)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          if (-not (Test-Path "C:\taut-ci-z3\z3.exe")) {
-            choco install -y z3 --no-progress
-            $realZ3 = Get-ChildItem -Path "C:\ProgramData\chocolatey\lib\z3" -Filter "z3.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-            $z3Dir = if ($realZ3) { $realZ3.DirectoryName } else { Split-Path -Parent (Get-Command z3.exe -ErrorAction Stop).Source }
-            New-Item -ItemType Directory -Force -Path "C:\taut-ci-z3" | Out-Null
-            Copy-Item -Path "$z3Dir\*" -Destination "C:\taut-ci-z3" -Recurse -Force
-          }
-          "C:\taut-ci-z3" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          $env:PATH = "C:\taut-ci-z3;$env:PATH"
-          z3 --version
+        uses: ./.github/actions/setup-z3-windows
 
       - name: Package archive (Unix)
         if: runner.os != 'Windows'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          TAUT_KOVA_JOBS: "1"
+          TAUT_KOVA_JOBS: ${{ runner.os == 'macOS' && '3' || '4' }}
         run: |
           set -euo pipefail
           TAG="${{ steps.meta.outputs.tag }}"
@@ -365,6 +340,11 @@ jobs:
           Copy-Item "$PkgDir\bin\tautc.exe" "$PkgDir\bin\taut.exe"
           & "$PkgDir\bin\tautc.exe" --self-test
           if ($LASTEXITCODE -ne 0) { throw "standalone Pure-Taut bin/tautc.exe --self-test failed (exit=$LASTEXITCODE)" }
+
+          # Re-enable parallel Kova CGU compilation for smoke builds & `precompile-std` now that
+          # the single-KBC transitional `cli_s1.o` bridge step is complete.
+          Remove-Item Env:TAUT_KOVA_NO_SPLIT -ErrorAction SilentlyContinue
+          $env:TAUT_KOVA_JOBS = "4"
 
           $env:TAUT_STD_DIR = (Join-Path $PWD "$PkgDir\share\taut\std")
           & "$PkgDir\bin\taut.exe" --version
