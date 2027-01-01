@@ -515,10 +515,80 @@ int waitpid(int pid, int *status, int options) {
     return -1;
 }
 
+int fchmod(int fd, int mode) {
+    (void)fd;
+    (void)mode;
+    return 0;
+}
+
+int lstat(const char *path, void *buf) {
+    if (!path || !path[0] || !buf) {
+        errno = ENOENT;
+        return -1;
+    }
+    DWORD attrs = GetFileAttributesA(path);
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        errno = ENOENT;
+        return -1;
+    }
+    memset(buf, 0, 256);
+    uint16_t mode = 0100644; /* S_IFREG | 0644 */
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        mode = 0120777; /* S_IFLNK | 0777 */
+    } else if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        mode = 0040755; /* S_IFDIR | 0755 */
+    }
+    /* Matches kbc_os_abi.taut non-Linux layout: lstat_mode_off = 4, lstat_mode_u16 = true. */
+    *(uint16_t *)((char *)buf + 4) = mode;
+    return 0;
+}
+
 /* Unreachable extern stubs emitted in COFF symtab for unused KBC runtime slots. */
 void *__mir_os_getenv_unused(const char *name) {
     (void)name;
     return NULL;
+}
+
+int __mir_os_setenv_unused(const char *name, const char *val) {
+    (void)name;
+    (void)val;
+    return -1;
+}
+
+int __mir_os_utimensat_unused(int dirfd, const char *path, const void *times, int flags) {
+    (void)dirfd;
+    (void)path;
+    (void)times;
+    (void)flags;
+    return 0;
+}
+
+void *__mir_os_vmem_alloc_unused(void *p, int64_t n) {
+    (void)p;
+    (void)n;
+    return NULL;
+}
+
+int __mir_os_vmem_protect_unused(void *p, int64_t n, int prot) {
+    (void)p;
+    (void)n;
+    (void)prot;
+    return -1;
+}
+
+int __mir_os_vmem_free_unused(void *p, int64_t n) {
+    (void)p;
+    (void)n;
+    return -1;
+}
+
+void __mir_os_vmem_jit_wp_unused(int enable) {
+    (void)enable;
+}
+
+void __mir_os_vmem_icache_unused(void *p, int64_t n) {
+    (void)p;
+    (void)n;
 }
 
 void *__mir_unit_enum_at(int64_t idx) {
