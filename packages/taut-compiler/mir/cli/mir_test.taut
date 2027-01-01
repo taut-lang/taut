@@ -3752,3 +3752,70 @@ pub fn main() int {
     let (rc, out) = run_kbc_native_for_test("dual_span_no_collision", kbc)
     assert rc == 0 && out.contains("DUAL_SPAN_NO_COLLISION_OK")
 }
+
+@test
+fn test_std_vmem_wx_writable_to_exec_code_mem_live() {
+    let src = """
+import std.os.vmem
+
+pub fn main() int {
+    var wm = match vmem.WritableCodeMem.alloc(64) {
+        Ok(m) => m
+        Err(_) => { return 1 }
+    }
+    if !wm.is_valid() || wm.addr() == 0 || wm.size() != 64 || wm.mapped_size() < 64 {
+        wm.release()
+        return 2
+    }
+    let payload = Bytes.from_text("ABCD")
+    if !wm.write_bytes(0, payload) {
+        wm.release()
+        return 3
+    }
+    if !wm.write_byte(4, 0x90u8) {
+        wm.release()
+        return 4
+    }
+    let xm = match wm.seal_exec() {
+        Ok(x) => x
+        Err(_) => { return 5 }
+    }
+    if !xm.is_valid() || xm.addr() == 0 || xm.size() != 64 {
+        xm.release()
+        return 6
+    }
+    xm.release()
+    println("VMEM_WX_SHIM_OK")
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("vmem_wx_shim", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("vmem_wx_shim lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    // Emit KBC targeting the current host OS so `mmap` / `MAP_JIT` / `VirtualAlloc` match native runner!
+    let emitter = mir.KbcEmitter.new()
+    let host_t = detect_kova_target_for_mir_test()
+    let kbc = match emitter.emit_module_for_target(m, host_t) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("vmem_wx_shim kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("vmem_wx_shim", kbc)
+    assert rc == 0 && out.contains("VMEM_WX_SHIM_OK")
+    // Cross-target KBC emission check (Linux x64/ARM64, macOS x64, Windows x64)
+    assert emitter.emit_module_for_target(m, "x86_64-linux").is_ok()
+    assert emitter.emit_module_for_target(m, "aarch64-linux").is_ok()
+    assert emitter.emit_module_for_target(m, "x86_64-macos").is_ok()
+    assert emitter.emit_module_for_target(m, "x86_64-windows").is_ok()
+}
