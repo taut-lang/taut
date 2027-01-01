@@ -140,6 +140,7 @@ pub enum MirTypeKind {
     MtUInt64 = 17
     MtDyn = 18
     MtClosure = 19
+    MtArray = 20
 }
 
 /// Centralized total integer-width and signedness classification on `MirTypeKind` (zero `_ =>`).
@@ -150,7 +151,7 @@ impl MirTypeKind {
                 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64 => true
             MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
                 | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
-                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => false
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtArray => false
         }
     }
 
@@ -164,7 +165,7 @@ impl MirTypeKind {
             MirTypeKind.MtInt | MirTypeKind.MtUInt64 => 64
             MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
                 | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
-                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 0
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtArray => 0
         }
     }
 
@@ -174,7 +175,8 @@ impl MirTypeKind {
             MirTypeKind.MtUInt8 | MirTypeKind.MtUInt16 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
                 | MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr
                 | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText
-                | MirTypeKind.MtTuple | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => false
+                | MirTypeKind.MtTuple | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure
+                | MirTypeKind.MtArray => false
         }
     }
 
@@ -184,7 +186,7 @@ impl MirTypeKind {
             MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUnit
                 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
                 | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
-                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => false
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtArray => false
         }
     }
 
@@ -195,7 +197,7 @@ impl MirTypeKind {
             MirTypeKind.MtInt | MirTypeKind.MtUInt64 | MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat
                 | MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtList
                 | MirTypeKind.MtText | MirTypeKind.MtTuple | MirTypeKind.MtBytes | MirTypeKind.MtDyn
-                | MirTypeKind.MtClosure => false
+                | MirTypeKind.MtClosure | MirTypeKind.MtArray => false
         }
     }
 
@@ -210,7 +212,8 @@ impl MirTypeKind {
             MirTypeKind.MtUInt8 | MirTypeKind.MtUInt16 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
                 | MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr
                 | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText
-                | MirTypeKind.MtTuple | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 0
+                | MirTypeKind.MtTuple | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure
+                | MirTypeKind.MtArray => 0
         }
     }
 
@@ -228,7 +231,7 @@ impl MirTypeKind {
             MirTypeKind.MtUInt64 => -1
             MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
                 | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
-                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 0
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtArray => 0
         }
     }
 }
@@ -253,7 +256,7 @@ impl MirIntWidth {
             MirTypeKind.MtInt | MirTypeKind.MtUInt64 => MirIntWidth.W64
             MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
                 | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
-                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => MirIntWidth.WNone
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtArray => MirIntWidth.WNone
         }
     }
 
@@ -296,7 +299,7 @@ impl MirIntSign {
             }
             MirTypeKind.MtUnit | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
                 | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
-                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => MirIntSign.SNone
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtArray => MirIntSign.SNone
         }
     }
 
@@ -388,7 +391,8 @@ impl MirIntMeta {
                 | MirOpKind.OpTextFromFloat | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
                 | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
                 | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
-                | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => MirIntMeta.none()
+                | MirOpKind.OpClosureNew | MirOpKind.OpIntrin | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat
+                | MirOpKind.OpArrayGet | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => MirIntMeta.none()
         }
     }
 
@@ -444,22 +448,6 @@ impl MirIntMeta {
             return ""
         }
         "." ++ self.sign.label() ++ self.width.label() ++ self.mode.label()
-    }
-}
-
-/// Truncates a 64-bit integer constant to exact `(bits, signed)` two's-complement value.
-pure fn mir_int_trunc_bits(v int, bits int, signed bool) int {
-    if bits == 8 {
-        let u = v & 255
-        if signed && u >= 128 && u <= 255 { u - 256 } else { u }
-    } else if bits == 16 {
-        let u = v & 65535
-        if signed && u >= 32768 && u <= 65535 { u - 65536 } else { u }
-    } else if bits == 32 {
-        let u = v & 4294967295
-        if signed && u >= 2147483648 && u <= 4294967295 { u - 4294967296 } else { u }
-    } else {
-        v
     }
 }
 
@@ -549,6 +537,11 @@ pub enum MirOpKind {
     OpVtableLoad = 80
     OpClosureNew = 81
     OpIntrin = 82
+    OpArrayNew = 83
+    OpArrayRepeat = 84
+    OpArrayGet = 85
+    OpArraySet = 86
+    OpArrayElemAddr = 87
 }
 
 /// Explicit, non-droppable MVS Copy-on-Write write guard carried on every mutating MIR op.
@@ -597,7 +590,8 @@ impl MirOpKind {
                 | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
                 | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique
                 | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
-                | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => false
+                | MirOpKind.OpClosureNew | MirOpKind.OpIntrin | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat
+                | MirOpKind.OpArrayGet | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => false
         }
     }
 
@@ -624,7 +618,8 @@ impl MirOpKind {
                 | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
                 | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
                 | MirOpKind.OpCallIndirect | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew
-                | MirOpKind.OpIntrin => false
+                | MirOpKind.OpIntrin | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat | MirOpKind.OpArrayGet
+                | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => false
         }
     }
 
@@ -652,7 +647,8 @@ impl MirOpKind {
                 | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
                 | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr
                 | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpVtableLoad
-                | MirOpKind.OpIntrin => false
+                | MirOpKind.OpIntrin | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat | MirOpKind.OpArrayGet
+                | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => false
         }
     }
 
@@ -678,7 +674,8 @@ impl MirOpKind {
                 | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
                 | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr
                 | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpVtableLoad
-                | MirOpKind.OpIntrin => false
+                | MirOpKind.OpIntrin | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat | MirOpKind.OpArrayGet
+                | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => false
         }
     }
 
@@ -705,7 +702,8 @@ impl MirOpKind {
                 | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr
                 | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect
                 | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew
-                | MirOpKind.OpIntrin => false
+                | MirOpKind.OpIntrin | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat | MirOpKind.OpArrayGet
+                | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => false
         }
     }
 
@@ -732,7 +730,8 @@ impl MirOpKind {
                 | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
                 | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
                 | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
-                | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => false
+                | MirOpKind.OpClosureNew | MirOpKind.OpIntrin | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat
+                | MirOpKind.OpArrayGet | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => false
         }
     }
 }
@@ -932,7 +931,7 @@ impl MirType {
                 | MirTypeKind.MtTuple | MirTypeKind.MtDyn | MirTypeKind.MtClosure => true
             MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
-                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr => false
+                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtArray => false
         }
     }
 
@@ -943,7 +942,7 @@ impl MirType {
                 | MirTypeKind.MtTuple | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtText => true
             MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
-                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr => false
+                | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtArray => false
         }
     }
 }

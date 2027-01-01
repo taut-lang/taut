@@ -10597,3 +10597,148 @@ pub pure fn bad_bool_cast(b bool) u64 {
     let r_bu = PureVerifier.check_source(bad_bool_u64, false)
     testing.assert_true(!r_bu.ok, "bool.as(u64) >= 2u64 MUST be refuted/rejected")
 }
+
+@test
+fn test_fixed_arrays_stage2_verify_and_no_heap_ftdd() {
+    // 1. Positive: @mem.no_heap functions with [u8; 24], [u8; 96], [u8; 512], [int; 16],
+    //    fixed-size array literals, const tables, record-embedded arrays, inout, and proved BCE!
+    let pos_src = """
+pub type GcHeaderPtr = MutPtr[u8]
+
+pub const LUT [u8; 16] = [
+    0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8,
+    8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8
+]
+
+pub record GantrySlot {
+    pub tid      int
+    pub jb       [u8; 512]
+    pub cb_saved [int; 16]
+    pub fl_heads [GcHeaderPtr; 9]
+}
+
+@mem.no_heap
+pub pure fn no_heap_arrays_ok(idx int) int
+    requires idx >= 0 && idx < 16
+{
+    var b24 [u8; 24] = [0u8; 24]
+    var b96 [u8; 96] = [1u8; 96]
+    var b512 [u8; 512] = [2u8; 512]
+    var ints [int; 16] = [7; 16]
+    let lit [u8; 4] = [10u8, 20u8, 30u8, 40u8]
+    b24[0] = 9u8
+    b96[95] = 8u8
+    b512[511] = 7u8
+    ints[idx] = LUT[idx].as(int) + lit[3].as(int)
+    b24.len() + len(b512) + ints[idx]
+}
+
+@mem.no_heap
+pub pure fn no_heap_struct_array_ok(inout s GantrySlot, idx int) u8
+    requires idx >= 0 && idx < 512
+{
+    s.jb[idx] = 0x5Au8
+    s.jb[idx]
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_src, false)
+    testing.assert_true(
+        r_pos.ok,
+        "Positive @mem.no_heap fixed arrays MUST verify cleanly: " ++ PureVerifier.format_human(r_pos)
+    )
+
+    // 2. Negative control: N == 0 and N < 0 MUST fail closed with E0205
+    let bad_zero = """
+pub pure fn f() int {
+    let a [u8; 0] = [0u8; 0]
+    len(a)
+}
+"""
+    let r_z = PureVerifier.check_source(bad_zero, false)
+    testing.assert_true(!r_z.ok && r_z.has_code(DiagCode.E0205), "[u8; 0] MUST fail closed with E0205")
+
+    let bad_neg = """
+pub pure fn f() int {
+    let a [u8; -4] = [0u8; 4]
+    len(a)
+}
+"""
+    let r_neg = PureVerifier.check_source(bad_neg, false)
+    testing.assert_true(!r_neg.ok && r_neg.has_code(DiagCode.E0205), "[u8; -4] MUST fail closed with E0205")
+
+    // 3. Negative control: non-constant length and oversized length MUST fail closed with E0205
+    let bad_nonconst = """
+pub pure fn f(n int) int {
+    let a [u8; n] = [0u8; 4]
+    len(a)
+}
+"""
+    let r_nc = PureVerifier.check_source(bad_nonconst, false)
+    testing.assert_true(!r_nc.ok && r_nc.has_code(DiagCode.E0205), "non-constant [u8; n] MUST fail closed with E0205")
+
+    let bad_big = """
+pub pure fn f() int {
+    let a [u8; 100000] = [0u8; 100000]
+    len(a)
+}
+"""
+    let r_big = PureVerifier.check_source(bad_big, false)
+    testing.assert_true(!r_big.ok && r_big.has_code(DiagCode.E0205), "oversized [u8; 100000] MUST fail closed with E0205")
+
+    // 4. Negative control: static out-of-bounds index arr[N], arr[-1], and const TAB[N] -> E0410
+    let bad_oob_hi = """
+pub pure fn f() u8 {
+    let a [u8; 16] = [0u8; 16]
+    a[16]
+}
+"""
+    let r_ohi = PureVerifier.check_source(bad_oob_hi, false)
+    testing.assert_true(!r_ohi.ok && r_ohi.has_code(DiagCode.E0410), "static OOB a[16] on [u8; 16] MUST fail with E0410")
+
+    let bad_oob_lo = """
+pub pure fn f() u8 {
+    let a [u8; 16] = [0u8; 16]
+    a[-1]
+}
+"""
+    let r_olo = PureVerifier.check_source(bad_oob_lo, false)
+    testing.assert_true(!r_olo.ok && r_olo.has_code(DiagCode.E0410), "static OOB a[-1] on [u8; 16] MUST fail with E0410")
+
+    let bad_const_oob = """
+pub const TAB [u8; 4] = [1u8, 2u8, 3u8, 4u8]
+pub pure fn f() u8 { TAB[4] }
+"""
+    let r_coob = PureVerifier.check_source(bad_const_oob, false)
+    testing.assert_true(!r_coob.ok && r_coob.has_code(DiagCode.E0410), "const TAB[4] on [u8; 4] MUST fail with E0410")
+
+    // 5. Negative control: element type mismatch [0u8; 16] assigned to [int; 16] -> E0205
+    let bad_elem = """
+pub pure fn f() int {
+    let a [int; 16] = [0u8; 16]
+    a[0]
+}
+"""
+    let r_el = PureVerifier.check_source(bad_elem, false)
+    testing.assert_true(!r_el.ok && r_el.has_code(DiagCode.E0205), "[0u8; 16] assigned to [int; 16] MUST fail with E0205")
+
+    // 6. Negative control: fixed literal length mismatch [1u8, 2u8] assigned to [u8; 4] -> E0205
+    let bad_lit_len = """
+pub pure fn f() u8 {
+    let a [u8; 4] = [1u8, 2u8]
+    a[0]
+}
+"""
+    let r_ll = PureVerifier.check_source(bad_lit_len, false)
+    testing.assert_true(!r_ll.ok && r_ll.has_code(DiagCode.E0205), "fixed literal length mismatch MUST fail with E0205")
+
+    // 7. Negative control: dynamic List in @mem.no_heap STILL rejected with E0701
+    let bad_heap_list = """
+@mem.no_heap
+pub pure fn f() int {
+    let xs List[int] = [1, 2, 3]
+    len(xs)
+}
+"""
+    let r_hl = PureVerifier.check_source(bad_heap_list, false)
+    testing.assert_true(!r_hl.ok && r_hl.has_code(DiagCode.E0701), "dynamic List in @mem.no_heap MUST still fail with E0701")
+}

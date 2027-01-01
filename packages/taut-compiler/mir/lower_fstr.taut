@@ -46,7 +46,7 @@ impl AstLowerer {
             }
             MirTypeKind.MtUnit | MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum
                 | MirTypeKind.MtList | MirTypeKind.MtTuple | MirTypeKind.MtBytes | MirTypeKind.MtDyn
-                | MirTypeKind.MtClosure => self.emit_const_str("")
+                | MirTypeKind.MtClosure | MirTypeKind.MtArray => self.emit_const_str("")
         }
     }
 
@@ -208,9 +208,10 @@ impl AstLowerer {
     }
 
     pure fn lower_const_binding(inout self, cb ConstBinding, depth int) Result[MirValId, Text] {
+        match self.try_lower_const_fixed_array_binding(cb) { Some(v) => { return Ok(v) }, None => {} }
         if !cb.is_embed_blob && cb.str_val == "__mir_const_expr__" && cb.val > 0 {
             let ceid = syntax.ExprId.from(cb.val)
-            let v = self.lower_expr(ceid, mir_inc(depth))?
+            let v = self.lower_expr_with_expected(ceid, cb.ty, mir_inc(depth))?
             if cb.ty.kind.tag() == MirTypeKind.MtList.tag() && !cb.ty.elem_name.is_empty()
                 && self.val_type(v).kind.tag() == MirTypeKind.MtList.tag() {
                 let vr = v.raw()

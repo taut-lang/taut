@@ -611,15 +611,13 @@ impl CompilerPipeline {
             taut_verify_pure.TyKind.TyFloat32 => mir.MirType.float32()
             taut_verify_pure.TyKind.TyText => mir.MirType.text_ty()
             taut_verify_pure.TyKind.TyBytes => mir.MirType.bytes_ty()
-            taut_verify_pure.TyKind.TyList => {
+            taut_verify_pure.TyKind.TyList | taut_verify_pure.TyKind.TyArray | taut_verify_pure.TyKind.TyOption => {
                 let em = CompilerPipeline.mir_type_from_sem_ty(types, t.elem, ptr_bits, d_inc(depth))
                 let ek = if em.kind.tag() == mir.MirTypeKind.MtUnit.tag() { "" } else { mir.AstLowerer.mir_type_key(em) }
-                if ek.is_empty() { mir.MirType.unit() } else { mir.MirType.list_of(ek) }
-            }
-            taut_verify_pure.TyKind.TyOption => {
-                let em = CompilerPipeline.mir_type_from_sem_ty(types, t.elem, ptr_bits, d_inc(depth))
-                let ek = if em.kind.tag() == mir.MirTypeKind.MtUnit.tag() { "" } else { mir.AstLowerer.mir_type_key(em) }
-                mir.MirType.enum_of("Option", ek)
+                if t.kind.tag() == taut_verify_pure.TyKind.TyOption.tag() { mir.MirType.enum_of("Option", ek) }
+                else if t.kind.tag() == taut_verify_pure.TyKind.TyArray.tag() {
+                    if ek.is_empty() || t.fixed_array_len() < 1 { mir.MirType.unit() } else { mir.MirType.fixed_array_of(ek, t.fixed_array_len()) }
+                } else if ek.is_empty() { mir.MirType.unit() } else { mir.MirType.list_of(ek) }
             }
             taut_verify_pure.TyKind.TyResult => {
                 let ok_m = CompilerPipeline.mir_type_from_sem_ty(types, t.elem, ptr_bits, d_inc(depth))

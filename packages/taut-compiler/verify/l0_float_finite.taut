@@ -237,7 +237,7 @@ impl L0Verifier {
         let lty = types.get(self.infer_l0_ty_id(arena, list_eid, types, 0))
         var elem_nm = ""
         var inner_nm = ""
-        if lty.kind.tag() == TyKind.TyList.tag() && lty.elem.raw() > 0 {
+        if lty.kind.match(TyKind.TyList | TyKind.TyArray) && lty.elem.raw() > 0 {
             let ety = types.get(lty.elem)
             elem_nm = ety.name
             if ety.elem.raw() > 0 { inner_nm = types.get(ety.elem).name }
@@ -639,7 +639,7 @@ impl L0Verifier {
         }
         // Fail closed for refined integer list elements (`List[Positive[Int]]`, etc.) on compound assign.
         let lty = types.get(self.infer_l0_ty_id(arena, list_eid, types, 0))
-        let elem_nm = if lty.kind.tag() == TyKind.TyList.tag() && lty.elem.raw() > 0 {
+        let elem_nm = if lty.kind.match(TyKind.TyList | TyKind.TyArray) && lty.elem.raw() > 0 {
             types.get(lty.elem).name
         } else {
             match arena_get_expr(arena, list_eid) {

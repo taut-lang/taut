@@ -823,3 +823,276 @@ pub fn main() int {
     }
     assert mir.KbcEmitter.emit_mir_to_kbc_with_options(m_strtod, opts).is_err()
 }
+
+@test
+fn test_freestanding_fixed_arrays_wave4_e2e_and_zero_malloc() {
+    // Representative Wave 4 `gantry/runtime` freestanding program:
+    //   - `[u8; 24]`, `[u8; 96]`, `[u8; 512]`, `[int; 16]`, `[i8; 4]`, `[u16; 4]`, `[i16; 2]`,
+    //     `[u32; 2]`, `[i32; 2]`, `[u64; 2]`, `[f32; 4]`, `[f64; 4]`, `[bool; 4]`,
+    //     nominal `[GcHeaderPtr; 9]`, `[RawMemPtr; 6]`, POD record `[Pair; 4]`, `const TAB [u8; 16]`.
+    //   - Struct-embedded inline arrays (`StwSlotLayout`, `McacheLayout`).
+    //   - MVS value-copy independence (`var b = a`, record-with-array copy, by-value param copy).
+    //   - `inout` mutation, SRET returns (`[u8; 24]`, `[int; 8]`, `StwSlotLayout`), `MutPtr.of(buf)`.
+    //   - ZERO `malloc`, ZERO `free`, ZERO `memcpy`, ZERO runtime imports!
+    let src = """
+pub type RawMemPtr = MutPtr[u8]
+pub type GcHeaderPtr = MutPtr[u8]
+
+pub const TAB [u8; 16] = [
+    1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8,
+    9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8, 250u8
+]
+
+pub const ZEROS [int; 8] = [0; 8]
+
+pub record Pair {
+    pub a int
+    pub b int
+}
+
+pub record StwSlotLayout {
+    pub tid            int
+    pub depth          int
+    pub jb             [u8; 512]
+    pub cb_depth       int
+    pub cb_saved       [int; 16]
+}
+
+pub record McacheLayout {
+    pub cls_base   [RawMemPtr; 6]
+    pub fl_heads   [GcHeaderPtr; 9]
+    pub fl_cnts    [int; 9]
+    pub dirty_mask int
+}
+
+@mem.no_heap
+pure fn byval_mut_24(a [u8; 24]) u8 {
+    var cp = a
+    cp[0] = 0xFEu8
+    cp[23] = 0xEDu8
+    cp[0]
+}
+
+@mem.no_heap
+pure fn fill_inout_96(inout buf [u8; 96], start u8) {
+    var i = 0
+    while i < 96 {
+        buf[i] = (start.as(int) + i).wrapping_as(u8)
+        i = i + 1
+    }
+}
+
+@mem.no_heap
+pure fn patch_slot(inout slot StwSlotLayout, byte_val u8, saved_val int) {
+    slot.jb[0] = byte_val
+    slot.jb[511] = (byte_val.as(int) ^ 0xFF).wrapping_as(u8)
+    slot.cb_saved[0] = saved_val
+    slot.cb_saved[15] = saved_val + 15
+}
+
+@mem.no_heap
+pure fn make_buf24(seed u8) [u8; 24] {
+    var b [u8; 24] = [seed; 24]
+    b[0] = (seed.as(int) + 1).wrapping_as(u8)
+    b[23] = (seed.as(int) + 23).wrapping_as(u8)
+    b
+}
+
+@mem.no_heap
+pure fn make_slot(tid int) StwSlotLayout {
+    StwSlotLayout {
+        tid = tid
+        depth = 3
+        jb = [0x22u8; 512]
+        cb_depth = 7
+        cb_saved = [100; 16]
+    }
+}
+
+@mem.no_heap
+pub fn main() int {
+    // 1. [u8; 24] SRET return + MVS independence + by-value param isolation
+    var a24 = make_buf24(10u8)
+    if a24.len() != 24 || len(a24) != 24 { return 1 }
+    if a24[0] != 11u8 || a24[12] != 10u8 || a24[23] != 33u8 { return 2 }
+    var b24 = a24
+    b24[0] = 99u8
+    if a24[0] != 11u8 || b24[0] != 99u8 { return 3 }
+    if byval_mut_24(a24) != 0xFEu8 || a24[0] != 11u8 || a24[23] != 33u8 { return 4 }
+
+    // 2. [u8; 96] inout mutation + large [u8; 512] MVS loop copy (> 64B!)
+    var b96 [u8; 96] = [0u8; 96]
+    fill_inout_96(b96, 5u8)
+    if b96[0] != 5u8 || b96[95] != 100u8 { return 5 }
+
+    var big1 [u8; 512] = [0x33u8; 512]
+    big1[0] = 0x11u8
+    big1[511] = 0x99u8
+    var big2 = big1
+    big2[0] = 0x77u8
+    big2[511] = 0x88u8
+    if big1[0] != 0x11u8 || big1[511] != 0x99u8 || big2[0] != 0x77u8 || big2[511] != 0x88u8 { return 6 }
+
+    // 3. All primitive widths (signed SEXT + unsigned ZEXT), floats, bool, const .rodata TAB
+    var si8 [i8; 4] = [-128i8, -1i8, 0i8, 127i8]
+    if si8[0].as(int) != -128 || si8[1].as(int) != -1 || si8[3].as(int) != 127 { return 7 }
+    var su16 [u16; 4] = [0u16, 1u16, 32768u16, 65535u16]
+    var si16 [i16; 2] = [-32768i16, 32767i16]
+    if su16[3].as(int) != 65535 || si16[0].as(int) != -32768 { return 8 }
+    var su32 [u32; 2] = [0xCAFEBABEu32, 7u32]
+    var si32 [i32; 2] = [-99999i32, 99999i32]
+    var su64 [u64; 2] = [1u64, 0x123456789ABCDEF0u64]
+    if su32[0] != 0xCAFEBABEu32 || si32[0].as(int) != -99999 || su64[1] != 0x123456789ABCDEF0u64 { return 9 }
+    var bs [bool; 4] = [true, false, true, false]
+    bs[3] = true
+    if !bs[0] || bs[1] || !bs[3] { return 10 }
+    if TAB[0] != 1u8 || TAB[15] != 250u8 || ZEROS[7] != 0 { return 11 }
+    var tab_cp = TAB
+    tab_cp[0] = 77u8
+    if TAB[0] != 1u8 || tab_cp[0] != 77u8 { return 12 }
+
+    // 4. Struct-embedded [u8; 512] + [int; 16] (`StwSlotLayout`) SRET + copy independence + inout
+    var s1 = make_slot(42)
+    var s2 = s1
+    patch_slot(s2, 0xA5u8, 500)
+    if s1.tid != 42 || s1.depth != 3 || s1.cb_depth != 7 { return 13 }
+    if s1.jb[0] != 0x22u8 || s1.jb[511] != 0x22u8 || s1.cb_saved[0] != 100 || s1.cb_saved[15] != 100 { return 14 }
+    if s2.jb[0] != 0xA5u8 || s2.jb[511] != 0x5Au8 || s2.cb_saved[0] != 500 || s2.cb_saved[15] != 515 { return 15 }
+    if s2.tid != 42 || s2.depth != 3 || s2.cb_depth != 7 { return 16 }
+
+    // 5. Gantry `McacheLayout`: nominal pointer arrays [RawMemPtr; 6] & [GcHeaderPtr; 9] + [int; 9]
+    var mc = McacheLayout {
+        cls_base = [RawMemPtr.from(MutPtr.null()); 6]
+        fl_heads = [GcHeaderPtr.from(MutPtr.null()); 9]
+        fl_cnts = [0; 9]
+        dirty_mask = 0x55
+    }
+    mc.cls_base[5] = RawMemPtr.from(MutPtr.from_addr(0x40000))
+    mc.fl_heads[8] = GcHeaderPtr.from(MutPtr.from_addr(0x80000))
+    mc.fl_cnts[8] = 17
+    if mc.cls_base[5].raw().as(int) != 0x40000 || mc.fl_heads[8].raw().as(int) != 0x80000 { return 17 }
+    if mc.fl_cnts[8] != 17 || mc.dirty_mask != 0x55 { return 18 }
+
+    // 6. POD record element array [Pair; 4] + MutPtr.of(buf) direct element-0 pointer
+    var pairs [Pair; 4] = [Pair { a = 3, b = 4 }; 4]
+    pairs[1] = Pair { a = 10, b = 20 }
+    pairs[1].b = 25
+    if pairs[0].a != 3 || pairs[1].a != 10 || pairs[1].b != 25 { return 19 }
+
+    var raw [u8; 32] = [0u8; 32]
+    unsafe {
+        let p = MutPtr.of(raw).as(MutPtr[u8])
+        p.add(0).write(0x41u8)
+        p.add(31).write(0x5Au8)
+    }
+    if raw[0] != 0x41u8 || raw[31] != 0x5Au8 { return 20 }
+
+    // 7. `for i, v in` loop over fixed array
+    var sum = 0
+    for i, v in TAB {
+        sum = sum + i + v.as(int)
+    }
+    // sum(0..15) = 120; sum(1..15) + 250 = 120 + 250 = 370 => total = 490
+    if sum != 490 { return 21 }
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("fs_fixed_arrays_wave4", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("fs_fixed_arrays_wave4 lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    assert m.verify_mir_freestanding().is_ok()
+
+    let opts = mir.KbcEmitOptions.freestanding_default()
+    let kbc = match mir.KbcEmitter.emit_mir_to_kbc_with_options(m, opts) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("fs_fixed_arrays_wave4 kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let hdr = match mir.KbcEmitter.validate_header(kbc) {
+        Ok(h) => h
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    // Exact user fn count only (6 functions: byval_mut_24, fill_inout_96, patch_slot, make_buf24, make_slot, main)
+    assert hdr.fn_count == 6
+
+    // Live Kova decode + check + compile + nm -u (0 malloc/free/memcpy/runtime!) + native run at -O0 and -O2!
+    let (rc0, kir0, nm0) = fs_test_audit_and_run_native("fs_fixed_arr_o0", kbc, "-O0")
+    assert rc0 == 0
+    assert kir0.contains("stack_slot")
+    assert !kir0.contains("malloc") && !kir0.contains("free") && !kir0.contains("memcpy")
+    assert !kir0.contains("__mir_rc_") && !kir0.contains("__mir_list")
+    assert !nm0.contains("malloc") && !nm0.contains("free") && !nm0.contains("memcpy") && !nm0.contains("__mir_")
+
+    let (rc2, _, nm2) = fs_test_audit_and_run_native("fs_fixed_arr_o2", kbc, "-O2")
+    assert rc2 == 0
+    assert !nm2.contains("malloc") && !nm2.contains("free") && !nm2.contains("memcpy") && !nm2.contains("__mir_")
+
+    // 32-bit MCU (`riscv32-unknown-none`) freestanding KBC emit + `kova decode` + `kova check`!
+    let src32 = """
+pub record McuFrame {
+    pub seq  u32
+    pub data [u8; 32]
+    pub crc  u32
+}
+
+pub fn mcu_sum(seed u8) u32 {
+    var fr = McuFrame {
+        seq = 1u32
+        data = [seed; 32]
+        crc = 0u32
+    }
+    fr.data[31] = 7u8
+    fr.seq + fr.data[0].as(u32) + fr.data[31].as(u32)
+}
+"""
+    var m32 = match mir.AstLowerer.lower_source_for_target("fs_mcu32_arr", src32, 32) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("fs_mcu32_arr lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m32.validate_ssa().is_ok()
+    let opts32 = mir.KbcEmitOptions.freestanding_mcu32("riscv32")
+    let kbc32 = match mir.KbcEmitter.emit_mir_to_kbc_with_options(m32, opts32) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("fs_mcu32_arr kbc32 err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let kova = find_kova_for_mir_test()
+    let dir32 = fs_test_dir("mcu32_arr")
+    let kbc32_p = dir32 ++ "/m32.kbc"
+    let kir32_p = dir32 ++ "/m32.kir"
+    assert fs.write_bytes(kbc32_p, kbc32).is_ok()
+    let dec32 = process.Process.spawn_capture(kova, ["decode", kbc32_p])
+    assert dec32.is_ok() && dec32.stdout.contains("stack_slot") && !dec32.stdout.contains("malloc")
+    assert fs.write_bytes(kir32_p, dec32.stdout.to_bytes()).is_ok()
+    let chk32 = process.Process.spawn_capture(kova, ["check", kir32_p])
+    assert chk32.is_ok()
+    fs_test_cleanup(dir32, [kbc32_p, kir32_p])
+
+    // Fail-closed MIR negative controls: N <= 0, oversized N, non-const N, and RC-managed [Text; 4] MUST reject!
+    assert mir.AstLowerer.lower_source("bad_arr0", "pub fn f() int { let a [u8; 0] = [0u8; 0]\n len(a) }").is_err()
+    assert mir.AstLowerer.lower_source("bad_arr_neg", "pub fn f() int { let a [u8; -2] = [0u8; 2]\n len(a) }").is_err()
+    assert mir.AstLowerer.lower_source("bad_arr_big", "pub fn f() int { let a [u8; 100000] = [0u8; 100000]\n len(a) }").is_err()
+    assert mir.AstLowerer.lower_source("bad_arr_nc", "pub fn f(n int) int { let a [u8; n] = [0u8; 4]\n len(a) }").is_err()
+    assert mir.AstLowerer.lower_source("bad_arr_rc", "pub fn f() int { let a [Text; 4] = [\"hi\"; 4]\n len(a) }").is_err()
+}

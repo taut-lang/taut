@@ -645,7 +645,7 @@ impl TypeTable {
             }
             TyArray => {
                 let elem = if tn.args.len() >= 1 { self.resolve_ast_type_d(arena, tn.args[0], nd) } else { self.ty_unknown() }
-                self.intern_compound(TyKind.TyList, "Array", elem, self.ty_unknown())
+                self.intern_array(elem, verify_eval_array_len_nonneg(arena, tn.arr_len))
             }
             TyFn => self.intern_compound(TyKind.TyFn, "Fn", self.ty_unknown(), self.ty_unknown())
             TyDyn => self.intern_compound(TyKind.TyDyn, tn.name, self.ty_unknown(), self.ty_unknown())

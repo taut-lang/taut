@@ -607,6 +607,10 @@ impl L0Verifier {
             if !ann_ty.name.is_empty() && ann_ty.name != "Any" {
                 bound_ty_name = ann_ty.name
                 self.set_active_var_tid(st.name, ann_id, types)
+                if ann_ty.kind.tag() == TyKind.TyArray.tag() && ann_ty.fixed_array_len() >= 1 {
+                    env.set_len(st.name, Interval.point(ann_ty.fixed_array_len()))
+                    env.set_sym_len_lin(st.name, LinExpr.constant(ann_ty.fixed_array_len()))
+                }
             } else if st.expr.is_some() {
                 let narrow_inf = self.infer_narrow_int_head(arena, st.expr, types, 0)
                 if is_narrow_int_type_head(narrow_inf) {
@@ -682,11 +686,15 @@ impl L0Verifier {
                             self.set_active_var_elem(st.name, filled_elem)
                         }
                     }
-                    if inf_ty.kind.match(TyKind.TyList | TyKind.TyOption | TyKind.TyResult)
+                    if inf_ty.kind.match(TyKind.TyList | TyKind.TyArray | TyKind.TyOption | TyKind.TyResult)
                         && inf_ty.elem.raw() > 0 {
                         let el_name = types.get(inf_ty.elem).name
                         if !el_name.is_empty() && el_name != "Any" {
                             self.set_active_var_elem(st.name, el_name)
+                        }
+                        if inf_ty.kind.tag() == TyKind.TyArray.tag() && inf_ty.fixed_array_len() >= 1 {
+                            env.set_len(st.name, Interval.point(inf_ty.fixed_array_len()))
+                            env.set_sym_len_lin(st.name, LinExpr.constant(inf_ty.fixed_array_len()))
                         }
                     }
                 }
@@ -696,6 +704,7 @@ impl L0Verifier {
                 && self.is_unoverridden_nominal_raw_fast(bound_ty_name, types) {
                 env.add_nominal_raw_var(st.name)
             }
+            self.seed_local_record_fixed_array_fields(arena, st.name, bound_ty_name, types, env)
             self.record_option_niche_let_facts(arena, st.name, bound_ty_name, st.expr, pre_bind_env, env, types)
             let b_under = unwrap_underlying_int_head_name(arena, types, bound_ty_name, 0)
             let b_unknown = b_under.is_empty() || b_under == "Any"

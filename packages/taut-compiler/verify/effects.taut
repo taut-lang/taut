@@ -929,7 +929,7 @@ impl EffectAnalyzer {
                 }
                 syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
                     if st.expr.is_some() {
-                        res.merge_with(self.analyze_expr(arena, st.expr, fn_idx, has_l0, in_wrapping, env, local_decls, nd))
+                        res.merge_with(self.analyze_let_init_expr(arena, st.ty, st.expr, fn_idx, has_l0, in_wrapping, env, local_decls, nd))
                     }
                     // Propagate any RHS mutations to earlier `defer`s BEFORE shadowing LHS names!
                     if track_def {
@@ -1338,9 +1338,8 @@ impl EffectAnalyzer {
                 }
                 return res
             }
-            syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExFStr => {
-                res.mask.heap_alloc = true
-            }
+            syntax.ExprKind.ExList | syntax.ExprKind.ExFStr => { res.mask.heap_alloc = true }
+            syntax.ExprKind.ExArrayRepeat => { if !effect_array_repeat_is_stack_fixed(arena, en) { res.mask.heap_alloc = true } }
             syntax.ExprKind.ExBinary => {
                 if en.bin_op.tag() == syntax.BinOpKind.BinConcat.tag() {
                     res.mask.heap_alloc = true

@@ -212,7 +212,8 @@ impl MirType {
             MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
                 | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtBytes | MirTypeKind.MtInt8
                 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 | MirTypeKind.MtUInt32
-                | MirTypeKind.MtUInt64 | MirTypeKind.MtDyn | MirTypeKind.MtClosure => MirMainReturnKind.MainInvalid
+                | MirTypeKind.MtUInt64 | MirTypeKind.MtDyn | MirTypeKind.MtClosure
+                | MirTypeKind.MtArray => MirMainReturnKind.MainInvalid
         }
     }
 }

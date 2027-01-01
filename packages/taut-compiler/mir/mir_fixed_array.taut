@@ -1,0 +1,1112 @@
+// packages/taut-compiler/mir/mir_fixed_array.taut
+// Stage-2 Freestanding Fixed-Size Stack & Struct Arrays `[T; N]`:
+//   - Exact inline layout (`elem_size`, `elem_align`, `elem_stride`, `total_bytes`)
+//   - Inline record field offsets & total sizes for records embedding `[T; N]`
+//   - Fail-closed SSA validation (`mir_validate_fixed_array_inst`) & freestanding POD checks
+//   - AST -> MIR lowering for `[T; N]`, `[val; N]`, `[a, b, c]`, `arr[i]`, `arr[i] = v`, `const` `.rodata` blobs
+
+import std.text
+import taut_compiler.syntax
+
+pub const MIR_MAX_FIXED_ARRAY_LEN int = 65536
+pub const MIR_MAX_FIXED_ARRAY_BYTES int = 1048576
+
+impl MirType {
+    /// Constructs a fixed-size inline array MIR type `[elem; count]` (`MtArray`, 0 heap/RC overhead).
+    pub pure fn fixed_array_of(elem Text, count int) MirType
+        ensures result.word_len >= 0
+    {
+        let safe_n = if count >= 0 { count } else { 0 }
+        let ekey = if elem.is_empty() { "Int" } else { elem }
+        MirType {
+            kind = MirTypeKind.MtArray
+            name = "[" ++ ekey ++ "; " ++ text.from_int(safe_n) ++ "]"
+            word_len = safe_n
+            elem_name = ekey
+            err_name = ""
+        }
+    }
+
+    pub pure fn is_fixed_array(self) bool {
+        self.kind.tag() == MirTypeKind.MtArray.tag()
+    }
+
+    pub pure fn fixed_array_len(self) int
+        ensures result >= 0
+    {
+        if self.kind.tag() == MirTypeKind.MtArray.tag() && self.word_len > 0 {
+            self.word_len
+        } else {
+            0
+        }
+    }
+}
+
+/// Rounds non-negative byte offset `off` up to a multiple of `align` (`align >= 1`); total/fail-safe.
+pure fn mir_align_up(off int, align int) int
+    ensures result >= 0
+{
+    if off <= 0 {
+        return 0
+    }
+    if align <= 1 {
+        return off
+    }
+    let rem = off % align
+    if rem == 0 {
+        off
+    } else {
+        let pad = align - rem
+        if off <= MIR_MAX_INT - pad { off + pad } else { off }
+    }
+}
+
+/// Parses a serialized fixed-array type key `"[Elem; N]"` into `(elem_key, count)`.
+pure fn mir_split_array_type_key(tname Text) Option[(Text, int)] {
+    let s = tname.trim()
+    if !s.starts_with("[") || !s.ends_with("]") || s.len() < 4 {
+        return None
+    }
+    let inner = s[1..s.len() - 1]
+    var depth = 0
+    var semi = -1
+    var i = 0
+    while i < inner.len()
+        invariant i >= 0
+    {
+        let ch = inner.byte_at(i)
+        if ch == b'[' || ch == b'(' {
+            depth = mir_inc(depth)
+        } else if (ch == b']' || ch == b')') && depth > 0 {
+            depth = depth - 1
+        } else if ch == b';' && depth == 0 {
+            semi = i
+            break
+        }
+        i = mir_inc(i)
+    }
+    if semi <= 0 || mir_inc(semi) >= inner.len() {
+        return None
+    }
+    let elem_k = inner[0..semi].trim()
+    let len_s = inner[mir_inc(semi)..inner.len()].trim()
+    if elem_k.is_empty() || len_s.is_empty() {
+        return None
+    }
+    let n = AstLowerer.parse_int_literal(len_s)
+    if n < 0 {
+        return None
+    }
+    Some((elem_k, n))
+}
+
+/// Resolves an element type key inside a `MirModule` (no AST needed; used during MIR verify & KBC emit).
+pure fn mir_module_resolve_elem_ty(m MirModule, raw_key Text, ptr_bits int, depth int) MirType {
+    if depth > 24 {
+        return MirType.int64()
+    }
+    match mir_split_array_type_key(raw_key) {
+        Some((ek, n)) => { return MirType.fixed_array_of(ek, n) }
+        None => {}
+    }
+    let k = mir_canonical_prim_name(raw_key)
+    if k == "Int" || k == "Int64" { return MirType.int64() }
+    if k == "UInt64" { return MirType.uint64() }
+    if k == "ISize" || k == "CSSize" { return MirType.isize_ty(ptr_bits) }
+    if k == "USize" || k == "CSize" { return MirType.usize_ty(ptr_bits) }
+    if k.match("Int8" | "CChar" | "CSChar") { return MirType.int8() }
+    if k.match("UInt8" | "Byte" | "CUChar") { return MirType.uint8() }
+    if k == "Int16" || k == "CShort" { return MirType.int16() }
+    if k == "UInt16" || k == "CUShort" { return MirType.uint16() }
+    if k == "Int32" || k == "CInt" { return MirType.int32() }
+    if k.match("UInt32" | "CUInt" | "Char") { return MirType.uint32() }
+    if k == "Bool" { return MirType.bool_ty() }
+    if k.match("Float32" | "Float16" | "BFloat16") { return MirType.float32() }
+    if k == "Float" || k == "Float64" { return MirType.float64() }
+    if k == "V128" { return MirType.v128() }
+    if k == "Float32x4" { return MirType.f32x4() }
+    if k == "Float64x2" { return MirType.f64x2() }
+    if k == "Int32x4" { return MirType.i32x4() }
+    if k == "Int64x2" { return MirType.i64x2() }
+    if k == "UInt8x16" { return MirType.u8x16() }
+    if k.match("CStr" | "Ptr" | "MutPtr") || raw_key.starts_with("Ptr[") || raw_key.starts_with("MutPtr[") {
+        return MirType.ptr_ty()
+    }
+    if k == "Text" { return MirType.text_ty() }
+    if k == "Bytes" { return MirType.bytes_ty() }
+    if k == "List" || raw_key.starts_with("List[") { return MirType.list_of("Int") }
+    let didx = m.find_distinct(raw_key)
+    if didx >= 0 && didx < m.distincts.len() {
+        return m.distincts[didx].base_ty
+    }
+    let ridx = m.find_record(raw_key)
+    if ridx >= 0 && ridx < m.records.len() {
+        let nf = m.records[ridx].field_tys.len()
+        return MirType.record_ty(raw_key, if nf < 1 { 1 } else { nf })
+    }
+    let eidx = m.find_enum(raw_key)
+    if eidx >= 0 && eidx < m.enums.len() {
+        return MirType.enum_ty(raw_key, 2)
+    }
+    MirType.int64()
+}
+
+/// Computes exact `(elem_size, elem_align, elem_stride)` in bytes for an element of `[T; N]`.
+pure fn mir_fixed_array_elem_layout(
+    m MirModule,
+    elem_ty MirType,
+    ptr_bytes int,
+    depth int
+) (int, int, int) {
+    let pb = if ptr_bytes == 4 { 4 } else { 8 }
+    if depth > 16 {
+        return (pb, pb, pb)
+    }
+    match elem_ty.kind {
+        MirTypeKind.MtBool | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 => (1, 1, 1)
+        MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 => (2, 2, 2)
+        MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => (4, 4, 4)
+        MirTypeKind.MtInt | MirTypeKind.MtUInt64 => (8, 8, 8)
+        MirTypeKind.MtFloat => if elem_ty.is_float32() { (4, 4, 4) } else { (8, 8, 8) }
+        MirTypeKind.MtPtr => if elem_ty.is_v128() { (16, 16, 16) } else { (pb, pb, pb) }
+        MirTypeKind.MtArray => {
+            let (tot, al, _, _) = mir_fixed_array_layout_depth(m, elem_ty, pb, mir_inc(depth))
+            let safe_tot = if tot >= 1 && tot <= MIR_MAX_FIXED_ARRAY_BYTES { tot } else { 1 }
+            let safe_al = if al >= 1 && al <= 16 { al } else { 1 }
+            let stride = mir_align_up(safe_tot, safe_al)
+            (safe_tot, safe_al, stride)
+        }
+        MirTypeKind.MtRecord => {
+            let ridx = m.find_record(elem_ty.name)
+            let nf = if ridx >= 0 && ridx < m.records.len() { m.records[ridx].field_tys.len() } else { 1 }
+            let rbytes = mir_record_total_bytes_full_d(m, elem_ty.name, nf, pb, mir_inc(depth))
+            let ralign = mir_record_align_full(m, elem_ty.name, pb)
+            let safe_b = if rbytes >= 1 && rbytes <= MIR_MAX_FIXED_ARRAY_BYTES { rbytes } else { pb }
+            let safe_a = if ralign >= 1 && ralign <= 16 { ralign } else { pb }
+            let stride = mir_align_up(safe_b, safe_a)
+            (safe_b, safe_a, stride)
+        }
+        MirTypeKind.MtEnum => (pb, pb, pb)
+        MirTypeKind.MtUnit | MirTypeKind.MtTuple | MirTypeKind.MtList | MirTypeKind.MtText
+            | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => (pb, pb, pb)
+    }
+}
+
+/// Computes `(total_bytes, elem_align, elem_size, elem_stride)` for a fixed-size array `arr_ty`.
+pure fn mir_fixed_array_layout_depth(
+    m MirModule,
+    arr_ty MirType,
+    ptr_bytes int,
+    depth int
+) (int, int, int, int) {
+    let pb = if ptr_bytes == 4 { 4 } else { 8 }
+    if depth > 16 {
+        return (pb, pb, pb, pb)
+    }
+    let pbits = if pb == 4 { 32 } else { 64 }
+    let ety = mir_module_resolve_elem_ty(m, arr_ty.elem_name, pbits, mir_inc(depth))
+    let (esz, eal, estr) = mir_fixed_array_elem_layout(m, ety, pb, mir_inc(depth))
+    let safe_esz = if esz >= 1 && esz <= MIR_MAX_FIXED_ARRAY_BYTES { esz } else { pb }
+    let safe_eal = if eal >= 1 && eal <= 16 { eal } else { 1 }
+    let safe_estr = if estr >= 1 && estr <= MIR_MAX_FIXED_ARRAY_BYTES { estr } else { safe_esz }
+    let n = if arr_ty.word_len >= 1 && arr_ty.word_len <= MIR_MAX_FIXED_ARRAY_LEN { arr_ty.word_len } else { 1 }
+    let tot = if safe_estr >= 1 && n <= MIR_MAX_INT / safe_estr { n * safe_estr } else { MIR_MAX_FIXED_ARRAY_BYTES + 1 }
+    let safe_tot = if tot >= 1 { tot } else { 1 }
+    (safe_tot, safe_eal, safe_esz, safe_estr)
+}
+
+/// Internal entry point returning `(total_bytes, elem_align, elem_size, elem_stride)` for `[T; N]`.
+pure fn mir_fixed_array_layout(m MirModule, arr_ty MirType, ptr_bytes int) (int, int, int, int) {
+    mir_fixed_array_layout_depth(m, arr_ty, ptr_bytes, 0)
+}
+
+/// Returns `true` iff record `rec_name` embeds at least one inline fixed-size array `[T; N]` field.
+pure fn mir_record_has_inline_array(m MirModule, rec_name Text) bool {
+    if rec_name.is_empty() {
+        return false
+    }
+    let ridx = m.find_record(rec_name)
+    if ridx < 0 || ridx >= m.records.len() {
+        return false
+    }
+    let ftys = m.records[ridx].field_tys
+    var i = 0
+    while i < ftys.len()
+        invariant i >= 0
+    {
+        if ftys[i].kind.tag() == MirTypeKind.MtArray.tag() {
+            return true
+        }
+        i = mir_inc(i)
+    }
+    false
+}
+
+/// Returns required byte alignment for record `rec_name` (`16` if `V128`, else `8` on 64-bit / `4` on 32-bit).
+pure fn mir_record_align_full(m MirModule, rec_name Text, ptr_bytes int) int
+    ensures result >= 4 && result <= 16
+{
+    if mir_record_has_v128(m, rec_name) {
+        return 16
+    }
+    if ptr_bytes == 4 { 4 } else { 8 }
+}
+
+/// Computes exact byte offset from record base (`32B` header on 64-bit, `16B` on 32-bit) for field `fidx`,
+/// embedding `[T; N]` fields inline at `N * elem_stride` bytes with exact alignment.
+pure fn mir_record_field_byte_offset_full(m MirModule, rec_name Text, fidx int, ptr_bytes int) int {
+    let pb = if ptr_bytes == 4 { 4 } else { 8 }
+    let hdr = if pb == 4 { 16 } else { 32 }
+    let word = if pb == 4 { 4 } else { 8 }
+    let safe_fidx = if fidx >= 0 && fidx <= 100000 { fidx } else { 0 }
+    let ridx = m.find_record(rec_name)
+    if ridx < 0 || ridx >= m.records.len() {
+        return hdr + safe_fidx * word
+    }
+    let ftys = m.records[ridx].field_tys
+    let raw_stride = if pb == 4 { m.pod_slot_stride(MirType.record_ty(rec_name, ftys.len()), 4) } else { 8 }
+    let slot_stride = if raw_stride == 4 { 4 } else { 8 }
+    var off = hdr
+    var i = 0
+    while i < ftys.len()
+        invariant i >= 0 && off >= hdr && off <= 67108864
+    {
+        let ft = ftys[i]
+        if ft.is_v128() {
+            off = mir_align_up(off, 16)
+            if i == safe_fidx {
+                return off
+            }
+            if off <= 67108864 - 16 { off = off + 16 }
+        } else if ft.kind.tag() == MirTypeKind.MtArray.tag() {
+            let (atot, aal, _, _) = mir_fixed_array_layout_depth(m, ft, pb, 0)
+            let safe_al = if aal >= 1 && aal <= 16 { aal } else { 1 }
+            let safe_tot = if atot >= 1 && atot <= MIR_MAX_FIXED_ARRAY_BYTES { atot } else { pb }
+            let aoff = mir_align_up(off, safe_al)
+            off = if aoff <= 67108864 { aoff } else { 67108864 }
+            if i == safe_fidx {
+                return off
+            }
+            if off <= 67108864 - safe_tot { off = off + safe_tot }
+        } else {
+            let f_al = if pb == 4 {
+                if ft.kind.match(MirTypeKind.MtInt | MirTypeKind.MtUInt64) || (ft.is_float() && !ft.is_float32()) { 8 } else { 4 }
+            } else {
+                8
+            }
+            let aoff = mir_align_up(off, f_al)
+            off = if aoff <= 67108864 { aoff } else { 67108864 }
+            if i == safe_fidx {
+                return off
+            }
+            if off <= 67108864 - slot_stride { off = off + slot_stride }
+        }
+        i = mir_inc(i)
+    }
+    let tail_n = if safe_fidx > ftys.len() { safe_fidx - ftys.len() } else { 0 }
+    mir_align_up(off, word) + tail_n * slot_stride
+}
+
+/// Depth-bounded helper for exact total record allocation size (header + inline fields, aligned).
+pure fn mir_record_total_bytes_full_d(m MirModule, rec_name Text, nf int, ptr_bytes int, depth int) int {
+    let pb = if ptr_bytes == 4 { 4 } else { 8 }
+    let hdr = if pb == 4 { 16 } else { 32 }
+    let safe_nf = if nf > 0 && nf <= 100000 { nf } else { 1 }
+    if depth > 16 {
+        return hdr + safe_nf * pb
+    }
+    let ridx = m.find_record(rec_name)
+    if ridx < 0 || ridx >= m.records.len() {
+        return hdr + safe_nf * pb
+    }
+    let ftys = m.records[ridx].field_tys
+    let raw_stride = if pb == 4 { m.pod_slot_stride(MirType.record_ty(rec_name, ftys.len()), 4) } else { 8 }
+    let slot_stride = if raw_stride == 4 { 4 } else { 8 }
+    let has_v128 = mir_record_has_v128(m, rec_name)
+    var off = hdr
+    var i = 0
+    while i < ftys.len()
+        invariant i >= 0 && off >= hdr && off <= 67108864
+    {
+        let ft = ftys[i]
+        if ft.is_v128() {
+            let aoff = mir_align_up(off, 16)
+            off = if aoff <= 67108864 - 16 { aoff + 16 } else { 67108864 }
+        } else if ft.kind.tag() == MirTypeKind.MtArray.tag() {
+            let (atot, aal, _, _) = mir_fixed_array_layout_depth(m, ft, pb, mir_inc(depth))
+            let safe_al = if aal >= 1 && aal <= 16 { aal } else { 1 }
+            let safe_tot = if atot >= 1 && atot <= MIR_MAX_FIXED_ARRAY_BYTES { atot } else { pb }
+            let aoff = mir_align_up(off, safe_al)
+            off = if aoff <= 67108864 - safe_tot { aoff + safe_tot } else { 67108864 }
+        } else {
+            let f_al = if pb == 4 {
+                if ft.kind.match(MirTypeKind.MtInt | MirTypeKind.MtUInt64) || (ft.is_float() && !ft.is_float32()) { 8 } else { 4 }
+            } else {
+                8
+            }
+            let aoff = mir_align_up(off, f_al)
+            off = if aoff <= 67108864 - slot_stride { aoff + slot_stride } else { 67108864 }
+        }
+        i = mir_inc(i)
+    }
+    let fin_al = if has_v128 { 16 } else { pb }
+    off = mir_align_up(off, fin_al)
+    let min_tot = if has_v128 { 48 } else if pb == 4 { 20 } else { 40 }
+    if off < min_tot { min_tot } else { off }
+}
+
+/// Computes exact total allocation size in bytes (header + all inline fields, rounded up to record align)
+/// for record `rec_name`. Guarantees `(result - 32) % 8 == 0` on 64-bit for CoW `hdr_nf` exactness!
+pure fn mir_record_total_bytes_full(m MirModule, rec_name Text, nf int, ptr_bytes int) int {
+    mir_record_total_bytes_full_d(m, rec_name, nf, ptr_bytes, 0)
+}
+
+/// Returns `true` iff `ty` is a valid zero-RC POD element type for `[T; N]` (primitives, pointers,
+/// nominal erased scalars/ptrs, unit enums, nested POD `[U; M]`, or POD records with 0 RC fields).
+pure fn mir_type_is_pod_array_elem(m MirModule, ty MirType, ptr_bytes int, depth int) bool {
+    if depth > 16 {
+        return false
+    }
+    match ty.kind {
+        MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+            | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
+            | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr => true
+        MirTypeKind.MtEnum => m.enum_is_unit_rodata(ty)
+        MirTypeKind.MtArray => mir_type_is_valid_fixed_array(m, ty, ptr_bytes, mir_inc(depth))
+        MirTypeKind.MtRecord => {
+            let ridx = m.find_record(ty.name)
+            if ridx < 0 || ridx >= m.records.len() {
+                return false
+            }
+            let fts = m.records[ridx].field_tys
+            var fi = 0
+            while fi < fts.len()
+                invariant fi >= 0
+            {
+                if !mir_type_is_pod_array_elem(m, fts[fi], ptr_bytes, mir_inc(depth)) {
+                    return false
+                }
+                fi = mir_inc(fi)
+            }
+            true
+        }
+        MirTypeKind.MtUnit | MirTypeKind.MtTuple | MirTypeKind.MtList | MirTypeKind.MtText
+            | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => false
+    }
+}
+
+/// Returns `true` iff `ty` is a valid, bounded, POD fixed-size array `[T; N]` (`1 <= N <= 65536`, `<= 1 MiB`).
+pure fn mir_type_is_valid_fixed_array(m MirModule, ty MirType, ptr_bytes int, depth int) bool {
+    if depth > 16 || ty.kind.tag() != MirTypeKind.MtArray.tag() {
+        return false
+    }
+    let n = ty.word_len
+    if n < 1 || n > MIR_MAX_FIXED_ARRAY_LEN {
+        return false
+    }
+    let pb = if ptr_bytes == 4 { 4 } else { 8 }
+    let pbits = if pb == 4 { 32 } else { 64 }
+    let ety = mir_module_resolve_elem_ty(m, ty.elem_name, pbits, mir_inc(depth))
+    if !mir_type_is_pod_array_elem(m, ety, pb, mir_inc(depth)) {
+        return false
+    }
+    let (tot, _, _, _) = mir_fixed_array_layout_depth(m, ty, pb, mir_inc(depth))
+    tot >= 1 && tot <= MIR_MAX_FIXED_ARRAY_BYTES
+}
+
+/// Returns `true` iff a function returns a fixed-size array `[T; N]` requiring hidden SRET param 0 in hosted/freestanding.
+pure fn mir_fn_uses_array_sret(mf MirFunc, target_c_main bool) bool {
+    if mf.is_extern || (target_c_main && mf.name == "main") {
+        return false
+    }
+    mf.ret_ty.kind.tag() == MirTypeKind.MtArray.tag()
+}
+
+/// Fail-closed SSA validation for fixed-size array instructions (`OpArrayNew`, `OpArrayRepeat`,
+/// `OpArrayGet`, `OpArraySet`, `OpArrayElemAddr`).
+pure fn mir_validate_fixed_array_inst(
+    m MirModule,
+    fn_name Text,
+    ins MirInst,
+    a0_ty MirType,
+    a1_ty MirType
+) Result[bool, Text] {
+    let pb = if m.ptr_bits == 32 { 4 } else { 8 }
+    match ins.op {
+        MirOpKind.OpArrayRepeat => {
+            if !ins.a0.is_some() {
+                return Err("SSA error in `" ++ fn_name ++ "`: OpArrayRepeat missing fill operand a0")
+            }
+            if ins.ty.kind.tag() != MirTypeKind.MtArray.tag() || ins.imm_int < 1
+                || ins.imm_int != ins.ty.word_len || !mir_type_is_valid_fixed_array(m, ins.ty, pb, 0) {
+                return Err("SSA error in `" ++ fn_name ++ "`: OpArrayRepeat invalid fixed array type/length `" ++ ins.ty.name ++ "`")
+            }
+            Ok(true)
+        }
+        MirOpKind.OpArrayNew => {
+            if ins.ty.kind.tag() != MirTypeKind.MtArray.tag() || ins.imm_int < 1
+                || ins.args.len() != ins.imm_int || ins.imm_int != ins.ty.word_len
+                || !mir_type_is_valid_fixed_array(m, ins.ty, pb, 0) {
+                return Err("SSA error in `" ++ fn_name ++ "`: OpArrayNew element count or type invalid for `" ++ ins.ty.name ++ "`")
+            }
+            Ok(true)
+        }
+        MirOpKind.OpArrayGet => {
+            if a0_ty.kind.tag() != MirTypeKind.MtArray.tag() {
+                return Err("SSA error in `" ++ fn_name ++ "`: OpArrayGet base must be MtArray, got `" ++ a0_ty.name ++ "`")
+            }
+            if !a1_ty.kind.is_int() {
+                return Err("SSA error in `" ++ fn_name ++ "`: OpArrayGet index must be integer, got `" ++ a1_ty.name ++ "`")
+            }
+            if ins.imm_int < 1 || ins.imm_int != a0_ty.word_len {
+                return Err("SSA error in `" ++ fn_name ++ "`: OpArrayGet length mismatch")
+            }
+            Ok(true)
+        }
+        MirOpKind.OpArraySet => {
+            if a0_ty.kind.tag() != MirTypeKind.MtArray.tag() {
+                return Err("SSA error in `" ++ fn_name ++ "`: OpArraySet base must be MtArray, got `" ++ a0_ty.name ++ "`")
+            }
+            if !a1_ty.kind.is_int() {
+                return Err("SSA error in `" ++ fn_name ++ "`: OpArraySet index must be integer, got `" ++ a1_ty.name ++ "`")
+            }
+            if ins.args.len() != 1 || ins.imm_int < 1 || ins.imm_int != a0_ty.word_len {
+                return Err("SSA error in `" ++ fn_name ++ "`: OpArraySet requires 1 value arg and matching length")
+            }
+            Ok(true)
+        }
+        MirOpKind.OpArrayElemAddr => {
+            if a0_ty.kind.tag() != MirTypeKind.MtArray.tag() {
+                return Err("SSA error in `" ++ fn_name ++ "`: OpArrayElemAddr base must be MtArray, got `" ++ a0_ty.name ++ "`")
+            }
+            if !a1_ty.kind.is_int() {
+                return Err("SSA error in `" ++ fn_name ++ "`: OpArrayElemAddr index must be integer, got `" ++ a1_ty.name ++ "`")
+            }
+            if ins.imm_int < 1 || ins.imm_int != a0_ty.word_len {
+                return Err("SSA error in `" ++ fn_name ++ "`: OpArrayElemAddr length mismatch")
+            }
+            Ok(true)
+        }
+        MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+            | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd
+            | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem
+            | MirOpKind.OpBitAnd | MirOpKind.OpBitOr | MirOpKind.OpBitXor | MirOpKind.OpShl
+            | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot | MirOpKind.OpBitNot
+            | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe | MirOpKind.OpGt
+            | MirOpKind.OpGe | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad | MirOpKind.OpLocalStore
+            | MirOpKind.OpAllocRecord | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet | MirOpKind.OpEnumNew
+            | MirOpKind.OpEnumTag | MirOpKind.OpEnumPayload | MirOpKind.OpCall | MirOpKind.OpRcInc
+            | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr
+            | MirOpKind.OpAddOvf | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf
+            | MirOpKind.OpListNew | MirOpKind.OpListPush | MirOpKind.OpListLen | MirOpKind.OpListGet
+            | MirOpKind.OpListSet | MirOpKind.OpBytesNew | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen
+            | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextConcat | MirOpKind.OpTextByteAt
+            | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpListFilled | MirOpKind.OpListPop
+            | MirOpKind.OpBytesSet | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr
+            | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
+            | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
+            | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
+            | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
+            | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
+            | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => Ok(true)
+    }
+}
+
+/// Appends `n_bytes` little-endian bytes of `raw_bits` into `bs`.
+pure fn mir_append_le_bytes(inout bs Bytes, raw_bits int, n_bytes int) {
+    let u = raw_bits.wrapping_as(u64)
+    var i = 0
+    while i < n_bytes && i < 8
+        invariant i >= 0
+    {
+        let sh = (i * 8).as(u64)
+        bs.push(((u >> sh) & 0xFFu64).as(u8))
+        i = mir_inc(i)
+    }
+}
+
+impl AstLowerer {
+    /// Resolves a `TypeKind.TyArray` AST node `[T; N]` into `MirType.fixed_array_of(elem_key, N)`.
+    pure fn resolve_array_type_node(self, tn syntax.TypeNode, depth int) MirType {
+        if depth > 64 {
+            return MirType.int64()
+        }
+        let elem_ty = if tn.args.len() >= 1 {
+            self.resolve_type_id(tn.args[0], mir_inc(depth))
+        } else {
+            MirType.int64()
+        }
+        let elem_key = AstLowerer.mir_type_key(elem_ty)
+        var n = 0
+        if tn.arr_len.is_some() {
+            let lidx = tn.arr_len.raw() - 1
+            if lidx >= 0 && lidx < self.arena.exprs.len() {
+                match self.eval_const_int_val_d(self.arena.exprs[lidx], mir_inc(depth), true) {
+                    Some(cv) => { n = cv.val }
+                    None => {}
+                }
+            }
+        }
+        MirType.fixed_array_of(elem_key, n)
+    }
+
+    /// Validates that a `TypeKind.TyArray` AST node has a valid constant length `1 <= N <= 65536`
+    /// and POD element type within the 1 MiB budget (fail-closed).
+    pure fn validate_array_type_node_supported(self, tn syntax.TypeNode, depth int) Result[bool, Text] {
+        if depth > 24 {
+            return Err("MIR lower fail-closed: fixed-size array type nesting too deep")
+        }
+        if !tn.arr_len.is_some() {
+            return Err("MIR lower fail-closed: fixed-size array missing length expression")
+        }
+        let lidx = tn.arr_len.raw() - 1
+        if lidx < 0 || lidx >= self.arena.exprs.len() {
+            return Err("MIR lower fail-closed: fixed-size array length out of bounds")
+        }
+        let Some(cv) = self.eval_const_int_val_d(self.arena.exprs[lidx], 0, true) else {
+            return Err("MIR lower fail-closed: fixed-size array length must be a compile-time constant integer")
+        }
+        if cv.val < 1 || cv.val > MIR_MAX_FIXED_ARRAY_LEN {
+            return Err(
+                "MIR lower fail-closed: fixed-size array length `" ++ text.from_int(cv.val)
+                    ++ "` out of range `1..=" ++ text.from_int(MIR_MAX_FIXED_ARRAY_LEN) ++ "`"
+            )
+        }
+        let arr_ty = self.resolve_array_type_node(tn, depth)
+        let pb = if self.ptr_bits == 32 { 4 } else { 8 }
+        if !mir_type_is_valid_fixed_array(self.module, arr_ty, pb, 0) {
+            return Err("MIR lower fail-closed: unsupported element type or oversized byte footprint in `" ++ arr_ty.name ++ "`")
+        }
+        Ok(true)
+    }
+
+    /// Resolves a serialized array type key `"[Elem; N]"` back into `MirType` (`MtArray`).
+    pure fn try_resolve_array_type_name(self, tname Text, depth int) Option[MirType] {
+        if depth > 24 {
+            return None
+        }
+        match mir_split_array_type_key(tname) {
+            Some((ek, n)) => Some(MirType.fixed_array_of(ek, n))
+            None => None
+        }
+    }
+
+    /// Lowers `[val; N]` (`ExArrayRepeat`): emits `OpListFilled` when `expected_ty` is `MtList`,
+    /// otherwise validates `1 <= N <= 65536` and emits zero-heap `OpArrayRepeat` (`MtArray`).
+    pure fn lower_array_repeat_expr(
+        inout self,
+        eid syntax.ExprId,
+        e syntax.ExprNode,
+        expected_ty MirType,
+        depth int
+    ) Result[MirValId, Text] {
+        if depth > MAX_MIR_LOWER_DEPTH {
+            return Err("MIR lower fail-closed: expression recursion depth exceeded")
+        }
+        let hty = self.hint_expr_type(eid)
+        let want_list = expected_ty.kind.tag() == MirTypeKind.MtList.tag()
+            || (expected_ty.kind.tag() == MirTypeKind.MtUnit.tag() && self.has_hir
+                && hty.kind.tag() == MirTypeKind.MtList.tag())
+        if want_list {
+            let cnt_v = self.lower_expr(e.rhs, mir_inc(depth))?
+            let val_v = self.lower_expr(e.lhs, mir_inc(depth))?
+            let ek = if expected_ty.kind.tag() == MirTypeKind.MtList.tag() && !expected_ty.elem_name.is_empty() {
+                expected_ty.elem_name
+            } else {
+                AstLowerer.mir_type_key(self.val_type(val_v))
+            }
+            let lty = MirType.list_of(ek)
+            let dst = self.fresh_val(lty)
+            var lins = MirInst.make(dst, MirOpKind.OpListFilled, lty)
+            lins.a0 = cnt_v
+            lins.a1 = val_v
+            self.emit_inst(lins)
+            return Ok(dst)
+        }
+        if !e.rhs.is_some() {
+            return Err("MIR lower fail-closed: array repeat missing length expression")
+        }
+        let ridx = e.rhs.raw() - 1
+        if ridx < 0 || ridx >= self.arena.exprs.len() {
+            return Err("MIR lower fail-closed: array repeat length out of bounds")
+        }
+        let Some(cv) = self.eval_const_int_val_d(self.arena.exprs[ridx], 0, true) else {
+            return Err("MIR lower fail-closed: fixed-size array repeat length must be a compile-time constant integer")
+        }
+        let n = cv.val
+        if n < 1 || n > MIR_MAX_FIXED_ARRAY_LEN {
+            return Err(
+                "MIR lower fail-closed: fixed-size array length `" ++ text.from_int(n)
+                    ++ "` out of range `1..=" ++ text.from_int(MIR_MAX_FIXED_ARRAY_LEN) ++ "`"
+            )
+        }
+        let raw_val = self.lower_expr(e.lhs, mir_inc(depth))?
+        let exp_arr = if expected_ty.kind.tag() == MirTypeKind.MtArray.tag() {
+            expected_ty
+        } else if self.has_hir && hty.kind.tag() == MirTypeKind.MtArray.tag() {
+            hty
+        } else {
+            MirType.unit()
+        }
+        var elem_ty = self.val_type(raw_val)
+        var fill_v = raw_val
+        if exp_arr.kind.tag() == MirTypeKind.MtArray.tag() && !exp_arr.elem_name.is_empty() {
+            let target_el = self.resolve_type_name(exp_arr.elem_name, 0)
+            if target_el.kind.is_int() && elem_ty.kind.is_int() {
+                fill_v = self.coerce_mir_int(raw_val, target_el)
+                elem_ty = target_el
+            } else if target_el.is_float() && elem_ty.is_float() {
+                fill_v = self.coerce_mir_float(raw_val, target_el)
+                elem_ty = target_el
+            } else if target_el.kind.tag() == MirTypeKind.MtPtr.tag()
+                && elem_ty.kind.tag() == MirTypeKind.MtPtr.tag() {
+                elem_ty = target_el
+            }
+        }
+        let arr_ty = MirType.fixed_array_of(AstLowerer.mir_type_key(elem_ty), n)
+        let pb = if self.ptr_bits == 32 { 4 } else { 8 }
+        if !mir_type_is_valid_fixed_array(self.module, arr_ty, pb, 0) {
+            return Err("MIR lower fail-closed: unsupported fixed-size array `" ++ arr_ty.name ++ "`")
+        }
+        let dst = self.fresh_val(arr_ty)
+        var ins = MirInst.make(dst, MirOpKind.OpArrayRepeat, arr_ty)
+        ins.a0 = fill_v
+        ins.imm_int = n
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    /// Lowers a fixed-size array literal `[e0, e1, ...]` typed `[T; N]` into `OpArrayNew`.
+    pure fn lower_fixed_array_lit_expr(
+        inout self,
+        e syntax.ExprNode,
+        arr_ty MirType,
+        depth int
+    ) Result[MirValId, Text] {
+        if depth > MAX_MIR_LOWER_DEPTH {
+            return Err("MIR lower fail-closed: expression recursion depth exceeded")
+        }
+        let n = arr_ty.word_len
+        if n < 1 || e.args.len() != n {
+            return Err(
+                "MIR lower fail-closed: fixed-size array literal length mismatch (`"
+                    ++ text.from_int(e.args.len()) ++ "` vs `" ++ text.from_int(n) ++ "`)"
+            )
+        }
+        let elem_ty = self.resolve_type_name(arr_ty.elem_name, 0)
+        let pb = if self.ptr_bits == 32 { 4 } else { 8 }
+        if !mir_type_is_valid_fixed_array(self.module, arr_ty, pb, 0) {
+            return Err("MIR lower fail-closed: unsupported fixed-size array `" ++ arr_ty.name ++ "`")
+        }
+        var elems List[MirValId] = []
+        var i = 0
+        while i < e.args.len()
+            invariant i >= 0
+        {
+            let rv = self.lower_expr_with_expected(e.args[i], elem_ty, mir_inc(depth))?
+            let cv = if elem_ty.kind.is_int() {
+                self.coerce_mir_int(rv, elem_ty)
+            } else if elem_ty.is_float() {
+                self.coerce_mir_float(rv, elem_ty)
+            } else {
+                rv
+            }
+            elems.push(cv)
+            i = mir_inc(i)
+        }
+        let dst = self.fresh_val(arr_ty)
+        var ins = MirInst.make(dst, MirOpKind.OpArrayNew, arr_ty)
+        ins.imm_int = n
+        ins.args = elems
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    /// Lowers an expression with an expected target type (dispatches fixed-array literals `[a, b]`
+    /// and repeat expressions `[v; N]` cleanly when `expected_ty` is `MtArray` or `MtList`).
+    pure fn lower_expr_with_expected(
+        inout self,
+        eid syntax.ExprId,
+        expected_ty MirType,
+        depth int
+    ) Result[MirValId, Text] {
+        if depth > MAX_MIR_LOWER_DEPTH {
+            return Err("MIR lower fail-closed: expression recursion depth exceeded")
+        }
+        if eid.is_some() {
+            let eidx = eid.raw() - 1
+            if eidx >= 0 && eidx < self.arena.exprs.len() {
+                let en = self.arena.exprs[eidx]
+                if en.kind.tag() == syntax.ExprKind.ExArrayRepeat.tag() {
+                    return self.lower_array_repeat_expr(eid, en, expected_ty, mir_inc(depth))
+                }
+                if en.kind.tag() == syntax.ExprKind.ExList.tag()
+                    && expected_ty.kind.tag() == MirTypeKind.MtArray.tag() {
+                    return self.lower_fixed_array_lit_expr(en, expected_ty, mir_inc(depth))
+                }
+            }
+        }
+        self.lower_expr(eid, mir_inc(depth))
+    }
+
+    /// Lowers `arr[idx]` on a fixed-size array `MtArray` into `OpArrayGet`.
+    pure fn lower_array_index_get(
+        inout self,
+        eid syntax.ExprId,
+        base MirValId,
+        bty MirType,
+        idx MirValId
+    ) Result[MirValId, Text] {
+        let n = bty.word_len
+        if n < 1 {
+            return Err("MIR lower fail-closed: fixed-size array has invalid length in index read")
+        }
+        let ety = self.resolve_type_name(bty.elem_name, 0)
+        let dst = self.fresh_val(ety)
+        var ins = MirInst.make(dst, MirOpKind.OpArrayGet, ety)
+        ins.a0 = base
+        ins.a1 = idx
+        ins.imm_int = n
+        ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
+        self.emit_inst(ins)
+        Ok(dst)
+    }
+
+    /// Lowers `arr[idx] = val` (and compound `arr[idx] += val`) on `MtArray` into `OpArraySet`.
+    pure fn lower_array_index_assign(
+        inout self,
+        lhs_eid syntax.ExprId,
+        base MirValId,
+        bty MirType,
+        idx MirValId,
+        aop syntax.AssignOpKind,
+        rhs MirValId
+    ) Result[bool, Text] {
+        let n = bty.word_len
+        if n < 1 {
+            return Err("MIR lower fail-closed: fixed-size array has invalid length in index write")
+        }
+        let ety = self.resolve_type_name(bty.elem_name, 0)
+        let bounds_proved = self.expr_has_proved(lhs_eid, MirProvedFlag.MpfBounds.bit())
+        var final_v = if ety.kind.is_int() {
+            self.coerce_mir_int(rhs, ety)
+        } else if ety.is_float() {
+            self.coerce_mir_float(rhs, ety)
+        } else {
+            rhs
+        }
+        if aop.tag() != syntax.AssignOpKind.AssignEq.tag() {
+            let cur = self.fresh_val(ety)
+            var g = MirInst.make(cur, MirOpKind.OpArrayGet, ety)
+            g.a0 = base
+            g.a1 = idx
+            g.imm_int = n
+            g.proved_safe = bounds_proved
+            self.emit_inst(g)
+            final_v = self.emit_compound_binop(aop, cur, rhs)
+        }
+        var st = MirInst.make_guarded(
+            MirValId.none(),
+            MirOpKind.OpArraySet,
+            ety,
+            MirCowGuard.CgGuarded
+        )
+        st.a0 = base
+        st.a1 = idx
+        st.imm_int = n
+        st.args = [final_v]
+        st.proved_safe = bounds_proved
+        self.emit_inst(st)
+        Ok(true)
+    }
+
+    /// Evaluates one scalar constant element and appends its exact little-endian bytes to `bs`.
+    pure fn eval_const_array_elem_bytes(
+        self,
+        en syntax.ExprNode,
+        elem_ty MirType,
+        elem_size int,
+        inout bs Bytes
+    ) bool {
+        if elem_ty.is_float() {
+            match self.eval_const_float_lit_text(en) {
+                Some(ftxt) => {
+                    if elem_ty.is_float32() {
+                        let bits = f32.parse_lossy(ftxt).to_bits().as(int)
+                        mir_append_le_bytes(bs, bits, 4)
+                    } else {
+                        let bits = float.parse_lossy(ftxt).to_bits().wrapping_as(int)
+                        mir_append_le_bytes(bs, bits, 8)
+                    }
+                    return true
+                }
+                None => { return false }
+            }
+        }
+        match self.eval_const_int_val_d(en, 0, true) {
+            Some(cv) => {
+                mir_append_le_bytes(bs, cv.val, elem_size)
+                true
+            }
+            None => false
+        }
+    }
+
+    /// Registers a `const TAB [T; N] = [...]` / `const TAB [T; N] = [v; N]` declaration:
+    /// emits a zero-cost `.rodata` `MirDataBlob` for constant scalar arrays (zero runtime init,
+    /// works in both hosted & freestanding `--no-runtime`!), or falls back to on-demand lowering for POD records.
+    pure fn try_register_const_fixed_array(
+        inout self,
+        d syntax.DeclNode,
+        const_name Text,
+        explicit_ty MirType
+    ) Result[bool, Text] {
+        let eidx = d.expr.raw() - 1
+        if eidx < 0 || eidx >= self.arena.exprs.len() {
+            return Ok(false)
+        }
+        let en = self.arena.exprs[eidx]
+        let is_rep = en.kind.tag() == syntax.ExprKind.ExArrayRepeat.tag()
+        let is_lit = en.kind.tag() == syntax.ExprKind.ExList.tag()
+        if !is_rep && !is_lit {
+            return Ok(false)
+        }
+        var arr_ty = explicit_ty
+        if arr_ty.kind.tag() != MirTypeKind.MtArray.tag() {
+            if !is_rep {
+                return Ok(false)
+            }
+            if !en.rhs.is_some() {
+                return Ok(false)
+            }
+            let ridx = en.rhs.raw() - 1
+            if ridx < 0 || ridx >= self.arena.exprs.len() {
+                return Ok(false)
+            }
+            let Some(cv) = self.eval_const_int_val_d(self.arena.exprs[ridx], 0, true) else {
+                return Err("MIR lower fail-closed: non-constant length in `const " ++ const_name ++ "`")
+            }
+            let elem_k = if en.lhs.is_some() && en.lhs.raw() > 0 && en.lhs.raw() <= self.arena.exprs.len() {
+                let ln = self.arena.exprs[en.lhs.raw() - 1]
+                if ln.kind.tag() == syntax.ExprKind.ExInt.tag() {
+                    match self.int_literal_type(ln.text, en.lhs) {
+                        Ok(t) => AstLowerer.mir_type_key(t)
+                        Err(_) => "Int"
+                    }
+                } else if ln.kind.tag() == syntax.ExprKind.ExBool.tag() {
+                    "Bool"
+                } else if ln.kind.tag() == syntax.ExprKind.ExFloat.tag() {
+                    if mir_float_lit_is_f32(ln.text) { "Float32" } else { "Float" }
+                } else {
+                    "Int"
+                }
+            } else {
+                "Int"
+            }
+            arr_ty = MirType.fixed_array_of(elem_k, cv.val)
+        }
+        let pb = if self.ptr_bits == 32 { 4 } else { 8 }
+        if !mir_type_is_valid_fixed_array(self.module, arr_ty, pb, 0) {
+            return Err("MIR lower fail-closed: invalid fixed-size array in `const " ++ const_name ++ "`")
+        }
+        let n = arr_ty.word_len
+        if is_lit && en.args.len() != n {
+            return Err(
+                "MIR lower fail-closed: const array `" ++ const_name ++ "` length mismatch (`"
+                    ++ text.from_int(en.args.len()) ++ "` vs `" ++ text.from_int(n) ++ "`)"
+            )
+        }
+        let ety = self.resolve_type_name(arr_ty.elem_name, 0)
+        let (tot_bytes, eal, esz, estr) = mir_fixed_array_layout(self.module, arr_ty, pb)
+        if ety.is_flat_scalar() && esz == estr && esz <= 8 {
+            var bs = Bytes.with_capacity(tot_bytes)
+            var all_ok = true
+            if is_rep {
+                if !en.lhs.is_some() || en.lhs.raw() < 1 || en.lhs.raw() > self.arena.exprs.len() {
+                    all_ok = false
+                } else {
+                    var single = Bytes.with_capacity(esz)
+                    if !self.eval_const_array_elem_bytes(self.arena.exprs[en.lhs.raw() - 1], ety, esz, single) {
+                        all_ok = false
+                    } else {
+                        var ri = 0
+                        while ri < n
+                            invariant ri >= 0
+                        {
+                            bs.append(single)
+                            ri = mir_inc(ri)
+                        }
+                    }
+                }
+            } else {
+                var ei = 0
+                while ei < en.args.len()
+                    invariant ei >= 0
+                {
+                    let aeid = en.args[ei]
+                    if !aeid.is_some() || aeid.raw() < 1 || aeid.raw() > self.arena.exprs.len()
+                        || !self.eval_const_array_elem_bytes(self.arena.exprs[aeid.raw() - 1], ety, esz, bs) {
+                        all_ok = false
+                        break
+                    }
+                    ei = mir_inc(ei)
+                }
+            }
+            if all_ok && bs.len() == tot_bytes {
+                let blob_name = "__const_arr_" ++ const_name
+                if self.module.find_data_blob(blob_name).is_none() {
+                    discard self.module.add_data_blob(MirDataBlob.rodata(blob_name, bs, eal))
+                }
+                self.consts.push(ConstBinding {
+                        name = const_name
+                        val = 0
+                        str_val = "__mir_const_arr_blob__:" ++ blob_name
+                        ty = arr_ty
+                        is_embed_blob = false
+                })
+                return Ok(true)
+            }
+        }
+        // Fallback: on-demand lowering at use sites (supports non-scalar POD record const arrays)
+        self.consts.push(ConstBinding {
+                name = const_name
+                val = d.expr.raw()
+                str_val = "__mir_const_expr__"
+                ty = arr_ty
+                is_embed_blob = false
+        })
+        Ok(true)
+    }
+
+    /// Lowers a `.rodata` `const TAB [T; N]` binding to `OpConstStr(imm_int = -1, imm_str = blob_name, ty = MtArray)`.
+    pure fn try_lower_const_fixed_array_binding(inout self, cb ConstBinding) Option[MirValId] {
+        let pfx = "__mir_const_arr_blob__:"
+        if cb.str_val.starts_with(pfx) && cb.str_val.len() > pfx.len() {
+            let blob_name = cb.str_val[pfx.len()..cb.str_val.len()]
+            let dst = self.fresh_val(cb.ty)
+            var ins = MirInst.make(dst, MirOpKind.OpConstStr, cb.ty)
+            ins.imm_int = -1
+            ins.imm_str = blob_name
+            self.emit_inst(ins)
+            return Some(dst)
+        }
+        None
+    }
+
+    pure fn emit_array_local_load_unique(inout self, loc_i int, lty MirType) MirValId {
+        let ld_v = self.fresh_val(lty)
+        var ld = MirInst.make(ld_v, MirOpKind.OpLocalLoad, lty)
+        ld.local_id = MirLocalId.from(if loc_i >= 0 { loc_i } else { 0 })
+        self.emit_inst(ld)
+        ld_v
+    }
+
+    pure fn emit_array_field_get_unique(inout self, u_base MirValId, foff int, fty MirType) MirValId {
+        let fv = self.fresh_val(fty)
+        var fg = MirInst.make(fv, MirOpKind.OpFieldGet, fty)
+        fg.a0 = u_base
+        fg.imm_int = foff
+        self.emit_inst(fg)
+        fv
+    }
+
+    pure fn emit_array_elem_addr_checked(
+        inout self,
+        eid syntax.ExprId,
+        u_base MirValId,
+        iv MirValId,
+        bty MirType,
+        res_ty MirType
+    ) MirValId {
+        let eaddr = self.fresh_val(res_ty)
+        var ea = MirInst.make(eaddr, MirOpKind.OpArrayElemAddr, res_ty)
+        ea.a0 = u_base
+        ea.a1 = iv
+        ea.imm_int = bty.word_len
+        ea.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
+        self.emit_inst(ea)
+        eaddr
+    }
+
+    pure fn emit_for_container_elem_get(
+        inout self,
+        coll MirValId,
+        cty MirType,
+        cur_i MirValId,
+        is_bytes bool,
+        ety MirType
+    ) MirValId {
+        let raw_ev = self.fresh_val(ety)
+        if cty.is_fixed_array() {
+            var get_ins = MirInst.make(raw_ev, MirOpKind.OpArrayGet, ety)
+            get_ins.a0 = coll
+            get_ins.a1 = cur_i
+            get_ins.imm_int = cty.word_len
+            get_ins.proved_safe = true
+            self.emit_inst(get_ins)
+        } else {
+            var get_ins = MirInst.make(raw_ev, if is_bytes { MirOpKind.OpBytesGet } else { MirOpKind.OpListGet }, ety)
+            get_ins.a0 = coll
+            get_ins.a1 = cur_i
+            self.emit_inst(get_ins)
+        }
+        raw_ev
+    }
+
+    pure fn expected_call_param_ty(self, fidx int, pi int) MirType {
+        if fidx >= 0 && fidx < self.module.funcs.len() && pi >= 0 && pi < self.module.funcs[fidx].params.len() {
+            return self.module.funcs[fidx].params[pi].ty
+        }
+        MirType.unit()
+    }
+
+    pure fn expected_slot_param_ty(self, fidx int, off int, slot_map List[int], ai int) MirType {
+        if fidx >= 0 && fidx < self.module.funcs.len() {
+            let plen = self.module.funcs[fidx].params.len()
+            var si = 0
+            while si < slot_map.len() {
+                if slot_map[si] == ai {
+                    if off >= 0 && off < plen && si < plen - off {
+                        return self.module.funcs[fidx].params[off + si].ty
+                    }
+                    break
+                }
+                si = mir_inc(si)
+            }
+        }
+        MirType.unit()
+    }
+
+    pure fn decl_ret_is_array_ty(self, ret_ty syntax.TypeId) bool {
+        if !ret_ty.is_some() {
+            return false
+        }
+        let rtidx = ret_ty.raw() - 1
+        rtidx >= 0 && rtidx < self.arena.types.len()
+            && self.arena.types[rtidx].kind.tag() == syntax.TypeKind.TyArray.tag()
+    }
+}
+
+pure fn mir_fn_has_fixed_array_sig(f MirFunc) bool {
+    if f.ret_ty.is_fixed_array() { return true }
+    var pi = 0
+    while pi < f.params.len() {
+        if f.params[pi].ty.is_fixed_array() { return true }
+        pi = mir_inc(pi)
+    }
+    false
+}
+
+pure fn mir_edge_array_compatible(actual MirType, expected MirType) bool {
+    actual.word_len == expected.word_len && actual.elem_name == expected.elem_name
+}
+
+pure fn mir_cow_guard_allows_array_elem_field(ins MirInst, a0_op MirOpKind) bool {
+    a0_op.tag() == MirOpKind.OpCowEnsureUnique.tag()
+        || (ins.op.tag() == MirOpKind.OpFieldSet.tag() && a0_op.tag() == MirOpKind.OpArrayElemAddr.tag())
+}
+
+pure fn mir_fs_rc_ty_ok(is_flat_pod bool, ty MirType) bool {
+    is_flat_pod || ty.kind.tag() == MirTypeKind.MtText.tag()
+        || (ty.kind.tag() == MirTypeKind.MtEnum.tag() && ty.name == "Option" && ty.elem_name.is_empty())
+}

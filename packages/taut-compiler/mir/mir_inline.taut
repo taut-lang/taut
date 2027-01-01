@@ -93,7 +93,8 @@ pure fn mir_op_forbids_inline(op MirOpKind) bool {
     match op {
         MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal
             | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew
-            | MirOpKind.OpCallIndirect => true
+            | MirOpKind.OpCallIndirect | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat
+            | MirOpKind.OpArrayGet | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => true
         MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
             | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy
             | MirOpKind.OpAdd | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem
@@ -120,14 +121,13 @@ pure fn mir_op_forbids_inline(op MirOpKind) bool {
 }
 
 pure fn mir_fn_has_forbidden_inline_op(f MirFunc) bool {
+    if mir_fn_has_fixed_array_sig(f) { return true }
     var bi = 0
     while bi < f.blocks.len() {
         let blk = f.blocks[bi]
         var ii = 0
         while ii < blk.insts.len() {
-            if mir_op_forbids_inline(blk.insts[ii].op) {
-                return true
-            }
+            if mir_op_forbids_inline(blk.insts[ii].op) { return true }
             ii = mir_inc(ii)
         }
         bi = mir_inc(bi)

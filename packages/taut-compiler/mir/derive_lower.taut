@@ -534,7 +534,7 @@ impl AstLowerer {
             MirTypeKind.MtBool | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8
                 | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32
                 | MirTypeKind.MtUInt64 | MirTypeKind.MtPtr | MirTypeKind.MtList | MirTypeKind.MtTuple
-                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => {
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtArray => {
                 let dst = self.fresh_val(MirType.bool_ty())
                 let cmp_ty = if ty.kind.is_int() { ty } else { MirType.int64() }
                 var cmp = MirInst.make_int_cmp(dst, MirOpKind.OpEq, cmp_ty)
@@ -597,7 +597,7 @@ impl AstLowerer {
                 | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32
                 | MirTypeKind.MtUInt64 | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtText
                 | MirTypeKind.MtList | MirTypeKind.MtTuple | MirTypeKind.MtBytes
-                | MirTypeKind.MtDyn | MirTypeKind.MtClosure => {
+                | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtArray => {
                 self.emit_cmp_int_val(lv, rv, ty)
             }
         }
@@ -661,7 +661,7 @@ impl AstLowerer {
                 | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32
                 | MirTypeKind.MtUInt64 | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtList
                 | MirTypeKind.MtTuple | MirTypeKind.MtBytes | MirTypeKind.MtDyn
-                | MirTypeKind.MtClosure => {
+                | MirTypeKind.MtClosure | MirTypeKind.MtArray => {
                 self.emit_hash_int_val(v)
             }
         }

@@ -846,7 +846,7 @@ impl TyKind {
             TyUInt8 | TyUInt16 | TyUInt32 | TyUInt64 => true
             TyUnknown | TyUnit | TyBool | TyInt | TyInt8 | TyInt16 | TyInt32 | TyInt64 | TyFloat | TyFloat32
                 | TyText | TyBytes | TyList | TyOption | TyResult | TyRecord | TyEnum | TyDistinct | TyFn
-                | TyTuple | TyError | TyDyn => false
+                | TyTuple | TyError | TyDyn | TyArray => false
         }
     }
 }

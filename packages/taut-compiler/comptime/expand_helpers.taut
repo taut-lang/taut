@@ -281,7 +281,9 @@ impl ComptimeExpander {
             Some(x) => x
             None => { return Ok(None) }
         }
-        if recv.kind.tag() != syntax.ExprKind.ExIdent.tag() && recv.kind.tag() != syntax.ExprKind.ExField.tag() {
+        if recv.kind.tag() != syntax.ExprKind.ExIdent.tag()
+            && recv.kind.tag() != syntax.ExprKind.ExField.tag()
+            && recv.kind.tag() != syntax.ExprKind.ExArrayRepeat.tag() {
             return Ok(None)
         }
         let tq = expr_type_reflection_name(ev.ctx.arena, lhs.lhs)

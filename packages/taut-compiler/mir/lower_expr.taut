@@ -117,22 +117,14 @@ impl AstLowerer {
             syntax.ExprKind.ExMethodCall => {
                 if e.flag { self.lower_opt_chain_method(eid, e, depth) } else { self.lower_method_call_expr(eid, e, depth) }
             }
-            syntax.ExprKind.ExLambda => {
-                self.lower_lambda_expr(eid, e, depth)
-            }
-            syntax.ExprKind.ExFStr => {
-                self.lower_fstr_expr(e.text, depth)
-            }
-            syntax.ExprKind.ExPackBits => {
-                self.lower_pack_bits_expr(e, depth)
-            }
+            syntax.ExprKind.ExLambda => self.lower_lambda_expr(eid, e, depth)
+            syntax.ExprKind.ExFStr => self.lower_fstr_expr(e.text, depth)
+            syntax.ExprKind.ExPackBits => self.lower_pack_bits_expr(e, depth)
+            syntax.ExprKind.ExArrayRepeat => self.lower_array_repeat_expr(eid, e, MirType.unit(), depth)
             syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExMacroCall
-                | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExComptime
-                | syntax.ExprKind.ExOld | syntax.ExprKind.ExQuote
+                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExOld | syntax.ExprKind.ExQuote
                 | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
-                | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {
-                Ok(self.emit_const_int(0))
-            }
+                | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => Ok(self.emit_const_int(0))
         }
     }
 

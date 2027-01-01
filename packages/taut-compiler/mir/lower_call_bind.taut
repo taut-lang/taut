@@ -243,7 +243,8 @@ impl AstLowerer {
         var i = 0
         while i < arg_exprs.len() && i < is_io.len() && i < out.len() {
             if !is_io[i] {
-                out[i] = self.lower_expr(arg_exprs[i], mir_inc(depth))?
+                let exp_pty = self.expected_call_param_ty(fidx, wrapping { param_offset + i })
+                out[i] = self.lower_expr_with_expected(arg_exprs[i], exp_pty, mir_inc(depth))?
             }
             i = mir_inc(i)
         }
@@ -413,7 +414,8 @@ impl AstLowerer {
         while ei < eval_order.len() {
             let ai = eval_order[ei]
             if ai >= 0 && ai < arg_exprs.len() && ai < arg_is_io.len() && ai < evaled.len() && !arg_is_io[ai] {
-                evaled[ai] = self.lower_expr(arg_exprs[ai], mir_inc(depth))?
+                let exp_pty = self.expected_slot_param_ty(fidx, off, slot_map, ai)
+                evaled[ai] = self.lower_expr_with_expected(arg_exprs[ai], exp_pty, mir_inc(depth))?
             }
             ei = mir_inc(ei)
         }
@@ -1145,13 +1147,7 @@ impl AstLowerer {
         if eidx < 0 || eidx >= self.arena.exprs.len() { return Ok(false) }
         let en = self.arena.exprs[eidx]
         let has_ret_ty = d.ret_ty.is_some()
-        var is_array_ty = false
-        if has_ret_ty {
-            let rtidx = d.ret_ty.raw() - 1
-            if rtidx >= 0 && rtidx < self.arena.types.len() {
-                is_array_ty = self.arena.types[rtidx].kind.tag() == syntax.TypeKind.TyArray.tag()
-            }
-        }
+        let is_array_ty = self.decl_ret_is_array_ty(d.ret_ty)
         let explicit_ty = if has_ret_ty { self.resolve_type_id(d.ret_ty, 0) } else { MirType.unit() }
         if en.kind.tag() == syntax.ExprKind.ExByteStr.tag() {
             let bsym = "__taut_bstr_const_" ++ const_name
@@ -1169,8 +1165,13 @@ impl AstLowerer {
             })
             return Ok(true)
         }
+        if is_array_ty || en.kind.tag() == syntax.ExprKind.ExArrayRepeat.tag() {
+            if self.try_register_const_fixed_array(d, const_name, explicit_ty)? {
+                return Ok(true)
+            }
+        }
         // Support constant List/Record/Tuple aggregate `const` declarations (e.g. `const INTERLEAVED List[Int] = [...]`)
-        // by storing their AST `ExprId` for on-demand lowering at use sites; keep fixed arrays fail-closed.
+        // by storing their AST `ExprId` for on-demand lowering at use sites.
         if !is_array_ty
             && en.kind.match(syntax.ExprKind.ExList | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExTuple) {
             self.consts.push(ConstBinding {
@@ -1193,7 +1194,7 @@ impl AstLowerer {
                 && explicit_ty.kind.match(
                 MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtRecord | MirTypeKind.MtEnum
                     | MirTypeKind.MtTuple | MirTypeKind.MtUnit | MirTypeKind.MtDyn
-                    | MirTypeKind.MtClosure
+                    | MirTypeKind.MtClosure | MirTypeKind.MtArray
         )) {
             return Ok(false)
         }

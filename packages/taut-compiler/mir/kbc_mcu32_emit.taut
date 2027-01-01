@@ -802,6 +802,9 @@ impl KbcFnBuf {
             }
             MirOpKind.OpLocalLoad => {
                 let slot = kbc_map_v(loc_slots, ins.local_id.raw())
+                if ins.ty.is_fixed_array() {
+                    return Ok((slot, K_TY_PTR))
+                }
                 let ld_ty = if kty == K_TY_VOID { K_TY_I32 } else { kty }
                 if ld_ty == K_TY_PTR {
                     return Ok((self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 4, slot, 0, MK_A0_VID), K_TY_PTR))
@@ -818,99 +821,13 @@ impl KbcFnBuf {
                 let raw = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, slot, 0, MK_A0_VID)
                 Ok((self.coerce_from_i32(raw, ld_ty, ins.ty.kind.is_signed_int()), ld_ty))
             }
-            MirOpKind.OpLocalStore => {
-                let lid = ins.local_id.raw()
-                let slot = kbc_map_v(loc_slots, lid)
-                let pbuf = if lid >= 0 && lid < loc_pod_bufs.len() { loc_pod_bufs[lid] } else { -1 }
-                let pslots = if lid >= 0 && lid < loc_pod_slots.len() { loc_pod_slots[lid] } else { 0 }
-                let lty = if lid >= 0 && lid < mf.locals.len() { mf.locals[lid].ty } else { ins.ty }
-                let is_enum = lty.kind.tag() == MirTypeKind.MtEnum.tag()
-                let stride = m.pod_slot_stride(lty, 4)
-                if pbuf >= 0 && pslots > 0 {
-                    let src_p = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
-                    self.emit_copy_pod_words_32(m, lty, pbuf, src_p, pslots, stride, is_enum)
-                    discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, pbuf, MK_A0_A1_VID)
-                } else if lid >= 0 && lid < mf.locals.len() && mf.locals[lid].is_inout && pslots > 0 {
-                    let src_p = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
-                    let dst_p = self.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 4, slot, 0, MK_A0_VID)
-                    self.emit_copy_pod_words_32(m, lty, dst_p, src_p, pslots, stride, is_enum)
-                } else {
-                    let lkty = kbc_type_of_mir(lty)
-                    if lkty == K_TY_PTR {
-                        let pv = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
-                        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, pv, MK_A0_A1_VID)
-                    } else if lkty == K_TY_I64 {
-                        let v64 = kbc_coerce_to_i64_mir(self, a0, a0_ty, a0_mty)
-                        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot, v64, MK_A0_A1_VID)
-                    } else if lkty == K_TY_F32 {
-                        let fv = kbc_coerce_to_float_kty(self, a0, a0_ty, a0_mty, K_TY_F32)
-                        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, fv, MK_A0_A1_VID)
-                    } else if lkty == K_TY_F64 {
-                        let fv = kbc_coerce_to_float_kty(self, a0, a0_ty, a0_mty, K_TY_F64)
-                        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot, fv, MK_A0_A1_VID)
-                    } else {
-                        let v32 = self.coerce_to_i32_mir(a0, a0_ty, a0_mty)
-                        discard self.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, v32, MK_A0_A1_VID)
-                    }
-                }
-                Ok((0, K_TY_I32))
-            }
-            MirOpKind.OpAllocRecord => {
-                let nf = ins.args.len()
-                if nf > 128 || site_slot < 0 {
-                    return Err("freestanding32 fail-closed: invalid OpAllocRecord stack slot in `" ++ mf.name ++ "`")
-                }
-                let stride = m.pod_slot_stride(ins.ty, 4)
-                var fi = 0
-                while fi < nf {
-                    let f_kty = m.pod_field_kty_32(ins.ty, fi)
-                    let f_al = if f_kty == K_TY_I64 { 8 } else { 4 }
-                    let fv = self.coerce_val_mir_32(
-                        kbc_map_v(m2k, ins.args[fi].raw()),
-                        kbc_map_v(m2k_ty, ins.args[fi].raw()),
-                        kbc_map_mty(m2k_mty, ins.args[fi].raw()),
-                        f_kty
-                    )
-                    self.store_off_32(site_slot, 16 + fi * stride, fv, f_al)
-                    fi = mir_inc(fi)
-                }
-                if nf == 0 {
-                    let z32 = self.const_int(K_TY_I32, 0)
-                    self.store_off_32(site_slot, 16, z32, 4)
-                }
-                self.emit_rc_hdr16_val(site_slot, -1, nf, 0, 0)
-                Ok((site_slot, K_TY_PTR))
-            }
-            MirOpKind.OpFieldGet => {
-                if ins.imm_int < 0 || ins.imm_int > 100000 {
-                    return Err("KBC32 freestanding error: field slot index out of range")
-                }
-                let base_p = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
-                let f_kty = m.pod_field_kty_32(a0_mty, ins.imm_int)
-                let ld_ty = if kty == K_TY_VOID { f_kty } else { kty }
-                let f_al = if f_kty == K_TY_I64 { 8 } else { 4 }
-                let raw = self.load_off_32(base_p, 16 + ins.imm_int * m.pod_slot_stride(a0_mty, 4), f_kty, f_al)
-                Ok((self.coerce_val_mir_32(raw, f_kty, ins.ty, ld_ty), ld_ty))
-            }
-            MirOpKind.OpFieldSet => {
-                discard kbc_require_cow_guard(ins.cow_guard, "OpFieldSet")?
-                if ins.imm_int < 0 || ins.imm_int > 100000 {
-                    return Err("KBC32 freestanding error: field slot index out of range")
-                }
-                let base_p = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
-                let f_kty = m.pod_field_kty_32(a0_mty, ins.imm_int)
-                let fv = self.coerce_val_mir_32(a1, a1_ty, a1_mty, f_kty)
-                let f_al = if f_kty == K_TY_I64 { 8 } else { 4 }
-                self.store_off_32(base_p, 16 + ins.imm_int * m.pod_slot_stride(a0_mty, 4), fv, f_al)
-                Ok((0, K_TY_I32))
-            }
-            MirOpKind.OpFieldAddr => {
-                if ins.imm_int < 0 || ins.imm_int > 100000 {
-                    return Err("KBC32 freestanding error: field slot index out of range")
-                }
-                let base_p = self.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
-                Ok((self.ptr_off_32(base_p, 16 + ins.imm_int * m.pod_slot_stride(a0_mty, 4)), K_TY_PTR))
-            }
+            MirOpKind.OpLocalStore => kbc32_emit_local_store(
+                self, m, mf, ins, a0, a0_ty, a0_mty, loc_slots, loc_pod_bufs, loc_pod_slots
+            )
+            MirOpKind.OpAllocRecord => kbc32_emit_alloc_record(self, m, mf, ins, m2k, m2k_ty, m2k_mty, site_slot)
+            MirOpKind.OpFieldGet | MirOpKind.OpFieldSet | MirOpKind.OpFieldAddr => kbc32_emit_field_op(
+                self, m, ins, kty, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty
+            )
             MirOpKind.OpEnumNew => {
                 let n_pay = ins.args.len()
                 if n_pay == 0 && ins.imm_int >= 0 && ins.imm_int < 256 {
@@ -1051,6 +968,14 @@ impl KbcFnBuf {
                 let cv = self.emit_call(kbc_cidx, call_rty, cargs)
                 Ok((cv, if call_rty == K_TY_VOID { K_TY_I32 } else { call_rty }))
             }
+            MirOpKind.OpArrayRepeat => kbc_emit_array_repeat_inst(self, m, ins, site_slot, a0, a0_ty, a0_mty, 4)
+            MirOpKind.OpArrayNew => kbc_emit_array_new_inst(self, m, ins, site_slot, m2k, m2k_ty, m2k_mty, 4)
+            MirOpKind.OpArrayGet => kbc_emit_array_get_inst(self, m, ins, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, site_slot, 4)
+            MirOpKind.OpArraySet => {
+                discard kbc_emit_array_set_inst(self, m, ins, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, m2k, m2k_ty, m2k_mty, 4)?
+                Ok((0, K_TY_I32))
+            }
+            MirOpKind.OpArrayElemAddr => kbc_emit_array_elem_addr_inst(self, m, ins, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, 4)
             MirOpKind.OpIntrin => {
                 let Some(ik) = MirIntrinKind.from_code(ins.imm_int) else {
                     return Err("KBC32 emit fail-closed: unknown OpIntrin id")
@@ -1194,6 +1119,7 @@ pure fn mir_txt_emit_alloc_record(
         return Err("KBC emit fail-closed: record field count exceeds 128")
     }
     let has_v128 = mir_record_has_v128(m, ins.imm_str)
+    let has_arr = mir_record_has_inline_array(m, ins.imm_str)
     let tot_bytes = mir_record_total_bytes(m, ins.imm_str, nf)
     let ridx = m.find_record(ins.imm_str)
     var has_text_f = false
@@ -1236,6 +1162,8 @@ pure fn mir_txt_emit_alloc_record(
         var def_f32 = false
         var def_f64 = false
         var def_v128 = false
+        var def_arr = false
+        var def_arr_ty = fv_mty
         if ridx >= 0 && ridx < m.records.len() {
             let ftys = m.records[ridx].field_tys
             if fi >= 0 && fi < ftys.len() {
@@ -1246,12 +1174,18 @@ pure fn mir_txt_emit_alloc_record(
                 def_f32 = fty.is_float32()
                 def_f64 = fty.is_float()
                 def_v128 = fty.is_v128()
+                def_arr = fty.is_fixed_array()
+                if def_arr { def_arr_ty = fty }
             }
         }
         let f_boff = mir_record_field_byte_offset(m, ins.imm_str, fi)
         let ov = fb.const_int(K_TY_I64, f_boff)
         let fptr = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ptr_v, ov, MK_A0_A1_VID)
-        if !def_rc && !def_txt && ((has_def_f && def_v128) || fv_ty == K_TY_V128) {
+        if !def_rc && !def_txt && ((has_def_f && def_arr) || fv_mty.is_fixed_array()) {
+            let src_p = KbcEmitter.coerce_val_mir(fb, fv_raw, fv_ty, fv_mty, K_TY_PTR)
+            let (atot, aal, _, _) = mir_fixed_array_layout(m, def_arr_ty, 8)
+            kbc_emit_copy_bytes_inline(fb, fptr, src_p, atot, aal, false)
+        } else if !def_rc && !def_txt && ((has_def_f && def_v128) || fv_ty == K_TY_V128) {
             discard fb.emit_intrin(KbcIntrinId.V128Store, K_TY_VOID, [fptr, fv_raw])
         } else if !def_rc && !def_txt && ((has_def_f && def_f32) || (!has_def_f && fv_ty == K_TY_F32)) {
             let fv32 = kbc_coerce_to_float_kty(fb, fv_raw, fv_ty, fv_mty, K_TY_F32)
@@ -1285,7 +1219,7 @@ pure fn mir_txt_emit_alloc_record(
         fi = mir_inc(fi)
     }
     let rc_init = if promo_slot >= 0 { -1 } else { 1 }
-    let hdr_nf = if has_v128 { (tot_bytes - 32) / 8 } else { nf }
+    let hdr_nf = if (has_v128 || has_arr) && tot_bytes >= 32 { (tot_bytes - 32) / 8 } else { nf }
     let hdr_meta = if has_text_f && promo_slot < 0 {
         let off_t0 = fb.const_int(K_TY_I64, tot_bytes)
         let off_t1 = fb.const_int(K_TY_I64, tot_bytes + 8)

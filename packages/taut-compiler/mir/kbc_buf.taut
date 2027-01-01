@@ -425,7 +425,7 @@ pure fn kbc_type_of_mir(ty MirType) int {
         MirTypeKind.MtFloat => if ty.is_float32() { K_TY_F32 } else { K_TY_F64 }
         MirTypeKind.MtPtr => if ty.is_v128() { K_TY_V128 } else { K_TY_PTR }
         MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList
-            | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => K_TY_PTR
+            | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtArray => K_TY_PTR
         MirTypeKind.MtInt | MirTypeKind.MtUInt64 => K_TY_I64
     }
 }

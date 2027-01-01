@@ -1028,7 +1028,9 @@ pure fn kbc_emit_d84_inst(
             | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
             | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
             | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
-            | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpIntrin => {
+            | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpIntrin
+            | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat | MirOpKind.OpArrayGet | MirOpKind.OpArraySet
+            | MirOpKind.OpArrayElemAddr => {
             Err("KBC emit fail-closed: unexpected opcode dispatched to kbc_emit_d84_inst")
         }
     }
@@ -1117,7 +1119,7 @@ pure fn d84_prealloc_all_stack_slots_full(
                 if sdr >= 0 && sdr < stack_promo.len() && sdr < stack_slots.len() && stack_promo[sdr] {
                     if sins.op.tag() == MirOpKind.OpAllocRecord.tag() {
                         let rec_bytes = mir_record_total_bytes(m, sins.imm_str, sins.args.len())
-                        let rec_align = if mir_record_has_v128(m, sins.imm_str) { 16 } else { 8 }
+                        let rec_align = mir_record_align_full(m, sins.imm_str, 8)
                         stack_slots[sdr] = fb.emit(
                             K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, rec_bytes, rec_align, MK_RAW
                         )

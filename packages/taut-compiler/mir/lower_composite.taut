@@ -301,6 +301,9 @@ impl AstLowerer {
     pub pure fn mir_type_key(t MirType) Text
         ensures t.name.len() > 0 => result.len() > 0
     {
+        if t.kind.tag() == MirTypeKind.MtArray.tag() && !t.elem_name.is_empty() {
+            return "[" ++ t.elem_name ++ "; " ++ text.from_int(t.word_len) ++ "]"
+        }
         if t.kind.tag() == MirTypeKind.MtList.tag() && !t.elem_name.is_empty() {
             return "List[" ++ t.elem_name ++ "]"
         }
@@ -550,7 +553,17 @@ impl AstLowerer {
         var raw_vals List[MirValId] = []
         var i = 0
         while i < e.args.len() {
-            raw_vals.push(self.lower_expr(e.args[i], mir_inc(depth))?)
+            var exp_fty = MirType.unit()
+            let fnm = if i < e.arg_names.len() { e.arg_names[i] } else { "" }
+            let foff = if !fnm.is_empty() { self.record_field_index(rname, fnm) } else { i }
+            if foff >= 0 {
+                let ridx_f = self.module.find_record(rname)
+                if ridx_f >= 0 && ridx_f < self.module.records.len()
+                    && foff < self.module.records[ridx_f].field_tys.len() {
+                    exp_fty = self.module.records[ridx_f].field_tys[foff]
+                }
+            }
+            raw_vals.push(self.lower_expr_with_expected(e.args[i], exp_fty, mir_inc(depth))?)
             i = mir_inc(i)
         }
         let vals = self.reorder_record_lit_fields(rname, e.arg_names, raw_vals, has_base, base_v, depth)?

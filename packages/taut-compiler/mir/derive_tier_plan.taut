@@ -140,7 +140,7 @@ pure fn mir_scalar_pod_eq_size_align(ty MirType) (int, int)
         MirTypeKind.MtInt | MirTypeKind.MtUInt64 => (8, 8)
         MirTypeKind.MtUnit | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
             | MirTypeKind.MtEnum | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple
-            | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => (0, 0)
+            | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtArray => (0, 0)
     }
 }
 
@@ -408,7 +408,7 @@ impl DeriveTierPlan {
                 }
                 MirTypeKind.MtUnit | MirTypeKind.MtPtr | MirTypeKind.MtRecord | MirTypeKind.MtEnum
                     | MirTypeKind.MtList | MirTypeKind.MtText | MirTypeKind.MtTuple | MirTypeKind.MtBytes
-                    | MirTypeKind.MtDyn | MirTypeKind.MtClosure => {
+                    | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtArray => {
                     return RecordPodEqAudit {
                         eligible = false
                         reason = RecordPodEqReason.PodEqHasIndirectOrRc

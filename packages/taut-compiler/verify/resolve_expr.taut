@@ -409,20 +409,11 @@ impl Resolver {
                     res = if inst_ty.raw() > 0 { inst_ty } else { self.types.lookup_named_type(rec_base_name) }
                 }
             }
-            var ai = 0
-            while ai < en.args.len() {
-                discard self.check_expr(arena, owner, en.args[ai], v_inc(depth))
-                ai = v_inc(ai)
-            }
+            self.check_record_lit_fields(arena, owner, rec_base_name, en, v_inc(depth))
+        } else if en.kind.tag() == syntax.ExprKind.ExArrayRepeat.tag() {
+            res = self.check_array_repeat_expr(arena, owner, en, outer_expected_ty, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExList.tag() {
-            var elem_t = self.types.ty_unknown()
-            var ai = 0
-            while ai < en.args.len() {
-                let at = self.check_expr(arena, owner, en.args[ai], v_inc(depth))
-                if ai == 0 { elem_t = at }
-                ai = v_inc(ai)
-            }
-            res = self.types.intern_compound(TyKind.TyList, "List", elem_t, self.types.ty_unknown())
+            res = self.check_list_or_array_lit_expr(arena, owner, en, outer_expected_ty, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
             res = self.check_method_call(arena, owner, eid, en, outer_expected_ty, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
@@ -803,9 +794,8 @@ impl Resolver {
         }
         if en.text == "tag" && recv_t.kind.tag() == TyKind.TyEnum.tag() { return self.types.ty_int() }
         if en.text == "len"
-            && (recv_t.kind.tag() == TyKind.TyList.tag() || recv_t.kind.tag() == TyKind.TyText.tag()
-                || recv_t.kind.tag() == TyKind.TyBytes.tag() || recv_t.name == "Span"
-                || recv_t.name.starts_with("Span[") || recv_t.name == "MutSpan"
+            && (recv_t.kind.match(TyKind.TyList | TyKind.TyArray | TyKind.TyText | TyKind.TyBytes)
+                || recv_t.name == "Span" || recv_t.name.starts_with("Span[") || recv_t.name == "MutSpan"
                 || recv_t.name.starts_with("MutSpan[") || recv_t.name == "EmbedDir") { return self.types.ty_int() }
         match self.resolve_embed_dir_method_ty(recv_t.name, en.text) { Some(et) => { return et }, None => {} }
         if en.text == "as_ptr" && en.args.len() == 0

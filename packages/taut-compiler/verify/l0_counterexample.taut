@@ -1005,7 +1005,7 @@ impl L0Verifier {
     ) {
         self.check_list_elem_float_ag(arena, list_eid, val_eid, env, types, label, sp)
         let lty = types.get(self.infer_l0_ty_id(arena, list_eid, types, 0))
-        var elem_nm = if lty.kind.tag() == TyKind.TyList.tag()
+        var elem_nm = if lty.kind.match(TyKind.TyList | TyKind.TyArray)
             && lty.elem.raw() > 0 { types.get(lty.elem).name } else { "" }
         if elem_nm.is_empty() {
             match arena_get_expr(arena, list_eid) {
