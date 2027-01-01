@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   # Stage 1: Fast Linux & Windows packages (~1m; 100% Pure-Taut 1-hop rolling bootstrap, zero Rust Stage-0!)
-  # Consumes the SHA-256-pinned rolling Pure-Taut bootstrap seed (`taut-lang/taut@v0.9.0-next.1` `bin/tautc`),
+  # Consumes the SHA-256-pinned rolling Pure-Taut bootstrap seed (`taut-lang/taut@v0.9.0-next.2` `bin/tautc`),
   # overlays latest `std/`, `api/`, and Pure-Taut `packages/`, and compiles standalone Pure-Taut
   # `bin/tautc[.exe]` + `bin/taut[.exe]` via Kova.
   build-nightly-fast:
