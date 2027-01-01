@@ -939,6 +939,42 @@ impl AstLowerer {
                         return Ok(Some(dst))
                     }
                 }
+                if an.kind.tag() == syntax.ExprKind.ExField.tag() {
+                    let place_ty = self.infer_place_type(aeid, 0)
+                    if place_ty.kind.tag() != MirTypeKind.MtUnit.tag() {
+                        let faddr = self.lower_inout_place_addr(aeid, mir_inc(depth))?
+                        let pty = MirType {
+                            kind = MirTypeKind.MtPtr
+                            name = tname
+                            word_len = 1
+                            elem_name = AstLowerer.mir_type_key(place_ty)
+                            err_name = ""
+                        }
+                        let vr = faddr.raw()
+                        if vr >= 0 && vr < self.val_tys.len() {
+                            self.val_tys[vr] = pty
+                        }
+                        return Ok(Some(faddr))
+                    }
+                }
+                if an.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+                    let place_ty = self.infer_place_type(aeid, 0)
+                    if place_ty.kind.tag() != MirTypeKind.MtUnit.tag() {
+                        let eaddr = self.lower_inout_place_addr(aeid, mir_inc(depth))?
+                        let pty = MirType {
+                            kind = MirTypeKind.MtPtr
+                            name = tname
+                            word_len = 1
+                            elem_name = AstLowerer.mir_type_key(place_ty)
+                            err_name = ""
+                        }
+                        let vr = eaddr.raw()
+                        if vr >= 0 && vr < self.val_tys.len() {
+                            self.val_tys[vr] = pty
+                        }
+                        return Ok(Some(eaddr))
+                    }
+                }
             }
             let av = self.lower_expr(aeid, mir_inc(depth))?
             let aty = self.val_type(av)
@@ -972,6 +1008,16 @@ impl AstLowerer {
             return Ok(true)
         }
         let sty = if d.ret_ty.is_some() { self.resolve_type_id(d.ret_ty, 0) } else { MirType.int64() }
+        if sty.is_fixed_array() {
+            let pb = if self.ptr_bits == 32 { 4 } else { 8 }
+            if !mir_type_is_valid_fixed_array(self.module, sty, pb, 0) {
+                return Err("MIR lower fail-closed: invalid fixed-size array in `@static_global var " ++ d.name ++ "`")
+            }
+            let (atot, aal, _, _) = mir_fixed_array_layout(self.module, sty, pb)
+            let sec = mir_extract_link_section_attr(self.arena, d.attrs)
+            discard self.module.add_data_blob(MirDataBlob.bss(d.name, atot, aal, sec))
+            return Ok(true)
+        }
         var init_v = 0
         if d.expr.is_some() {
             let eidx = d.expr.raw() - 1
@@ -994,7 +1040,8 @@ impl AstLowerer {
             MirTypeKind.MtPtr => if self.ptr_bits == 32 { 4 } else { 8 }
             MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtUInt64 | MirTypeKind.MtFloat
                 | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText
-                | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 8
+                | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure
+                | MirTypeKind.MtArray => 8
         }
         let sz = if raw_sz.match(1 | 2 | 4 | 8) { raw_sz } else { 8 }
         let sec = mir_extract_link_section_attr(self.arena, d.attrs)

@@ -3919,3 +3919,162 @@ pub fn main() int {
     let (rc, out) = run_kbc_native_for_test("generic_list_rc_stride", kbc)
     assert rc == 0 && out.contains("GENERIC_LIST_RC_STRIDE_OK")
 }
+
+@test
+fn test_hosted_fixed_arrays_wave4_e2e_ftdd() {
+    let src = """
+pub type GcHeaderPtr = MutPtr[u8]
+
+pub const LUT [u8; 16] = [
+    10u8, 20u8, 30u8, 40u8, 50u8, 60u8, 70u8, 80u8,
+    90u8, 100u8, 110u8, 120u8, 130u8, 140u8, 150u8, 255u8
+]
+
+pub const ZERO_I64 [int; 8] = [0; 8]
+
+pub record Pair {
+    pub a int
+    pub b int
+}
+
+pub record HostSlot {
+    pub tid      int
+    pub jb       [u8; 512]
+    pub cb_saved [int; 16]
+    pub fl_heads [GcHeaderPtr; 9]
+    pub tail_tag int
+}
+
+pure fn mutate_by_value_copy(a [u8; 24]) u8 {
+    var local_copy = a
+    local_copy[0] = 0xEEu8
+    local_copy[23] = 0xDDu8
+    local_copy[0]
+}
+
+pure fn fill_inout_96(inout buf [u8; 96], seed u8) {
+    var i = 0
+    while i < 96 {
+        buf[i] = (seed.as(int) + i).wrapping_as(u8)
+        i = i + 1
+    }
+}
+
+pure fn make_u8_24(base u8) [u8; 24] {
+    var out [u8; 24] = [base; 24]
+    out[0] = (base.as(int) + 1).wrapping_as(u8)
+    out[23] = (base.as(int) + 23).wrapping_as(u8)
+    out
+}
+
+pure fn make_lit_4() [u8; 4] {
+    [11u8, 22u8, 33u8, 44u8]
+}
+
+pub fn main() int {
+    // 1. Stack arrays + MVS value-copy independence + SRET return + inout
+    var a24 [u8; 24] = make_u8_24(5u8)
+    if a24.len() != 24 || len(a24) != 24 { return 1 }
+    if a24[0] != 6u8 || a24[1] != 5u8 || a24[23] != 28u8 { return 2 }
+    var b24 = a24
+    b24[0] = 99u8
+    if a24[0] != 6u8 || b24[0] != 99u8 { return 3 }
+    let mv_ret = mutate_by_value_copy(a24)
+    if mv_ret != 0xEEu8 || a24[0] != 6u8 || a24[23] != 28u8 { return 4 }
+
+    var b96 [u8; 96] = [0u8; 96]
+    fill_inout_96(b96, 10u8)
+    if b96[0] != 10u8 || b96[95] != 105u8 { return 5 }
+
+    // 2. Signed/unsigned narrow types, floats, bool, const .rodata LUT, and fixed literal return
+    var si8 [i8; 4] = [-128i8, -1i8, 0i8, 127i8]
+    if si8[0].as(int) != -128 || si8[1].as(int) != -1 || si8[3].as(int) != 127 { return 6 }
+    var su16 [u16; 4] = [0u16, 1u16, 32768u16, 65535u16]
+    var si16 [i16; 2] = [-32768i16, 32767i16]
+    if su16[3].as(int) != 65535 || si16[0].as(int) != -32768 { return 7 }
+    var su32 [u32; 2] = [0xDEADBEEFu32, 42u32]
+    var si32 [i32; 2] = [-100000i32, 100000i32]
+    if su32[0] != 0xDEADBEEFu32 || si32[0].as(int) != -100000 { return 8 }
+    var sf32 [f32; 4] = [1.5f32; 4]
+    var sf64 [f64; 4] = [2.25; 4]
+    sf32[2] = 3.5f32
+    sf64[3] = 4.75
+    if sf32[0] != 1.5f32 || sf32[2] != 3.5f32 || sf64[3] != 4.75 { return 9 }
+    var bs [bool; 4] = [true, false, true, false]
+    bs[1] = true
+    if !bs[0] || !bs[1] || bs[3] { return 10 }
+    if LUT[0] != 10u8 || LUT[15] != 255u8 || ZERO_I64[7] != 0 { return 11 }
+    let l4 = make_lit_4()
+    if l4[0] != 11u8 || l4[3] != 44u8 { return 12 }
+
+    // 3. Nominal pointer arrays [GcHeaderPtr; 9] + POD record arrays [Pair; 4]
+    var hdrs [GcHeaderPtr; 9] = [GcHeaderPtr.from(MutPtr.null()); 9]
+    hdrs[4] = GcHeaderPtr.from(MutPtr.from_addr(0x123456))
+    if hdrs[0].raw().as(int) != 0 || hdrs[4].raw().as(int) != 0x123456 { return 13 }
+
+    var pairs [Pair; 4] = [Pair { a = 1, b = 2 }; 4]
+    pairs[2] = Pair { a = 30, b = 40 }
+    pairs[2].b = 45
+    var p_copy = pairs[2]
+    p_copy.a = 999
+    if pairs[0].a != 1 || pairs[2].a != 30 || pairs[2].b != 45 { return 14 }
+
+    // 4. Hosted record embedding [u8; 512], [int; 16], [GcHeaderPtr; 9] + hosted CoW clone isolation!
+    var slot1 = HostSlot {
+        tid = 42
+        jb = [0x11u8; 512]
+        cb_saved = [7; 16]
+        fl_heads = [GcHeaderPtr.from(MutPtr.null()); 9]
+        tail_tag = 9999
+    }
+    let slot_snap = slot1
+    slot1.jb[0] = 0xAAu8
+    slot1.jb[511] = 0xBBu8
+    slot1.cb_saved[15] = 12345
+    slot1.fl_heads[8] = GcHeaderPtr.from(MutPtr.from_addr(0x9000))
+    if slot1.tid != 42 || slot1.tail_tag != 9999 { return 15 }
+    if slot1.jb[0] != 0xAAu8 || slot1.jb[511] != 0xBBu8 || slot1.cb_saved[15] != 12345 { return 16 }
+    if slot_snap.jb[0] != 0x11u8 || slot_snap.jb[511] != 0x11u8 || slot_snap.cb_saved[15] != 7 { return 17 }
+    if slot_snap.fl_heads[8].raw().as(int) != 0 || slot1.fl_heads[8].raw().as(int) != 0x9000 { return 18 }
+
+    // 5. MutPtr.of(buf) direct element-0 base address + counted for-in loop
+    var raw_buf [u8; 32] = [0u8; 32]
+    unsafe {
+        let p = MutPtr.of(raw_buf).as(MutPtr[u8])
+        p.add(0).write(0x31u8)
+        p.add(31).write(0x7Eu8)
+    }
+    if raw_buf[0] != 0x31u8 || raw_buf[31] != 0x7Eu8 { return 19 }
+    var acc = 0
+    for i, v in l4 {
+        acc = acc + i * 100 + v.as(int)
+    }
+    if acc != (0 + 11) + (100 + 22) + (200 + 33) + (300 + 44) { return 20 }
+
+    println("HOSTED_FIXED_ARRAYS_WAVE4_OK")
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("hosted_fixed_arrays_wave4", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("hosted_fixed_arrays_wave4 lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("hosted_fixed_arrays_wave4 kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("hosted_fixed_arrays_wave4", kbc)
+    assert rc == 0 && out.contains("HOSTED_FIXED_ARRAYS_WAVE4_OK")
+}

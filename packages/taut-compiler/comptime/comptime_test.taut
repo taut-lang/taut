@@ -1866,3 +1866,76 @@ pub pure fn bad_non_generic(x Int) Int {
         "NEG: unknown type in concrete (non-generic) comptime if MUST still fail closed!"
     )
 }
+
+@test
+fn test_fixed_array_type_size_align_offset_of_ftdd() {
+    let layout_src = """
+pub type RawMemPtr = MutPtr[u8]
+pub type GcHeaderPtr = MutPtr[u8]
+
+pub const BUF_N int = 24
+
+pub record StwSlotLayout {
+    pub tid            int
+    pub depth          int
+    pub valid          int
+    pub sp_lo          int
+    pub sp_hi          int
+    pub cache_lo       int
+    pub cache_hi       int
+    pub help_depth     int
+    pub pinned_root    int
+    pub cgo_state      int
+    pub jb             [u8; 512]
+    pub cb_depth       int
+    pub cb_foreign     int
+    pub nonblk_c_depth int
+    pub syscall_depth  int
+    pub cb_saved       [int; 16]
+}
+
+pub record McacheLayout {
+    pub cls_base   [RawMemPtr; 6]
+    pub cls_cur    [int; 6]
+    pub cls_lim    [int; 6]
+    pub dirty_mask int
+    pub stat_total int
+    pub stat_objs  int
+    pub stat_since int
+}
+
+pub const ARR_512_SZ int = [u8; 512].type.size
+pub const ARR_512_AL int = [u8; 512].type.align
+pub const ARR_I64_SZ int = [int; 16].type.size
+pub const ARR_I64_AL int = [int; 16].type.align
+pub const ARR_CONST_SZ int = [u8; BUF_N].type.size
+pub const ARR_PTR_SZ int = [GcHeaderPtr; 9].type.size
+pub const STW_SZ int = StwSlotLayout.type.size
+pub const STW_OFF_JB int = StwSlotLayout.type.offset_of(jb)
+pub const STW_OFF_CB_DEPTH int = StwSlotLayout.type.offset_of(cb_depth)
+pub const STW_OFF_CB_SAVED int = StwSlotLayout.type.offset_of(cb_saved)
+pub const MC_SZ int = McacheLayout.type.size
+pub const MC_OFF_CUR int = McacheLayout.type.offset_of(cls_cur)
+pub const MC_OFF_DIRTY int = McacheLayout.type.offset_of(dirty_mask)
+"""
+    let out = match expand_program_to_source_with_opts(layout_src, ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "fixed-array comptime layout failed: " ++ e.format("arr_layout.taut"))
+            ""
+        }
+    }
+    testing.assert_true(out.contains("ARR_512_SZ int = 512"), "[u8; 512].type.size MUST be 512")
+    testing.assert_true(out.contains("ARR_512_AL int = 1"), "[u8; 512].type.align MUST be 1")
+    testing.assert_true(out.contains("ARR_I64_SZ int = 128"), "[int; 16].type.size MUST be 128")
+    testing.assert_true(out.contains("ARR_I64_AL int = 8"), "[int; 16].type.align MUST be 8")
+    testing.assert_true(out.contains("ARR_CONST_SZ int = 24"), "[u8; BUF_N].type.size MUST be 24")
+    testing.assert_true(out.contains("ARR_PTR_SZ int = 72"), "[GcHeaderPtr; 9].type.size MUST be 72")
+    testing.assert_true(out.contains("STW_SZ int = 752"), "StwSlotLayout.type.size MUST be 752")
+    testing.assert_true(out.contains("STW_OFF_JB int = 80"), "StwSlotLayout.type.offset_of(jb) MUST be 80")
+    testing.assert_true(out.contains("STW_OFF_CB_DEPTH int = 592"), "StwSlotLayout.type.offset_of(cb_depth) MUST be 592")
+    testing.assert_true(out.contains("STW_OFF_CB_SAVED int = 624"), "StwSlotLayout.type.offset_of(cb_saved) MUST be 624")
+    testing.assert_true(out.contains("MC_SZ int = 176"), "McacheLayout.type.size MUST be 176")
+    testing.assert_true(out.contains("MC_OFF_CUR int = 48"), "McacheLayout.type.offset_of(cls_cur) MUST be 48")
+    testing.assert_true(out.contains("MC_OFF_DIRTY int = 144"), "McacheLayout.type.offset_of(dirty_mask) MUST be 144")
+}

@@ -601,7 +601,7 @@ impl L0Verifier {
         env.ext.has_inout_fns = self.has_inout_fns
         env.consts = self.const_table
         env.repr_enums = self.repr_enum_index
-        self.seed_embed_lens_in_env(env)
+        self.seed_const_array_and_embed_lens(arena, env)
         self.active_non_refl = []
         self.active_finite_vars = []
         self.active_var_names = []
@@ -728,8 +728,8 @@ impl L0Verifier {
                 && types.find_distinct("List").is_none()
                 && types.find_record("List").is_none()
                 && types.find_enum("List").is_none()
-            let p_is_list = pty.kind.tag() == TyKind.TyList.tag() || p_direct_list
-            let p_resolved_elem = if pty.kind.tag() == TyKind.TyList.tag() {
+            let p_is_list = pty.kind.match(TyKind.TyList | TyKind.TyArray) || p_direct_list
+            let p_resolved_elem = if pty.kind.match(TyKind.TyList | TyKind.TyArray) {
                 if pty.elem.raw() > 0 {
                     let el_nm = types.get(pty.elem).name
                     let u_el = unwrap_underlying_int_head_name(arena, types, el_nm, 0)
@@ -799,7 +799,7 @@ impl L0Verifier {
                             if !fb.is_top() && !fb.empty {
                                 env.set(fk, fb)
                             }
-                            if fty.kind.match(TyKind.TyList | TyKind.TyBytes | TyKind.TyText) {
+                            if fty.kind.match(TyKind.TyList | TyKind.TyArray | TyKind.TyBytes | TyKind.TyText) {
                                 env.set_len(fk, Interval.alloc_len())
                                 SchemeALenCanon.seed_record_field_fixed_array_len(arena, rec_tn, fname, fk, env)
                                 if p.is_inout {

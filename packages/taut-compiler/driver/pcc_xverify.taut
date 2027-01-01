@@ -1146,7 +1146,8 @@ impl PccCexTestSynth {
             mir.MirTypeKind.MtInt | mir.MirTypeKind.MtUnit | mir.MirTypeKind.MtFloat
                 | mir.MirTypeKind.MtPtr | mir.MirTypeKind.MtRecord | mir.MirTypeKind.MtEnum
                 | mir.MirTypeKind.MtList | mir.MirTypeKind.MtText | mir.MirTypeKind.MtTuple
-                | mir.MirTypeKind.MtBytes | mir.MirTypeKind.MtDyn | mir.MirTypeKind.MtClosure => base
+                | mir.MirTypeKind.MtBytes | mir.MirTypeKind.MtDyn | mir.MirTypeKind.MtClosure
+                | mir.MirTypeKind.MtArray => base
         }
     }
 

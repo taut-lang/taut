@@ -398,7 +398,17 @@ impl Resolver {
                         let init_ty = self.check_expr(arena, "", d.expr, 0)
                         self.expected_call_ty = prev_exp
                         if cty.raw() != 0 && !self.types_compatible(cty, init_ty) {
-                            discard self.emit_alg_mismatch_if_needed(cty, init_ty, "const `" ++ d.name ++ "`", d.span)
+                            if !self.emit_alg_mismatch_if_needed(cty, init_ty, "const `" ++ d.name ++ "`", d.span)
+                                && self.types.get(cty).kind.tag() == TyKind.TyArray.tag() {
+                                self.add_diag(
+                                    DiagCode.E0205,
+                                    "const `" ++ d.name ++ "` type mismatch: expected `"
+                                        ++ self.types.get(cty).display_name() ++ "`, found `"
+                                        ++ self.types.get(init_ty).display_name() ++ "`",
+                                    "",
+                                    d.span
+                                )
+                            }
                         }
                     } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
                         if d.target_name == "Pod" || d.target_name.ends_with(".Pod") {
@@ -450,6 +460,9 @@ impl Resolver {
             return true
         }
         let t = self.types.get(tid)
+        if t.kind.tag() == TyKind.TyArray.tag() {
+            return self.is_non_pod_ty_d80(t.elem, v_inc(depth))
+        }
         if t.kind.tag() == TyKind.TyText.tag()
             || t.kind.tag() == TyKind.TyBytes.tag()
             || t.kind.tag() == TyKind.TyList.tag()
@@ -775,6 +788,17 @@ impl Resolver {
             }
             return at.kind.match(TyKind.TyRecord | TyKind.TyEnum | TyKind.TyDistinct)
         }
+        if et.kind.tag() == TyKind.TyArray.tag() || at.kind.tag() == TyKind.TyArray.tag() {
+            if et.kind.tag() == TyKind.TyArray.tag() && at.kind.tag() == TyKind.TyArray.tag() {
+                let len_ok = et.fixed_array_len() == 0 || at.fixed_array_len() == 0
+                    || et.fixed_array_len() == at.fixed_array_len()
+                return len_ok && self.array_elem_types_strict_compat(et.elem, at.elem, 0)
+            }
+            if et.kind.tag() == TyKind.TyList.tag() && at.kind.tag() == TyKind.TyArray.tag() {
+                return self.array_elem_types_strict_compat(et.elem, at.elem, 0)
+            }
+            return false
+        }
         if et.kind.tag() == at.kind.tag() {
             if et.kind.tag() == TyKind.TyRecord.tag() || et.kind.tag() == TyKind.TyEnum.tag() {
                 if et.name == at.name {
@@ -872,7 +896,8 @@ impl Resolver {
                         let lty = self.check_expr(arena, owner, st.lhs, v_inc(depth))
                         if !self.check_alg_assign_stmt(arena, owner, st, lty, depth) {
                             let prev_exp = self.expected_call_ty
-                            if self.types.get(lty).name.contains("[") {
+                            if self.types.get(lty).name.contains("[")
+                                || self.types.get(lty).kind.tag() == TyKind.TyArray.tag() {
                                 self.expected_call_ty = lty
                             }
                             let rty = self.check_expr(arena, owner, st.expr, v_inc(depth))
@@ -893,6 +918,7 @@ impl Resolver {
                         let prev_exp = self.expected_call_ty
                         if v_inc(i) == stmts.len()
                             && (self.alg_info_of(ret_ty).is_some() || self.types.get(ret_ty).name.contains("[")
+                                || self.types.get(ret_ty).kind.tag() == TyKind.TyArray.tag()
                                 || (self.has_std_proof && self.types.get(ret_ty).name == "Nat")) {
                             self.expected_call_ty = ret_ty
                         }
@@ -956,7 +982,7 @@ impl Resolver {
                             Some(ie) => ie.kind.tag() == syntax.ExprKind.ExRange.tag()
                             None => false
                         }
-                        let elem_ty = if iter_t.kind.tag() == TyKind.TyList.tag() {
+                        let elem_ty = if iter_t.kind.match(TyKind.TyList | TyKind.TyArray) {
                             iter_t.elem
                         } else if iter_t.kind.tag() == TyKind.TyUnknown.tag() && !is_range {
                             self.types.ty_unknown()

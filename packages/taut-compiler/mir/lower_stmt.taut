@@ -61,8 +61,8 @@ impl AstLowerer {
             }
             syntax.StmtKind.StReturn => {
                 if s.expr.is_some() {
-                    let raw_v = self.lower_expr(s.expr, mir_inc(depth))?
                     let fn_ret_ty = self.cur_fn.ret_ty
+                    let raw_v = self.lower_expr_with_expected(s.expr, fn_ret_ty, mir_inc(depth))?
                     let v = if fn_ret_ty.kind.tag() == MirTypeKind.MtDyn.tag()
                         && self.val_type(raw_v).kind.tag() != MirTypeKind.MtDyn.tag() {
                         self.lower_dyn_pack(raw_v, self.val_type(raw_v), fn_ret_ty.name)?
@@ -140,7 +140,9 @@ impl AstLowerer {
 
     pure fn lower_let_var_stmt(inout self, s syntax.StmtNode, depth int) Result[bool, Text] {
         let is_mut = s.kind.tag() == syntax.StmtKind.StVar.tag()
-        let rhs = self.lower_expr(s.expr, mir_inc(depth))?
+        discard self.validate_type_id_supported(s.ty)?
+        let ann_ty = if s.ty.is_some() { self.resolve_type_id(s.ty, 0) } else { MirType.unit() }
+        let rhs = self.lower_expr_with_expected(s.expr, ann_ty, mir_inc(depth))?
         // Pattern `let (a, b) = expr`, `let Rec { a, b } = expr`, or `let Some(x) = expr else { ... }`
         if s.pat.is_some() {
             let pidx = s.pat.raw() - 1
@@ -182,8 +184,7 @@ impl AstLowerer {
                 }
             }
         }
-        discard self.validate_type_id_supported(s.ty)?
-        let ty = if s.ty.is_some() { self.resolve_type_id(s.ty, 0) } else { self.val_type(rhs) }
+        let ty = if s.ty.is_some() { ann_ty } else { self.val_type(rhs) }
         if s.ty.is_some() && ty.kind.tag() == MirTypeKind.MtList.tag() && !ty.elem_name.is_empty() {
             let bidx = self.cur_bb.raw()
             if bidx >= 0 && bidx < self.cur_fn.blocks.len() {
@@ -545,7 +546,7 @@ impl AstLowerer {
             if bty.kind.tag() == MirTypeKind.MtBytes.tag() {
                 return MirType.uint8()
             }
-            if bty.kind.tag() == MirTypeKind.MtList.tag() {
+            if bty.kind.tag() == MirTypeKind.MtList.tag() || bty.kind.tag() == MirTypeKind.MtArray.tag() {
                 return if !bty.elem_name.is_empty() {
                     self.resolve_type_name(bty.elem_name, 0)
                 } else {
@@ -575,6 +576,7 @@ impl AstLowerer {
             let loc_i = self.find_local(en.text)
             if loc_i >= 0 && loc_i < self.cur_fn.locals.len() {
                 let lty = self.cur_fn.locals[loc_i].ty
+                if lty.is_fixed_array() { return Ok(self.emit_array_local_load_unique(loc_i, lty)) }
                 let addr = self.fresh_val(MirType.ptr_ty())
                 var la = MirInst.make(addr, MirOpKind.OpLocalAddr, MirType.ptr_ty())
                 la.local_id = MirLocalId.from(loc_i)
@@ -594,6 +596,7 @@ impl AstLowerer {
                 return Err("unknown field `" ++ en.text ++ "` on record `" ++ bty.name ++ "`")
             }
             let fty = self.record_field_type(bty.name, foff)
+            if fty.is_fixed_array() { return Ok(self.emit_array_field_get_unique(u_base, foff, fty)) }
             let faddr = self.fresh_val(MirType.ptr_ty())
             var fa = MirInst.make(faddr, MirOpKind.OpFieldAddr, MirType.ptr_ty())
             fa.a0 = u_base
@@ -631,6 +634,7 @@ impl AstLowerer {
             } else {
                 MirType.int64()
             }
+            if bty.is_fixed_array() { return Ok(self.emit_array_elem_addr_checked(eid, u_base, iv, bty, ety)) }
             let eaddr = self.fresh_val(MirType.ptr_ty())
             var ea = MirInst.make(eaddr, MirOpKind.OpListElemAddr, MirType.ptr_ty())
             ea.a0 = u_base
@@ -708,7 +712,9 @@ impl AstLowerer {
         }
         if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
             let u_base = self.ensure_place_unique(en.lhs, mir_inc(depth))?
+            let bty = self.val_type(u_base)
             let iv = self.lower_expr(en.rhs, mir_inc(depth))?
+            if bty.is_fixed_array() { return Ok(self.emit_array_elem_addr_checked(eid, u_base, iv, bty, MirType.ptr_ty())) }
             let eaddr = self.fresh_val(MirType.ptr_ty())
             var ea = MirInst.make(eaddr, MirOpKind.OpListElemAddr, MirType.ptr_ty())
             ea.a0 = u_base
@@ -743,6 +749,7 @@ impl AstLowerer {
         let idx = self.lower_expr(lhs_node.rhs, mir_inc(depth))?
         let base = self.ensure_place_unique(lhs_node.lhs, mir_inc(depth))?
         let bty = self.val_type(base)
+        if bty.is_fixed_array() { return self.lower_array_index_assign(lhs_eid, base, bty, idx, aop, rhs) }
         let is_bytes = bty.kind.tag() == MirTypeKind.MtBytes.tag()
         let ety = if is_bytes {
             MirType.uint8()
@@ -787,7 +794,8 @@ impl AstLowerer {
     }
 
     pure fn lower_assign_stmt(inout self, s syntax.StmtNode, depth int) Result[bool, Text] {
-        let rhs = self.lower_expr(s.expr, mir_inc(depth))?
+        let place_ty = self.infer_place_type(s.lhs, 0)
+        let rhs = self.lower_expr_with_expected(s.expr, place_ty, mir_inc(depth))?
         self.lower_assign_val_to_place(s.lhs, rhs, s.assign_op, depth)
     }
 
@@ -1091,14 +1099,7 @@ impl AstLowerer {
         let body_scope = self.scope_env.len()
         let ev = match self.try_lower_span_index(syntax.ExprId.none(), coll, cur_i)? {
             Some(sv) => sv
-            None => {
-                let raw_ev = self.fresh_val(ety)
-                var get_ins = MirInst.make(raw_ev, if is_bytes { MirOpKind.OpBytesGet } else { MirOpKind.OpListGet }, ety)
-                get_ins.a0 = coll
-                get_ins.a1 = cur_i
-                self.emit_inst(get_ins)
-                raw_ev
-            }
+            None => self.emit_for_container_elem_get(coll, cty, cur_i, is_bytes, ety)
         }
         let elem_ty = self.val_type(ev)
         let elem_lid = self.bind_local(elem_name, elem_ty, false)

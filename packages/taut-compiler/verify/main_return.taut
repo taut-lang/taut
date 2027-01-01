@@ -353,14 +353,14 @@ impl TypeTable {
                         | TyKind.TyUInt16 | TyKind.TyUInt32 | TyKind.TyUInt64 | TyKind.TyFloat | TyKind.TyFloat32
                         | TyKind.TyText | TyKind.TyBytes | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
                         | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple
-                        | TyKind.TyError | TyKind.TyDyn => MainReturnKind.MainInvalid
+                        | TyKind.TyError | TyKind.TyDyn | TyKind.TyArray => MainReturnKind.MainInvalid
                 }
             }
             TyKind.TyUnknown | TyKind.TyBool | TyKind.TyInt8 | TyKind.TyInt16 | TyKind.TyUInt8
                 | TyKind.TyUInt16 | TyKind.TyUInt32 | TyKind.TyUInt64 | TyKind.TyFloat | TyKind.TyFloat32
                 | TyKind.TyText | TyKind.TyBytes | TyKind.TyList | TyKind.TyOption | TyKind.TyRecord
                 | TyKind.TyEnum | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple | TyKind.TyError
-                | TyKind.TyDyn => MainReturnKind.MainInvalid
+                | TyKind.TyDyn | TyKind.TyArray => MainReturnKind.MainInvalid
         }
     }
 }

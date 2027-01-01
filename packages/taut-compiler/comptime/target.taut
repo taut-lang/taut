@@ -687,6 +687,19 @@ pure fn expr_type_reflection_name_depth(arena syntax.AstArena, eid syntax.ExprId
         }
         return b.finish()
     }
+    if e.kind.tag() == syntax.ExprKind.ExArrayRepeat.tag() {
+        let elem_s = expr_type_reflection_name_depth(arena, e.lhs, ct_step_inc(depth))
+        if elem_s.is_empty() {
+            return ""
+        }
+        let lb = text.TextBuilder.new()
+        ExpandFmt.fmt_expr(arena, e.rhs, lb, 0, ct_step_inc(depth))
+        let len_s = lb.finish().trim()
+        if len_s.is_empty() {
+            return ""
+        }
+        return "[" ++ elem_s ++ "; " ++ len_s ++ "]"
+    }
     ""
 }
 

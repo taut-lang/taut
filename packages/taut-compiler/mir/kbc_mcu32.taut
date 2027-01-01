@@ -142,7 +142,7 @@ impl MirType {
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => true
             MirTypeKind.MtInt | MirTypeKind.MtUInt64 | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtRecord
                 | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText | MirTypeKind.MtList
-                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => false
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtArray => false
         }
     }
 }
@@ -410,7 +410,8 @@ impl MirModule {
             MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
                 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtText
-                | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 4
+                | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure
+                | MirTypeKind.MtArray => 4
         }
     }
 
@@ -744,9 +745,11 @@ impl MirModule {
                 if nf > 128 {
                     return 0
                 }
+                let pb = if self.ptr_bits == 32 { 4 } else { 8 }
                 var fi = 0
                 while fi < nf {
-                    if !fts[fi].is_flat_scalar() && !self.enum_is_unit_rodata(fts[fi]) {
+                    if !fts[fi].is_flat_scalar() && !self.enum_is_unit_rodata(fts[fi])
+                        && !mir_type_is_valid_fixed_array(self, fts[fi], pb, 0) {
                         return 0
                     }
                     fi = mir_inc(fi)
@@ -768,7 +771,7 @@ impl MirModule {
             MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
                 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtText | MirTypeKind.MtList
-                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure => 0
+                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtArray => 0
         }
     }
 
@@ -780,6 +783,7 @@ impl MirModule {
                 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr => true
             MirTypeKind.MtRecord | MirTypeKind.MtTuple => self.pod_slot_count(ty) > 0
             MirTypeKind.MtEnum => self.enum_is_unit_rodata(ty) || self.enum_max_payload_slots(ty) > 0
+            MirTypeKind.MtArray => mir_type_is_valid_fixed_array(self, ty, if self.ptr_bits == 32 { 4 } else { 8 }, 0)
             MirTypeKind.MtText | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn
                 | MirTypeKind.MtClosure => false
         }

@@ -1198,22 +1198,17 @@ pure fn mir_ast_collect_fn_sig_refs(arena syntax.AstArena, d syntax.DeclNode, in
 }
 
 impl AstLowerer {
-    pure fn is_unsupported_scalar_name(tname Text) bool {
-        tname.match("Int128" | "UInt128")
-    }
+    pure fn is_unsupported_scalar_name(tname Text) bool { tname.match("Int128" | "UInt128") }
 
     pure fn validate_type_id_supported(self, tid syntax.TypeId) Result[bool, Text] {
-        if !tid.is_some() {
-            return Ok(true)
-        }
+        if !tid.is_some() { return Ok(true) }
         let idx = tid.raw() - 1
-        if idx < 0 || idx >= self.arena.types.len() {
-            return Ok(true)
-        }
+        if idx < 0 || idx >= self.arena.types.len() { return Ok(true) }
         let tn = self.arena.types[idx]
         if AstLowerer.is_unsupported_scalar_name(tn.name) {
             return Err("unsupported scalar width `" ++ tn.name ++ "` in Pure-Taut MIR lowerer")
         }
+        if tn.kind.tag() == syntax.TypeKind.TyArray.tag() { return self.validate_array_type_node_supported(tn, 0) }
         Ok(true)
     }
 

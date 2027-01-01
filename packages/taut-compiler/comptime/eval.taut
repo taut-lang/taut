@@ -1269,8 +1269,7 @@ impl ComptimeEvaluator {
         if e.text == "type" {
             match self.ctx.get_expr(e.lhs) {
                 Some(le) => {
-                    if le.kind.tag() == syntax.ExprKind.ExIdent.tag()
-                        || le.kind.tag() == syntax.ExprKind.ExField.tag() {
+                    if le.kind.match(syntax.ExprKind.ExIdent | syntax.ExprKind.ExField | syntax.ExprKind.ExArrayRepeat) {
                         let tq = expr_type_reflection_name(self.ctx.arena, e.lhs)
                         let (tq_head, _) = split_generic_type_parts(tq)
                         let troot = match tq_head.find(".") {

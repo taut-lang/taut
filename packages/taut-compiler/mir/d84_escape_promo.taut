@@ -226,7 +226,8 @@ impl MirModule {
                     ci = mir_inc(ci)
                 }
             }
-            MirOpKind.OpListNew | MirOpKind.OpListSet | MirOpKind.OpIntrin => {
+            MirOpKind.OpListNew | MirOpKind.OpListSet | MirOpKind.OpIntrin | MirOpKind.OpArrayNew
+                | MirOpKind.OpArrayRepeat | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => {
                 mir_mark_val_flag(escaped, ins.a0)
                 mir_mark_val_flag(escaped, ins.a1)
                 mir_mark_val_list_flags(escaped, ins.args)
@@ -307,7 +308,7 @@ impl MirModule {
                 | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
                 | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
                 | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpFnAddr
-                | MirOpKind.OpVtableLoad => {}
+                | MirOpKind.OpVtableLoad | MirOpKind.OpArrayGet => {}
         }
     }
 
@@ -597,6 +598,9 @@ impl AstLowerer {
     /// Lowers free-function `len(xs)` for `List`, `Bytes`, and `Text`.
     pure fn lower_len_builtin(inout self, av MirValId) MirValId {
         let aty = self.val_type(av)
+        if aty.is_fixed_array() {
+            return self.emit_const_int(aty.fixed_array_len())
+        }
         if aty.name.match("Span" | "MutSpan") && !aty.elem_name.is_empty() {
             let len_ty = MirType.usize_ty(self.ptr_bits)
             let len_v = self.fresh_val(len_ty)
@@ -614,7 +618,7 @@ impl AstLowerer {
                 | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32
                 | MirTypeKind.MtUInt64 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr
                 | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtDyn
-                | MirTypeKind.MtClosure => MirOpKind.OpListLen
+                | MirTypeKind.MtClosure | MirTypeKind.MtArray => MirOpKind.OpListLen
         }
         let dst = self.fresh_val(MirType.int64())
         var ins = MirInst.make(dst, op, MirType.int64())

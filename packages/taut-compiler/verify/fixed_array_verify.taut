@@ -1,0 +1,636 @@
+// packages/taut-compiler/verify/fixed_array_verify.taut
+// Stage-2 Freestanding Fixed-Size Stack & Struct Arrays `[T; N]` Semantic & L0 Verification:
+//   - Fail-closed length validation (`1 <= N <= 65536`; rejects non-constant, `N <= 0`, oversized `N` with `E0205`)
+//   - Strict element-type checking (`[0u8; 16]` assigned to `[int; 16]` rejected with `E0205`)
+//   - Fixed-size array literal `[a, b, c]` checking when typed `[T; N]` (length + element checks)
+//   - Exact `const` & local record-field fixed-array length seeding for L0 BCE (`E0410` / `PsBoundsSafe`)
+//   - `@mem.no_heap` zero-heap classification for stack-allocated `[val; N]` and `[T; N]` literals
+
+import std.text
+import taut_compiler.syntax
+
+pub const VERIFY_MAX_FIXED_ARRAY_LEN int = 65536
+
+/// Strictly parses a decimal integer string (optional leading `-`) into `Option[int]`.
+/// Returns `None` for identifiers or malformed strings so non-constant array lengths fail closed.
+pure fn verify_parse_fixed_array_len_key(lk Text) Option[int] {
+    let s = lk.trim()
+    let n = s.len()
+    if n == 0 {
+        return None
+    }
+    var neg = false
+    var i = 0
+    if s.byte_at(0) == b'-' {
+        neg = true
+        i = 1
+        if i >= n {
+            return None
+        }
+    }
+    var acc = 0
+    while i < n
+        invariant i >= 0
+    {
+        let ch = s.byte_at(i)
+        if ch < b'0' || ch > b'9' {
+            return None
+        }
+        let d = ch - b'0'
+        if acc > 922337203685477580 {
+            return Some(if neg { -VERIFY_MAX_FIXED_ARRAY_LEN - 1 } else { VERIFY_MAX_FIXED_ARRAY_LEN + 1 })
+        }
+        acc = acc * 10 + d
+        i = v_inc(i)
+    }
+    Some(if neg { 0 - acc } else { acc })
+}
+
+/// Fail-closed fixed-size array length bounds check (`1 <= n <= 65536`).
+pub pure fn verify_fixed_array_len_valid(n int) bool
+    ensures result == (n >= 1 && n <= VERIFY_MAX_FIXED_ARRAY_LEN)
+{
+    n >= 1 && n <= VERIFY_MAX_FIXED_ARRAY_LEN
+}
+
+/// Returns `true` iff `eid` is an unsuffixed integer literal (possibly negated) whose value fits in `target_ty`.
+pure fn verify_unsuffixed_int_lit_fits_ty(arena syntax.AstArena, eid syntax.ExprId, target_ty Ty) bool {
+    if !target_ty.is_int_scalar() {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return false }
+    }
+    var lit_txt = ""
+    var is_neg = false
+    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+        lit_txt = en.text
+    } else if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+        match arena_get_expr(arena, en.lhs) {
+            Some(sub) => {
+                if sub.kind.tag() != syntax.ExprKind.ExInt.tag() {
+                    return false
+                }
+                lit_txt = sub.text
+                is_neg = true
+            }
+            None => { return false }
+        }
+    } else {
+        return false
+    }
+    if !int_lit_suffix_type_head(lit_txt).is_empty() || !alg_suffix_to_canon_type(lit_txt).is_empty() {
+        return false
+    }
+    let raw_v = match eval_const_int_expr(arena, eid, 0) {
+        Some(v) => v
+        None => { return false }
+    }
+    if is_neg && target_ty.is_unsigned_int() {
+        return false
+    }
+    match target_ty.kind {
+        TyKind.TyInt8 => raw_v >= -128 && raw_v <= 127
+        TyKind.TyUInt8 => raw_v >= 0 && raw_v <= 255
+        TyKind.TyInt16 => raw_v >= -32768 && raw_v <= 32767
+        TyKind.TyUInt16 => raw_v >= 0 && raw_v <= 65535
+        TyKind.TyInt32 => raw_v >= -2147483648 && raw_v <= 2147483647
+        TyKind.TyUInt32 => raw_v >= 0 && raw_v <= 4294967295
+        TyKind.TyInt | TyKind.TyInt64 => true
+        TyKind.TyUInt64 => raw_v >= 0
+        TyKind.TyUnknown | TyKind.TyUnit | TyKind.TyBool | TyKind.TyFloat | TyKind.TyFloat32
+            | TyKind.TyText | TyKind.TyBytes | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
+            | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple
+            | TyKind.TyError | TyKind.TyDyn | TyKind.TyArray => false
+    }
+}
+
+/// Returns `true` iff an `StLet`/`StVar` initializer expression is a zero-heap stack fixed-size array
+/// (`[val; N]` not annotated as `List[...]`, or `[a, b, c]` explicitly annotated as `[T; N]`).
+pure fn effect_init_is_zero_heap_fixed_array(
+    arena syntax.AstArena,
+    st_ty syntax.TypeId,
+    init_eid syntax.ExprId
+) bool {
+    let en = match arena_get_expr(arena, init_eid) {
+        Some(n) => n
+        None => { return false }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExArrayRepeat.tag() {
+        if st_ty.is_some() {
+            let tidx = st_ty.raw() - 1
+            if tidx >= 0 && tidx < arena.types.len() {
+                let tn = arena.types[tidx]
+                if tn.kind.tag() == syntax.TypeKind.TyNamed.tag()
+                    && strip_mod_qual_name(tn.name) == "List" {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+    if en.kind.tag() == syntax.ExprKind.ExList.tag() && st_ty.is_some() {
+        let tidx = st_ty.raw() - 1
+        if tidx >= 0 && tidx < arena.types.len()
+            && arena.types[tidx].kind.tag() == syntax.TypeKind.TyArray.tag() {
+            return true
+        }
+    }
+    false
+}
+
+/// Returns `true` iff a bare `ExArrayRepeat` expression has a constant positive fixed-array length
+/// (meaning it allocates via `OP_STACK_SLOT` with zero heap allocation).
+pure fn effect_array_repeat_is_stack_fixed(arena syntax.AstArena, en syntax.ExprNode) bool {
+    if en.kind.tag() != syntax.ExprKind.ExArrayRepeat.tag() {
+        return false
+    }
+    match eval_const_int_expr(arena, en.rhs, 0) {
+        Some(n) => verify_fixed_array_len_valid(n)
+        None => {
+            // Allow `const N` identifier length (validated fail-closed by `Resolver` & `AstLowerer`)
+            match arena_get_expr(arena, en.rhs) {
+                Some(rn) => rn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                None => false
+            }
+        }
+    }
+}
+
+impl Ty {
+    pub pure fn is_fixed_array(self) bool {
+        self.kind.tag() == TyKind.TyArray.tag()
+    }
+
+    pub pure fn fixed_array_len(self) int {
+        if self.kind.tag() == TyKind.TyArray.tag() && self.ref_lo >= 0 {
+            self.ref_lo
+        } else {
+            0
+        }
+    }
+}
+
+impl TypeTable {
+    /// Interns a canonical fixed-size array type `[T; N]` with exact element type `elem` and length `len_val`.
+    pure fn intern_array(inout self, elem SemTypeId, len_val int) SemTypeId {
+        let safe_len = if len_val >= 0 { len_val } else { 0 }
+        var i = 0
+        while i < self.types.len()
+            invariant i >= 0
+        {
+            let t = self.types[i]
+            if !t.has_ref && t.kind.tag() == TyKind.TyArray.tag()
+                && t.elem.raw() == elem.raw() && t.ref_lo == safe_len {
+                return t.id
+            }
+            i = v_inc(i)
+        }
+        let elem_disp = self.get(elem).display_name()
+        let nm = "[" ++ elem_disp ++ "; " ++ text.from_int(safe_len) ++ "]"
+        let id = SemTypeId.from(self.types.len())
+        self.types.push(Ty {
+                id = id
+                kind = TyKind.TyArray
+                name = nm
+                elem = elem
+                extra = SemTypeId.from(0)
+                has_ref = false
+                ref_lo = safe_len
+                ref_hi = safe_len
+        })
+        id
+    }
+
+    /// Read-only lookup for an already-interned fixed-size array `[elem; len_val]`.
+    pure fn find_array(self, elem SemTypeId, len_val int) SemTypeId {
+        let safe_len = if len_val >= 0 { len_val } else { 0 }
+        var i = 0
+        while i < self.types.len()
+            invariant i >= 0
+        {
+            let t = self.types[i]
+            if !t.has_ref && t.kind.tag() == TyKind.TyArray.tag()
+                && t.elem.raw() == elem.raw() && t.ref_lo == safe_len {
+                return t.id
+            }
+            i = v_inc(i)
+        }
+        self.ty_unknown()
+    }
+}
+
+impl Resolver {
+    /// Strict element-type compatibility for fixed-size arrays `[T; N]`:
+    /// rejects width/signedness mismatches such as `[0u8; 16]` assigned to `[int; 16]` (`E0205`),
+    /// while treating `int` and `i64` as identical 64-bit signed integers.
+    pure fn array_elem_types_strict_compat(self, expected SemTypeId, actual SemTypeId, depth int) bool {
+        if depth > 16 {
+            return false
+        }
+        let et = self.types.get(expected)
+        let at = self.types.get(actual)
+        if et.kind.tag() == TyKind.TyUnknown.tag() || at.kind.tag() == TyKind.TyUnknown.tag()
+            || et.kind.tag() == TyKind.TyError.tag() || at.kind.tag() == TyKind.TyError.tag() {
+            return true
+        }
+        if et.is_distinct() || at.is_distinct() {
+            return et.is_distinct() && at.is_distinct() && et.name == at.name
+        }
+        if et.kind.tag() == TyKind.TyArray.tag() || at.kind.tag() == TyKind.TyArray.tag() {
+            if et.kind.tag() != TyKind.TyArray.tag() || at.kind.tag() != TyKind.TyArray.tag() {
+                return false
+            }
+            return et.fixed_array_len() == at.fixed_array_len()
+                && self.array_elem_types_strict_compat(et.elem, at.elem, v_inc(depth))
+        }
+        if et.is_int_scalar() && at.is_int_scalar() {
+            if et.kind.tag() == at.kind.tag() {
+                return true
+            }
+            let e_i64 = et.kind.match(TyKind.TyInt | TyKind.TyInt64)
+            let a_i64 = at.kind.match(TyKind.TyInt | TyKind.TyInt64)
+            return e_i64 && a_i64
+        }
+        if et.kind.is_float_scalar() && at.kind.is_float_scalar() {
+            return et.kind.tag() == at.kind.tag()
+        }
+        if et.kind.tag() != at.kind.tag() {
+            return false
+        }
+        if et.kind.match(TyKind.TyRecord | TyKind.TyEnum) {
+            return et.name == at.name || strip_mod_qual_name(et.name) == strip_mod_qual_name(at.name)
+        }
+        if et.kind.match(TyKind.TyList | TyKind.TyOption) {
+            return self.array_elem_types_strict_compat(et.elem, at.elem, v_inc(depth))
+        }
+        if et.kind.tag() == TyKind.TyResult.tag() {
+            return self.array_elem_types_strict_compat(et.elem, at.elem, v_inc(depth))
+                && self.array_elem_types_strict_compat(et.extra, at.extra, v_inc(depth))
+        }
+        true
+    }
+
+    /// Evaluates & validates the constant length expression `len_eid` of a `[T; N]` type or `[v; N]` literal.
+    /// Returns `(len_key, parsed_len)` (`parsed_len <= 0` when invalid or generic const param).
+    pure fn validate_fixed_array_len_expr(
+        inout self,
+        arena syntax.AstArena,
+        len_eid syntax.ExprId,
+        subst GenericSubst,
+        sp syntax.Span
+    ) (Text, int) {
+        let raw_key = self.eval_const_generic_arg_key(arena, len_eid, subst) ?? "_"
+        match verify_parse_fixed_array_len_key(raw_key) {
+            Some(n) => {
+                if !verify_fixed_array_len_valid(n) {
+                    self.add_diag(
+                        DiagCode.E0205,
+                        "fixed-size array length `" ++ text.from_int(n)
+                            ++ "` must be a compile-time constant in `1..="
+                            ++ text.from_int(VERIFY_MAX_FIXED_ARRAY_LEN) ++ "`",
+                        "use a positive constant array length `1 <= N <= 65536`",
+                        sp
+                    )
+                    return (raw_key, 0)
+                }
+                (text.from_int(n), n)
+            }
+            None => {
+                // Allow unresolved active const-generic parameter inside generic declarations
+                let is_const_param = match self.syms.lookup(raw_key) {
+                    Some(sym) => sym.kind.tag() == SymKind.SymParam.tag()
+                        && self.types.get(sym.ty).kind.tag() == TyKind.TyUnknown.tag()
+                    None => false
+                }
+                if !is_const_param {
+                    self.add_diag(
+                        DiagCode.E0205,
+                        "fixed-size array length `" ++ raw_key ++ "` must be a compile-time integer constant",
+                        "replace non-constant length with an integer literal or `const` declaration",
+                        sp
+                    )
+                }
+                (raw_key, 0)
+            }
+        }
+    }
+
+    /// Type-checks `[val; N]` (`ExArrayRepeat`): supports both fixed-size stack arrays `[T; N]`
+    /// and explicit `List[T]` repeat initializers (`let xs List[T] = [val; N]`).
+    pure fn check_array_repeat_expr(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        en syntax.ExprNode,
+        outer_expected_ty SemTypeId,
+        depth int
+    ) SemTypeId {
+        let exp_t = self.types.get(outer_expected_ty)
+        let is_expected_list = exp_t.kind.tag() == TyKind.TyList.tag()
+        let is_expected_arr = exp_t.kind.tag() == TyKind.TyArray.tag()
+        let exp_elem = if is_expected_list || is_expected_arr { exp_t.elem } else { self.types.ty_unknown() }
+
+        let prev_exp = self.expected_call_ty
+        if is_expected_list || is_expected_arr {
+            self.expected_call_ty = exp_elem
+        }
+        let val_ty = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+        self.expected_call_ty = prev_exp
+
+        let cnt_ty = self.check_expr(arena, owner, en.rhs, v_inc(depth))
+        let cnt_t = self.types.get(cnt_ty)
+        if cnt_t.kind.tag() != TyKind.TyUnknown.tag() && cnt_t.kind.tag() != TyKind.TyError.tag()
+            && !cnt_t.is_int_scalar() {
+            self.add_diag(
+                DiagCode.E0205,
+                "array repeat length must be an integer constant, found `" ++ cnt_t.display_name() ++ "`",
+                "",
+                en.span
+            )
+        }
+
+        if is_expected_list {
+            return self.types.intern_compound(TyKind.TyList, "List", val_ty, self.types.ty_unknown())
+        }
+
+        let (_, n) = self.validate_fixed_array_len_expr(arena, en.rhs, GenericSubst.empty(), en.span)
+        if n <= 0 {
+            return self.types.ty_error()
+        }
+        let eff_elem = if is_expected_arr && !self.array_elem_types_strict_compat(exp_elem, val_ty, 0)
+            && verify_unsuffixed_int_lit_fits_ty(arena, en.lhs, self.types.get(exp_elem)) {
+            exp_elem
+        } else {
+            val_ty
+        }
+        self.types.intern_array(eff_elem, n)
+    }
+
+    /// Type-checks `[e0, e1, ...]` (`ExList`) when its expected type is a fixed-size array `[T; N]`.
+    pure fn check_fixed_array_list_lit_expr(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        en syntax.ExprNode,
+        exp_arr_id SemTypeId,
+        depth int
+    ) SemTypeId {
+        let exp_arr = self.types.get(exp_arr_id)
+        let exp_elem_id = exp_arr.elem
+        let exp_elem_t = self.types.get(exp_elem_id)
+        let exp_len = exp_arr.fixed_array_len()
+        if exp_len > 0 && en.args.len() != exp_len {
+            self.add_diag(
+                DiagCode.E0205,
+                "fixed-size array literal length mismatch: expected " ++ text.from_int(exp_len)
+                    ++ " element(s) for `" ++ exp_arr.display_name() ++ "`, found "
+                    ++ text.from_int(en.args.len()),
+                "supply exactly " ++ text.from_int(exp_len) ++ " elements or use `[val; "
+                    ++ text.from_int(exp_len) ++ "]`",
+                en.span
+            )
+        }
+        var elem_t = exp_elem_id
+        var ai = 0
+        while ai < en.args.len()
+            invariant ai >= 0
+        {
+            let prev_exp = self.expected_call_ty
+            self.expected_call_ty = exp_elem_id
+            let at = self.check_expr(arena, owner, en.args[ai], v_inc(depth))
+            self.expected_call_ty = prev_exp
+            if !self.array_elem_types_strict_compat(exp_elem_id, at, 0)
+                && !verify_unsuffixed_int_lit_fits_ty(arena, en.args[ai], exp_elem_t) {
+                self.add_diag(
+                    DiagCode.E0205,
+                    "fixed-size array element type mismatch at index " ++ text.from_int(ai)
+                        ++ ": expected `" ++ exp_elem_t.display_name()
+                        ++ "`, found `" ++ self.types.get(at).display_name() ++ "`",
+                    "ensure every element matches `" ++ exp_elem_t.display_name() ++ "`",
+                    en.span
+                )
+            }
+            if exp_elem_t.kind.tag() == TyKind.TyUnknown.tag() && ai == 0 {
+                elem_t = at
+            }
+            ai = v_inc(ai)
+        }
+        self.types.intern_array(elem_t, en.args.len())
+    }
+}
+
+impl EffectAnalyzer {
+    /// Analyzes a `let`/`var` initializer expression, avoiding false `heap_alloc` flags for
+    /// zero-heap stack-allocated fixed-size arrays (`[val; N]` and `[a, b, c]` typed `[T; N]`).
+    pure fn analyze_let_init_expr(
+        self,
+        arena syntax.AstArena,
+        st_ty syntax.TypeId,
+        init_eid syntax.ExprId,
+        fn_idx int,
+        has_l0 bool,
+        in_wrapping bool,
+        inout env EffectLocalEnv,
+        inout local_decls List[Text],
+        depth int
+    ) ExprEffectRes {
+        if !effect_init_is_zero_heap_fixed_array(arena, st_ty, init_eid) {
+            return self.analyze_expr(arena, init_eid, fn_idx, has_l0, in_wrapping, env, local_decls, depth)
+        }
+        var res = ExprEffectRes.empty()
+        match arena_get_expr(arena, init_eid) {
+            Some(fe) => {
+                if fe.lhs.is_some() {
+                    res.merge_with(self.analyze_expr(arena, fe.lhs, fn_idx, has_l0, in_wrapping, env, local_decls, depth))
+                }
+                if fe.rhs.is_some() {
+                    res.merge_with(self.analyze_expr(arena, fe.rhs, fn_idx, has_l0, in_wrapping, env, local_decls, depth))
+                }
+                var fai = 0
+                while fai < fe.args.len()
+                    invariant fai >= 0
+                {
+                    res.merge_with(self.analyze_expr(arena, fe.args[fai], fn_idx, has_l0, in_wrapping, env, local_decls, depth))
+                    fai = v_inc(fai)
+                }
+            }
+            None => {}
+        }
+        res
+    }
+}
+
+impl L0Verifier {
+    /// Seeds exact constant lengths `N` in `env` for top-level `const TAB [T; N] = ...` declarations
+    /// so `TAB[i]` bounds checks prove `PsBoundsSafe` and `TAB[N]` fails closed with `E0410`.
+    pure fn seed_const_fixed_array_lens_in_env(self, arena syntax.AstArena, inout env L0Env) {
+        var di = 0
+        while di < arena.decls.len()
+            invariant di >= 0
+        {
+            let d = arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkConst.tag() && !d.name.is_empty() {
+                match SchemeALenCanon.extract_fixed_array_len(arena, d.ret_ty) {
+                    Some(n) => {
+                        if n >= 1 {
+                            env.set_len(d.name, Interval.point(n))
+                            env.set_sym_len_lin(d.name, LinExpr.constant(n))
+                        }
+                    }
+                    None => {
+                        if d.expr.is_some() {
+                            SchemeALenCanon.seed_array_repeat_binding_len(arena, d.name, d.expr, env)
+                        }
+                    }
+                }
+            }
+            di = v_inc(di)
+        }
+    }
+
+    /// Seeds exact constant lengths `N` for all fixed-size array fields `[T; N]` on local record binding `var_name`.
+    pure fn seed_local_record_fixed_array_fields(
+        self,
+        arena syntax.AstArena,
+        var_name Text,
+        rec_tn Text,
+        types TypeTable,
+        inout env L0Env
+    ) {
+        if var_name.is_empty() || rec_tn.is_empty() {
+            return
+        }
+        match types.find_record(rec_tn) {
+            Some(rinfo) => {
+                var fi = 0
+                while fi < rinfo.fields.len()
+                    invariant fi >= 0
+                {
+                    let fname = rinfo.fields[fi].name
+                    let fty = types.get(rinfo.fields[fi].ty)
+                    if fty.kind.tag() == TyKind.TyArray.tag() {
+                        let fk = var_name ++ "." ++ fname
+                        let n = fty.fixed_array_len()
+                        if n >= 1 {
+                            env.set_len(fk, Interval.point(n))
+                            env.set_sym_len_lin(fk, LinExpr.constant(n))
+                        } else {
+                            SchemeALenCanon.seed_record_field_fixed_array_len(arena, rec_tn, fname, fk, env)
+                        }
+                    }
+                    fi = v_inc(fi)
+                }
+            }
+            None => {}
+        }
+    }
+
+    pure fn seed_const_array_and_embed_lens(self, arena syntax.AstArena, inout env L0Env) {
+        self.seed_embed_lens_in_env(env)
+        self.seed_const_fixed_array_lens_in_env(arena, env)
+    }
+}
+
+pure fn verify_eval_array_len_nonneg(arena syntax.AstArena, arr_len syntax.ExprId) int {
+    match eval_const_int_expr(arena, arr_len, 0) {
+        Some(n) => if n >= 0 { n } else { 0 }
+        None => 0
+    }
+}
+
+impl TypeTable {
+    pure fn lookup_ast_array_type(self, arena syntax.AstArena, tn syntax.TypeNode, el SemTypeId) SemTypeId {
+        let alen = verify_eval_array_len_nonneg(arena, tn.arr_len)
+        let hit = self.find_array(el, alen)
+        if hit.raw() > 0 { hit } else { self.find_compound(TyKind.TyList, el, self.ty_unknown()) }
+    }
+
+    pure fn lookup_ast_tuple_type(self, arena syntax.AstArena, tn syntax.TypeNode, depth int) SemTypeId {
+        if depth > 32 || tn.args.len() == 0 { return self.ty_unit() }
+        let e0 = if tn.args.len() >= 1 { self.lookup_ast_type(arena, tn.args[0], v_inc(depth)) } else { self.ty_unknown() }
+        let e1 = if tn.args.len() >= 2 { self.lookup_ast_type(arena, tn.args[1], v_inc(depth)) } else { self.ty_unknown() }
+        self.find_compound(TyKind.TyTuple, e0, e1)
+    }
+}
+
+impl Resolver {
+    pure fn check_record_lit_fields(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        rec_base_name Text,
+        en syntax.ExprNode,
+        depth int
+    ) {
+        if depth > 64 {
+            return
+        }
+        let rec_for_fields = self.types.find_record(rec_base_name)
+        var ai = 0
+        while ai < en.args.len() {
+            var exp_field_ty = SemTypeId.from(0)
+            match rec_for_fields {
+                Some(rf) => {
+                    let anm = if ai < en.arg_names.len() { en.arg_names[ai] } else { "" }
+                    if !anm.is_empty() {
+                        var rfi = 0
+                        while rfi < rf.fields.len() {
+                            if rf.fields[rfi].name == anm {
+                                exp_field_ty = rf.fields[rfi].ty
+                                break
+                            }
+                            rfi = v_inc(rfi)
+                        }
+                    } else if ai < rf.fields.len() {
+                        exp_field_ty = rf.fields[ai].ty
+                    }
+                }
+                None => {}
+            }
+            let prev_exp = self.expected_call_ty
+            if exp_field_ty.raw() > 0 && self.types.get(exp_field_ty).kind.tag() == TyKind.TyArray.tag() {
+                self.expected_call_ty = exp_field_ty
+            }
+            let arg_ty = self.check_expr(arena, owner, en.args[ai], v_inc(depth))
+            self.expected_call_ty = prev_exp
+            if exp_field_ty.raw() > 0 && self.types.get(exp_field_ty).kind.tag() == TyKind.TyArray.tag()
+                && !self.types_compatible(exp_field_ty, arg_ty) {
+                self.add_diag(
+                    DiagCode.E0205,
+                    "record field array type mismatch: expected `"
+                        ++ self.types.get(exp_field_ty).display_name() ++ "`, found `"
+                        ++ self.types.get(arg_ty).display_name() ++ "`",
+                    "",
+                    en.span
+                )
+            }
+            ai = v_inc(ai)
+        }
+    }
+
+    pure fn check_list_or_array_lit_expr(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        en syntax.ExprNode,
+        outer_expected_ty SemTypeId,
+        depth int
+    ) SemTypeId {
+        if depth > 64 {
+            return self.types.ty_unknown()
+        }
+        if self.types.get(outer_expected_ty).kind.tag() == TyKind.TyArray.tag() {
+            return self.check_fixed_array_list_lit_expr(arena, owner, en, outer_expected_ty, v_inc(depth))
+        }
+        var elem_t = self.types.ty_unknown()
+        var ai = 0
+        while ai < en.args.len() {
+            let at = self.check_expr(arena, owner, en.args[ai], v_inc(depth))
+            if ai == 0 { elem_t = at }
+            ai = v_inc(ai)
+        }
+        self.types.intern_compound(TyKind.TyList, "List", elem_t, self.types.ty_unknown())
+    }
+}

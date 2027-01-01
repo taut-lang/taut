@@ -264,7 +264,8 @@ pure fn mir_try_vectorize_dynamic_f32_loop(inout f MirFunc, hdr_bi int, preds Li
                 | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpTextFromFloat | MirOpKind.OpLocalAddr
                 | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
                 | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
-                | MirOpKind.OpClosureNew => {
+                | MirOpKind.OpClosureNew | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat | MirOpKind.OpArrayGet
+                | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => {
                 return false
             }
         }

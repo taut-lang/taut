@@ -424,7 +424,7 @@ impl L0Verifier {
         let ok_is_i64 = ok_under == "Int" || ok_under == "Int64"
             || (ok_under.is_empty() && ty.kind.match(TyKind.TyInt | TyKind.TyInt64))
         let ok_is_int_arr = ty.kind.tag() == TyKind.TyBytes.tag()
-            || (ty.kind.tag() == TyKind.TyList.tag() && ty.elem.raw() > 0
+            || (ty.kind.match(TyKind.TyList | TyKind.TyArray) && ty.elem.raw() > 0
                 && is_scalar_int_type_head(types.get(ty.elem).name, types))
         let ok_is_non_int = ty.kind.is_float_scalar()
         arm_env.record_var_type_tags(nm, ok_is_int, ok_is_i64, ok_is_int_arr, ok_is_non_int)

@@ -1,0 +1,1152 @@
+// packages/taut-compiler/mir/kbc_fixed_array.taut
+// Zero-Heap, Zero-Libc KBC v1 Codegen for Fixed-Size Stack & Struct Arrays `[T; N]`:
+//   - Shared identically by Hosted (`kbc_emit.taut`), Freestanding 64-bit (`kbc_freestanding.taut`),
+//     and Freestanding 32-bit MCU (`kbc_mcu32_emit.taut`)
+//   - Pure-KBC inline byte/word copy (0 `memcpy`, 0 `malloc`, 0 Perceus RC traffic!)
+//   - Exact 1B/2B/4B/8B/16B narrow loads & stores + bounds checks (`MpfBounds` elimination!)
+
+import std.text
+
+/// Pure-KBC zero-libc inline byte copy (`dst_p[0..total_bytes] = src_p[0..total_bytes]`)
+/// with self-copy guard (`dst_p != src_p`). Uses unrolled word copies for `<= 64B` and a compact
+/// KBC loop for larger arrays (e.g. `[u8; 512]`, `StwSlotLayout`), emitting 0 libc calls.
+pure fn kbc_emit_copy_bytes_inline(
+    inout fb KbcFnBuf,
+    dst_p int,
+    src_p int,
+    total_bytes int,
+    align int,
+    is_32 bool
+) {
+    if total_bytes <= 0 {
+        return
+    }
+    let idx_kty = if is_32 { K_TY_I32 } else { K_TY_I64 }
+    let dst_i = fb.emit(K_OP_BITCAST, K_FLAG_NONE, idx_kty, 0, dst_p, 0, MK_A0_VID)
+    let src_i = fb.emit(K_OP_BITCAST, K_FLAG_NONE, idx_kty, 0, src_p, 0, MK_A0_VID)
+    let ne_self = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, dst_i, src_i, MK_A0_A1_VID)
+    let bb_copy = fb.alloc_bb()
+    let bb_done = fb.alloc_bb()
+    fb.emit_br(ne_self, bb_copy, [], bb_done, [])
+    fb.switch_to(bb_copy)
+
+    let word_sz = if is_32 {
+        if align >= 4 { 4 } else { 1 }
+    } else {
+        8
+    }
+    let word_kty = if word_sz == 8 { K_TY_I64 } else if word_sz == 4 { K_TY_I32 } else { K_TY_I8 }
+    let mem_al = if align >= word_sz { word_sz } else if align >= 1 { align } else { 1 }
+    let words = total_bytes / word_sz
+    let bulk_bytes = words * word_sz
+
+    if words > 0 && words <= 8 {
+        var wi = 0
+        while wi < words
+            invariant wi >= 0
+        {
+            let boff = wi * word_sz
+            let sp = if boff == 0 {
+                src_p
+            } else {
+                let ov = fb.const_int(idx_kty, boff)
+                fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, src_p, ov, MK_A0_A1_VID)
+            }
+            let dp = if boff == 0 {
+                dst_p
+            } else {
+                let ov = fb.const_int(idx_kty, boff)
+                fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dst_p, ov, MK_A0_A1_VID)
+            }
+            let wv = fb.emit(K_OP_LOAD, K_FLAG_NONE, word_kty, mem_al, sp, 0, MK_A0_VID)
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, mem_al, dp, wv, MK_A0_A1_VID)
+            wi = mir_inc(wi)
+        }
+    } else if words > 8 {
+        let bb_loop = fb.alloc_bb()
+        let bb_body = fb.alloc_bb()
+        let bb_after = fb.alloc_bb()
+        let v_off = fb.add_bb_param(bb_loop, idx_kty)
+        let z0 = fb.const_int(idx_kty, 0)
+        fb.emit_jmp(bb_loop, [z0])
+
+        fb.switch_to(bb_loop)
+        let lim = fb.const_int(idx_kty, bulk_bytes)
+        let more = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_ULT, v_off, lim, MK_A0_A1_VID)
+        fb.emit_br(more, bb_body, [], bb_after, [])
+
+        fb.switch_to(bb_body)
+        let sp = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, src_p, v_off, MK_A0_A1_VID)
+        let dp = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dst_p, v_off, MK_A0_A1_VID)
+        let wv = fb.emit(K_OP_LOAD, K_FLAG_NONE, word_kty, mem_al, sp, 0, MK_A0_VID)
+        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, mem_al, dp, wv, MK_A0_A1_VID)
+        let step_v = fb.const_int(idx_kty, word_sz)
+        let nxt_off = fb.emit(K_OP_ADD, K_FLAG_NONE, idx_kty, 0, v_off, step_v, MK_A0_A1_VID)
+        fb.emit_jmp(bb_loop, [nxt_off])
+
+        fb.switch_to(bb_after)
+    }
+
+    var rem_off = bulk_bytes
+    while rem_off < total_bytes
+        invariant rem_off >= 0
+    {
+        let left = total_bytes - rem_off
+        let (chunk_sz, chunk_kty) = if !is_32 && left >= 4 {
+            (4, K_TY_I32)
+        } else if !is_32 && left >= 2 {
+            (2, K_TY_I16)
+        } else {
+            (1, K_TY_I8)
+        }
+        let cal = if align >= chunk_sz { chunk_sz } else { 1 }
+        let ov = fb.const_int(idx_kty, rem_off)
+        let sp = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, src_p, ov, MK_A0_A1_VID)
+        let dp = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dst_p, ov, MK_A0_A1_VID)
+        let cv = fb.emit(K_OP_LOAD, K_FLAG_NONE, chunk_kty, cal, sp, 0, MK_A0_VID)
+        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, cal, dp, cv, MK_A0_A1_VID)
+        rem_off = rem_off + chunk_sz
+    }
+
+    fb.emit_jmp(bb_done, [])
+    fb.switch_to(bb_done)
+}
+
+/// Copies a full freestanding POD record (including inline `[T; N]` fields) and sets stack sentinel `rc = -1`.
+pure fn kbc_emit_copy_record_inline(
+    inout fb KbcFnBuf,
+    dst_p int,
+    src_p int,
+    tot_bytes int,
+    is_32 bool
+) {
+    let al = if is_32 { 4 } else { 8 }
+    kbc_emit_copy_bytes_inline(fb, dst_p, src_p, tot_bytes, al, is_32)
+    let rc_kty = if is_32 { K_TY_I32 } else { K_TY_I64 }
+    let imm_rc = fb.const_int(rc_kty, -1)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, al, dst_p, imm_rc, MK_A0_A1_VID)
+}
+
+/// Coerces an index value to the target pointer-offset width (`K_TY_I32` on 32-bit, `K_TY_I64` on 64-bit).
+pure fn kbc_coerce_array_idx(
+    inout fb KbcFnBuf,
+    idx_v int,
+    idx_kty int,
+    idx_mty MirType,
+    is_32 bool
+) int {
+    if is_32 {
+        fb.coerce_to_i32_mir(idx_v, idx_kty, idx_mty)
+    } else {
+        KbcEmitter.coerce_to_i64_mir(fb, idx_v, idx_kty, idx_mty)
+    }
+}
+
+/// Emits an unsigned bounds check `idx >= count -> trap` (catches both `< 0` and `>= count`) unless proved safe.
+pure fn kbc_emit_array_bounds_check(
+    inout fb KbcFnBuf,
+    idx_w int,
+    count int,
+    proved_safe bool,
+    is_32 bool
+) {
+    if proved_safe {
+        return
+    }
+    let idx_kty = if is_32 { K_TY_I32 } else { K_TY_I64 }
+    let len_v = fb.const_int(idx_kty, count)
+    let oob = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, idx_w, len_v, MK_A0_A1_VID)
+    KbcEmitter.emit_trap_if(fb, oob)
+}
+
+/// Computes `base_p + idx_w * elem_stride`.
+pure fn kbc_emit_array_elem_ptr(
+    inout fb KbcFnBuf,
+    base_p int,
+    idx_w int,
+    elem_stride int,
+    is_32 bool
+) int {
+    let idx_kty = if is_32 { K_TY_I32 } else { K_TY_I64 }
+    let boff = if elem_stride <= 1 {
+        idx_w
+    } else {
+        let sv = fb.const_int(idx_kty, elem_stride)
+        fb.emit(K_OP_MUL, K_FLAG_NONE, idx_kty, 0, idx_w, sv, MK_A0_A1_VID)
+    }
+    fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base_p, boff, MK_A0_A1_VID)
+}
+
+/// Stores a single element `val_v` at exact element address `eptr` according to `elem_ty` width/layout.
+pure fn kbc_emit_store_elem_at(
+    inout fb KbcFnBuf,
+    m MirModule,
+    eptr int,
+    val_v int,
+    val_kty int,
+    val_mty MirType,
+    elem_ty MirType,
+    ptr_bytes int
+) {
+    let is_32 = ptr_bytes == 4
+    if elem_ty.kind.tag() == MirTypeKind.MtArray.tag() {
+        let (atot, aal, _, _) = mir_fixed_array_layout(m, elem_ty, ptr_bytes)
+        let src_p = if is_32 {
+            fb.coerce_val_mir_32(val_v, val_kty, val_mty, K_TY_PTR)
+        } else {
+            KbcEmitter.coerce_val_mir(fb, val_v, val_kty, val_mty, K_TY_PTR)
+        }
+        kbc_emit_copy_bytes_inline(fb, eptr, src_p, atot, aal, is_32)
+        return
+    }
+    if elem_ty.kind.tag() == MirTypeKind.MtRecord.tag() {
+        let ridx = m.find_record(elem_ty.name)
+        let nf = if ridx >= 0 && ridx < m.records.len() { m.records[ridx].field_tys.len() } else { 1 }
+        let rbytes = mir_record_total_bytes_full(m, elem_ty.name, nf, ptr_bytes)
+        let src_p = if is_32 {
+            fb.coerce_val_mir_32(val_v, val_kty, val_mty, K_TY_PTR)
+        } else {
+            KbcEmitter.coerce_val_mir(fb, val_v, val_kty, val_mty, K_TY_PTR)
+        }
+        kbc_emit_copy_record_inline(fb, eptr, src_p, rbytes, is_32)
+        return
+    }
+    if elem_ty.is_v128() {
+        discard fb.emit_intrin(KbcIntrinId.V128Store, K_TY_VOID, [eptr, val_v])
+        return
+    }
+    if elem_ty.kind.tag() == MirTypeKind.MtBool.tag() {
+        let b1 = if is_32 {
+            fb.coerce_val_mir_32(val_v, val_kty, val_mty, K_TY_I1)
+        } else {
+            KbcEmitter.coerce_val_mir(fb, val_v, val_kty, val_mty, K_TY_I1)
+        }
+        let b8 = fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I8, 0, b1, 0, MK_A0_VID)
+        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, eptr, b8, MK_A0_A1_VID)
+        return
+    }
+    if elem_ty.kind.match(MirTypeKind.MtInt8 | MirTypeKind.MtUInt8) {
+        let v8 = if is_32 {
+            fb.coerce_val_mir_32(val_v, val_kty, val_mty, K_TY_I8)
+        } else {
+            KbcEmitter.coerce_val_mir(fb, val_v, val_kty, val_mty, K_TY_I8)
+        }
+        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, eptr, v8, MK_A0_A1_VID)
+        return
+    }
+    if elem_ty.kind.match(MirTypeKind.MtInt16 | MirTypeKind.MtUInt16) {
+        let v16 = if is_32 {
+            fb.coerce_val_mir_32(val_v, val_kty, val_mty, K_TY_I16)
+        } else {
+            KbcEmitter.coerce_val_mir(fb, val_v, val_kty, val_mty, K_TY_I16)
+        }
+        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 2, eptr, v16, MK_A0_A1_VID)
+        return
+    }
+    if elem_ty.kind.match(MirTypeKind.MtInt32 | MirTypeKind.MtUInt32) {
+        let v32 = if is_32 {
+            fb.coerce_val_mir_32(val_v, val_kty, val_mty, K_TY_I32)
+        } else {
+            KbcEmitter.coerce_val_mir(fb, val_v, val_kty, val_mty, K_TY_I32)
+        }
+        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, eptr, v32, MK_A0_A1_VID)
+        return
+    }
+    if elem_ty.is_float32() {
+        let f32v = kbc_coerce_to_float_kty(fb, val_v, val_kty, val_mty, K_TY_F32)
+        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, eptr, f32v, MK_A0_A1_VID)
+        return
+    }
+    if elem_ty.is_float() {
+        let f64v = kbc_coerce_to_float_kty(fb, val_v, val_kty, val_mty, K_TY_F64)
+        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, eptr, f64v, MK_A0_A1_VID)
+        return
+    }
+    if elem_ty.kind.match(MirTypeKind.MtPtr | MirTypeKind.MtEnum) {
+        let pv = if is_32 {
+            fb.coerce_val_mir_32(val_v, val_kty, val_mty, K_TY_PTR)
+        } else {
+            KbcEmitter.coerce_val_mir(fb, val_v, val_kty, val_mty, K_TY_PTR)
+        }
+        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, ptr_bytes, eptr, pv, MK_A0_A1_VID)
+        return
+    }
+    let v64 = KbcEmitter.coerce_to_i64_mir(fb, val_v, val_kty, val_mty)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, eptr, v64, MK_A0_A1_VID)
+}
+
+/// Loads a single element from exact element address `eptr` according to `elem_ty` width/signedness/layout.
+/// For composite `MtRecord`/`MtArray` elements, copies into `site_slot` to preserve MVS value independence!
+pure fn kbc_emit_load_elem_at(
+    inout fb KbcFnBuf,
+    m MirModule,
+    eptr int,
+    elem_ty MirType,
+    site_slot int,
+    ptr_bytes int
+) Result[(int, int), Text] {
+    let is_32 = ptr_bytes == 4
+    if elem_ty.kind.tag() == MirTypeKind.MtArray.tag() {
+        if site_slot < 0 {
+            return Err("KBC emit fail-closed: missing stack slot for nested fixed-array element load")
+        }
+        let (atot, aal, _, _) = mir_fixed_array_layout(m, elem_ty, ptr_bytes)
+        kbc_emit_copy_bytes_inline(fb, site_slot, eptr, atot, aal, is_32)
+        return Ok((site_slot, K_TY_PTR))
+    }
+    if elem_ty.kind.tag() == MirTypeKind.MtRecord.tag() {
+        if site_slot < 0 {
+            return Err("KBC emit fail-closed: missing stack slot for POD record array element load")
+        }
+        let ridx = m.find_record(elem_ty.name)
+        let nf = if ridx >= 0 && ridx < m.records.len() { m.records[ridx].field_tys.len() } else { 1 }
+        let rbytes = mir_record_total_bytes_full(m, elem_ty.name, nf, ptr_bytes)
+        kbc_emit_copy_record_inline(fb, site_slot, eptr, rbytes, is_32)
+        return Ok((site_slot, K_TY_PTR))
+    }
+    if elem_ty.is_v128() {
+        return Ok((fb.emit_intrin(KbcIntrinId.V128Load, K_TY_V128, [eptr]), K_TY_V128))
+    }
+    if elem_ty.kind.tag() == MirTypeKind.MtBool.tag() {
+        let b8 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, eptr, 0, MK_A0_VID)
+        let z8 = fb.const_int(K_TY_I8, 0)
+        return Ok((fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, b8, z8, MK_A0_A1_VID), K_TY_I1))
+    }
+    if elem_ty.kind.match(MirTypeKind.MtInt8 | MirTypeKind.MtUInt8) {
+        return Ok((fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, eptr, 0, MK_A0_VID), K_TY_I8))
+    }
+    if elem_ty.kind.match(MirTypeKind.MtInt16 | MirTypeKind.MtUInt16) {
+        return Ok((fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I16, 2, eptr, 0, MK_A0_VID), K_TY_I16))
+    }
+    if elem_ty.kind.match(MirTypeKind.MtInt32 | MirTypeKind.MtUInt32) {
+        return Ok((fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, eptr, 0, MK_A0_VID), K_TY_I32))
+    }
+    if elem_ty.is_float32() {
+        return Ok((fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, eptr, 0, MK_A0_VID), K_TY_F32))
+    }
+    if elem_ty.is_float() {
+        return Ok((fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F64, 8, eptr, 0, MK_A0_VID), K_TY_F64))
+    }
+    if elem_ty.kind.match(MirTypeKind.MtPtr | MirTypeKind.MtEnum) {
+        return Ok((fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, ptr_bytes, eptr, 0, MK_A0_VID), K_TY_PTR))
+    }
+    Ok((fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, eptr, 0, MK_A0_VID), K_TY_I64))
+}
+
+/// Emits `OpArrayRepeat` (`[val; N]`): fills `slot_p` (`OP_STACK_SLOT` in `bb0`) with `N` copies of `fill_v`.
+pure fn kbc_emit_array_repeat_inst(
+    inout fb KbcFnBuf,
+    m MirModule,
+    ins MirInst,
+    slot_p int,
+    fill_v int,
+    fill_kty int,
+    fill_mty MirType,
+    ptr_bytes int
+) Result[(int, int), Text] {
+    if slot_p < 0 {
+        return Err("KBC emit fail-closed: missing OP_STACK_SLOT for OpArrayRepeat `" ++ ins.ty.name ++ "`")
+    }
+    let is_32 = ptr_bytes == 4
+    let pbits = if is_32 { 32 } else { 64 }
+    let idx_kty = if is_32 { K_TY_I32 } else { K_TY_I64 }
+    let n = ins.imm_int
+    let (_, _, _, estr) = mir_fixed_array_layout(m, ins.ty, ptr_bytes)
+    let ety = mir_module_resolve_elem_ty(m, ins.ty.elem_name, pbits, 0)
+
+    if n <= 8 && ety.is_flat_scalar() {
+        var i = 0
+        while i < n
+            invariant i >= 0
+        {
+            let boff = i * estr
+            let ep = if boff == 0 {
+                slot_p
+            } else {
+                let ov = fb.const_int(idx_kty, boff)
+                fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot_p, ov, MK_A0_A1_VID)
+            }
+            kbc_emit_store_elem_at(fb, m, ep, fill_v, fill_kty, fill_mty, ety, ptr_bytes)
+            i = mir_inc(i)
+        }
+        return Ok((slot_p, K_TY_PTR))
+    }
+
+    let bb_loop = fb.alloc_bb()
+    let bb_body = fb.alloc_bb()
+    let bb_done = fb.alloc_bb()
+    let v_i = fb.add_bb_param(bb_loop, idx_kty)
+    let z0 = fb.const_int(idx_kty, 0)
+    fb.emit_jmp(bb_loop, [z0])
+
+    fb.switch_to(bb_loop)
+    let lim = fb.const_int(idx_kty, n)
+    let cond = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_ULT, v_i, lim, MK_A0_A1_VID)
+    fb.emit_br(cond, bb_body, [], bb_done, [])
+
+    fb.switch_to(bb_body)
+    let ep = kbc_emit_array_elem_ptr(fb, slot_p, v_i, estr, is_32)
+    kbc_emit_store_elem_at(fb, m, ep, fill_v, fill_kty, fill_mty, ety, ptr_bytes)
+    let one = fb.const_int(idx_kty, 1)
+    let nxt = fb.emit(K_OP_ADD, K_FLAG_NONE, idx_kty, 0, v_i, one, MK_A0_A1_VID)
+    fb.emit_jmp(bb_loop, [nxt])
+
+    fb.switch_to(bb_done)
+    Ok((slot_p, K_TY_PTR))
+}
+
+/// Emits `OpArrayNew` (`[e0, e1, ...]` typed `[T; N]`): initializes `slot_p` (`OP_STACK_SLOT` in `bb0`).
+pure fn kbc_emit_array_new_inst(
+    inout fb KbcFnBuf,
+    m MirModule,
+    ins MirInst,
+    slot_p int,
+    m2k List[int],
+    m2k_ty List[int],
+    m2k_mty List[MirType],
+    ptr_bytes int
+) Result[(int, int), Text] {
+    if slot_p < 0 {
+        return Err("KBC emit fail-closed: missing OP_STACK_SLOT for OpArrayNew `" ++ ins.ty.name ++ "`")
+    }
+    let is_32 = ptr_bytes == 4
+    let pbits = if is_32 { 32 } else { 64 }
+    let idx_kty = if is_32 { K_TY_I32 } else { K_TY_I64 }
+    let (_, _, _, estr) = mir_fixed_array_layout(m, ins.ty, ptr_bytes)
+    let ety = mir_module_resolve_elem_ty(m, ins.ty.elem_name, pbits, 0)
+    var i = 0
+    while i < ins.args.len()
+        invariant i >= 0
+    {
+        let ar = ins.args[i].raw()
+        let av = kbc_map_v(m2k, ar)
+        let at = kbc_map_v(m2k_ty, ar)
+        let amt = kbc_map_mty(m2k_mty, ar)
+        let boff = i * estr
+        let ep = if boff == 0 {
+            slot_p
+        } else {
+            let ov = fb.const_int(idx_kty, boff)
+            fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, slot_p, ov, MK_A0_A1_VID)
+        }
+        kbc_emit_store_elem_at(fb, m, ep, av, at, amt, ety, ptr_bytes)
+        i = mir_inc(i)
+    }
+    Ok((slot_p, K_TY_PTR))
+}
+
+/// Emits `OpArrayGet` (`arr[idx]`): bounds check (unless `MpfBounds`) + exact narrow/composite element load.
+pure fn kbc_emit_array_get_inst(
+    inout fb KbcFnBuf,
+    m MirModule,
+    ins MirInst,
+    a0 int,
+    a0_ty int,
+    a0_mty MirType,
+    a1 int,
+    a1_ty int,
+    a1_mty MirType,
+    site_slot int,
+    ptr_bytes int
+) Result[(int, int), Text] {
+    let is_32 = ptr_bytes == 4
+    let base_p = if is_32 {
+        fb.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+    } else {
+        KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
+    }
+    let idx_w = kbc_coerce_array_idx(fb, a1, a1_ty, a1_mty, is_32)
+    kbc_emit_array_bounds_check(fb, idx_w, ins.imm_int, ins.proved_safe, is_32)
+    let (_, _, _, estr) = mir_fixed_array_layout(m, a0_mty, ptr_bytes)
+    let ep = kbc_emit_array_elem_ptr(fb, base_p, idx_w, estr, is_32)
+    kbc_emit_load_elem_at(fb, m, ep, ins.ty, site_slot, ptr_bytes)
+}
+
+/// Emits `OpArraySet` (`arr[idx] = val`): bounds check (unless `MpfBounds`) + exact narrow/composite element store.
+pure fn kbc_emit_array_set_inst(
+    inout fb KbcFnBuf,
+    m MirModule,
+    ins MirInst,
+    a0 int,
+    a0_ty int,
+    a0_mty MirType,
+    a1 int,
+    a1_ty int,
+    a1_mty MirType,
+    m2k List[int],
+    m2k_ty List[int],
+    m2k_mty List[MirType],
+    ptr_bytes int
+) Result[bool, Text] {
+    if ins.args.len() < 1 {
+        return Err("KBC emit fail-closed: OpArraySet missing value argument")
+    }
+    let is_32 = ptr_bytes == 4
+    let base_p = if is_32 {
+        fb.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+    } else {
+        KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
+    }
+    let idx_w = kbc_coerce_array_idx(fb, a1, a1_ty, a1_mty, is_32)
+    kbc_emit_array_bounds_check(fb, idx_w, ins.imm_int, ins.proved_safe, is_32)
+    let (_, _, _, estr) = mir_fixed_array_layout(m, a0_mty, ptr_bytes)
+    let ep = kbc_emit_array_elem_ptr(fb, base_p, idx_w, estr, is_32)
+    let vr = ins.args[0].raw()
+    let vv = kbc_map_v(m2k, vr)
+    let vt = kbc_map_v(m2k_ty, vr)
+    let vmt = kbc_map_mty(m2k_mty, vr)
+    kbc_emit_store_elem_at(fb, m, ep, vv, vt, vmt, ins.ty, ptr_bytes)
+    Ok(true)
+}
+
+/// Emits `OpArrayElemAddr` (`&arr[idx]`): bounds check (unless `MpfBounds`) + element pointer.
+pure fn kbc_emit_array_elem_addr_inst(
+    inout fb KbcFnBuf,
+    m MirModule,
+    ins MirInst,
+    a0 int,
+    a0_ty int,
+    a0_mty MirType,
+    a1 int,
+    a1_ty int,
+    a1_mty MirType,
+    ptr_bytes int
+) Result[(int, int), Text] {
+    let is_32 = ptr_bytes == 4
+    let base_p = if is_32 {
+        fb.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+    } else {
+        KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
+    }
+    let idx_w = kbc_coerce_array_idx(fb, a1, a1_ty, a1_mty, is_32)
+    kbc_emit_array_bounds_check(fb, idx_w, ins.imm_int, ins.proved_safe, is_32)
+    let (_, _, _, estr) = mir_fixed_array_layout(m, a0_mty, ptr_bytes)
+    let ep = kbc_emit_array_elem_ptr(fb, base_p, idx_w, estr, is_32)
+    Ok((ep, K_TY_PTR))
+}
+
+/// Pre-allocates `OP_STACK_SLOT` buffers in `bb0` for all hosted fixed-size array instructions:
+/// `OpArrayRepeat`, `OpArrayNew`, composite-element `OpArrayGet`, and `MtArray`-returning `OpCall` SRET sites.
+pure fn kbc_prealloc_hosted_array_slots(
+    m MirModule,
+    mf MirFunc,
+    target_c_main bool,
+    inout fb KbcFnBuf,
+    inout stack_slots List[int]
+) {
+    var bi = 0
+    while bi < mf.blocks.len()
+        invariant bi >= 0
+    {
+        let blk = mf.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len()
+            invariant ii >= 0
+        {
+            let ins = blk.insts[ii]
+            if ins.dst.is_some() && ins.dst.raw() >= 0 && ins.dst.raw() < stack_slots.len() {
+                let sdr = ins.dst.raw()
+                if ins.op.match(MirOpKind.OpArrayRepeat | MirOpKind.OpArrayNew) {
+                    let (atot, aal, _, _) = mir_fixed_array_layout(m, ins.ty, 8)
+                    let slot_al = if aal >= 8 || atot < 8 { aal } else { 8 }
+                    stack_slots[sdr] = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, atot, slot_al, MK_RAW)
+                } else if ins.op.tag() == MirOpKind.OpArrayGet.tag() {
+                    if ins.ty.kind.tag() == MirTypeKind.MtArray.tag() {
+                        let (atot, aal, _, _) = mir_fixed_array_layout(m, ins.ty, 8)
+                        let slot_al = if aal >= 8 || atot < 8 { aal } else { 8 }
+                        stack_slots[sdr] = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, atot, slot_al, MK_RAW)
+                    } else if ins.ty.kind.tag() == MirTypeKind.MtRecord.tag() {
+                        let ridx = m.find_record(ins.ty.name)
+                        let nf = if ridx >= 0 && ridx < m.records.len() { m.records[ridx].field_tys.len() } else { 1 }
+                        let rbytes = mir_record_total_bytes_full(m, ins.ty.name, nf, 8)
+                        let ral = mir_record_align_full(m, ins.ty.name, 8)
+                        stack_slots[sdr] = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, rbytes, ral, MK_RAW)
+                    }
+                } else if ins.op.tag() == MirOpKind.OpCall.tag()
+                    && ins.imm_int >= 0 && ins.imm_int < m.funcs.len()
+                    && mir_fn_uses_array_sret(m.funcs[ins.imm_int], target_c_main) {
+                    let rty = m.funcs[ins.imm_int].ret_ty
+                    let (atot, aal, _, _) = mir_fixed_array_layout(m, rty, 8)
+                    let slot_al = if aal >= 8 || atot < 8 { aal } else { 8 }
+                    stack_slots[sdr] = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, atot, slot_al, MK_RAW)
+                }
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+}
+
+/// Allocates all hosted local stack slots (`inout` param reuse, direct `OP_STACK_SLOT` for `MtArray`,
+/// 16B `V128`, or 8B scalar/RC slot zero-initialized for RC locals).
+pure fn kbc_hosted_alloc_local_slots(
+    m MirModule,
+    mf MirFunc,
+    loc_used List[bool],
+    param_off int,
+    inout fb KbcFnBuf
+) Result[List[int], Text] {
+    var loc_slots List[int] = []
+    var li = 0
+    while li < mf.locals.len()
+        invariant li >= 0
+    {
+        if mf.locals[li].is_inout {
+            var pslot = -1
+            var pk = 0
+            while pk < mf.params.len()
+                invariant pk >= 0
+            {
+                if mf.params[pk].is_inout && mf.params[pk].name == mf.locals[li].name {
+                    pslot = pk + param_off
+                    break
+                }
+                pk = mir_inc(pk)
+            }
+            if pslot < 0 {
+                return Err("KBC emit fail-closed: inout local `" ++ mf.locals[li].name ++ "` has no matching inout param")
+            }
+            loc_slots.push(pslot)
+        } else if li < loc_used.len() && !loc_used[li] {
+            loc_slots.push(0)
+        } else if mf.locals[li].ty.is_fixed_array() {
+            let (atot, aal, _, _) = mir_fixed_array_layout(m, mf.locals[li].ty, 8)
+            let slot_al = if aal >= 8 || atot < 8 { aal } else { 8 }
+            let slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, atot, slot_al, MK_RAW)
+            loc_slots.push(slot)
+        } else {
+            let is_v128 = mf.locals[li].ty.is_v128()
+            let slot = fb.emit(
+                K_OP_STACK_SLOT,
+                K_FLAG_NOESCAPE,
+                K_TY_PTR,
+                0,
+                if is_v128 { 16 } else { 8 },
+                if is_v128 { 16 } else { 8 },
+                MK_RAW
+            )
+            if mf.locals[li].ty.is_rc_managed() {
+                let z64 = fb.const_int(K_TY_I64, 0)
+                discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot, z64, MK_A0_A1_VID)
+            }
+            loc_slots.push(slot)
+        }
+        li = mir_inc(li)
+    }
+    Ok(loc_slots)
+}
+
+/// Copies a returned hosted `[T; N]` value into hidden SRET param `0` and emits void return.
+pure fn kbc_hosted_emit_array_ret_sret(
+    inout fb KbcFnBuf,
+    m MirModule,
+    mf MirFunc,
+    tm MirTerm,
+    m2k List[int],
+    m2k_ty List[int],
+    m2k_mty List[MirType]
+) {
+    if tm.ret_val.is_some() {
+        let rv = kbc_map_v(m2k, tm.ret_val.raw())
+        let rvt = kbc_map_v(m2k_ty, tm.ret_val.raw())
+        let rvmt = kbc_map_mty(m2k_mty, tm.ret_val.raw())
+        let rv_p = KbcEmitter.coerce_val_mir(fb, rv, rvt, rvmt, K_TY_PTR)
+        let (atot, aal, _, _) = mir_fixed_array_layout(m, mf.ret_ty, 8)
+        kbc_emit_copy_bytes_inline(fb, 0, rv_p, atot, aal, false)
+    }
+    fb.emit_ret([])
+}
+
+/// Emits hosted `OpCall` including freestanding intrinsics and hidden SRET param 0 for `[T; N]` returns.
+pure fn kbc_hosted_emit_call_inst(
+    inout fb KbcFnBuf,
+    m MirModule,
+    ins MirInst,
+    kty int,
+    m2k List[int],
+    m2k_ty List[int],
+    m2k_mty List[MirType],
+    stack_slots List[int],
+    rt KbcRtSyms
+) Result[int, Text] {
+    if ins.imm_int >= 0 && ins.imm_int < m.funcs.len()
+        && m.funcs[ins.imm_int].is_extern && mir_is_freestanding_intrinsic(m.funcs[ins.imm_int].name) {
+        return fb.emit_freestanding_intrinsic(
+            m, m.funcs[ins.imm_int].name, ins.args, m2k, m2k_ty, m2k_mty, false, rt.unit_enum_blob
+        )
+    }
+    let is_arr_sret = ins.imm_int >= 0 && ins.imm_int < m.funcs.len()
+        && mir_fn_uses_array_sret(m.funcs[ins.imm_int], true)
+    var cargs List[int] = []
+    let sret_slot = if is_arr_sret && ins.dst.is_some() && ins.dst.raw() < stack_slots.len() {
+        stack_slots[ins.dst.raw()]
+    } else { -1 }
+    if is_arr_sret {
+        if sret_slot < 0 {
+            return Err("KBC emit fail-closed: missing SRET stack slot for array-returning call `" ++ ins.imm_str ++ "`")
+        }
+        cargs.push(sret_slot)
+    }
+    var ai = 0
+    while ai < ins.args.len()
+        invariant ai >= 0
+    {
+        let av = kbc_map_v(m2k, ins.args[ai].raw())
+        let at = kbc_map_v(m2k_ty, ins.args[ai].raw())
+        let amt = kbc_map_mty(m2k_mty, ins.args[ai].raw())
+        if ins.imm_int >= 0 && ins.imm_int < m.funcs.len() && ai < m.funcs[ins.imm_int].params.len() {
+            let exp_ty = if m.funcs[ins.imm_int].params[ai].is_inout {
+                K_TY_PTR
+            } else {
+                kbc_type_of_mir(m.funcs[ins.imm_int].params[ai].ty)
+            }
+            cargs.push(KbcEmitter.coerce_val_mir(fb, av, at, amt, exp_ty))
+        } else {
+            cargs.push(av)
+        }
+        ai = mir_inc(ai)
+    }
+    if is_arr_sret {
+        discard fb.emit_call(ins.imm_int, K_TY_VOID, cargs)
+        return Ok(sret_slot)
+    }
+    let call_rty = if ins.imm_int >= 0 && ins.imm_int < m.funcs.len() {
+        kbc_type_of_mir(m.funcs[ins.imm_int].ret_ty)
+    } else {
+        kty
+    }
+    Ok(fb.emit_call(ins.imm_int, call_rty, cargs))
+}
+
+/// Dispatches any of the 5 `OpArray*` opcodes for hosted or freestanding 64-bit KBC emission.
+pure fn kbc_emit_array_op_64(
+    inout fb KbcFnBuf,
+    m MirModule,
+    ins MirInst,
+    a0 int,
+    a0_ty int,
+    a0_mty MirType,
+    a1 int,
+    a1_ty int,
+    a1_mty MirType,
+    m2k List[int],
+    m2k_ty List[int],
+    m2k_mty List[MirType],
+    slot_p int
+) Result[int, Text] {
+    if ins.op.tag() == MirOpKind.OpArrayRepeat.tag() {
+        let (rv, _) = kbc_emit_array_repeat_inst(fb, m, ins, slot_p, a0, a0_ty, a0_mty, 8)?
+        return Ok(rv)
+    }
+    if ins.op.tag() == MirOpKind.OpArrayNew.tag() {
+        let (rv, _) = kbc_emit_array_new_inst(fb, m, ins, slot_p, m2k, m2k_ty, m2k_mty, 8)?
+        return Ok(rv)
+    }
+    if ins.op.tag() == MirOpKind.OpArrayGet.tag() {
+        let (rv, _) = kbc_emit_array_get_inst(fb, m, ins, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, slot_p, 8)?
+        return Ok(rv)
+    }
+    if ins.op.tag() == MirOpKind.OpArraySet.tag() {
+        discard kbc_emit_array_set_inst(fb, m, ins, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, m2k, m2k_ty, m2k_mty, 8)?
+        return Ok(0)
+    }
+    let (rv, _) = kbc_emit_array_elem_addr_inst(fb, m, ins, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, 8)?
+    Ok(rv)
+}
+
+/// Allocates all freestanding local slots & value-copied POD/inline-array local buffers in `bb0`.
+pure fn kbc_fs_alloc_local_slots(
+    m_arg MirModule,
+    mf MirFunc,
+    is_32 bool,
+    ptr_bytes int,
+    hdr_bytes int,
+    param_off int,
+    inout fb KbcFnBuf,
+    inout loc_slots List[int],
+    inout loc_pod_bufs List[int],
+    inout loc_pod_slots List[int]
+) Result[bool, Text] {
+    var li = 0
+    while li < mf.locals.len()
+        invariant li >= 0
+    {
+        let lty = mf.locals[li].ty
+        let pslots = m_arg.pod_slot_count(lty)
+        loc_pod_slots.push(pslots)
+        if mf.locals[li].is_inout {
+            var pslot = -1
+            var pk = 0
+            while pk < mf.params.len()
+                invariant pk >= 0
+            {
+                if mf.params[pk].is_inout && mf.params[pk].name == mf.locals[li].name {
+                    pslot = pk + param_off
+                    break
+                }
+                pk = mir_inc(pk)
+            }
+            if pslot < 0 {
+                return Err("KBC freestanding fail-closed: inout local `" ++ mf.locals[li].name ++ "` has no matching param")
+            }
+            loc_slots.push(pslot)
+            loc_pod_bufs.push(-1)
+        } else if lty.is_fixed_array() {
+            let (atot, aal, _, _) = mir_fixed_array_layout(m_arg, lty, ptr_bytes)
+            let slot_al = if aal >= ptr_bytes || atot < ptr_bytes { aal } else { ptr_bytes }
+            let slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, atot, slot_al, MK_RAW)
+            loc_slots.push(slot)
+            loc_pod_bufs.push(-1)
+        } else {
+            let slot_sz = if lty.is_v128() { 16 } else if is_32 && lty.fits_32bit_word() { 4 } else { 8 }
+            let slot_al = if lty.is_v128() { 16 } else if is_32 && kbc_type_of_mir(lty) != K_TY_I64 { 4 } else { 8 }
+            let slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, slot_sz, slot_al, MK_RAW)
+            loc_slots.push(slot)
+            if pslots > 0 {
+                let is_arr_rec = lty.kind.tag() == MirTypeKind.MtRecord.tag()
+                    && mir_record_has_inline_array(m_arg, lty.name)
+                let pbuf_bytes = if is_arr_rec {
+                    mir_record_total_bytes_full(m_arg, lty.name, pslots, ptr_bytes)
+                } else {
+                    hdr_bytes + pslots * m_arg.pod_slot_stride(lty, ptr_bytes)
+                }
+                let pod_al = if is_arr_rec { mir_record_align_full(m_arg, lty.name, ptr_bytes) } else if is_32 { 4 } else { 8 }
+                let pbuf = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, pbuf_bytes, pod_al, MK_RAW)
+                loc_pod_bufs.push(pbuf)
+            } else {
+                loc_pod_bufs.push(-1)
+            }
+        }
+        li = mir_inc(li)
+    }
+    Ok(true)
+}
+
+/// Pre-allocates static `OP_STACK_SLOT` buffers in `bb0` for all freestanding POD, fixed-array, and SRET sites.
+pure fn kbc_fs_prealloc_site_slots(
+    m_arg MirModule,
+    mf MirFunc,
+    is_32 bool,
+    ptr_bytes int,
+    hdr_bytes int,
+    fn_sret_slots List[int],
+    inout fb KbcFnBuf,
+    inout site_slots List[int],
+    inout site_eslots List[int]
+) {
+    let pod_al = if is_32 { 4 } else { 8 }
+    var bi = 0
+    while bi < mf.blocks.len()
+        invariant bi >= 0
+    {
+        let blk = mf.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len()
+            invariant ii >= 0
+        {
+            let ins = blk.insts[ii]
+            if ins.op.tag() == MirOpKind.OpAllocRecord.tag() {
+                let nf = ins.args.len()
+                let aslots = if nf > 0 { nf } else { 1 }
+                let is_arr_rec = mir_record_has_inline_array(m_arg, ins.imm_str)
+                let rbytes = if is_arr_rec {
+                    mir_record_total_bytes_full(m_arg, ins.imm_str, nf, ptr_bytes)
+                } else {
+                    hdr_bytes + aslots * m_arg.pod_slot_stride(ins.ty, ptr_bytes)
+                }
+                let ral = if is_arr_rec { mir_record_align_full(m_arg, ins.imm_str, ptr_bytes) } else { pod_al }
+                let sv = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, rbytes, ral, MK_RAW)
+                site_slots.push(sv)
+                site_eslots.push(aslots)
+            } else if ins.op.match(MirOpKind.OpArrayRepeat | MirOpKind.OpArrayNew) {
+                let (atot, aal, _, _) = mir_fixed_array_layout(m_arg, ins.ty, ptr_bytes)
+                let slot_al = if aal >= ptr_bytes || atot < ptr_bytes { aal } else { ptr_bytes }
+                let sv = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, atot, slot_al, MK_RAW)
+                site_slots.push(sv)
+                site_eslots.push(0)
+            } else if ins.op.tag() == MirOpKind.OpArrayGet.tag() && ins.ty.is_fixed_array() {
+                let (atot, aal, _, _) = mir_fixed_array_layout(m_arg, ins.ty, ptr_bytes)
+                let slot_al = if aal >= ptr_bytes || atot < ptr_bytes { aal } else { ptr_bytes }
+                let sv = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, atot, slot_al, MK_RAW)
+                site_slots.push(sv)
+                site_eslots.push(0)
+            } else if ins.op.tag() == MirOpKind.OpArrayGet.tag() && ins.ty.kind.tag() == MirTypeKind.MtRecord.tag() {
+                let ridx = m_arg.find_record(ins.ty.name)
+                let nf = if ridx >= 0 && ridx < m_arg.records.len() { m_arg.records[ridx].field_tys.len() } else { 1 }
+                let rbytes = mir_record_total_bytes_full(m_arg, ins.ty.name, nf, ptr_bytes)
+                let ral = mir_record_align_full(m_arg, ins.ty.name, ptr_bytes)
+                let sv = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, rbytes, ral, MK_RAW)
+                site_slots.push(sv)
+                site_eslots.push(0)
+            } else if ins.op.tag() == MirOpKind.OpEnumNew.tag() {
+                let n_pay = ins.args.len()
+                if n_pay == 0 && ins.imm_int >= 0 && ins.imm_int < 256 {
+                    site_slots.push(-1)
+                    site_eslots.push(0)
+                } else {
+                    let mslots = m_arg.pod_slot_count(ins.ty)
+                    let eslots = if mslots > n_pay { mslots } else if n_pay > 0 { n_pay } else { 1 }
+                    let stride = m_arg.pod_slot_stride(ins.ty, ptr_bytes)
+                    let sv = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, hdr_bytes + eslots * stride, pod_al, MK_RAW)
+                    site_slots.push(sv)
+                    site_eslots.push(eslots)
+                }
+            } else if ins.op.tag() == MirOpKind.OpCall.tag()
+                && ins.imm_int >= 0 && ins.imm_int < fn_sret_slots.len() && ins.imm_int < m_arg.funcs.len()
+                && fn_sret_slots[ins.imm_int] > 0 {
+                let cslots = fn_sret_slots[ins.imm_int]
+                let crty = m_arg.funcs[ins.imm_int].ret_ty
+                let (sret_bytes, sret_al) = if crty.is_fixed_array() {
+                    let (atot, aal, _, _) = mir_fixed_array_layout(m_arg, crty, ptr_bytes)
+                    (atot, if aal >= ptr_bytes || atot < ptr_bytes { aal } else { ptr_bytes })
+                } else if crty.kind.tag() == MirTypeKind.MtRecord.tag()
+                    && mir_record_has_inline_array(m_arg, crty.name) {
+                    (
+                        mir_record_total_bytes_full(m_arg, crty.name, cslots, ptr_bytes),
+                        mir_record_align_full(m_arg, crty.name, ptr_bytes)
+                    )
+                } else {
+                    (hdr_bytes + cslots * m_arg.pod_slot_stride(crty, ptr_bytes), pod_al)
+                }
+                let sv = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, sret_bytes, sret_al, MK_RAW)
+                site_slots.push(sv)
+                site_eslots.push(cslots)
+            } else {
+                site_slots.push(-1)
+                site_eslots.push(0)
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+}
+
+/// Emits freestanding 64-bit `OpAllocRecord` (including inline `[T; N]` fields).
+pure fn kbc_fs_emit_alloc_record(
+    inout fb KbcFnBuf,
+    m MirModule,
+    mf MirFunc,
+    ins MirInst,
+    m2k List[int],
+    m2k_ty List[int],
+    m2k_mty List[MirType],
+    site_slot int
+) Result[int, Text] {
+    let nf = ins.args.len()
+    if nf > 128 || site_slot < 0 {
+        return Err("freestanding --no-runtime fail-closed: invalid OpAllocRecord stack slot in `" ++ mf.name ++ "`")
+    }
+    let ridx = m.find_record(ins.imm_str)
+    let has_arr = mir_record_has_inline_array(m, ins.imm_str)
+    var fi = 0
+    while fi < nf
+        invariant fi >= 0
+    {
+        let fv_raw = kbc_map_v(m2k, ins.args[fi].raw())
+        let fv_ty = kbc_map_v(m2k_ty, ins.args[fi].raw())
+        let fv_mty = kbc_map_mty(m2k_mty, ins.args[fi].raw())
+        let f_boff = mir_record_field_byte_offset(m, ins.imm_str, fi)
+        let ov = fb.const_int(K_TY_I64, f_boff)
+        let fptr = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, site_slot, ov, MK_A0_A1_VID)
+        var def_arr = false
+        var arr_ty = fv_mty
+        if ridx >= 0 && ridx < m.records.len() && fi >= 0 && fi < m.records[ridx].field_tys.len() {
+            let fty_def = m.records[ridx].field_tys[fi]
+            if fty_def.is_fixed_array() {
+                def_arr = true
+                arr_ty = fty_def
+            }
+        }
+        if def_arr || fv_mty.is_fixed_array() {
+            let src_p = KbcEmitter.coerce_val_mir(fb, fv_raw, fv_ty, fv_mty, K_TY_PTR)
+            let (atot, aal, _, _) = mir_fixed_array_layout(m, arr_ty, 8)
+            kbc_emit_copy_bytes_inline(fb, fptr, src_p, atot, aal, false)
+        } else {
+            let fv = KbcEmitter.coerce_to_i64_mir(fb, fv_raw, fv_ty, fv_mty)
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, fptr, fv, MK_A0_A1_VID)
+        }
+        fi = mir_inc(fi)
+    }
+    if nf == 0 {
+        let z64 = fb.const_int(K_TY_I64, 0)
+        let ov0 = fb.const_int(K_TY_I64, 32)
+        let fp0 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, site_slot, ov0, MK_A0_A1_VID)
+        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, fp0, z64, MK_A0_A1_VID)
+    }
+    let rec_tot = mir_record_total_bytes(m, ins.imm_str, nf)
+    let hdr_nf = if has_arr && rec_tot >= 32 { (rec_tot - 32) / 8 } else { nf }
+    fb.emit_rc_hdr32_val(site_slot, -1, hdr_nf, 0, 0)
+    Ok(site_slot)
+}
+
+/// Emits freestanding 32-bit MCU `OpLocalStore` (handling `MtArray` & inline-array POD records).
+pure fn kbc32_emit_local_store(
+    inout fb KbcFnBuf,
+    m MirModule,
+    mf MirFunc,
+    ins MirInst,
+    a0 int,
+    a0_ty int,
+    a0_mty MirType,
+    loc_slots List[int],
+    loc_pod_bufs List[int],
+    loc_pod_slots List[int]
+) Result[(int, int), Text] {
+    let lid = ins.local_id.raw()
+    let slot = kbc_map_v(loc_slots, lid)
+    let pbuf = if lid >= 0 && lid < loc_pod_bufs.len() { loc_pod_bufs[lid] } else { -1 }
+    let pslots = if lid >= 0 && lid < loc_pod_slots.len() { loc_pod_slots[lid] } else { 0 }
+    let lty = if lid >= 0 && lid < mf.locals.len() { mf.locals[lid].ty } else { ins.ty }
+    let is_enum = lty.kind.tag() == MirTypeKind.MtEnum.tag()
+    let is_arr_rec = lty.kind.tag() == MirTypeKind.MtRecord.tag() && mir_record_has_inline_array(m, lty.name)
+    let stride = m.pod_slot_stride(lty, 4)
+    if ins.ty.is_fixed_array() || lty.is_fixed_array() {
+        let arr_ty = if lty.is_fixed_array() { lty } else { ins.ty }
+        let src_p = fb.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+        let (atot, aal, _, _) = mir_fixed_array_layout(m, arr_ty, 4)
+        kbc_emit_copy_bytes_inline(fb, slot, src_p, atot, aal, true)
+    } else if pbuf >= 0 && pslots > 0 {
+        let src_p = fb.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+        if is_arr_rec {
+            kbc_emit_copy_record_inline(fb, pbuf, src_p, mir_record_total_bytes_full(m, lty.name, pslots, 4), true)
+        } else {
+            fb.emit_copy_pod_words_32(m, lty, pbuf, src_p, pslots, stride, is_enum)
+        }
+        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, pbuf, MK_A0_A1_VID)
+    } else if lid >= 0 && lid < mf.locals.len() && mf.locals[lid].is_inout && pslots > 0 {
+        let src_p = fb.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+        let dst_p = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 4, slot, 0, MK_A0_VID)
+        if is_arr_rec {
+            kbc_emit_copy_record_inline(fb, dst_p, src_p, mir_record_total_bytes_full(m, lty.name, pslots, 4), true)
+        } else {
+            fb.emit_copy_pod_words_32(m, lty, dst_p, src_p, pslots, stride, is_enum)
+        }
+    } else {
+        let lkty = kbc_type_of_mir(lty)
+        if lkty == K_TY_PTR {
+            let pv = fb.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, pv, MK_A0_A1_VID)
+        } else if lkty == K_TY_I64 {
+            let v64 = kbc_coerce_to_i64_mir(fb, a0, a0_ty, a0_mty)
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot, v64, MK_A0_A1_VID)
+        } else if lkty == K_TY_F32 {
+            let fv = kbc_coerce_to_float_kty(fb, a0, a0_ty, a0_mty, K_TY_F32)
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, fv, MK_A0_A1_VID)
+        } else if lkty == K_TY_F64 {
+            let fv = kbc_coerce_to_float_kty(fb, a0, a0_ty, a0_mty, K_TY_F64)
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, slot, fv, MK_A0_A1_VID)
+        } else {
+            let v32 = fb.coerce_to_i32_mir(a0, a0_ty, a0_mty)
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, v32, MK_A0_A1_VID)
+        }
+    }
+    Ok((0, K_TY_I32))
+}
+
+/// Emits freestanding 32-bit MCU `OpAllocRecord` (including inline `[T; N]` fields).
+pure fn kbc32_emit_alloc_record(
+    inout fb KbcFnBuf,
+    m MirModule,
+    mf MirFunc,
+    ins MirInst,
+    m2k List[int],
+    m2k_ty List[int],
+    m2k_mty List[MirType],
+    site_slot int
+) Result[(int, int), Text] {
+    let nf = ins.args.len()
+    if nf > 128 || site_slot < 0 {
+        return Err("freestanding32 fail-closed: invalid OpAllocRecord stack slot in `" ++ mf.name ++ "`")
+    }
+    let ridx = m.find_record(ins.imm_str)
+    let has_arr = mir_record_has_inline_array(m, ins.imm_str)
+    let stride = m.pod_slot_stride(ins.ty, 4)
+    var fi = 0
+    while fi < nf
+        invariant fi >= 0
+    {
+        let f_boff = if has_arr {
+            mir_record_field_byte_offset_full(m, ins.imm_str, fi, 4)
+        } else {
+            16 + fi * stride
+        }
+        let fv_raw = kbc_map_v(m2k, ins.args[fi].raw())
+        let fv_ty = kbc_map_v(m2k_ty, ins.args[fi].raw())
+        let fv_mty = kbc_map_mty(m2k_mty, ins.args[fi].raw())
+        var def_arr = false
+        var arr_ty = fv_mty
+        if ridx >= 0 && ridx < m.records.len() && fi >= 0 && fi < m.records[ridx].field_tys.len() {
+            let fty_def = m.records[ridx].field_tys[fi]
+            if fty_def.is_fixed_array() {
+                def_arr = true
+                arr_ty = fty_def
+            }
+        }
+        if def_arr || fv_mty.is_fixed_array() {
+            let src_p = fb.coerce_val_mir_32(fv_raw, fv_ty, fv_mty, K_TY_PTR)
+            let (atot, aal, _, _) = mir_fixed_array_layout(m, arr_ty, 4)
+            kbc_emit_copy_bytes_inline(fb, fb.ptr_off_32(site_slot, f_boff), src_p, atot, aal, true)
+        } else {
+            let f_kty = m.pod_field_kty_32(ins.ty, fi)
+            let f_al = if f_kty == K_TY_I64 { 8 } else { 4 }
+            let fv = fb.coerce_val_mir_32(fv_raw, fv_ty, fv_mty, f_kty)
+            fb.store_off_32(site_slot, f_boff, fv, f_al)
+        }
+        fi = mir_inc(fi)
+    }
+    if nf == 0 {
+        let z32 = fb.const_int(K_TY_I32, 0)
+        fb.store_off_32(site_slot, 16, z32, 4)
+    }
+    fb.emit_rc_hdr16_val(site_slot, -1, nf, 0, 0)
+    Ok((site_slot, K_TY_PTR))
+}
+
+/// Emits freestanding 32-bit MCU `OpFieldGet`, `OpFieldSet`, and `OpFieldAddr` (inline `[T; N]` aware).
+pure fn kbc32_emit_field_op(
+    inout fb KbcFnBuf,
+    m MirModule,
+    ins MirInst,
+    kty int,
+    a0 int,
+    a0_ty int,
+    a0_mty MirType,
+    a1 int,
+    a1_ty int,
+    a1_mty MirType
+) Result[(int, int), Text] {
+    if ins.imm_int < 0 || ins.imm_int > 100000 {
+        return Err("KBC32 freestanding error: field slot index out of range")
+    }
+    let base_p = fb.coerce_val_mir_32(a0, a0_ty, a0_mty, K_TY_PTR)
+    let f_boff = if mir_record_has_inline_array(m, a0_mty.name) {
+        mir_record_field_byte_offset_full(m, a0_mty.name, ins.imm_int, 4)
+    } else {
+        16 + ins.imm_int * m.pod_slot_stride(a0_mty, 4)
+    }
+    if ins.op.tag() == MirOpKind.OpFieldAddr.tag() {
+        return Ok((fb.ptr_off_32(base_p, f_boff), K_TY_PTR))
+    }
+    if ins.op.tag() == MirOpKind.OpFieldGet.tag() {
+        if ins.ty.is_fixed_array() {
+            return Ok((fb.ptr_off_32(base_p, f_boff), K_TY_PTR))
+        }
+        let f_kty = m.pod_field_kty_32(a0_mty, ins.imm_int)
+        let ld_ty = if kty == K_TY_VOID { f_kty } else { kty }
+        let f_al = if f_kty == K_TY_I64 { 8 } else { 4 }
+        let raw = fb.load_off_32(base_p, f_boff, f_kty, f_al)
+        return Ok((fb.coerce_val_mir_32(raw, f_kty, ins.ty, ld_ty), ld_ty))
+    }
+    discard kbc_require_cow_guard(ins.cow_guard, "OpFieldSet")?
+    if ins.ty.is_fixed_array() {
+        let src_p = fb.coerce_val_mir_32(a1, a1_ty, a1_mty, K_TY_PTR)
+        let (atot, aal, _, _) = mir_fixed_array_layout(m, ins.ty, 4)
+        kbc_emit_copy_bytes_inline(fb, fb.ptr_off_32(base_p, f_boff), src_p, atot, aal, true)
+    } else {
+        let f_kty = m.pod_field_kty_32(a0_mty, ins.imm_int)
+        let fv = fb.coerce_val_mir_32(a1, a1_ty, a1_mty, f_kty)
+        let f_al = if f_kty == K_TY_I64 { 8 } else { 4 }
+        fb.store_off_32(base_p, f_boff, fv, f_al)
+    }
+    Ok((0, K_TY_I32))
+}

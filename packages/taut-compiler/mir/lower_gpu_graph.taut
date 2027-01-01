@@ -36,7 +36,37 @@ impl AstLowerer {
     /// Lowers a function body, dispatching `@gpu.graph` host fusion before general block lowering.
     pure fn lower_fn_body_or_gpu_graph(inout self, d syntax.DeclNode) Result[MirValId, Text] {
         let fused_gpu = self.try_lower_gpu_graph_body(d)?
-        Ok(fused_gpu ?? self.lower_block_stmts_val(d.body, 0)?)
+        match fused_gpu {
+            Some(v) => { return Ok(v) }
+            None => {}
+        }
+        if self.cur_fn.ret_ty.is_fixed_array() && d.body.len() > 0 {
+            let last_sid = d.body[d.body.len() - 1]
+            let sidx = last_sid.raw() - 1
+            if sidx >= 0 && sidx < self.arena.stmts.len()
+                && self.arena.stmts[sidx].kind.tag() == syntax.StmtKind.StExpr.tag() {
+                let saved_scope = self.scope_env.len()
+                var i = 0
+                while i + 1 < d.body.len() {
+                    if self.cur_block_terminated() {
+                        self.restore_scope(saved_scope)
+                        return Ok(MirValId.none())
+                    }
+                    match self.lower_stmt(d.body[i], false, 0) {
+                        Ok(_) => {}
+                        Err(e) => {
+                            self.restore_scope(saved_scope)
+                            return Err(e)
+                        }
+                    }
+                    i = mir_inc(i)
+                }
+                let res = self.lower_expr_with_expected(self.arena.stmts[sidx].expr, self.cur_fn.ret_ty, 0)
+                self.restore_scope(saved_scope)
+                return res
+            }
+        }
+        self.lower_block_stmts_val(d.body, 0)
     }
 
     /// Registers a `type Name = Base [where ...]` (including `@distinct` & `@layout.niche` nominal types with 0-byte erasure).

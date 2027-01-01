@@ -929,8 +929,7 @@ pure fn mir_emit_f32_vec_chunk(
                 | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish
                 | MirOpKind.OpFloatFromInt | MirOpKind.OpTextFromFloat | MirOpKind.OpLocalAddr
                 | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
-                | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
-                | MirOpKind.OpClosureNew => {
+                | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat | MirOpKind.OpArrayGet | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => {
                 return (false, red_acc)
             }
         }
@@ -1081,8 +1080,7 @@ pure fn mir_try_vectorize_one_f32_loop(inout f MirFunc, hdr_bi int) bool {
                 | MirOpKind.OpBytesSet | MirOpKind.OpTrap | MirOpKind.OpTextSlice | MirOpKind.OpTbPushStr
                 | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpTextFromFloat | MirOpKind.OpLocalAddr
                 | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
-                | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
-                | MirOpKind.OpClosureNew => {
+                | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat | MirOpKind.OpArrayGet | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => {
                 return false
             }
         }

@@ -27,6 +27,9 @@ pure fn mir_record_has_v128(m MirModule, rec_name Text) bool {
 /// Computes exact byte offset from record base (`32B` header) for field `fidx`.
 /// Returns `32 + fidx * 8` identically for all non-V128 records; aligns 16-byte `V128` fields to 16B.
 pure fn mir_record_field_byte_offset(m MirModule, rec_name Text, fidx int) int {
+    if mir_record_has_inline_array(m, rec_name) {
+        return mir_record_field_byte_offset_full(m, rec_name, fidx, 8)
+    }
     if !mir_record_has_v128(m, rec_name) {
         return 32 + fidx * 8
     }
@@ -51,6 +54,9 @@ pure fn mir_record_field_byte_offset(m MirModule, rec_name Text, fidx int) int {
 
 /// Computes total allocation size in bytes (including `32B` RC header) for record `rec_name`.
 pure fn mir_record_total_bytes(m MirModule, rec_name Text, nf int) int {
+    if mir_record_has_inline_array(m, rec_name) {
+        return mir_record_total_bytes_full(m, rec_name, nf, 8)
+    }
     if !mir_record_has_v128(m, rec_name) {
         let slots = if nf > 0 { nf } else { 1 }
         return 32 + slots * 8
@@ -104,7 +110,7 @@ pure fn mir_alloc_rec_is_pod(m MirModule, ins MirInst) bool {
     if ftys.len() == 0 || ftys.len() > 8 || ftys.len() != ins.args.len() { return false }
     var i = 0
     while i < ftys.len() {
-        if ftys[i].is_rc_managed() { return false }
+        if ftys[i].is_rc_managed() || ftys[i].is_fixed_array() { return false }
         i = mir_inc(i)
     }
     true
@@ -1016,7 +1022,9 @@ pure fn mir_op_safe_for_hoisted_cow_container(op MirOpKind) bool {
             | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
             | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
             | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect
-            | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => false
+            | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew | MirOpKind.OpIntrin
+            | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat | MirOpKind.OpArrayGet | MirOpKind.OpArraySet
+            | MirOpKind.OpArrayElemAddr => false
     }
 }
 
@@ -1042,7 +1050,9 @@ pure fn mir_op_safe_for_hoisted_record_field(op MirOpKind) bool {
             | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked
             | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr
             | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack
-            | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew | MirOpKind.OpIntrin => false
+            | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew | MirOpKind.OpIntrin | MirOpKind.OpArrayNew
+            | MirOpKind.OpArrayRepeat | MirOpKind.OpArrayGet | MirOpKind.OpArraySet
+            | MirOpKind.OpArrayElemAddr => false
     }
 }
 
@@ -1079,7 +1089,9 @@ pure fn mir_op_is_heap_alloc(op MirOpKind) bool {
             | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast
             | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
             | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
-            | MirOpKind.OpCallIndirect | MirOpKind.OpVtableLoad | MirOpKind.OpIntrin => false
+            | MirOpKind.OpCallIndirect | MirOpKind.OpVtableLoad | MirOpKind.OpIntrin | MirOpKind.OpArrayNew
+            | MirOpKind.OpArrayRepeat | MirOpKind.OpArrayGet | MirOpKind.OpArraySet
+            | MirOpKind.OpArrayElemAddr => false
     }
 }
 

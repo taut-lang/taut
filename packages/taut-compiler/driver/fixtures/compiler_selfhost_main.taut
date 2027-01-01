@@ -50,6 +50,7 @@ import "../../comptime/expand_fmt_atoms.taut"
 import "../../comptime/expand_fmt.taut"
 import "../../mir/mir_ir.taut"
 import "../../mir/mir_intrin.taut"
+import "../../mir/mir_fixed_array.taut"
 import "../../mir/high_mir_meta.taut"
 import "../../mir/high_mir_pcc_types.taut"
 import "../../mir/high_mir_pcc_sym.taut"
@@ -74,6 +75,7 @@ import "../../mir/kbc_rt_abi.taut"
 import "../../mir/kbc_os_abi.taut"
 import "../../mir/kbc_os_sync_abi.taut"
 import "../../mir/kbc_emit.taut"
+import "../../mir/kbc_fixed_array.taut"
 import "../../mir/kbc_simd_emit.taut"
 import "../../mir/kbc_pkg_merge.taut"
 import "../../mir/derive_tier_plan.taut"
@@ -100,6 +102,7 @@ import "../../mir/d84_dyn_closure.taut"
 import "../../mir/d84_escape_promo.taut"
 import "../../mir/d84_stack_list_promo.taut"
 import "../../verify/types.taut"
+import "../../verify/fixed_array_verify.taut"
 import "../../verify/main_return.taut"
 import "../../verify/math_machine_bridge.taut"
 import "../../verify/zero_legacy_guard.taut"
@@ -512,7 +515,7 @@ pub fn main() int {
                 TyKind.TyText => MirType.text_ty()
                 TyKind.TyBytes => MirType.bytes_ty()
                 TyKind.TyDyn => MirType.dyn_ty(st.name)
-                TyKind.TyUnknown | TyKind.TyUnit | TyKind.TyList | TyKind.TyOption | TyKind.TyResult
+                TyKind.TyUnknown | TyKind.TyUnit | TyKind.TyList | TyKind.TyArray | TyKind.TyOption | TyKind.TyResult
                     | TyKind.TyRecord | TyKind.TyEnum | TyKind.TyDistinct | TyKind.TyFn | TyKind.TyTuple
                     | TyKind.TyError => MirType.unit()
             }

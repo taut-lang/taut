@@ -249,6 +249,9 @@ impl AstLowerer {
     pure fn lower_list_lit_expr(inout self, eid syntax.ExprId, e syntax.ExprNode, depth int) Result[MirValId, Text] {
         var elems List[MirValId] = []
         let hty = self.hint_expr_type(eid)
+        if self.has_hir && hty.kind.tag() == MirTypeKind.MtArray.tag() {
+            return self.lower_fixed_array_lit_expr(e, hty, depth)
+        }
         var elem_name = if self.has_hir && hty.kind.tag() == MirTypeKind.MtList.tag() && !hty.elem_name.is_empty() {
             hty.elem_name
         } else {
@@ -317,6 +320,9 @@ impl AstLowerer {
         }
         let idx = self.lower_expr(e.rhs, mir_inc(depth))?
         match self.try_lower_span_index(eid, base, idx)? { Some(v) => { return Ok(v) }, None => {} }
+        if bty.kind.tag() == MirTypeKind.MtArray.tag() {
+            return self.lower_array_index_get(eid, base, bty, idx)
+        }
         if bty.kind.tag() == MirTypeKind.MtBytes.tag() {
             let dst = self.fresh_val(MirType.uint8())
             var ins = MirInst.make(dst, MirOpKind.OpBytesGet, MirType.uint8())
@@ -764,6 +770,14 @@ impl AstLowerer {
         let fm_v = self.try_lower_enum_or_float_method(recv, rty, method_name, arg_vals)
         if fm_v.is_some() {
             return Ok(fm_v)
+        }
+        if rty.kind.tag() == MirTypeKind.MtArray.tag() {
+            if method_name == "len" && arg_vals.len() == 0 {
+                return Ok(self.emit_const_int(rty.fixed_array_len()))
+            }
+            if method_name == "is_empty" && arg_vals.len() == 0 {
+                return Ok(self.emit_const_bool(rty.fixed_array_len() == 0))
+            }
         }
         if rty.kind.tag() == MirTypeKind.MtList.tag() {
             if method_name == "push" && arg_vals.len() == 1 {

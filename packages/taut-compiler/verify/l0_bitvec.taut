@@ -653,11 +653,11 @@ impl L0Verifier {
                     let f_is_int = fty.is_int_scalar() || is_scalar_int_type_head(f_under, types)
                     let f_is_i64 = (f_under == "Int" || f_under == "Int64")
                         || (f_under.is_empty() && fty.kind.match(TyKind.TyInt | TyKind.TyInt64))
-                    let f_el = if fty.kind.tag() == TyKind.TyList.tag() && fty.elem.raw() > 0 {
+                    let f_el = if fty.kind.match(TyKind.TyList | TyKind.TyArray) && fty.elem.raw() > 0 {
                         types.get(fty.elem).name
                     } else { "" }
                     let f_is_int_arr = fty.kind.tag() == TyKind.TyBytes.tag()
-                        || (fty.kind.tag() == TyKind.TyList.tag() && is_scalar_int_type_head(f_el, types))
+                        || (fty.kind.match(TyKind.TyList | TyKind.TyArray) && is_scalar_int_type_head(f_el, types))
                     let fo = float_ag_oblig_for_ast_type(arena, ftid, types, 0)
                     let f_is_float = fty.kind.is_float_scalar() || fo.active
                     if f_is_int || f_is_i64 || f_is_int_arr || f_is_float {
@@ -1024,7 +1024,7 @@ impl L0Verifier {
         if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
             let base_id = self.infer_l0_ty_id_binds(arena, en.lhs, types, bind_names, bind_tys, v_inc(depth))
             let base_ty = types.get(base_id)
-            if (base_ty.kind.tag() == TyKind.TyList.tag() || base_ty.name.match("Span" | "MutSpan"))
+            if (base_ty.kind.match(TyKind.TyList | TyKind.TyArray) || base_ty.name.match("Span" | "MutSpan"))
                 && base_ty.elem.raw() > 0 {
                 return base_ty.elem
             }

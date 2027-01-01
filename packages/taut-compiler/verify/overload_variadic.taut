@@ -706,7 +706,7 @@ impl Resolver {
                 || tgt_t.kind.tag() == TyKind.TyBytes.tag()
                 || tgt_t.kind.tag() == TyKind.TyText.tag()) {
             tgt_id
-        } else if tgt_t.kind.tag() == TyKind.TyList.tag() {
+        } else if tgt_t.kind.match(TyKind.TyList | TyKind.TyArray) {
             tgt_t.elem
         } else if tgt_t.kind.tag() == TyKind.TyBytes.tag() {
             self.types.lookup_named_type("UInt8")

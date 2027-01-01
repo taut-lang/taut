@@ -404,6 +404,7 @@ impl AstLowerer {
         let alg_info = mir_parse_alg_type_name(tname, self.ptr_bits)
         if alg_info.is_some() { return alg_info.erased_ty }
         match self.try_resolve_ptr_or_span_name(tname) { Some(pt) => { return pt }, None => {} }
+        match self.try_resolve_array_type_name(tname, depth) { Some(aty) => { return aty }, None => {} }
         if tname == "Unit" || tname == "()" || tname.is_empty() {
             return MirType.unit()
         }
@@ -588,6 +589,9 @@ impl AstLowerer {
             var tty = MirType.tuple_ty(tn.args.len())
             tty.elem_name = b.finish()
             return tty
+        }
+        if tn.kind.tag() == syntax.TypeKind.TyArray.tag() {
+            return self.resolve_array_type_node(tn, depth)
         }
         if tn.name.match("List" | "Option" | "Result") && tn.args.len() > 0 {
             let inner = self.resolve_type_id(tn.args[0], mir_inc(depth))
@@ -859,6 +863,7 @@ impl AstLowerer {
                             var fi = 0
                             while fi < d.fields.len() {
                                 if !d.fields[fi].is_ghost {
+                                    discard self.validate_type_id_supported(d.fields[fi].ty)?
                                     fnames.push(d.fields[fi].name)
                                     ftys.push(self.resolve_type_id(d.fields[fi].ty, 0))
                                 }

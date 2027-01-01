@@ -148,6 +148,7 @@ pub enum TyKind {
     TyTuple    = 23
     TyError    = 24
     TyDyn      = 25
+    TyArray    = 26
 }
 
 @ffi.repr(u8)
@@ -353,7 +354,7 @@ impl TyKind {
         match self {
             TyInt | TyInt8 | TyInt16 | TyInt32 | TyInt64 | TyUInt8 | TyUInt16 | TyUInt32 | TyUInt64 => true
             TyUnknown | TyUnit | TyBool | TyFloat | TyFloat32 | TyText | TyBytes | TyList | TyOption | TyResult
-                | TyRecord | TyEnum | TyDistinct | TyFn | TyTuple | TyError | TyDyn => false
+                | TyRecord | TyEnum | TyDistinct | TyFn | TyTuple | TyError | TyDyn | TyArray => false
         }
     }
 
@@ -362,7 +363,7 @@ impl TyKind {
             TyFloat | TyFloat32 => true
             TyUnknown | TyUnit | TyBool | TyInt | TyInt8 | TyInt16 | TyInt32 | TyInt64 | TyUInt8 | TyUInt16
                 | TyUInt32 | TyUInt64 | TyText | TyBytes | TyList | TyOption | TyResult | TyRecord | TyEnum
-                | TyDistinct | TyFn | TyTuple | TyError | TyDyn => false
+                | TyDistinct | TyFn | TyTuple | TyError | TyDyn | TyArray => false
         }
     }
 }
@@ -420,6 +421,7 @@ impl Ty {
             TyTuple => if !self.name.is_empty() { self.name } else { "Tuple" }
             TyError => "<error>"
             TyDyn => if !self.name.is_empty() { self.name } else { "dyn" }
+            TyArray => if !self.name.is_empty() { self.name } else { "Array" }
         }
     }
 }
@@ -654,15 +656,10 @@ impl TypeTable {
                 if tn.name.match("Wrapping" | "Saturating" | "ModInt") { return self.lookup_alg_ast_type(arena, tn) }
                 self.lookup_named_type(tn.name)
             }
-            TyTuple => {
-                if tn.args.len() == 0 { return self.ty_unit() }
-                let e0 = if tn.args.len() >= 1 { self.lookup_ast_type(arena, tn.args[0], v_inc(depth)) } else { self.ty_unknown() }
-                let e1 = if tn.args.len() >= 2 { self.lookup_ast_type(arena, tn.args[1], v_inc(depth)) } else { self.ty_unknown() }
-                self.find_compound(TyKind.TyTuple, e0, e1)
-            }
+            TyTuple => self.lookup_ast_tuple_type(arena, tn, depth)
             TyArray => {
                 let el = if tn.args.len() >= 1 { self.lookup_ast_type(arena, tn.args[0], v_inc(depth)) } else { self.ty_unknown() }
-                self.find_compound(TyKind.TyList, el, self.ty_unknown())
+                self.lookup_ast_array_type(arena, tn, el)
             }
             TyDyn => self.find_dyn_ty(tn.name)
             TyFn | TyInferred => self.ty_unknown()

@@ -643,8 +643,8 @@ impl Resolver {
                 } else {
                     ("Any", self.types.ty_unknown())
                 }
-                let lk = self.eval_const_generic_arg_key(arena, tn.arr_len, subst) ?? "_"
-                let cid = self.types.intern_compound(TyKind.TyList, "Array", et, self.types.ty_unknown())
+                let (lk, n) = self.validate_fixed_array_len_expr(arena, tn.arr_len, subst, tn.span)
+                let cid = self.types.intern_array(et, n)
                 ("[" ++ ek ++ "; " ++ lk ++ "]", cid)
             }
             syntax.TypeKind.TyFn => ("Fn", self.types.intern_compound(TyKind.TyFn, "Fn", self.types.ty_unknown(), self.types.ty_unknown()))

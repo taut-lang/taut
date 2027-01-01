@@ -1095,6 +1095,8 @@ pure fn mir_match_clean_2blk_loop(
                 | MirOpKind.OpAllocRecord | MirOpKind.OpFieldSet | MirOpKind.OpLocalAddr
                 | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpTrap
                 | MirOpKind.OpBytesNew | MirOpKind.OpBytesPush | MirOpKind.OpBytesSet
+                | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat | MirOpKind.OpArraySet
+                | MirOpKind.OpArrayElemAddr
                 | MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal
         ) {
             return (false, -1, -1, -1)
@@ -1208,6 +1210,7 @@ pure fn mir_pair_v128_loads_in_fn(inout f MirFunc) {
                         if jins.op.match(
                             MirOpKind.OpCall | MirOpKind.OpCallIndirect | MirOpKind.OpListSet
                                 | MirOpKind.OpListPush | MirOpKind.OpLocalStore | MirOpKind.OpFieldSet
+                                | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr
                                 | MirOpKind.OpCowEnsureUnique | MirOpKind.OpTrap
                         ) {
                             break

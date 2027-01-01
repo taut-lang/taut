@@ -269,37 +269,7 @@ impl ComptimeContext {
     /// Returns true strictly if `name` is a known built-in primitive or declared record/enum/alias
     /// (excludes package/module aliases so `missing.type.size` and `x.as?(NotAType)` fail closed!).
     pure fn is_known_type_strict(self, name Text) bool {
-        let (head, _) = split_generic_type_parts(name)
-        if ct_canonical_prim_name(head).match(
-            "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
-                | "USize" | "Byte" | "CInt" | "CUInt" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
-                | "Bool" | "Char" | "Text" | "Bytes" | "Unit" | "Ptr" | "MutPtr" | "CStr" | "CVoid" | "List"
-                | "Option" | "Result" | "TextBuilder" | "Float32x4" | "Float32x8" | "Float64x4" | "Int32x4" | "Int64x4"
-                | "UInt8x16" | "TypeInfo" | "FnInfo" | "FieldInfo" | "ParamInfo" | "VariantInfo" | "AttrInfo"
-                | "TargetProfile"
-        ) {
-            return true
-        }
-        match head.rfind(".") {
-            Some(dot) => {
-                let qpkg = head[0..dot]
-                let leaf = head[ct_step_inc(dot)..head.len()]
-                match self.resolve_imported_pkg(qpkg) {
-                    Some(rp) => {
-                        return self.lookup_record_in_scope(rp, leaf).is_some()
-                            || self.lookup_enum_in_scope(rp, leaf).is_some()
-                            || self.lookup_alias_decl(head).is_some()
-                    }
-                    None => { return false }
-                }
-            }
-            None => {}
-        }
-        if self.lookup_record_in_scope("", head).is_some() || self.lookup_enum_in_scope("", head).is_some()
-            || self.lookup_alias_decl(head).is_some() {
-            return true
-        }
-        false
+        self.is_known_type_strict_d(name, 0)
     }
 
     pure fn resolve_imported_pkg_in_file(self, scope_pkg Text, scope_file Text, qpkg Text) Option[Text] {

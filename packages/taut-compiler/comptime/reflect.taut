@@ -317,11 +317,66 @@ impl ComptimeContext {
         if elem_ty.is_empty() || len_s.is_empty() {
             return None
         }
+        let c0 = len_s.byte_at(0)
+        if c0 < b'0' || c0 > b'9' {
+            return None
+        }
         let n = parse_int_lit_text(len_s)
         if n < 0 {
             return None
         }
         Some((elem_ty, n))
+    }
+
+    pure fn split_fixed_array_type_in_ctx(self, raw Text) Option[(Text, int)] {
+        match ComptimeContext.split_fixed_array_type(raw) {
+            Some(pair) => { return Some(pair) }
+            None => {}
+        }
+        let s = raw.trim()
+        if !s.starts_with("[") || !s.ends_with("]") || s.len() < 4 {
+            return None
+        }
+        let inner = s[1..(s.len() - 1)]
+        var depth = 0
+        var semi = -1
+        var i = 0
+        while i < inner.len() {
+            let ch = inner.byte_at(i)
+            if ch == b'[' || ch == b'(' {
+                depth = ct_step_inc(depth)
+            } else if ch == b']' || ch == b')' {
+                depth = ct_step_dec(depth)
+            } else if ch == b';' && depth == 0 {
+                semi = i
+                break
+            }
+            i = ct_step_inc(i)
+        }
+        if semi <= 0 {
+            return None
+        }
+        let elem_ty = inner[0..semi].trim()
+        let len_s = inner[ct_step_inc(semi)..inner.len()].trim()
+        if elem_ty.is_empty() || len_s.is_empty() {
+            return None
+        }
+        var ci = self.const_decls.len()
+        while ci > 0 {
+            ci = ct_step_dec(ci)
+            if self.const_decls[ci].name == len_s {
+                match self.get_decl(self.const_decls[ci].decl_id) {
+                    Some(cd) => {
+                        let cval = parse_int_lit_text(self.expr_to_str(cd.expr).trim())
+                        if cval >= 0 {
+                            return Some((elem_ty, cval))
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        None
     }
 
     pure fn compute_field_size_align_in_file(
@@ -335,7 +390,7 @@ impl ComptimeContext {
         if depth > 32 {
             return Err(ComptimeError.eval_err("cyclic or too-deep record layout for `" ++ raw_ty ++ "`", sp))
         }
-        match ComptimeContext.split_fixed_array_type(raw_ty) {
+        match self.split_fixed_array_type_in_ctx(raw_ty) {
             Some((elem_ty, count)) => {
                 let echain = self.resolve_alias_chain_in_file_checked(owner_pkg, owner_file, elem_ty, true, sp)?
                 let (esz, eal) = self.compute_field_size_align_in_file(
@@ -737,6 +792,34 @@ impl ComptimeContext {
         sp syntax.Span
     ) Result[TypeInfo, ComptimeError] {
         let name = chain.base_name
+        // 0. Fixed-size array type `[T; N]`: exact inline `N * stride` size & element alignment!
+        if self.split_fixed_array_type_in_ctx(name).is_some() {
+            let (asz, aal) = self.compute_field_size_align_in_file(
+                chain.owner_pkg,
+                chain.owner_file,
+                name,
+                sp,
+                0
+            )?
+            return Ok(TypeInfo {
+                    name = name
+                    kind = "Array"
+                    is_distinct = false
+                    is_comptime = false
+                    is_unit_enum = false
+                    repr_ty = ""
+                    type_params = []
+                    fields = []
+                    variants = []
+                    attrs = []
+                    where_clauses = []
+                    where_clauses_ast = []
+                    size = asz
+                    align = aal
+                    doc = ""
+                    span = SpanInfo.zero()
+            })
+        }
         var target_pkg = chain.owner_pkg
         var leaf_name = name
         var has_qualified = false
@@ -985,6 +1068,49 @@ impl ComptimeContext {
         while i > 0 {
             i = ct_step_dec(i)
             if self.alias_decls[i].name == name || self.alias_decls[i].name == leaf { return true }
+        }
+        false
+    }
+
+    pure fn is_known_type_strict_d(self, name Text, depth int) bool {
+        if depth > 24 {
+            return false
+        }
+        match self.split_fixed_array_type_in_ctx(name) {
+            Some((elem_ty, arr_n)) => {
+                return arr_n >= 1 && self.is_known_type_strict_d(elem_ty, ct_step_inc(depth))
+            }
+            None => {}
+        }
+        let (head, _) = split_generic_type_parts(name)
+        if ct_canonical_prim_name(head).match(
+            "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
+                | "USize" | "Byte" | "CInt" | "CUInt" | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
+                | "Bool" | "Char" | "Text" | "Bytes" | "Unit" | "Ptr" | "MutPtr" | "CStr" | "CVoid" | "List"
+                | "Option" | "Result" | "TextBuilder" | "Float32x4" | "Float32x8" | "Float64x4" | "Int32x4" | "Int64x4"
+                | "UInt8x16" | "TypeInfo" | "FnInfo" | "FieldInfo" | "ParamInfo" | "VariantInfo" | "AttrInfo"
+                | "TargetProfile"
+        ) {
+            return true
+        }
+        match head.rfind(".") {
+            Some(dot) => {
+                let qpkg = head[0..dot]
+                let leaf = head[ct_step_inc(dot)..head.len()]
+                match self.resolve_imported_pkg(qpkg) {
+                    Some(rp) => {
+                        return self.lookup_record_in_scope(rp, leaf).is_some()
+                            || self.lookup_enum_in_scope(rp, leaf).is_some()
+                            || self.lookup_alias_decl(head).is_some()
+                    }
+                    None => { return false }
+                }
+            }
+            None => {}
+        }
+        if self.lookup_record_in_scope("", head).is_some() || self.lookup_enum_in_scope("", head).is_some()
+            || self.lookup_alias_decl(head).is_some() {
+            return true
         }
         false
     }
