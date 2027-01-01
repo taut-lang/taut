@@ -557,7 +557,8 @@ pure fn std_shim_fs_posix_methods_src() Text {
     "    pub fn stat(path Text) FileMeta {\n"
         ++ "        let is_d = __mir_os_is_dir(path)\n        let is_f = __mir_os_is_file(path)\n"
         ++ "        var sz = 0\n        if is_f { var ok = false; let bs = __mir_os_read_file_bytes(path, ok); if ok { sz = bs.len() } }\n"
-        ++ "        FileMeta { exists = is_d || is_f, is_dir = is_d, is_file = is_f, size = sz, mtime_ms = 0 }\n    }\n"
+        ++ "        let mt_ns = if is_d || is_f { __mir_os_lstat_mtime_ns(path) } else { 0 }\n"
+        ++ "        FileMeta { exists = is_d || is_f, is_dir = is_d, is_file = is_f, size = sz, mtime_ms = mt_ns / 1000000 }\n    }\n"
         ++ "    pub fn lstat(path Text) Result[PosixStat, PosixError] {\n"
         ++ "        let m = __mir_os_lstat_mode(path)\n"
         ++ "        if m < 0 { return Err(PosixError { errno = 2, kind = 1 }) }\n"
@@ -565,7 +566,8 @@ pure fn std_shim_fs_posix_methods_src() Text {
         ++ "        let is_lnk = ftype == 40960\n"
         ++ "        let is_d = ftype == 16384\n"
         ++ "        let is_f = ftype == 32768\n"
-        ++ "        Ok(PosixStat { dev = 0, ino = 0, nlink = 1, mode = m, size = 0, atime_ns = 0, mtime_ns = 0, ctime_ns = 0, is_file = is_f, is_dir = is_d, is_symlink = is_lnk })\n"
+        ++ "        let mt_ns = __mir_os_lstat_mtime_ns(path)\n"
+        ++ "        Ok(PosixStat { dev = 0, ino = 0, nlink = 1, mode = m, size = 0, atime_ns = mt_ns, mtime_ns = mt_ns, ctime_ns = mt_ns, is_file = is_f, is_dir = is_d, is_symlink = is_lnk })\n"
         ++ "    }\n"
         ++ "    pub fn stat_posix(path Text) Result[PosixStat, PosixError] { fs.lstat(path) }\n"
         ++ "    pub fn rename(src Text, dst Text) bool { __mir_os_rename(src, dst) }\n"
@@ -579,7 +581,9 @@ pure fn std_shim_fs_posix_methods_src() Text {
         ++ "    pub fn close_fd(fd int) Result[int, PosixError] {\n"
         ++ "        if __mir_os_close_fd(fd) < 0 { Err(PosixError { errno = 9, kind = 1 }) } else { Ok(0) }\n"
         ++ "    }\n"
-        ++ "    pub fn utimensat(dir_fd int, path Text, atime_ns int, mtime_ns int, flags int) Result[int, PosixError] { Ok(0) }\n"
+        ++ "    pub fn utimensat(dir_fd int, path Text, atime_ns int, mtime_ns int, flags int) Result[int, PosixError] {\n"
+        ++ "        if __mir_os_utimensat(dir_fd, path, atime_ns, mtime_ns, flags) < 0 { Err(PosixError { errno = 22, kind = 8 }) } else { Ok(0) }\n"
+        ++ "    }\n"
 }
 
 pure fn std_shim_math_src(need_math bool, need_fft bool) Text {

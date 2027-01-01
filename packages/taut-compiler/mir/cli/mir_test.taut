@@ -2768,6 +2768,62 @@ pub fn main() int {
 }
 
 @test
+fn test_fs_utimensat_and_lstat_mtime_ns_native_roundtrip() {
+    // Regression: `fs.utimensat`, `fs.stat`, and `fs.stat_posix` in Pure-Taut MIR stdlib shims
+    // MUST emit real POSIX `utimensat` and `lstat` mtime_ns (not no-op `Ok(0)` / `mtime_ns = 0`),
+    // so self-hosted `CacheStore` LRU eviction and `Z3SlotPool` TTL lock recovery work accurately.
+    let src = """
+import std.os.fs
+
+pub fn main() int {
+    let p = "/tmp/taut_mir_os_utimensat_rt.txt"
+    let missing = "/tmp/taut_mir_os_utimensat_missing_999999.txt"
+    discard fs.remove_file(p)
+    discard fs.remove_file(missing)
+    if fs.write(p, "lru-ok").is_err() { return 1 }
+    let base_ns = 1700000000000000000
+    if fs.utimensat(fs.AT_FDCWD, p, base_ns, base_ns, 0).is_err() { return 2 }
+    let ps1 = match fs.stat_posix(p) { Ok(s) => s, Err(_) => { return 3 } }
+    if ps1.mtime_ns != base_ns { return 4 }
+    let st1 = fs.stat(p)
+    if st1.mtime_ms != 1700000000000 { return 5 }
+    if fs.utimensat(fs.AT_FDCWD, p, fs.UTIME_OMIT, fs.UTIME_OMIT, 0).is_err() { return 6 }
+    let ps2 = match fs.stat_posix(p) { Ok(s) => s, Err(_) => { return 7 } }
+    if ps2.mtime_ns != base_ns { return 8 }
+    if fs.utimensat(fs.AT_FDCWD, p, fs.UTIME_NOW, fs.UTIME_NOW, 0).is_err() { return 9 }
+    let ps3 = match fs.stat_posix(p) { Ok(s) => s, Err(_) => { return 10 } }
+    if ps3.mtime_ns <= base_ns { return 11 }
+    // Negative control: missing file MUST fail closed with Err!
+    if fs.utimensat(fs.AT_FDCWD, missing, base_ns, base_ns, 0).is_ok() { return 12 }
+    discard fs.remove_file(p)
+    0
+}
+"""
+    let m = match mir.AstLowerer.lower_source("fs_utimensat_native", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("fs_utimensat_native lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let dump = m.dump()
+    assert dump.contains("__mir_os_utimensat")
+    assert dump.contains("__mir_os_lstat_mtime_ns")
+    let kbc = match mir.KbcEmitter.new().emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("fs_utimensat_native emit err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, _) = run_kbc_native_for_test("fs_utimensat_native", kbc)
+    assert rc == 0
+}
+
+@test
 fn test_sprint_b_mir_niche_try_from_and_gpu_graph_host_fusion() {
     // 1. MIR `@layout.niche(0)` `AlignedAtomicAddr8.try_from(...)` MUST reject 0 (niche) & 4 (unaligned),
     //    and accept 16 (aligned non-zero), executing natively through KBC + Kova!

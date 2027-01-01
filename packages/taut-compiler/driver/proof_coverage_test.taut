@@ -886,12 +886,12 @@ pub pure fn unproved_pub(x int) int requires x >= 0 && x <= 100 { x + 1 }
 fn test_def243_lean_pin_promotes_l0_unsupported_but_rejects_refuted_and_safety_diags() {
     let root = cov_test_repo_root()
     let src = """
-pub pure fn opaque_u(x Int) Int { if x > 0 { x } else { 0 } }
+pub pure fn opaque_u(x int) int { if x > 0 { x } else { 0 } }
 
 // POS: Audited `@verify.lean` theorem on function whose `ensures` L0 escalates as Unsupported (`E0411`)
 // MUST classify as `ExternalLeanProved` (NOT demoted to `NeedsProofOrSpec`)!
 @verify.lean("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub pure fn lean_unsup_ok(x Int) Int
+pub pure fn lean_unsup_ok(x int) int
     requires x >= 0 && x <= 10
     ensures opaque_u(result) >= 0
 {
@@ -901,7 +901,7 @@ pub pure fn lean_unsup_ok(x Int) Int
 // NEG 1: Audited `@verify.lean` theorem on function whose `ensures` L0 genuinely REFUTES (`E0414`)
 // MUST still fail closed in `NeedsProofOrSpec`!
 @verify.lean("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub pure fn lean_refuted_neg(x Int) Int
+pub pure fn lean_refuted_neg(x int) int
     requires x >= 0 && x <= 10
     ensures x > 0 => result == 1
 {
@@ -911,7 +911,7 @@ pub pure fn lean_refuted_neg(x Int) Int
 // NEG 2: Audited `@verify.lean` theorem on `@mem.no_heap` fn violating E0701 MUST fail closed!
 @mem.no_heap
 @verify.lean("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub pure fn lean_noheap_viol_neg(x Int) Int
+pub pure fn lean_noheap_viol_neg(x int) int
     requires x >= 0 && x <= 10
     ensures result >= 0
 {
@@ -920,7 +920,7 @@ pub pure fn lean_noheap_viol_neg(x Int) Int
 }
 
 // NEG 3: Non-`@verify.lean` function with L0 `Unsupported` (`E0411`) MUST stay `NeedsProofOrSpec`!
-pub pure fn no_pin_unsup_neg(x Int) Int
+pub pure fn no_pin_unsup_neg(x int) int
     requires x >= 0 && x <= 10
     ensures opaque_u(result) >= 0
 {
@@ -1562,7 +1562,7 @@ attr lean_model(pin Text)
 
 // POS 0: Non-pure Unit runtime procedure with verified loop invariant, 0 diags, audited 0-sorry Lean theorem
 @lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub fn rt_pos_verified_unit(n Int)
+pub fn rt_pos_verified_unit(n int)
     requires n >= 0 && n <= 16
 {
     var i = 0
@@ -1575,15 +1575,15 @@ pub fn rt_pos_verified_unit(n Int)
 
 // NEG 1: `@lean_model` on `pure fn` MUST fail closed (pure fns must use `@verify.lean`)
 @lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub pure fn rt_neg_pure_rejected(x Int) Int { x }
+pub pure fn rt_neg_pure_rejected(x int) int { x }
 
 // NEG 2: `@lean_model` with missing theorem MUST fail closed (`BrokenExternalLeanPin`)
 @lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_does_not_exist")
-pub fn rt_neg_missing_thm(x Int) { let y = x; discard y }
+pub fn rt_neg_missing_thm(x int) { let y = x; discard y }
 
 // NEG 3: `@lean_model` with unproved conditionally-stalling loop (missing invariant) MUST fail closed (`NeedsInvariant`)
 @lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub fn rt_neg_unproved_loop(n Int)
+pub fn rt_neg_unproved_loop(n int)
     requires n >= 0 && n <= 16
 {
     var i = 0
@@ -1595,20 +1595,20 @@ pub fn rt_neg_unproved_loop(n Int)
 // NEG 4: `@lean_model` with `@mem.no_heap` violation MUST fail closed (`UnprovedObligation`)
 @mem.no_heap
 @lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub fn rt_neg_noheap_viol(x Int) {
+pub fn rt_neg_noheap_viol(x int) {
     let xs = [x]
     discard len(xs)
 }
 
 // NEG 5: `@lean_model` with `unsafe` block MUST fail closed (`UnsafeOrExtern`)
 @lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
-pub fn rt_neg_unsafe(x Int) {
+pub fn rt_neg_unsafe(x int) {
     unsafe { discard x }
 }
 
 // NEG 6: `@lean_model` with malformed missing `#theorem` MUST fail closed (`BrokenExternalLeanPin`)
 @lean_model("packages/taut-compiler/driver/proofs/lean4/DriverDdcMetatheory.lean")
-pub fn rt_neg_malformed(x Int) { let y = x; discard y }
+pub fn rt_neg_malformed(x int) { let y = x; discard y }
 """
     let cov = match ProofCoverageReporter.analyze_source("lean_model_controls.taut", src, root, false) {
         Ok(r) => r

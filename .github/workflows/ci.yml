@@ -360,7 +360,7 @@ jobs:
           key: taut-cache-v6-linux-pure-compiler-driver-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut') }}
 
   pure-taut-driver-gates-linux:
-    name: Pure-Taut Driver Gates C2/C3, Proof Coverage & DevLoop Suite (ubuntu-latest)
+    name: Pure-Taut Driver Gates C2/C3 & Proof Coverage Suite (ubuntu-latest)
     needs: [changes, bootstrap-s1-linux]
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest

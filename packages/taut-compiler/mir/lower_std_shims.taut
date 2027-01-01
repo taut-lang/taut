@@ -654,6 +654,8 @@ pure fn std_shim_fs_src() Text {
             ++ "    fn __mir_os_close_fd(fd int) int\n"
             ++ "    fn __mir_os_write_fd_bytes(fd int, data Bytes) int\n"
             ++ "    fn __mir_os_lstat_mode(path Text) int\n"
+            ++ "    fn __mir_os_lstat_mtime_ns(path Text) int\n"
+            ++ "    fn __mir_os_utimensat(dir_fd int, path Text, atime_ns int, mtime_ns int, flags int) int\n"
     )
     b.push(
         "}\n"

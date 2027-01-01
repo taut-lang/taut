@@ -5,7 +5,7 @@
 
 import std.text
 
-pub const KBC_OS_HELPER_COUNT int = 29
+pub const KBC_OS_HELPER_COUNT int = 30
 pub const KBC_OS_DATA_BLOB_COUNT int = 4
 
 pub record KbcOsSyms {
@@ -38,6 +38,7 @@ pub record KbcOsSyms {
     pub fchmod_idx       int
     pub lstat_idx        int
     pub setenv_idx       int
+    pub utimensat_idx    int
     pub cli_args_blob    int
     pub mode_rb_blob     int
     pub mode_wb_blob     int
@@ -96,6 +97,7 @@ impl KbcOsSyms {
         let i26 = mir_inc(i25)
         let i27 = mir_inc(i26)
         let i28 = mir_inc(i27)
+        let i29 = mir_inc(i28)
         let b0 = blob_base
         let b1 = mir_inc(b0)
         let b2 = mir_inc(b1)
@@ -136,6 +138,7 @@ impl KbcOsSyms {
             fchmod_idx = i26
             lstat_idx = i27
             setenv_idx = i28
+            utimensat_idx = i29
             cli_args_blob = cli_args_blob
             mode_rb_blob = b0
             mode_wb_blob = b1
@@ -191,6 +194,7 @@ impl KbcOsSyms {
             self.setenv_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "_putenv_s", [K_TY_PTR, K_TY_PTR], [K_TY_I32]), self.setenv_idx)
         } else {
             self.setenv_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "setenv", [K_TY_PTR, K_TY_PTR, K_TY_I32], [K_TY_I32]), self.setenv_idx)
+            self.utimensat_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "utimensat", [K_TY_I32, K_TY_PTR, K_TY_PTR, K_TY_I32], [K_TY_I32]), self.utimensat_idx)
         }
     }
 
@@ -256,6 +260,11 @@ impl KbcOsSyms {
             fbs.push(kbc_rt_extern_slot(self.setenv_idx, base_idx + 28, "_putenv_s", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
         } else {
             fbs.push(kbc_rt_extern_slot(self.setenv_idx, base_idx + 28, "setenv", [K_TY_PTR, K_TY_PTR, K_TY_I32], [K_TY_I32]))
+        }
+        if is_wasi || self.is_win {
+            fbs.push(KbcFnBuf.new_extern("__mir_os_utimensat_unused", [K_TY_I32, K_TY_PTR, K_TY_PTR, K_TY_I32], [K_TY_I32]))
+        } else {
+            fbs.push(kbc_rt_extern_slot(self.utimensat_idx, base_idx + 29, "utimensat", [K_TY_I32, K_TY_PTR, K_TY_PTR, K_TY_I32], [K_TY_I32]))
         }
     }
 }
@@ -787,6 +796,12 @@ pure fn kbc_emit_os_helper_for_target(
     if name == "__mir_os_write_fd_bytes" { return Ok(build_os_write_fd_bytes(os_rt.write_idx)) }
     if name == "__mir_os_lstat_mode" {
         return Ok(build_os_lstat_mode(os_rt.lstat_idx, os_rt.lstat_mode_off, os_rt.lstat_mode_u16))
+    }
+    if name == "__mir_os_lstat_mtime_ns" {
+        return Ok(build_os_lstat_mtime_ns(os_rt.lstat_idx, os_rt.is_linux, os_rt.is_win, is_wasi))
+    }
+    if name == "__mir_os_utimensat" {
+        return Ok(build_os_utimensat(os_rt.utimensat_idx, os_rt.is_linux, os_rt.is_win, is_wasi))
     }
     if name == "__mir_os_cell_rmw" { return Ok(build_os_cell_rmw()) }
     if name == "__mir_os_list_push_shared_i" { return Ok(build_os_list_push_shared_i(rt.list_push_idx)) }

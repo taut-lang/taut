@@ -247,6 +247,162 @@ pure fn build_os_lstat_mode(lstat_idx int, mode_off int, mode_is_u16 bool) KbcFn
     fb
 }
 
+/// Real POSIX `lstat(path, &st)` returning `st_mtime` in nanoseconds (`>= 0`) or `0` on error.
+pure fn build_os_lstat_mtime_ns(lstat_idx int, is_linux bool, is_win bool, is_wasi bool) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_os_lstat_mtime_ns", [K_TY_PTR], [K_TY_I64])
+    if is_win || is_wasi {
+        let z0 = fb.const_int(K_TY_I64, 0)
+        fb.emit_ret([z0])
+        return fb
+    }
+    let bb_ok = fb.alloc_bb()
+    let bb_err = fb.alloc_bb()
+    let st_buf = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 256, 8, MK_RAW)
+    let rc = fb.emit_call(lstat_idx, K_TY_I32, [0, st_buf])
+    let z32 = fb.const_int(K_TY_I32, 0)
+    let is_ok = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, rc, z32, MK_A0_A1_VID)
+    fb.emit_br(is_ok, bb_ok, [], bb_err, [])
+
+    fb.switch_to(bb_ok)
+    // Linux (x86_64 & aarch64): st_mtim = { tv_sec @ 88, tv_nsec @ 96 }.
+    // macOS (arm64 & x86_64 INODE64): st_mtimespec = { tv_sec @ 48, tv_nsec @ 56 }.
+    let sec_off = fb.const_int(K_TY_I64, if is_linux { 88 } else { 48 })
+    let nsec_off = fb.const_int(K_TY_I64, if is_linux { 96 } else { 56 })
+    let p_sec = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, st_buf, sec_off, MK_A0_A1_VID)
+    let p_nsec = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, st_buf, nsec_off, MK_A0_A1_VID)
+    let sec = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_sec, 0, MK_A0_VID)
+    let nsec = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, p_nsec, 0, MK_A0_VID)
+    let k1e9 = fb.const_int(K_TY_I64, 1000000000)
+    let sec_ns = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, sec, k1e9, MK_A0_A1_VID)
+    let tot = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, sec_ns, nsec, MK_A0_A1_VID)
+    fb.emit_ret([tot])
+
+    fb.switch_to(bb_err)
+    let z64 = fb.const_int(K_TY_I64, 0)
+    fb.emit_ret([z64])
+    fb
+}
+
+/// Decodes a portable Taut timestamp (`UTIME_OMIT = -1`, `UTIME_NOW = -2`, or epoch ns) into `struct timespec`.
+pure fn emit_os_fill_timespec(
+    inout fb KbcFnBuf,
+    ts_buf int,
+    sec_off int,
+    nsec_off int,
+    val_ns int,
+    os_omit int,
+    os_now int
+) {
+    let bb_omit = fb.alloc_bb()
+    let bb_chk_now = fb.alloc_bb()
+    let bb_now = fb.alloc_bb()
+    let bb_exact = fb.alloc_bb()
+    let bb_done = fb.alloc_bb()
+
+    let off_s = fb.const_int(K_TY_I64, sec_off)
+    let off_n = fb.const_int(K_TY_I64, nsec_off)
+    let p_sec = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ts_buf, off_s, MK_A0_A1_VID)
+    let p_nsec = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, ts_buf, off_n, MK_A0_A1_VID)
+    let z64 = fb.const_int(K_TY_I64, 0)
+    let tag_omit = fb.const_int(K_TY_I64, -1)
+    let is_omit = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, val_ns, tag_omit, MK_A0_A1_VID)
+    fb.emit_br(is_omit, bb_omit, [], bb_chk_now, [])
+
+    fb.switch_to(bb_omit)
+    let v_omit = fb.const_int(K_TY_I64, os_omit)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_sec, z64, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_nsec, v_omit, MK_A0_A1_VID)
+    fb.emit_jmp(bb_done, [])
+
+    fb.switch_to(bb_chk_now)
+    let tag_now = fb.const_int(K_TY_I64, -2)
+    let is_now = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, val_ns, tag_now, MK_A0_A1_VID)
+    fb.emit_br(is_now, bb_now, [], bb_exact, [])
+
+    fb.switch_to(bb_now)
+    let v_now = fb.const_int(K_TY_I64, os_now)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_sec, z64, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_nsec, v_now, MK_A0_A1_VID)
+    fb.emit_jmp(bb_done, [])
+
+    fb.switch_to(bb_exact)
+    let k1e9 = fb.const_int(K_TY_I64, 1000000000)
+    let sec = fb.emit(K_OP_SDIV, K_FLAG_NONE, K_TY_I64, 0, val_ns, k1e9, MK_A0_A1_VID)
+    let nsec = fb.emit(K_OP_SREM, K_FLAG_NONE, K_TY_I64, 0, val_ns, k1e9, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_sec, sec, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_nsec, nsec, MK_A0_A1_VID)
+    fb.emit_jmp(bb_done, [])
+
+    fb.switch_to(bb_done)
+}
+
+/// Real POSIX `utimensat(dir_fd, path, times[2], flags)` translating portable Taut sentinels/flags.
+pure fn build_os_utimensat(utimensat_idx int, is_linux bool, is_win bool, is_wasi bool) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined(
+        "__mir_os_utimensat",
+        [K_TY_I64, K_TY_PTR, K_TY_I64, K_TY_I64, K_TY_I64],
+        [K_TY_I64]
+    )
+    if is_win || is_wasi {
+        let z0 = fb.const_int(K_TY_I64, 0)
+        fb.emit_ret([z0])
+        return fb
+    }
+    let ts_buf = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 32, 8, MK_RAW)
+    // Linux: UTIME_OMIT = 0x3ffffffe (1073741822), UTIME_NOW = 0x3fffffff (1073741823).
+    // macOS: UTIME_OMIT = -2, UTIME_NOW = -1.
+    let os_omit = if is_linux { 1073741822 } else { -2 }
+    let os_now = if is_linux { 1073741823 } else { -1 }
+    emit_os_fill_timespec(fb, ts_buf, 0, 8, 2, os_omit, os_now)
+    emit_os_fill_timespec(fb, ts_buf, 16, 24, 3, os_omit, os_now)
+
+    let dfd32 = if is_linux {
+        fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, 0, 0, MK_A0_VID)
+    } else {
+        let bb_cwd = fb.alloc_bb()
+        let bb_raw = fb.alloc_bb()
+        let bb_djoin = fb.alloc_bb()
+        let v_dfd = fb.add_bb_param(bb_djoin, K_TY_I64)
+        let c_n100 = fb.const_int(K_TY_I64, -100)
+        let is_cwd = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, 0, c_n100, MK_A0_A1_VID)
+        fb.emit_br(is_cwd, bb_cwd, [], bb_raw, [])
+
+        fb.switch_to(bb_cwd)
+        let c_n2 = fb.const_int(K_TY_I64, -2)
+        fb.emit_jmp(bb_djoin, [c_n2])
+
+        fb.switch_to(bb_raw)
+        fb.emit_jmp(bb_djoin, [0])
+
+        fb.switch_to(bb_djoin)
+        fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, v_dfd, 0, MK_A0_VID)
+    }
+
+    let bb_nf = fb.alloc_bb()
+    let bb_nonf = fb.alloc_bb()
+    let bb_fjoin = fb.alloc_bb()
+    let v_fl = fb.add_bb_param(bb_fjoin, K_TY_I32)
+    let m1 = fb.const_int(K_TY_I64, 1)
+    let z64 = fb.const_int(K_TY_I64, 0)
+    let bit = fb.emit(K_OP_AND, K_FLAG_NONE, K_TY_I64, 0, 4, m1, MK_A0_A1_VID)
+    let has_nf = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, bit, z64, MK_A0_A1_VID)
+    fb.emit_br(has_nf, bb_nf, [], bb_nonf, [])
+
+    fb.switch_to(bb_nf)
+    let c_nf = fb.const_int(K_TY_I32, if is_linux { 256 } else { 32 })
+    fb.emit_jmp(bb_fjoin, [c_nf])
+
+    fb.switch_to(bb_nonf)
+    let c_z32 = fb.const_int(K_TY_I32, 0)
+    fb.emit_jmp(bb_fjoin, [c_z32])
+
+    fb.switch_to(bb_fjoin)
+    let rc32 = fb.emit_call(utimensat_idx, K_TY_I32, [dfd32, 1, ts_buf, v_fl])
+    let rc64 = fb.emit(K_OP_SEXT, K_FLAG_NONE, K_TY_I64, 0, rc32, 0, MK_A0_VID)
+    fb.emit_ret([rc64])
+    fb
+}
+
 /// Lists directory entry names (excluding `.` and `..`) into an RC-managed `List[Text]`.
 pure fn build_os_read_dir(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_read_dir", [K_TY_PTR], [K_TY_PTR])
