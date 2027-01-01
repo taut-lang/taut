@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   # Stage 1: Fast Linux & Windows packages (~1m; 100% Pure-Taut 1-hop rolling bootstrap, zero Rust Stage-0!)
-  # Consumes the SHA-256-pinned rolling Pure-Taut bootstrap seed (`taut-lang/taut@v0.9.0-seed` `bin/tautc`),
+  # Consumes the SHA-256-pinned rolling Pure-Taut bootstrap seed (`taut-lang/taut@v0.9.0-next.1` `bin/tautc`),
   # overlays latest `std/`, `api/`, and Pure-Taut `packages/`, and compiles standalone Pure-Taut
   # `bin/tautc[.exe]` + `bin/taut[.exe]` via Kova.
   build-nightly-fast:
@@ -339,7 +339,7 @@ jobs:
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA:0:12}"
-          NOTES="Rolling prebuilt 100% Pure-Taut \`tautc\` + \`taut\` binaries from \`main\` commit \`${GITHUB_SHA}\` (1-hop rolling Pure-Taut bootstrap, zero Rust Stage-0; seed: \`taut-lang/taut@v0.9.0-seed\`)."
+          NOTES="Rolling prebuilt 100% Pure-Taut \`tautc\` + \`taut\` binaries from \`main\` commit \`${GITHUB_SHA}\` (1-hop rolling Pure-Taut bootstrap, zero Rust Stage-0; seed: \`taut-lang/taut@v0.9.0-next.1\`)."
           if gh release view nightly >/dev/null 2>&1; then
             gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || true
             gh release edit nightly \
@@ -544,7 +544,7 @@ jobs:
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA:0:12}"
-          NOTES="Rolling prebuilt 100% Pure-Taut \`tautc\` + \`taut\` binaries from \`main\` commit \`${GITHUB_SHA}\` (1-hop rolling Pure-Taut bootstrap, zero Rust Stage-0; seed: \`taut-lang/taut@v0.9.0-seed\`)."
+          NOTES="Rolling prebuilt 100% Pure-Taut \`tautc\` + \`taut\` binaries from \`main\` commit \`${GITHUB_SHA}\` (1-hop rolling Pure-Taut bootstrap, zero Rust Stage-0; seed: \`taut-lang/taut@v0.9.0-next.1\`)."
           if gh release view nightly >/dev/null 2>&1; then
             gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || true
             gh release edit nightly \
