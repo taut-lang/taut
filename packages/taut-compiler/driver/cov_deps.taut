@@ -692,10 +692,12 @@ impl CompanionBuildHelper {
         var li = 0
         var has_dl = false
         var has_pthread = false
+        var has_m = false
         while li < opts.link_libs.len() {
             let lb = opts.link_libs[li]
             if lb == "dl" { has_dl = true }
             if lb == "pthread" { has_pthread = true }
+            if lb == "m" { has_m = true }
             cc_args.push("-l" ++ lb)
             li = d_inc(li)
         }
@@ -706,9 +708,12 @@ impl CompanionBuildHelper {
                 cc_args.push(opts.link_frameworks[fi])
                 fi = d_inc(fi)
             }
-        } else if target.ends_with("-linux") && opts.c_srcs.len() > 0 {
-            if !has_dl { cc_args.push("-ldl") }
-            if !has_pthread { cc_args.push("-lpthread") }
+        } else if target.ends_with("-linux") {
+            if !has_m { cc_args.push("-lm") }
+            if opts.c_srcs.len() > 0 {
+                if !has_dl { cc_args.push("-ldl") }
+                if !has_pthread { cc_args.push("-lpthread") }
+            }
         }
     }
 }

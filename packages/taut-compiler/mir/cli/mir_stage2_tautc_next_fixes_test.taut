@@ -1,0 +1,418 @@
+// packages/taut-compiler/mir/cli/mir_stage2_tautc_next_fixes_test.taut
+// FTDD Positive & Fail-Closed Negative E2E Regression Suite for all 8 Stage-2 `tautc-next` Fixes:
+//   1. Const float expression folding (`4.0 * PI * PI`, forward refs, f32/f64, cycle/div0 rejection)
+//   2. Scalar `Float.fma(b, c)` / `f32.fma` / `math.fma` -> `MiFma` -> KBC `Fma` (30) -> ARM64 `fmadd`
+//      + single-rounding exactness proof + `mir_verify` mixed-width fail-closed rejection
+//   3. Scalar float math methods (`exp`, `log`, `sqrt`, `sin`, `cos`, `abs`, `floor`, `ceil`, `round`,
+//      `pow`, `to_int`) across `float` (f64) and `f32`
+//   4. `math.round`, `math.bit_count`, `math.leading_zeros`, `math.trailing_zeros` under `--skip-verify`
+//   5. `wrapping { x.as!(int) }` non-trapping vs outside-`wrapping` trap + `Map[u64, u64]` open-addressing
+//   6. Wasm32 WASI Preview 1 `clock_time_get` (0 `gettimeofday` imports on `wasm32-wasi`)
+//   7. `if let Some(q)` / `if let Ok(v)` end-to-end MIR lowering & native execution
+//   8. `b"..."` (`ExByteStr`) -> `.rodata` `Span[UInt8]` (`.len()`, `.is_empty()`, `.as_ptr()`, `[i]`,
+//      0 heap allocations, `live_objects == 0`, fail-closed dynamic OOB trap)
+
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import taut_compiler.mir
+
+fn s2_find_kova() Text {
+    let env_bin = env.Env.get("TAUT_KOVA_BIN") ?? ""
+    if !env_bin.is_empty() && fs.is_file(env_bin) {
+        return env_bin
+    }
+    let kova_env = env.Env.get("KOVA_BIN") ?? ""
+    if !kova_env.is_empty() && fs.is_file(kova_env) {
+        return kova_env
+    }
+    "kova"
+}
+
+fn s2_detect_target() Text {
+    let ur = process.Process.spawn_capture("uname", ["-sm"])
+    let s = ur.stdout
+    let is_arm = s.contains("arm64") || s.contains("aarch64")
+    if s.contains("Darwin") {
+        if is_arm { "aarch64-macos" } else { "x86_64-macos" }
+    } else {
+        if is_arm { "aarch64-linux" } else { "x86_64-linux" }
+    }
+}
+
+fn s2_lower_and_emit_kbc(mod_name Text, src Text, target Text) (mir.MirModule, Bytes) {
+    var m = match mir.AstLowerer.lower_source(mod_name, src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower_source failed (" ++ mod_name ++ "): " ++ e)
+            assert false
+            mir.MirModule.new(mod_name)
+        }
+    }
+    match m.validate_ssa() {
+        Ok(_) => {}
+        Err(e) => {
+            io.println("validate_ssa failed (" ++ mod_name ++ "): " ++ e)
+            assert false
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    match planner.run_module(m) {
+        Ok(_) => {}
+        Err(e) => {
+            io.println("perceus failed (" ++ mod_name ++ "): " ++ e)
+            assert false
+        }
+    }
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module_for_target(m, target) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("emit_module_for_target failed (" ++ mod_name ++ "): " ++ e)
+            assert false
+            Bytes.with_capacity(0)
+        }
+    }
+    (m, kbc)
+}
+
+fn s2_run_kbc_native(tag Text, kbc Bytes) (int, Text) {
+    let kova = s2_find_kova()
+    assert kova == "kova" || fs.is_file(kova)
+    let target = s2_detect_target()
+    let base = "/tmp/taut_s2_exec_" ++ tag
+    let kbc_p = base ++ ".kbc"
+    let obj_p = base ++ ".o"
+    let bin_p = base ++ ".bin"
+    match fs.write_bytes(kbc_p, kbc) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    let kr = process.Process.spawn_capture(kova, ["compile", kbc_p, target, obj_p, "-O2"])
+    if !kr.is_ok() {
+        io.println("kova failed (" ++ tag ++ "): " ++ kr.stderr ++ kr.stdout)
+    }
+    assert kr.is_ok()
+    let cc_args = if target.ends_with("-linux") { [obj_p, "-o", bin_p, "-lm"] } else { [obj_p, "-o", bin_p] }
+    let lr = process.Process.spawn_capture("cc", cc_args)
+    if !lr.is_ok() {
+        io.println("cc failed (" ++ tag ++ "): " ++ lr.stderr ++ lr.stdout)
+    }
+    assert lr.is_ok()
+    let rr = process.Process.spawn_capture(bin_p, [])
+    discard fs.remove_file(kbc_p)
+    discard fs.remove_file(obj_p)
+    discard fs.remove_file(bin_p)
+    (rr.exit_code, rr.stdout)
+}
+
+fn s2_decode_kbc(tag Text, kbc Bytes) Text {
+    let kova = s2_find_kova()
+    let kbc_p = "/tmp/taut_s2_dec_" ++ tag ++ ".kbc"
+    match fs.write_bytes(kbc_p, kbc) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    let dr = process.Process.spawn_capture(kova, ["decode", kbc_p])
+    discard fs.remove_file(kbc_p)
+    assert dr.is_ok()
+    dr.stdout
+}
+
+fn s2_disasm_arm64(tag Text, kbc Bytes) Text {
+    let kova = s2_find_kova()
+    let kbc_p = "/tmp/taut_s2_dis_" ++ tag ++ ".kbc"
+    let obj_p = "/tmp/taut_s2_dis_" ++ tag ++ ".o"
+    match fs.write_bytes(kbc_p, kbc) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    let cr = process.Process.spawn_capture(kova, ["compile", kbc_p, "aarch64", obj_p, "-O2"])
+    discard fs.remove_file(kbc_p)
+    assert cr.is_ok()
+    let dr = process.Process.spawn_capture("objdump", ["-d", obj_p])
+    discard fs.remove_file(obj_p)
+    if !dr.is_ok() { return "" }
+    dr.stdout
+}
+
+@test
+fn test_fix1_const_float_folding_and_fail_closed_negatives() {
+    let pos_src = """
+const PI_VAL float = 3.141592653589793
+const SOLAR_MASS float = 4.0 * PI_VAL * PI_VAL
+const HALF_NEG float = -SOLAR_MASS / 2.0 + 1.5
+const FWD_A float = FWD_B * 2.0 + 1.0
+const FWD_B float = 2.5
+const SCALE_F32 f32 = 2.0f32 * 3.5f32
+
+pub fn main() int {
+    let diff = (SOLAR_MASS - (4.0 * 3.141592653589793 * 3.141592653589793)).abs()
+    assert diff == 0.0
+    assert (HALF_NEG - (-SOLAR_MASS / 2.0 + 1.5)).abs() == 0.0
+    assert FWD_A == 6.0
+    assert SCALE_F32 == 7.0f32
+    println("CONST_FLOAT_OK")
+    0
+}
+"""
+    let (_, kbc) = s2_lower_and_emit_kbc("fix1_const_float", pos_src, s2_detect_target())
+    let (rc, out) = s2_run_kbc_native("fix1_const_float", kbc)
+    assert rc == 0 && out.contains("CONST_FLOAT_OK")
+
+    // Negative 1: cyclic const float definitions MUST fail closed (no infinite recursion).
+    let neg_cycle = """
+const A float = B + 1.0
+const B float = A + 1.0
+pub fn main() int { A.to_int() }
+"""
+    match mir.AstLowerer.lower_source("fix1_cycle", neg_cycle) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("non-constant Float") }
+    }
+
+    // Negative 2: const float division by 0.0 MUST fail closed.
+    let neg_div0 = """
+const BAD float = 1.0 / 0.0
+pub fn main() int { BAD.to_int() }
+"""
+    match mir.AstLowerer.lower_source("fix1_div0", neg_div0) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("non-constant Float") }
+    }
+
+    // Negative 3: non-const function call in const float MUST fail closed.
+    let neg_call = """
+pure fn f() float { 1.0 }
+const BAD float = f()
+pub fn main() int { BAD.to_int() }
+"""
+    match mir.AstLowerer.lower_source("fix1_call", neg_call) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("non-constant Float") }
+    }
+}
+
+@test
+fn test_fix2_scalar_fma_single_rounding_arm64_fmadd_and_ssa_reject() {
+    let fma_src = """
+import std.math as math
+
+@ffi.export("taut_test_fma_f64")
+pub pure fn taut_test_fma_f64(a float, b float, c float) float {
+    a.fma(b, c)
+}
+
+@ffi.export("taut_test_fma_f32")
+pub pure fn taut_test_fma_f32(a f32, b f32, c f32) f32 {
+    a.fma(b, c)
+}
+
+pub fn main() int {
+    // IEEE-754 single-rounding proof: (1 + 2^-52) * (1 - 2^-52) + (-1) == -2^-104 != 0.0!
+    // Unfused `(a * b) + c` rounds `a * b` to `1.0`, yielding `0.0`.
+    let eps = float.from_bits(0x3cb0000000000000)
+    let a = 1.0 + eps
+    let b = 1.0 - eps
+    let exact = taut_test_fma_f64(a, b, -1.0)
+    assert exact != 0.0
+    assert exact < 0.0
+    let via_math = math.fma(a, b, -1.0)
+    assert exact.to_bits() == via_math.to_bits()
+    let f32_res = taut_test_fma_f32(2.0f32, 3.0f32, 4.0f32)
+    assert f32_res == 10.0f32
+    println("FMA_EXACT_OK")
+    0
+}
+"""
+    let (_, kbc) = s2_lower_and_emit_kbc("fix2_fma", fma_src, s2_detect_target())
+    let (rc, out) = s2_run_kbc_native("fix2_fma", kbc)
+    assert rc == 0 && out.contains("FMA_EXACT_OK")
+
+    // Verify ARM64 disassembly emits native hardware `fmadd` (no `bl _fma`).
+    let dis = s2_disasm_arm64("fix2_fma_dis", kbc)
+    if !dis.is_empty() {
+        assert dis.contains("fmadd")
+        assert !dis.contains("bl\t_fma") && !dis.contains("bl _fma")
+    }
+
+    // Negative control: forged mixed-width `MiFma(f64, f32, f64) -> f64` MUST fail `validate_ssa` & `KbcEmitter`.
+    var fm = mir.MirModule.new("forged_fma_mix")
+    var ff = mir.MirFunc.new(mir.MirFuncId.zero(), "bad_fma", mir.MirType.float64(), false)
+    let p0 = ff.alloc_val()
+    let p1 = ff.alloc_val()
+    let p2 = ff.alloc_val()
+    ff.params.push(mir.MirParam { name = "a", ty = mir.MirType.float64(), val = p0, is_inout = false })
+    ff.params.push(mir.MirParam { name = "b", ty = mir.MirType.float32(), val = p1, is_inout = false })
+    ff.params.push(mir.MirParam { name = "c", ty = mir.MirType.float64(), val = p2, is_inout = false })
+    let dst = ff.alloc_val()
+    var ins = mir.MirInst.make(dst, mir.MirOpKind.OpIntrin, mir.MirType.float64())
+    ins.imm_int = mir.MirIntrinKind.MiFma.tag().as(int)
+    ins.args = [p0, p1, p2]
+    ff.push_inst(mir.MirBlockId.entry(), ins)
+    ff.set_term(mir.MirBlockId.entry(), mir.MirTerm.ret(dst))
+    fm.funcs.push(ff)
+    let emitter_neg = mir.KbcEmitter.new()
+    match fm.validate_ssa() {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("OpIntrin") }
+    }
+    assert emitter_neg.emit_module(fm).is_err()
+}
+
+@test
+fn test_fix3_4_scalar_float_math_and_skip_verify_math_qual() {
+    let src = """
+import std.math as math
+
+pub fn main() int {
+    // IEEE-754 round-half-away-from-zero (distinct from rint ties-to-even AND from naive trunc(x+0.5)!)
+    let below_half = float.from_bits(0x3fdfffffffffffff)
+    assert math.round(below_half) == 0.0
+    assert math.round(0.5) == 1.0
+    assert math.round(-0.5) == -1.0
+    assert math.round(2.5) == 3.0
+    assert math.round(-2.5) == -3.0
+    assert (2.5).round().to_int() == 3
+    assert (-2.5).round().to_int() == -3
+    assert (2.5f32).round() == 3.0f32
+
+    // Transcendentals on f64 and f32
+    let e0 = (0.0).exp()
+    assert e0 == 1.0
+    let e1 = (1.0).exp()
+    assert (e1 - 2.718281828459045).abs() < 1e-12
+    assert (e1.log() - 1.0).abs() < 1e-12
+    assert (0.0f32).exp() == 1.0f32
+    assert (2.0).pow(10.0) == 1024.0
+    assert (0.0).sin() == 0.0
+    assert (0.0).cos() == 1.0
+
+    // Bit-manipulation builtins under --skip-verify (0 VerifiedHir)
+    assert math.bit_count(0x0f0f) == 8
+    assert math.leading_zeros(1) == 63
+    assert math.trailing_zeros(16) == 4
+    println("MATH_FLOAT_OK")
+    0
+}
+"""
+    let (_, kbc) = s2_lower_and_emit_kbc("fix34_math", src, s2_detect_target())
+    let (rc, out) = s2_run_kbc_native("fix34_math", kbc)
+    assert rc == 0 && out.contains("MATH_FLOAT_OK")
+}
+
+@test
+fn test_fix5_wrapping_as_bang_trap_control_and_int_keyed_map() {
+    let pos_src = """
+import std.collections as collections
+
+pub fn main() int {
+    let hi u64 = 0x8000000000000005u64
+    let signed_v = wrapping { hi.as!(int) }
+    assert signed_v < 0
+    let back u64 = wrapping { signed_v.as!(u64) }
+    assert back == hi
+
+    var m = collections.Map[u64, u64].with_capacity(128)
+    var i = 0
+    while i < 200 {
+        let k u64 = wrapping { (i.as!(u64) * 2654435761u64) ^ 0x9e3779b97f4a7c15u64 }
+        m.set(k, k ^ 0x55aa55aa55aa55aau64)
+        i += 1
+    }
+    assert m.len() == 200
+    var hits = 0
+    var j = 0
+    while j < 200 {
+        let k u64 = wrapping { (j.as!(u64) * 2654435761u64) ^ 0x9e3779b97f4a7c15u64 }
+        if let Some(v) = m.get(k) {
+            assert v == (k ^ 0x55aa55aa55aa55aau64)
+            hits += 1
+        }
+        j += 1
+    }
+    assert hits == 200
+    // Overwrite + remove
+    let k0 u64 = 0x9e3779b97f4a7c15u64
+    m.set(k0, 42u64)
+    if let Some(v0) = m.get(k0) {
+        assert v0 == 42u64
+    } else {
+        assert false
+    }
+    m.remove(k0)
+    assert !m.has(k0) && m.len() == 199
+    println("FIX5_MAP_WRAP_OK")
+    0
+}
+"""
+    let (_, kbc) = s2_lower_and_emit_kbc("fix5_pos", pos_src, s2_detect_target())
+    let (rc, out) = s2_run_kbc_native("fix5_pos", kbc)
+    assert rc == 0 && out.contains("FIX5_MAP_WRAP_OK")
+
+    // Negative control: OUTSIDE `wrapping`, `u64_hi.as!(int)` MUST still trap (non-zero exit)!
+    let neg_trap = """
+pub fn main() int {
+    let hi u64 = 0x8000000000000005u64
+    let bad = hi.as!(int)
+    if bad == 0 { 0 } else { 1 }
+}
+"""
+    let (_, kbc_neg) = s2_lower_and_emit_kbc("fix5_neg_trap", neg_trap, s2_detect_target())
+    let (rc_neg, _) = s2_run_kbc_native("fix5_neg_trap", kbc_neg)
+    assert rc_neg != 0
+}
+
+@test
+fn test_fix6_wasm32_wasi_clock_time_get_zero_gettimeofday() {
+    let src = """
+import std.time as time
+pub fn main() int {
+    let t0 = time.monotonic_ns()
+    let ms = time.monotonic_ms()
+    let inst = time.Instant.now()
+    if t0 >= 0 && ms >= 0 && inst.elapsed_ns() >= 0 { 0 } else { 1 }
+}
+"""
+    let (_, kbc) = s2_lower_and_emit_kbc("fix6_wasi_clock", src, "wasm32-wasi")
+    let kir = s2_decode_kbc("fix6_wasi_clock", kbc)
+    assert kir.contains("clock_time_get")
+    assert !kir.contains("gettimeofday")
+}
+
+@test
+fn test_fix8_byte_str_span_rodata_exec_and_oob_trap() {
+    let pos_src = """
+const HDR Span[u8] = b"KBC"
+
+pub fn main() int {
+    let p = b"hello"
+    assert p.len() == 5 && !p.as_ptr().is_null() && p[0] == 104u8 && p[4] == 111u8
+    let empty = b""
+    assert empty.is_empty() && empty.len() == 0
+    let pp = b"panic: ".as_ptr()
+    assert !pp.is_null()
+    assert HDR.len() == 3 && HDR[0] == 75u8 && HDR[1] == 66u8 && HDR[2] == 67u8
+    println("FIX8_BSTR_OK")
+    0
+}
+"""
+    let (_, kbc) = s2_lower_and_emit_kbc("fix8_bstr", pos_src, s2_detect_target())
+    let (rc, out) = s2_run_kbc_native("fix8_bstr", kbc)
+    assert rc == 0 && out.contains("FIX8_BSTR_OK")
+
+    // Negative control: unproved out-of-bounds `b"hello"[5]` MUST trap at runtime!
+    let neg_oob = """
+pub fn main() int {
+    let p = b"hello"
+    let i = 5
+    let b = p[i]
+    b.as(int)
+}
+"""
+    let (_, kbc_oob) = s2_lower_and_emit_kbc("fix8_bstr_oob", neg_oob, s2_detect_target())
+    let (rc_oob, _) = s2_run_kbc_native("fix8_bstr_oob", kbc_oob)
+    assert rc_oob != 0
+}

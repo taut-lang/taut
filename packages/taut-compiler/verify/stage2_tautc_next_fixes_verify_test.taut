@@ -1,0 +1,157 @@
+// packages/taut-compiler/verify/stage2_tautc_next_fixes_verify_test.taut
+// FTDD Positive & Fail-Closed Negative Regression Suite for Stage-2 `tautc-next` Verifier Fixes:
+//   - Fix 2/3/4: scalar float methods (`fma`, `exp`, `log`, `sin`, `cos`, `round`, `pow`, `to_int`)
+//     and `std.math.*` (`round`, `fma`, `bit_count`, `leading_zeros`, `trailing_zeros`) in `pure fn`
+//   - Fix 5: `wrapping { ... }` allows integer-to-integer `.as!` (outside `wrapping` still checked)
+//   - Fix 7: `if let Pat = expr { then } else { alt }` lexical binding scoping (then-only, zero E0201
+//     false positives, fail-closed E0201 in `else` and post-`if`, safe shadowing of outer bindings)
+//   - Fix 8: `b"..."` (`ExByteStr`) typed as `.rodata` `Span[UInt8]` with `.len()`, `.is_empty()`,
+//     `.as_ptr().is_null()`, exact literal length seeding (`p[0]` proved in-bounds, `p[5]` E0410)
+
+import std.testing
+
+fn assert_verify_ok(label Text, src Text) {
+    let res = PureVerifier.check_source(src, true)
+    let detail = if res.diagnostics.len() > 0 { " -> " ++ res.diagnostics[0].message } else { "" }
+    testing.assert_true(res.ok, label ++ " expected PASS" ++ detail)
+}
+
+fn assert_verify_has_code(label Text, src Text, code DiagCode) {
+    let res = PureVerifier.check_source(src, true)
+    testing.assert_true(!res.ok, label ++ " expected FAIL (false green)")
+    testing.assert_true(res.has_code(code), label ++ " expected expected diagnostic code")
+}
+
+@test
+fn test_fix7_if_let_scoping_positive_and_fail_closed_negatives() {
+    let pos_some = """
+pure fn lookup(k int) Option[int] {
+    if k > 0 { Some(k) } else { None }
+}
+pub pure fn run_some(x int) int {
+    var acc = 0
+    if let Some(q) = lookup(x) {
+        acc = q
+    }
+    acc
+}
+"""
+    assert_verify_ok("if let Some(q) positive", pos_some)
+
+    let pos_ok_and_else_if = """
+pure fn parse_v(x int) Result[int, Text] {
+    if x >= 0 { Ok(x) } else { Err("neg") }
+}
+pub pure fn run_res(x int) int {
+    if let Ok(v) = parse_v(x) {
+        v
+    } else if let Some(w) = Some(7) {
+        w
+    } else {
+        0
+    }
+}
+"""
+    assert_verify_ok("if let Ok(v) + else if let Some(w) positive", pos_ok_and_else_if)
+
+    // Negative 1: binding `q` MUST NOT be visible in the `else` branch (`E0201`).
+    let neg_else = """
+pure fn lookup(k int) Option[int] {
+    if k > 0 { Some(k) } else { None }
+}
+pub pure fn bad_else(x int) int {
+    if let Some(q) = lookup(x) {
+        q
+    } else {
+        q
+    }
+}
+"""
+    assert_verify_has_code("if let binding leaked into else", neg_else, DiagCode.E0201)
+
+    // Negative 2: binding `q` MUST NOT be visible after `if let` (`E0201`).
+    let neg_after = """
+pure fn lookup(k int) Option[int] {
+    if k > 0 { Some(k) } else { None }
+}
+pub pure fn bad_after(x int) int {
+    if let Some(q) = lookup(x) {
+        discard q
+    }
+    q
+}
+"""
+    assert_verify_has_code("if let binding leaked after if", neg_after, DiagCode.E0201)
+
+    // Negative 3: shadowing an outer bounded `x` inside `if let Some(x)` MUST NOT leak outer bounds.
+    let neg_shadow = """
+pure fn get_any() Option[int] { Some(999) }
+pub pure fn bad_shadow(xs List[int]) int
+    requires len(xs) == 4
+{
+    let i = 1
+    if let Some(i) = get_any() {
+        return xs[i]
+    }
+    xs[i]
+}
+"""
+    assert_verify_has_code("if let shadow must invalidate outer bounds", neg_shadow, DiagCode.E0410)
+}
+
+@test
+fn test_fix2_3_4_scalar_float_and_math_methods_in_pure_fn() {
+    let src = """
+import std.math as math
+pub pure fn kernel_f64(a float, b float, c float) float {
+    let f = a.fma(b, c)
+    let t = f.exp() + f.abs().log() + f.sin() + f.cos() + f.round()
+    let p = f.pow(2.0) + math.fma(a, b, c) + math.round(t)
+    p
+}
+pub pure fn kernel_f32(a f32, b f32, c f32) f32 {
+    let f = a.fma(b, c)
+    f.exp() + f.round()
+}
+pub pure fn kernel_bits(x int) int {
+    wrapping { math.bit_count(x) + math.leading_zeros(x) + math.trailing_zeros(x) + (1.5).to_int() }
+}
+"""
+    assert_verify_ok("scalar float fma/exp/round/to_int + math.bitops pure fn", src)
+}
+
+@test
+fn test_fix5_wrapping_as_bang_verifier_parity() {
+    let pos_wrap = """
+pub pure fn bits_to_i64(x u64) int {
+    wrapping { x.as!(int) }
+}
+"""
+    assert_verify_ok("wrapping { u64.as!(int) } accepted", pos_wrap)
+}
+
+@test
+fn test_fix8_byte_str_span_rodata_verify_positive_and_oob_negative() {
+    let pos_bstr = """
+pub pure fn check_bstr() int
+    ensures result >= 0 && result <= 255
+{
+    let p = b"hello"
+    assert p.len() == 5 && !p.as_ptr().is_null() && p[0] == 104u8
+    let empty = b""
+    assert empty.is_empty()
+    let ptr = b"panic: ".as_ptr()
+    assert !ptr.is_null()
+    p[0].as(int)
+}
+"""
+    assert_verify_ok("b\"hello\" Span[UInt8] positive verification", pos_bstr)
+
+    let neg_oob = """
+pub pure fn bad_bstr_oob() u8 {
+    let p = b"hello"
+    p[5]
+}
+"""
+    assert_verify_has_code("b\"hello\"[5] out-of-bounds must reject with E0410", neg_oob, DiagCode.E0410)
+}

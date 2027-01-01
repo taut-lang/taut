@@ -244,7 +244,7 @@ impl KbcOsSyms {
         } else {
             fbs.push(kbc_rt_extern_slot(self.uexit_idx, base_idx + 21, "_exit", [K_TY_I32], []))
         }
-        fbs.push(kbc_rt_extern_slot(self.gettimeofday_idx, base_idx + 22, "gettimeofday", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
+        fbs.push(kbc_clock_extern_slot(is_wasi, self.gettimeofday_idx, base_idx))
         if is_wasi {
             fbs.push(KbcFnBuf.new_extern("__mir_os_drain_fd_stub", [K_TY_I32], [K_TY_PTR]))
         } else {
@@ -789,8 +789,8 @@ pure fn kbc_emit_os_helper_for_target(
         })
     }
     if name == "__mir_os_random_bytes" { return Ok(build_os_random_bytes(rt, os_rt)) }
-    if name == "__mir_os_now_ms" { return Ok(build_os_now_ms(os_rt.gettimeofday_idx)) }
-    if name == "__mir_os_now_ns" { return Ok(build_os_now_ns(os_rt.gettimeofday_idx)) }
+    if name == "__mir_os_now_ms" { return Ok(build_os_now_ms_for_target(is_wasi, os_rt.gettimeofday_idx)) }
+    if name == "__mir_os_now_ns" { return Ok(build_os_now_ns_for_target(is_wasi, os_rt.gettimeofday_idx)) }
     if name == "__mir_os_open_fd" { return Ok(build_os_open_fd(os_rt.open_idx, os_rt.fchmod_idx, os_rt.is_linux)) }
     if name == "__mir_os_close_fd" { return Ok(build_os_close_fd(os_rt.close_idx)) }
     if name == "__mir_os_write_fd_bytes" { return Ok(build_os_write_fd_bytes(os_rt.write_idx)) }

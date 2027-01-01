@@ -162,6 +162,7 @@ pub enum MirIntrinKind {
     MiFtrunc = 115
     MiFrint = 116
     MiListDataPtr = 117
+    MiFma = 118
 }
 
 impl MirIntrinKind {
@@ -260,6 +261,7 @@ impl MirIntrinKind {
             115 => Some(MirIntrinKind.MiFtrunc)
             116 => Some(MirIntrinKind.MiFrint)
             117 => Some(MirIntrinKind.MiListDataPtr)
+            118 => Some(MirIntrinKind.MiFma)
             _ => None
         }
     }
@@ -302,7 +304,8 @@ impl MirIntrinKind {
                 | MirIntrinKind.MiSimdBytesCmpgtMask16 | MirIntrinKind.MiSimdF32x4Fma
                 | MirIntrinKind.MiSimdF32x4Select | MirIntrinKind.MiSimdF32x4Store
                 | MirIntrinKind.MiSimdF32x4BitSelect | MirIntrinKind.MiSimdF64x2Fma
-                | MirIntrinKind.MiSimdU8x16StoreBytes | MirIntrinKind.MiSimdU8x16SetLane => 3
+                | MirIntrinKind.MiSimdU8x16StoreBytes | MirIntrinKind.MiSimdU8x16SetLane
+                | MirIntrinKind.MiFma => 3
             MirIntrinKind.MiSimdF32x4New | MirIntrinKind.MiSimdI32x4New
                 | MirIntrinKind.MiF32SelectGt | MirIntrinKind.MiSimdF32x4SelectGt => 4
         }
@@ -345,7 +348,8 @@ impl MirIntrinKind {
                 | MirIntrinKind.MiBitRev | MirIntrinKind.MiBitBswap | MirIntrinKind.MiBitRotl
                 | MirIntrinKind.MiBitRotr | MirIntrinKind.MiFsqrt | MirIntrinKind.MiFsqrtNonneg
                 | MirIntrinKind.MiFabs | MirIntrinKind.MiFfloor | MirIntrinKind.MiFceil
-                | MirIntrinKind.MiFtrunc | MirIntrinKind.MiFrint | MirIntrinKind.MiListDataPtr => false
+                | MirIntrinKind.MiFtrunc | MirIntrinKind.MiFrint | MirIntrinKind.MiListDataPtr
+                | MirIntrinKind.MiFma => false
         }
     }
 
@@ -387,7 +391,8 @@ impl MirIntrinKind {
                 | MirIntrinKind.MiBitPopcnt | MirIntrinKind.MiBitRev | MirIntrinKind.MiBitBswap
                 | MirIntrinKind.MiBitRotl | MirIntrinKind.MiBitRotr | MirIntrinKind.MiFsqrt
                 | MirIntrinKind.MiFsqrtNonneg | MirIntrinKind.MiFabs | MirIntrinKind.MiFfloor
-                | MirIntrinKind.MiFceil | MirIntrinKind.MiFtrunc | MirIntrinKind.MiFrint => true
+                | MirIntrinKind.MiFceil | MirIntrinKind.MiFtrunc | MirIntrinKind.MiFrint
+                | MirIntrinKind.MiFma => true
         }
     }
 
@@ -429,7 +434,7 @@ impl MirIntrinKind {
                 | MirIntrinKind.MiAesImc | MirIntrinKind.MiClmulLo | MirIntrinKind.MiClmulHi
                 | MirIntrinKind.MiFsqrt | MirIntrinKind.MiFsqrtNonneg | MirIntrinKind.MiFabs
                 | MirIntrinKind.MiFfloor | MirIntrinKind.MiFceil | MirIntrinKind.MiFtrunc
-                | MirIntrinKind.MiFrint => true
+                | MirIntrinKind.MiFrint | MirIntrinKind.MiFma => true
         }
     }
 }
@@ -694,6 +699,13 @@ impl MirModule {
                 | MirIntrinKind.MiFrint => {
                 ins.cow_guard == MirCowGuard.CgNone && t0.is_float() && rty.is_float()
                     && t0.is_float32() == rty.is_float32()
+            }
+            MirIntrinKind.MiFma => {
+                ins.cow_guard == MirCowGuard.CgNone && t0.is_float() && t1.is_float() && t2.is_float()
+                    && rty.is_float()
+                    && t0.is_float32() == rty.is_float32()
+                    && t1.is_float32() == rty.is_float32()
+                    && t2.is_float32() == rty.is_float32()
             }
             MirIntrinKind.MiListDataPtr => {
                 ins.cow_guard == MirCowGuard.CgNone

@@ -126,9 +126,10 @@ pure fn module_key_default_alias(mod_key Text) Text {
 pure fn ws_count_newlines(s Text) int
     ensures result >= 0
 {
+    let slen = s.len()
     var n = 0
     var i = 0
-    while i < s.len()
+    while i < slen
         invariant i >= 0 && n >= 0
     {
         if s.byte_at(i) == b'\n' { n = d_inc(n) }

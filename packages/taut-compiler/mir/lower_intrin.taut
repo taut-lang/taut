@@ -43,25 +43,45 @@ impl AstLowerer {
         dst
     }
 
-    pure fn lower_float_static(inout self, type_name Text, method_name Text, arg_vals List[MirValId]) MirValId {
-        if arg_vals.len() != 1 {
-            return MirValId.none()
-        }
+    pure fn lower_float_static(
+        inout self,
+        type_name Text,
+        method_name Text,
+        arg_vals List[MirValId]
+    ) Result[MirValId, Text] {
         let cname = mir_canonical_prim_name(type_name)
         let fty = if cname == "Float32" { MirType.float32() } else { MirType.float64() }
+        if arg_vals.len() == 3 && method_name == "fma" {
+            let a = self.coerce_mir_float(arg_vals[0], fty)
+            let b = self.coerce_mir_float(arg_vals[1], fty)
+            let c = self.coerce_mir_float(arg_vals[2], fty)
+            return Ok(self.emit_mir_intrin(MirIntrinKind.MiFma, fty, [a, b, c], false, MirCowGuard.CgNone))
+        }
+        if arg_vals.len() == 2 {
+            if method_name.match("pow" | "atan2" | "copysign") {
+                return self.lower_float_libm_binary(method_name, arg_vals[0], arg_vals[1], fty)
+            }
+            if method_name.match("min" | "max") {
+                return Ok(self.lower_float_minmax_inline(arg_vals[0], arg_vals[1], fty, method_name == "max"))
+            }
+            return Ok(MirValId.none())
+        }
+        if arg_vals.len() != 1 {
+            return Ok(MirValId.none())
+        }
         if method_name == "from_int" {
             let dst = self.fresh_val(fty)
             var ins = MirInst.make(dst, MirOpKind.OpFloatFromInt, fty)
             ins.a0 = arg_vals[0]
             self.emit_inst(ins)
-            return dst
+            return Ok(dst)
         }
         if method_name == "parse_lossy" {
             let dst = self.fresh_val(fty)
             var ins = MirInst.make(dst, MirOpKind.OpFloatParse, fty)
             ins.a0 = arg_vals[0]
             self.emit_inst(ins)
-            return dst
+            return Ok(dst)
         }
         if method_name == "from_bits" {
             let dst = self.fresh_val(fty)
@@ -69,7 +89,7 @@ impl AstLowerer {
             var ins = MirInst.make(dst, op, fty)
             ins.a0 = arg_vals[0]
             self.emit_inst(ins)
-            return dst
+            return Ok(dst)
         }
         if method_name.match("sqrt" | "sqrt_nonnegative_float" | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint") {
             let xv = self.coerce_mir_float(arg_vals[0], fty)
@@ -80,9 +100,15 @@ impl AstLowerer {
             else if method_name == "ceil" { MirIntrinKind.MiFceil }
             else if method_name == "trunc" { MirIntrinKind.MiFtrunc }
             else { MirIntrinKind.MiFrint }
-            return self.emit_mir_intrin(k, fty, [xv], false, MirCowGuard.CgNone)
+            return Ok(self.emit_mir_intrin(k, fty, [xv], false, MirCowGuard.CgNone))
         }
-        MirValId.none()
+        if method_name == "round" {
+            return Ok(self.lower_float_round_inline(arg_vals[0], fty))
+        }
+        if method_name.match("exp" | "log" | "log2" | "log10" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan") {
+            return self.lower_float_libm_unary(method_name, arg_vals[0], fty)
+        }
+        Ok(MirValId.none())
     }
 
     /// Lowers scalar IEEE-754 hardware FP math calls (`sqrt_nonnegative_float`, `sqrt`, `math_sqrt`,
@@ -142,30 +168,6 @@ impl AstLowerer {
             return self.emit_mir_intrin(MirIntrinKind.MiFrint, xty, [x], false, MirCowGuard.CgNone)
         }
         MirValId.none()
-    }
-
-    pure fn try_lower_math_qual_call(
-        inout self,
-        mod_name Text,
-        fn_name Text,
-        arg_eids List[syntax.ExprId],
-        depth int
-    ) Result[Option[MirValId], Text] {
-        if (mod_name == "math" || self.import_alias_is_mod(mod_name, "std.math")) && arg_eids.len() == 1
-            && fn_name.match(
-            "sqrt_nonnegative_float" | "sqrt" | "math_sqrt" | "abs" | "fabs"
-                | "floor" | "ceil" | "trunc" | "rint"
-        ) {
-            let m_args = self.lower_expr_list(arg_eids, depth)?
-            if m_args.len() == 1 {
-                let mv = self.try_lower_scalar_fp_intrin(fn_name, m_args[0], true)
-                if mv.is_some() { return Ok(Some(mv)) }
-            }
-            if self.module.find_func(fn_name) >= 0 {
-                return Ok(Some(self.emit_direct_call(fn_name, m_args)?))
-            }
-        }
-        Ok(None)
     }
 
     pure fn lower_tuple_idx_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
@@ -638,19 +640,8 @@ impl AstLowerer {
             }
             return Ok(MirValId.none())
         }
-        if rty.is_float() && na == 0 {
-            if method_name == "sqrt" {
-                return Ok(self.emit_mir_intrin(MirIntrinKind.MiFsqrt, rty, [recv], false, MirCowGuard.CgNone))
-            }
-            if method_name.match("abs" | "floor" | "ceil" | "trunc" | "rint") {
-                let k = if method_name == "abs" { MirIntrinKind.MiFabs }
-                else if method_name == "floor" { MirIntrinKind.MiFfloor }
-                else if method_name == "ceil" { MirIntrinKind.MiFceil }
-                else if method_name == "trunc" { MirIntrinKind.MiFtrunc }
-                else { MirIntrinKind.MiFrint }
-                return Ok(self.emit_mir_intrin(k, rty, [recv], false, MirCowGuard.CgNone))
-            }
-            return Ok(MirValId.none())
+        if rty.is_float() {
+            return self.try_lower_float_instance_method(recv, rty, method_name, arg_vals)
         }
         if !rty.is_v128() {
             return Ok(MirValId.none())

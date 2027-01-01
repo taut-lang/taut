@@ -57,7 +57,7 @@ impl EffectAnalyzer {
             }
             syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat => "List"
             syntax.ExprKind.ExStr | syntax.ExprKind.ExFStr => "Text"
-            syntax.ExprKind.ExByteStr => "Bytes"
+            syntax.ExprKind.ExByteStr => "Span[UInt8]"
             syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping => {
                 self.infer_block_tail_ty(arena, en.stmts, fn_idx, env, nd)
             }

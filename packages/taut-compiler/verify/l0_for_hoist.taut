@@ -366,9 +366,35 @@ impl L0Verifier {
         if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
             return self.is_float_expr(arena, en.lhs, types, v_inc(depth))
         }
-        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
-            && en.text == "abs" && en.args.len() == 0 {
-            return self.is_float_expr(arena, en.lhs, types, v_inc(depth))
+        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+            if (en.args.len() == 0
+                    && en.text.match(
+                    "sqrt" | "abs" | "floor" | "ceil" | "trunc" | "rint" | "round"
+                        | "exp" | "log" | "log2" | "log10" | "sin" | "cos" | "tan"
+                        | "asin" | "acos" | "atan"
+            ))
+                || (en.args.len() == 1 && en.text.match("pow" | "min" | "max" | "copysign" | "atan2"))
+                || (en.args.len() == 2 && en.text == "fma") {
+                if self.is_float_expr(arena, en.lhs, types, v_inc(depth)) {
+                    return true
+                }
+            }
+            if (en.args.len() == 1
+                    && en.text.match(
+                    "sqrt" | "sqrt_nonnegative_float" | "fabs" | "floor" | "ceil" | "trunc" | "rint" | "round"
+                        | "exp" | "log" | "log2" | "log10" | "sin" | "cos" | "tan"
+                        | "asin" | "acos" | "atan" | "from_int" | "from_bits" | "parse_lossy"
+            ))
+                || (en.args.len() == 2 && en.text.match("pow" | "atan2" | "copysign"))
+                || (en.args.len() == 3 && en.text == "fma") {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                        && ln.text.match("math" | "float" | "Float" | "Float64" | "Float32" | "f64" | "f32") {
+                        return true
+                    }
+                    None => {}
+                }
+            }
         }
         if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
             match arena_get_expr(arena, en.lhs) {

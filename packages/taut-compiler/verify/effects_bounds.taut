@@ -455,7 +455,8 @@ pure fn effect_is_pure_math_mod_call(mod_nm Text, fn_nm Text) bool {
         "abs" | "fabs" | "min" | "max" | "clamp" | "sqrt" | "sqrt_nonnegative_float" | "math_sqrt"
             | "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2"
             | "floor" | "ceil" | "round" | "trunc" | "rint" | "pow" | "exp" | "log" | "log2" | "log10"
-            | "is_nan" | "is_finite"
+            | "fma" | "copysign" | "is_nan" | "is_finite" | "is_infinite"
+            | "bit_count" | "leading_zeros" | "trailing_zeros"
     )
 }
 
@@ -496,7 +497,9 @@ pure fn effect_is_pure_scalar_static_call(ty_nm Text, mname Text) bool {
     ) && mname.match(
         "parse" | "parse_lossy" | "from_bits" | "to_bits" | "from_int" | "from_text"
             | "try_from" | "from" | "from_u32" | "sqrt" | "sqrt_nonnegative_float"
-            | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
+            | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint" | "round"
+            | "exp" | "log" | "log2" | "log10" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"
+            | "atan2" | "pow" | "fma" | "copysign"
             | "min_value" | "max_value" | "zero" | "one" | "default" | "shift_mask"
     )
 }
@@ -1072,10 +1075,12 @@ impl EffectAnalyzer {
 pure fn effect_is_pure_builtin_method(mname Text) bool {
     mname.match("len" | "is_empty" | "is_some" | "is_none" | "is_ok" | "is_err" | "tag" | "raw" | "byte_at" |
         "starts_with" | "ends_with" | "contains" | "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg" |
-        "wrapping_as" | "saturating_add" | "saturating_sub" | "unwrap_or" | "is_finite" | "is_nan" | "total_cmp" |
+        "wrapping_as" | "saturating_add" | "saturating_sub" | "unwrap_or" | "is_finite" | "is_nan" | "is_infinite" | "total_cmp" |
         "get" | "get_or" | "pop" | "abs" | "min" | "max" | "clear" | "trim" | "as" | "as?" | "match" | "is_valid" | "is_dummy" |
         "is_zero" | "is_negative" | "is_positive" | "cmp" | "eq" | "to_int" | "to_text" | "to_bits" | "name" | "read" |
-        "read_volatile" | "write" | "write_volatile" | "as_ptr" | "add" | "offset_of")
+        "read_volatile" | "write" | "write_volatile" | "as_ptr" | "add" | "offset_of" |
+        "sqrt" | "floor" | "ceil" | "trunc" | "rint" | "round" | "exp" | "log" | "log2" | "log10" |
+        "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "pow" | "fma" | "copysign")
 }
 
 pure fn effect_is_upper_ascii(b int) bool {
@@ -1097,16 +1102,31 @@ impl Resolver {
         fn_name Text,
         arg_tys List[SemTypeId]
     ) Option[SemTypeId] {
-        if mod_name == "math" && arg_tys.len() == 1 {
+        if mod_name != "math" { return None }
+        if arg_tys.len() == 1 {
             let a0t = self.types.get(arg_tys[0])
-            if fn_name.match("sqrt_nonnegative_float" | "sqrt" | "math_sqrt" | "fabs" | "trunc" | "rint") {
+            if fn_name.match("bit_count" | "leading_zeros" | "trailing_zeros") {
+                return Some(self.types.ty_int())
+            }
+            if fn_name.match(
+                "sqrt_nonnegative_float" | "sqrt" | "math_sqrt" | "fabs" | "trunc" | "rint"
+                    | "exp" | "log" | "log2" | "log10" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"
+            ) {
                 return Some(if canonical_prim_type_name(a0t.name) == "Float32" { arg_tys[0] } else { self.types.ty_float() })
             }
-            if fn_name.match("abs" | "floor" | "ceil") {
+            if fn_name.match("abs" | "floor" | "ceil" | "round") {
                 return Some(
                     if a0t.kind.is_float_scalar() || a0t.is_int_scalar() { arg_tys[0] } else { self.types.ty_float() }
                 )
             }
+        }
+        if arg_tys.len() == 2 && fn_name.match("pow" | "atan2" | "copysign") {
+            let a0t = self.types.get(arg_tys[0])
+            return Some(if canonical_prim_type_name(a0t.name) == "Float32" { arg_tys[0] } else { self.types.ty_float() })
+        }
+        if arg_tys.len() == 3 && fn_name == "fma" {
+            let a0t = self.types.get(arg_tys[0])
+            return Some(if canonical_prim_type_name(a0t.name) == "Float32" { arg_tys[0] } else { self.types.ty_float() })
         }
         None
     }
@@ -1120,7 +1140,9 @@ impl Resolver {
         if (cname == "Float" || cname == "Float64")
             && method_name.match(
             "from_int" | "parse_lossy" | "from_bits" | "sqrt" | "sqrt_nonnegative_float"
-                | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
+                | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint" | "round"
+                | "exp" | "log" | "log2" | "log10" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"
+                | "atan2" | "pow" | "fma" | "copysign"
                 | "zero" | "one" | "default"
         ) {
             return Some(self.types.ty_float())
@@ -1138,7 +1160,9 @@ impl Resolver {
         if cname == "Float32"
             && method_name.match(
             "from_int" | "from_bits" | "parse_lossy" | "sqrt" | "sqrt_nonnegative_float"
-                | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint"
+                | "abs" | "fabs" | "floor" | "ceil" | "trunc" | "rint" | "round"
+                | "exp" | "log" | "log2" | "log10" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan"
+                | "atan2" | "pow" | "fma" | "copysign"
                 | "zero" | "one" | "default"
         ) {
             return Some(self.types.lookup_named_type("Float32"))

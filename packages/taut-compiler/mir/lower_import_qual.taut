@@ -728,6 +728,22 @@ pure fn build_maybe_print_stats_helper(
     fb
 }
 
+pure fn kbc_clock_extern_slot(is_wasi bool, gettimeofday_idx int, base_idx int) KbcFnBuf {
+    if is_wasi {
+        KbcFnBuf.new_extern("clock_time_get", [K_TY_I32, K_TY_I64, K_TY_PTR], [K_TY_I32])
+    } else {
+        kbc_rt_extern_slot(gettimeofday_idx, base_idx + 22, "gettimeofday", [K_TY_PTR, K_TY_PTR], [K_TY_I32])
+    }
+}
+
+pure fn build_os_now_ms_for_target(is_wasi bool, idx int) KbcFnBuf {
+    if is_wasi { build_wasi_os_now_ms(idx) } else { build_os_now_ms(idx) }
+}
+
+pure fn build_os_now_ns_for_target(is_wasi bool, idx int) KbcFnBuf {
+    if is_wasi { build_wasi_os_now_ns(idx) } else { build_os_now_ns(idx) }
+}
+
 impl KbcFnBuf {
     /// Emits a CFG-valid inline trap (`br i1 1, trap_bb, cont_bb; trap_bb: trap; cont_bb:`)
     /// so `K_OP_TRAP` is always a block terminator and `cont_bb` stays strictly dominated for any

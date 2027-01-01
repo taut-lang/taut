@@ -260,6 +260,258 @@ impl AstLowerer {
         Err("unsupported binary operator `@` (MatMul) in MIR lowerer")
     }
 
+    /// Lowers IEEE-754 round-half-away-from-zero (`round`) inline without libm (native + Wasm32 parity).
+    pure fn lower_float_round_inline(inout self, xv MirValId, fty MirType) MirValId {
+        let is_f32 = fty.is_float32()
+        let x = self.coerce_mir_float(xv, fty)
+        let tr = self.emit_mir_intrin(MirIntrinKind.MiFtrunc, fty, [x], false, MirCowGuard.CgNone)
+        let frac = self.fresh_val(fty)
+        var sub_i = MirInst.make(frac, MirOpKind.OpSub, fty)
+        sub_i.a0 = x
+        sub_i.a1 = tr
+        self.emit_inst(sub_i)
+        let half = self.emit_const_float_lit_typed("0.5", is_f32)
+        let neg_half = self.emit_const_float_lit_typed("-0.5", is_f32)
+        let one = self.emit_const_float_lit_typed("1.0", is_f32)
+        let ge_pos = self.fresh_val(MirType.bool_ty())
+        var c_pos = MirInst.make(ge_pos, MirOpKind.OpGe, MirType.bool_ty())
+        c_pos.a0 = frac
+        c_pos.a1 = half
+        self.emit_inst(c_pos)
+        let pos_bb = self.fresh_block("fround_pos")
+        let chk_neg_bb = self.fresh_block("fround_chk_neg")
+        let neg_bb = self.fresh_block("fround_neg")
+        let merge_bb = self.fresh_block("fround_merge")
+        let res_p = self.cur_fn.add_block_param(merge_bb, fty)
+        while self.val_tys.len() <= res_p.raw() {
+            self.val_tys.push(fty)
+        }
+        self.val_tys[res_p.raw()] = fty
+        self.emit_term(MirTerm.branch(ge_pos, pos_bb, [], chk_neg_bb, []))
+        self.cur_bb = pos_bb
+        let up_v = self.fresh_val(fty)
+        var add_i = MirInst.make(up_v, MirOpKind.OpAdd, fty)
+        add_i.a0 = tr
+        add_i.a1 = one
+        self.emit_inst(add_i)
+        self.emit_term(MirTerm.jump(merge_bb, [up_v]))
+        self.cur_bb = chk_neg_bb
+        let le_neg = self.fresh_val(MirType.bool_ty())
+        var c_neg = MirInst.make(le_neg, MirOpKind.OpLe, MirType.bool_ty())
+        c_neg.a0 = frac
+        c_neg.a1 = neg_half
+        self.emit_inst(c_neg)
+        self.emit_term(MirTerm.branch(le_neg, neg_bb, [], merge_bb, [tr]))
+        self.cur_bb = neg_bb
+        let dn_v = self.fresh_val(fty)
+        var dn_i = MirInst.make(dn_v, MirOpKind.OpSub, fty)
+        dn_i.a0 = tr
+        dn_i.a1 = one
+        self.emit_inst(dn_i)
+        self.emit_term(MirTerm.jump(merge_bb, [dn_v]))
+        self.cur_bb = merge_bb
+        res_p
+    }
+
+    pure fn lower_float_minmax_inline(
+        inout self,
+        xv MirValId,
+        yv MirValId,
+        fty MirType,
+        is_max bool
+    ) MirValId {
+        let a = self.coerce_mir_float(xv, fty)
+        let b = self.coerce_mir_float(yv, fty)
+        let cond = self.fresh_val(MirType.bool_ty())
+        var cmp = MirInst.make(cond, if is_max { MirOpKind.OpGt } else { MirOpKind.OpLt }, MirType.bool_ty())
+        cmp.a0 = a
+        cmp.a1 = b
+        self.emit_inst(cmp)
+        let m_bb = self.fresh_block("fmm_merge")
+        let res_p = self.cur_fn.add_block_param(m_bb, fty)
+        while self.val_tys.len() <= res_p.raw() {
+            self.val_tys.push(fty)
+        }
+        self.val_tys[res_p.raw()] = fty
+        self.emit_term(MirTerm.branch(cond, m_bb, [a], m_bb, [b]))
+        self.cur_bb = m_bb
+        res_p
+    }
+
+    pure fn lower_float_libm_unary(
+        inout self,
+        base_name Text,
+        xv MirValId,
+        fty MirType
+    ) Result[MirValId, Text] {
+        let sym = if fty.is_float32() { base_name ++ "f" } else { base_name }
+        let callee = self.ensure_libc_extern_fn(sym, [fty], fty)
+        self.emit_direct_call(callee, [self.coerce_mir_float(xv, fty)])
+    }
+
+    pure fn lower_float_libm_binary(
+        inout self,
+        base_name Text,
+        xv MirValId,
+        yv MirValId,
+        fty MirType
+    ) Result[MirValId, Text] {
+        let sym = if fty.is_float32() { base_name ++ "f" } else { base_name }
+        let callee = self.ensure_libc_extern_fn(sym, [fty, fty], fty)
+        self.emit_direct_call(callee, [self.coerce_mir_float(xv, fty), self.coerce_mir_float(yv, fty)])
+    }
+
+    pure fn emit_const_float_binding(inout self, cb ConstBinding) MirValId {
+        if cb.str_val == "__mir_f64_bits__" {
+            let bv = self.emit_const_int_typed(cb.val, MirType.int64())
+            let dst = self.fresh_val(MirType.float64())
+            var cp = MirInst.make(dst, MirOpKind.OpCopy, MirType.float64())
+            cp.a0 = bv
+            self.emit_inst(cp)
+            return dst
+        }
+        if cb.str_val == "__mir_f32_bits__" {
+            let bv = self.emit_const_int_typed(cb.val, MirType.int64())
+            let dst = self.fresh_val(MirType.float32())
+            var cp = MirInst.make(dst, MirOpKind.OpFloatFromF32Bits, MirType.float32())
+            cp.a0 = bv
+            self.emit_inst(cp)
+            return dst
+        }
+        self.emit_const_float_lit_typed(cb.str_val, cb.ty.is_float32())
+    }
+
+    pure fn try_lower_float_instance_method(
+        inout self,
+        recv MirValId,
+        rty MirType,
+        method_name Text,
+        arg_vals List[MirValId]
+    ) Result[MirValId, Text] {
+        let na = arg_vals.len()
+        if na == 0 {
+            if method_name == "sqrt" {
+                return Ok(self.emit_mir_intrin(MirIntrinKind.MiFsqrt, rty, [recv], false, MirCowGuard.CgNone))
+            }
+            if method_name.match("abs" | "floor" | "ceil" | "trunc" | "rint") {
+                let k = if method_name == "abs" { MirIntrinKind.MiFabs }
+                else if method_name == "floor" { MirIntrinKind.MiFfloor }
+                else if method_name == "ceil" { MirIntrinKind.MiFceil }
+                else if method_name == "trunc" { MirIntrinKind.MiFtrunc }
+                else { MirIntrinKind.MiFrint }
+                return Ok(self.emit_mir_intrin(k, rty, [recv], false, MirCowGuard.CgNone))
+            }
+            if method_name == "round" { return Ok(self.lower_float_round_inline(recv, rty)) }
+            if method_name.match("exp" | "log" | "log2" | "log10" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan") {
+                return self.lower_float_libm_unary(method_name, recv, rty)
+            }
+        } else if na == 1 {
+            if method_name.match("pow" | "atan2" | "copysign") {
+                return self.lower_float_libm_binary(method_name, recv, arg_vals[0], rty)
+            }
+            if method_name.match("min" | "max") {
+                return Ok(self.lower_float_minmax_inline(recv, arg_vals[0], rty, method_name == "max"))
+            }
+        } else if na == 2 && method_name == "fma" {
+            let fb_v = self.coerce_mir_float(arg_vals[0], rty)
+            let fc = self.coerce_mir_float(arg_vals[1], rty)
+            return Ok(self.emit_mir_intrin(MirIntrinKind.MiFma, rty, [recv, fb_v, fc], false, MirCowGuard.CgNone))
+        }
+        Ok(MirValId.none())
+    }
+
+    pure fn try_lower_math_qual_call(
+        inout self,
+        mod_name Text,
+        fn_name Text,
+        arg_eids List[syntax.ExprId],
+        depth int
+    ) Result[Option[MirValId], Text] {
+        if mod_name != "math" && !self.import_alias_is_mod(mod_name, "std.math") {
+            return Ok(None)
+        }
+        if arg_eids.len() == 1 {
+            if fn_name.match(
+                "sqrt_nonnegative_float" | "sqrt" | "math_sqrt" | "abs" | "fabs"
+                    | "floor" | "ceil" | "trunc" | "rint"
+            ) {
+                let m_args = self.lower_expr_list(arg_eids, depth)?
+                if m_args.len() == 1 {
+                    let mv = self.try_lower_scalar_fp_intrin(fn_name, m_args[0], true)
+                    if mv.is_some() { return Ok(Some(mv)) }
+                }
+                if self.module.find_func(fn_name) >= 0 {
+                    return Ok(Some(self.emit_direct_call(fn_name, m_args)?))
+                }
+            }
+            if fn_name == "round" {
+                let m_args = self.lower_expr_list(arg_eids, depth)?
+                if m_args.len() == 1 {
+                    let xty = self.val_type(m_args[0])
+                    if xty.is_float() { return Ok(Some(self.lower_float_round_inline(m_args[0], xty))) }
+                    if xty.kind.is_int() { return Ok(Some(m_args[0])) }
+                }
+            }
+            if fn_name.match("exp" | "log" | "log2" | "log10" | "sin" | "cos" | "tan" | "asin" | "acos" | "atan") {
+                let m_args = self.lower_expr_list(arg_eids, depth)?
+                if m_args.len() == 1 {
+                    let xty = self.val_type(m_args[0])
+                    let fty = if xty.is_float32() { MirType.float32() } else { MirType.float64() }
+                    let xv = if xty.kind.is_int() {
+                        let fx = self.fresh_val(fty)
+                        var conv = MirInst.make(fx, MirOpKind.OpFloatFromInt, fty)
+                        conv.a0 = m_args[0]
+                        self.emit_inst(conv)
+                        fx
+                    } else {
+                        m_args[0]
+                    }
+                    return Ok(Some(self.lower_float_libm_unary(fn_name, xv, fty)?))
+                }
+            }
+            if fn_name.match("bit_count" | "leading_zeros" | "trailing_zeros") {
+                let m_args = self.lower_expr_list(arg_eids, depth)?
+                if m_args.len() == 1 && self.val_type(m_args[0]).kind.is_int() {
+                    let k = if fn_name == "bit_count" { MirIntrinKind.MiBitPopcnt }
+                    else if fn_name == "leading_zeros" { MirIntrinKind.MiBitClz }
+                    else { MirIntrinKind.MiBitCtz }
+                    return Ok(Some(self.emit_mir_intrin(k, MirType.int64(), [m_args[0]], false, MirCowGuard.CgNone)))
+                }
+            }
+        } else if arg_eids.len() == 2 {
+            if fn_name.match("pow" | "atan2" | "copysign") {
+                let m_args = self.lower_expr_list(arg_eids, depth)?
+                if m_args.len() == 2 {
+                    let t0 = self.val_type(m_args[0])
+                    let t1 = self.val_type(m_args[1])
+                    let fty = if t0.is_float32() && t1.is_float32() { MirType.float32() } else { MirType.float64() }
+                    return Ok(Some(self.lower_float_libm_binary(fn_name, m_args[0], m_args[1], fty)?))
+                }
+            }
+            if fn_name.match("min" | "max") {
+                let m_args = self.lower_expr_list(arg_eids, depth)?
+                if m_args.len() == 2 {
+                    let t0 = self.val_type(m_args[0])
+                    let t1 = self.val_type(m_args[1])
+                    if t0.is_float() || t1.is_float() {
+                        let fty = if t0.is_float32() && t1.is_float32() { MirType.float32() } else { MirType.float64() }
+                        return Ok(Some(self.lower_float_minmax_inline(m_args[0], m_args[1], fty, fn_name == "max")))
+                    }
+                }
+            }
+        } else if arg_eids.len() == 3 && fn_name == "fma" {
+            let m_args = self.lower_expr_list(arg_eids, depth)?
+            if m_args.len() == 3 {
+                let fty = if self.val_type(m_args[0]).is_float32() { MirType.float32() } else { MirType.float64() }
+                let fa = self.coerce_mir_float(m_args[0], fty)
+                let fb_v = self.coerce_mir_float(m_args[1], fty)
+                let fc = self.coerce_mir_float(m_args[2], fty)
+                return Ok(Some(self.emit_mir_intrin(MirIntrinKind.MiFma, fty, [fa, fb_v, fc], false, MirCowGuard.CgNone)))
+            }
+        }
+        Ok(None)
+    }
+
     pure fn try_lower_enum_or_float_method(
         inout self,
         recv MirValId,
@@ -272,6 +524,13 @@ impl AstLowerer {
             return self.lower_opt_res_unwrap_or(recv, rty, arg_vals[0])
         }
         if rty.kind.tag() == MirTypeKind.MtFloat.tag() && arg_vals.len() == 0 {
+            if method_name == "to_int" {
+                let dst = self.fresh_val(MirType.int64())
+                var ic = MirInst.make(dst, MirOpKind.OpIntCast, MirType.int64())
+                ic.a0 = recv
+                self.emit_inst(ic)
+                return dst
+            }
             if method_name == "to_bits" {
                 let dst = self.fresh_val(MirType.int64())
                 let bop = if rty.name == "Float32" { MirOpKind.OpFloatToF32Bits } else { MirOpKind.OpCopy }
@@ -595,6 +854,11 @@ pure fn std_shim_math_src(need_math bool, need_fft bool) Text {
                 ++ "pub const E float = 2.718281828459045\n"
                 ++ "pub const SQRT2 float = 1.4142135623730951\n"
                 ++ "pub const LN2 float = 0.6931471805599453\n"
+                ++ "pub pure fn round(x float) float { x.round() }\n"
+                ++ "pub pure fn sqrt_nonnegative_float(x float) float { x.sqrt() }\n"
+                ++ "pub pure fn bit_count(x int) int { x.popcnt() }\n"
+                ++ "pub pure fn leading_zeros(x int) int { x.clz() }\n"
+                ++ "pub pure fn trailing_zeros(x int) int { x.ctz() }\n"
         )
     }
     if need_fft {
