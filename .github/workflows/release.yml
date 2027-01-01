@@ -375,23 +375,23 @@ jobs:
           $fibSmoke = (& "C:\t\fib_smoke.exe") -join "`n"
           Write-Host "fib_smoke.exe => $fibSmoke"
           if (-not ($fibSmoke -match "102334155")) { throw "unexpected fib_smoke.exe output: $fibSmoke" }
-          @'
-import std.os.fs
-import std.os.io
-import std.os.process
-
-pub fn main() int {
-    let dir_ok = fs.is_dir(".")
-    let res = process.Process.spawn_capture("cmd.exe", ["/c", "echo", "TAUT_WIN_SHIM_OK"])
-    if dir_ok && res.is_ok() && res.stdout.contains("TAUT_WIN_SHIM_OK") {
-        io.println("WIN_OS_SMOKE_PASS")
-        0
-    } else {
-        io.println("WIN_OS_SMOKE_FAIL")
-        1
-    }
-}
-'@ | Set-Content -Path "C:\t\win_os_smoke.taut" -Encoding UTF8
+          @(
+            'import std.os.fs',
+            'import std.os.io',
+            'import std.os.process',
+            '',
+            'pub fn main() int {',
+            '    let dir_ok = fs.is_dir(".")',
+            '    let res = process.Process.spawn_capture("cmd.exe", ["/c", "echo", "TAUT_WIN_SHIM_OK"])',
+            '    if dir_ok && res.is_ok() && res.stdout.contains("TAUT_WIN_SHIM_OK") {',
+            '        io.println("WIN_OS_SMOKE_PASS")',
+            '        0',
+            '    } else {',
+            '        io.println("WIN_OS_SMOKE_FAIL")',
+            '        1',
+            '    }',
+            '}'
+          ) -join "`n" | Set-Content -Path "C:\t\win_os_smoke.taut" -Encoding UTF8
           & "$PkgDir\bin\tautc.exe" build --allow-partial-coverage --skip-verify --backend kova --opt O2 "C:\t\win_os_smoke.taut" -o "C:\t\win_os_smoke.exe"
           if ($LASTEXITCODE -ne 0) { throw "standalone Pure-Taut bin/tautc.exe build win_os_smoke.taut failed (exit=$LASTEXITCODE)" }
           $osSmoke = (& "C:\t\win_os_smoke.exe") -join "`n"
