@@ -706,9 +706,9 @@ impl TautcDriver {
                         if opts.trust_report {
                             io.println(
                                 "  trust-report: ok=" ++ (if summary.ok { "true" } else { "false" })
-                                    ++ " proved=" ++ text.from_int(summary.clauses_proved)
-                                    ++ " refuted=" ++ text.from_int(summary.clauses_refuted)
-                                    ++ " unknown=" ++ text.from_int(summary.clauses_unknown)
+                                    ++ " proved=" ++ text.from_int(summary.clauses_proved.raw())
+                                    ++ " refuted=" ++ text.from_int(summary.clauses_refuted.raw())
+                                    ++ " unsupported=" ++ text.from_int(summary.clauses_unsupported.raw())
                             )
                         }
                     }
@@ -773,9 +773,9 @@ impl TautcDriver {
                         if opts.trust_report {
                             io.println(
                                 "  trust-report: ok=" ++ (if summary.ok { "true" } else { "false" })
-                                    ++ " proved=" ++ text.from_int(summary.clauses_proved)
-                                    ++ " refuted=" ++ text.from_int(summary.clauses_refuted)
-                                    ++ " unknown=" ++ text.from_int(summary.clauses_unknown)
+                                    ++ " proved=" ++ text.from_int(summary.clauses_proved.raw())
+                                    ++ " refuted=" ++ text.from_int(summary.clauses_refuted.raw())
+                                    ++ " unsupported=" ++ text.from_int(summary.clauses_unsupported.raw())
                             )
                         }
                     }
