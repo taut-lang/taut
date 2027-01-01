@@ -388,6 +388,7 @@ pub record CompileOptions {
     pub tautpkg_dir                Text
     pub no_tautpkg                 bool
     pub preloaded_embeds           List[PreloadedEmbed]
+    pub lean_pin_base_path         Text
 }
 
 impl CompileOptions {
@@ -497,6 +498,7 @@ impl CompileOptions {
             tautpkg_dir = ""
             no_tautpkg = false
             preloaded_embeds = []
+            lean_pin_base_path = ""
         }
     }
 
@@ -614,6 +616,7 @@ impl CompileOptions {
             tautpkg_dir = self.tautpkg_dir
             no_tautpkg = self.no_tautpkg
             preloaded_embeds = self.preloaded_embeds
+            lean_pin_base_path = self.lean_pin_base_path
         }
     }
 }

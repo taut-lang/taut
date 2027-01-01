@@ -900,15 +900,16 @@ impl CompilerPipeline {
         let fname = loader.PathUtil.file_name(norm_p)
         let use_pkg = fs.is_file(loader.PathUtil.join(pdir, "taut.toml"))
             || ws_entry_uses_enclosing_package(norm_p, pdir)?
-        if use_pkg && (include_tests || !fname.ends_with("_test.taut")) {
-            let bp = CompilerPipeline.bundle_package_dir_with_entry_opts(pdir, norm_p, opts, include_tests)?
+        if use_pkg {
+            let eff_inc_tests = include_tests || fname.ends_with("_test.taut")
+            let bp = CompilerPipeline.bundle_package_dir_with_entry_opts(pdir, norm_p, opts, eff_inc_tests)?
             if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
             return Ok(bp)
         }
-        if (include_tests || !fname.ends_with("_test.taut"))
-            && ws_entry_uses_enclosing_workspace(norm_p, pdir)? {
-            if fname == "main.taut" {
-                let bp = CompilerPipeline.bundle_package_dir_with_entry_opts(pdir, norm_p, opts, include_tests)?
+        if ws_entry_uses_enclosing_workspace(norm_p, pdir)? {
+            if fname == "main.taut" || fname.ends_with("_test.taut") {
+                let eff_inc_tests = include_tests || fname.ends_with("_test.taut")
+                let bp = CompilerPipeline.bundle_package_dir_with_entry_opts(pdir, norm_p, opts, eff_inc_tests)?
                 if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
                 return Ok(bp)
             }

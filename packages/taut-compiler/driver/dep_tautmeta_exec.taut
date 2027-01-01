@@ -266,7 +266,8 @@ impl DepTautMetaCache {
         ensures match result { Some(_) => pkg_dir.len() > 0, None => true }
     {
         if pkg_dir.len() == 0 { return None }
-        let proj = TautPkgStdManager.load_project_for_entry_with_tautpkg(pkg_dir, entry_file, opts, false)
+        let inc_t = !entry_file.is_empty() && entry_file.ends_with("_test.taut")
+        let proj = TautPkgStdManager.load_project_for_entry_with_tautpkg(pkg_dir, entry_file, opts, inc_t)
         if !proj.is_ok() { return None }
         let root_mod_key = proj.manifest.name.replace_all("-", "_")
         let entry_mod_key = ws_resolve_entry_mod_key(proj, pkg_dir, entry_file)

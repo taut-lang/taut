@@ -913,7 +913,8 @@ impl PkgKbcCache {
             let clauses_ok = spec.verify_gate_all_clauses_proved(
                 summary.ok, summary.clauses_refuted.raw(), summary.clauses_unsupported.raw()
             )
-            let lean_cert = !clauses_ok && verify_report_certified_by_lean_pins(in_path, parsed, rep)
+            let pin_base = if !opts.lean_pin_base_path.is_empty() { opts.lean_pin_base_path } else { in_path }
+            let lean_cert = !clauses_ok && verify_report_certified_by_lean_pins(pin_base, parsed, rep)
             if lean_cert {
                 summary = clear_summary_for_lean_cert(summary)
             } else if !clauses_ok || !summary.all_clauses_proved()
@@ -1242,6 +1243,7 @@ impl PkgKbcCache {
             pei = d_inc(pei)
         }
         bopts.preloaded_embeds = pre_embs
+        bopts.lean_pin_base_path = path
         let build_res = CompilerPipeline.compile_file_to_native(harness_src_path, bopts)
         let art = match build_res {
             Ok(a) => a

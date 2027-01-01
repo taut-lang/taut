@@ -846,3 +846,82 @@ pub pure fn bad_inverted_slice(buf Bytes) int
         "NEG: inverted Span.slice(6, 4) MUST fail closed with E0411/E0414"
     )
 }
+
+@test
+fn test_list_ensures_does_not_poison_dot_len_and_runtime_assert_refines() {
+    // 1. Positive: `ensures len(result) >= 0` on a `List[Item]` return MUST NOT bind `xs.len` field key
+    //    and MUST preserve `xs.len() == 1` refinement for subsequent `xs[0]` indexing.
+    let pos_list = """
+record Item { pub rule_id Text }
+record Linter { pub cap int }
+impl Linter {
+    pub pure fn lint(self) List[Item]
+        ensures len(result) >= 0
+    { [Item { rule_id = "S060" }] }
+}
+@test
+fn t_pos() {
+    let l = Linter { cap = 1 }
+    let xs = l.lint()
+    assert xs.len() == 1
+    assert xs[0].rule_id == "S060"
+    let ys = l.lint()
+    assert ys.len() == 1 && ys[0].rule_id == "S060"
+}
+"""
+    let r_pos = PureVerifier.check_source(pos_list, false)
+    testing.assert_true(r_pos.ok, "POS: List return with `ensures len(result) >= 0` must preserve `.len()` guard")
+
+    // 2. Negative: unguarded `xs[0]` after `lint()` MUST still fail closed with E0410!
+    let neg_list = """
+record Item { pub rule_id Text }
+record Linter { pub cap int }
+impl Linter {
+    pub pure fn lint(self) List[Item]
+        ensures len(result) >= 0
+    { [Item { rule_id = "S060" }] }
+}
+@test
+fn t_neg() {
+    let l = Linter { cap = 1 }
+    let xs = l.lint()
+    assert xs[0].rule_id == "S060"
+}
+"""
+    let r_neg = PureVerifier.check_source(neg_list, false)
+    testing.assert_true(!r_neg.ok && r_neg.has_code(DiagCode.E0410), "NEG: unguarded xs[0] MUST still emit E0410")
+
+    // 3. Positive: runtime non-test `assert n >= 29` traps on false so continuation safely indexes `buf[n - 29]`
+    let pos_rt_assert = """
+pub pure fn read_tail(buf Bytes) u8 {
+    let n = len(buf)
+    assert n >= 29
+    let t = n - 29
+    buf[t]
+}
+"""
+    let r_rt = PureVerifier.check_source(pos_rt_assert, false)
+    testing.assert_true(r_rt.ok, "POS: runtime assert n >= 29 must refine continuation for buf[n - 29]")
+
+    // 4. Negative: `@verify.checkfree` with runtime `assert n >= 29` MUST still fail closed with E0622!
+    let neg_cf = """
+@verify.checkfree
+pub pure fn bad_cf_tail(buf Bytes) u8 {
+    let n = len(buf)
+    assert n >= 29
+    buf[n - 29]
+}
+"""
+    let r_cf = PureVerifier.check_source(neg_cf, false)
+    testing.assert_true(!r_cf.ok && r_cf.has_code(DiagCode.E0622), "NEG: @verify.checkfree with runtime assert MUST emit E0622")
+
+    // 5. Negative: statically refuted `assert false` in non-test fn MUST still fail closed with E0414!
+    let neg_refuted = """
+pub pure fn bad_refuted(x int) int {
+    assert false
+    x
+}
+"""
+    let r_ref = PureVerifier.check_source(neg_refuted, false)
+    testing.assert_true(!r_ref.ok && r_ref.has_code(DiagCode.E0414), "NEG: statically refuted assert false MUST emit E0414")
+}
