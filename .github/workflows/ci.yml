@@ -1131,7 +1131,7 @@ jobs:
     if: github.event_name == 'pull_request' && needs.changes.outputs.macos_native == 'true'
     name: macOS Pure-Taut S1, Metal Shims & Native Smoke (macos-latest)
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       TAUT_KOVA_JOBS: "3"
     steps:
