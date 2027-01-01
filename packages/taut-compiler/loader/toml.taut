@@ -13,19 +13,34 @@ impl PathUtil {
         PathUtil { sep = "/" }
     }
 
-    /// Joins `base` and `child` with a single `/` separator, normalizing redundant slashes.
+    /// Returns `true` iff `raw` starts with a Windows drive-letter prefix (`C:/...` or `C:\...`).
+    pub pure fn is_win_drive_abs(raw Text) bool
+        ensures raw.len() < 3 => !result
+    {
+        if raw.len() < 3 {
+            return false
+        }
+        let b0 = raw.byte_at(0)
+        let is_alpha = (b0 >= b'A' && b0 <= b'Z') || (b0 >= b'a' && b0 <= b'z')
+        let b1 = raw.byte_at(1)
+        let b2 = raw.byte_at(2)
+        is_alpha && b1 == b':' && (b2 == b'/' || b2 == b'\\')
+    }
+
+    /// Joins `base` and `child` with a single `/` separator, normalizing redundant slashes and
+    /// respecting POSIX (`/`) and Windows drive-letter (`C:/`, `C:\`) absolute child paths.
     pub pure fn join(base Text, child Text) Text
         ensures child.len() == 0 => result.len() == base.len()
     {
         let cn = child.len()
         if cn == 0 {
             base
-        } else if child.starts_with("/") {
+        } else if child.starts_with("/") || child.starts_with("\\") || PathUtil.is_win_drive_abs(child) {
             PathUtil.normalize(child)
         } else if base.len() == 0 || base == "." {
             PathUtil.normalize(child)
         } else {
-            let joined = if base.ends_with("/") {
+            let joined = if base.ends_with("/") || base.ends_with("\\") {
                 base ++ child
             } else {
                 base ++ "/" ++ child
@@ -35,8 +50,12 @@ impl PathUtil {
     }
 
     pure fn normalize_core(raw Text) Text {
-        let is_abs = raw.starts_with("/")
-        let parts = raw.split("/")
+        let slash = raw.replace_all("\\", "/")
+        let has_drive = PathUtil.is_win_drive_abs(slash)
+        let drive = if has_drive { safe_slice(slash, 0, 2) } else { "" }
+        let rest = if has_drive { safe_slice(slash, 2, slash.len()) } else { slash }
+        let is_abs = has_drive || rest.starts_with("/")
+        let parts = rest.split("/")
         var stack List[Text] = []
         var i = 0
         while i < parts.len() {
@@ -62,10 +81,16 @@ impl PathUtil {
             i = sat_inc(i)
         }
         if stack.len() == 0 {
+            if has_drive {
+                return drive ++ "/"
+            }
             if is_abs { return "/" } else { return "." }
         }
         let b = text.TextBuilder.new()
-        if is_abs {
+        if has_drive {
+            b.push(drive)
+            b.push("/")
+        } else if is_abs {
             b.push("/")
         }
         var k = 0
@@ -79,13 +104,13 @@ impl PathUtil {
         b.finish()
     }
 
-    /// Lexicographic path normalization resolving `.` and `..` segments cleanly.
+    /// Lexicographic path normalization resolving `.` and `..` segments cleanly across POSIX & Windows.
     pub pure fn normalize(raw Text) Text
         ensures raw.len() == 1 => result.len() == 1
     {
         let rn = raw.len()
         if rn == 1 {
-            raw
+            if raw == "\\" { "/" } else { raw }
         } else {
             PathUtil.normalize_core(raw)
         }
@@ -96,8 +121,10 @@ impl PathUtil {
         let nc = PathUtil.normalize(candidate)
         if nr == "/" {
             nc.starts_with("/")
+        } else if nr.len() == 3 && PathUtil.is_win_drive_abs(nr) {
+            nc.starts_with(nr)
         } else if nr == "." {
-            !nc.starts_with("/") && nc != ".." && !nc.starts_with("../")
+            !nc.starts_with("/") && !PathUtil.is_win_drive_abs(nc) && nc != ".." && !nc.starts_with("../")
         } else {
             nc == nr || nc.starts_with(nr ++ "/")
         }
@@ -120,22 +147,28 @@ impl PathUtil {
         }
     }
 
-    /// Returns the parent directory of a normalized path.
+    /// Returns the parent directory of a normalized path (preserving `/` and Windows `C:/` root fixed points).
     pub pure fn parent_dir(path Text) Text
         ensures path.len() == 1 => result.len() == 1
     {
         let pn = path.len()
         if pn == 1 {
-            let d = if path == "/" { path } else { "." }
+            let d = if path == "/" || path == "\\" { "/" } else { "." }
             if d.len() == 1 { d } else { path }
         } else {
             let norm = PathUtil.normalize(path)
-            if norm == "/" || norm == "." {
+            if norm == "/" || norm == "." || (norm.len() == 3 && PathUtil.is_win_drive_abs(norm)) {
                 norm
             } else {
                 match norm.rfind("/") {
                     None => "."
-                    Some(pos) => if pos == 0 { "/" } else { safe_slice(norm, 0, pos) }
+                    Some(pos) => if pos == 0 {
+                        "/"
+                    } else if pos == 2 && PathUtil.is_win_drive_abs(norm) {
+                        safe_slice(norm, 0, 3)
+                    } else {
+                        safe_slice(norm, 0, pos)
+                    }
                 }
             }
         }

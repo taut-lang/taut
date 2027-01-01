@@ -117,6 +117,27 @@ fn test_d88_policy_glob_cross_os_matching() {
 }
 
 @test
+fn test_path_util_windows_backslash_and_drive_roots() {
+    assert PathUtil.is_win_drive_abs("C:\\t\\win_os_smoke.taut")
+    assert PathUtil.is_win_drive_abs("d:/a/taut/taut")
+    assert !PathUtil.is_win_drive_abs("C:")
+    assert !PathUtil.is_win_drive_abs("/tmp/foo.taut")
+    assert PathUtil.normalize("C:\\t\\win_os_smoke.taut") == "C:/t/win_os_smoke.taut"
+    assert PathUtil.normalize("C:\\t\\..\\u\\a.taut") == "C:/u/a.taut"
+    assert PathUtil.normalize("C:\\..\\..") == "C:/"
+    assert PathUtil.parent_dir("C:\\t\\win_os_smoke.taut") == "C:/t"
+    assert PathUtil.parent_dir("C:/t") == "C:/"
+    assert PathUtil.parent_dir("C:/") == "C:/"
+    assert PathUtil.file_name("C:\\t\\win_os_smoke.taut") == "win_os_smoke.taut"
+    assert PathUtil.join("D:\\a\\taut\\taut", "C:\\t\\win_os_smoke.taut") == "C:/t/win_os_smoke.taut"
+    assert PathUtil.join("C:\\t\\", "taut.toml") == "C:/t/taut.toml"
+    assert PathUtil.is_within_root("C:\\t", "C:\\t\\a.taut")
+    assert PathUtil.is_within_root("C:\\", "C:\\t\\a.taut")
+    assert !PathUtil.is_within_root("D:\\a\\taut", "C:\\t\\a.taut")
+    assert !PathUtil.is_within_root(".", "C:\\evil\\a.taut")
+}
+
+@test
 fn test_d88_policy_enforcement_pure_and_live_project_loader() {
     let nonce = match crypto.random_bytes(6) {
         Ok(rb) => crypto.crypto_bytes_to_hex(rb)
