@@ -709,6 +709,14 @@ impl KbcEmitter {
         if ins.op.tag() == MirOpKind.OpListGet.tag() {
             let lp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
             let idx64 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
+            let elem_concrete = a0_mty.is_packed_f32_list()
+                || KbcEmitter.mir_type_name_is_text(m, a0_mty.elem_name)
+                || KbcEmitter.mir_type_name_is_rc(m, a0_mty.elem_name)
+                || KbcEmitter.mir_type_name_is_known_scalar(m, a0_mty.elem_name)
+            if !elem_concrete && kty == K_TY_I64 {
+                if !ins.proved_safe { fb.emit_buf_bounds_check(lp, idx64) }
+                return Ok(fb.emit_call(rt.list_get_idx, K_TY_I64, [lp, idx64]))
+            }
             let cdat = kbc_map_dat(list_dat_v, ins.a0.raw())
             return Ok(
                 kbc_emit_list_get_hinted(
@@ -727,7 +735,11 @@ impl KbcEmitter {
             let elem_is_txt = !is_f32 && (raw_mt.is_text_rc() || KbcEmitter.mir_type_name_is_text(m, a0_mty.elem_name))
             let elem_is_rc = !is_f32 && !elem_is_txt
                 && (raw_mt.is_rc_managed() || KbcEmitter.mir_type_name_is_rc(m, a0_mty.elem_name))
-            if !elem_is_rc && !elem_is_txt {
+            let elem_known_scalar = is_f32
+                || KbcEmitter.mir_type_name_is_known_scalar(m, a0_mty.elem_name)
+                || raw_mt.is_float()
+                || raw_mt.kind.tag() == MirTypeKind.MtBool.tag()
+            if !elem_is_rc && !elem_is_txt && elem_known_scalar {
                 let cdat = kbc_map_dat(list_dat_v, ins.a0.raw())
                 kbc_emit_list_set_hinted(
                     fb, lp, ins.a1.raw(), idx64, raw_v, raw_t, raw_mt, is_f32, ins.proved_safe, cdat, addr_hints, m2k
@@ -735,7 +747,16 @@ impl KbcEmitter {
             } else {
                 if !ins.proved_safe { fb.emit_buf_bounds_check(lp, idx64) }
                 let v64 = KbcEmitter.coerce_to_i64_mir(fb, raw_v, raw_t, raw_mt)
-                let e_fl = fb.const_int(K_TY_I64, if elem_is_txt { KBC_LIST_FLAG_ELEM_TEXT } else { 1 })
+                let e_fl = fb.const_int(
+                    K_TY_I64,
+                    if elem_is_txt {
+                        KBC_LIST_FLAG_ELEM_TEXT
+                    } else if elem_is_rc {
+                        1
+                    } else {
+                        0
+                    }
+                )
                 discard fb.emit_call(rt.list_set_idx, K_TY_VOID, [lp, idx64, v64, e_fl])
             }
             return Ok(0)

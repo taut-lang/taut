@@ -423,11 +423,13 @@ impl KbcEmitter {
             || tname.starts_with("Wrapping[") || tname.starts_with("Saturating[") || tname.starts_with("ModInt[") {
             return false
         }
-        if tname.match("Bytes" | "TextBuilder" | "List" | "Option" | "Result") {
+        if tname.match("Bytes" | "TextBuilder" | "List" | "Option" | "Result" | "Map" | "Set" | "Frozen" | "Channel") {
             return true
         }
         if tname.starts_with("List[") || tname.starts_with("Option[") || tname.starts_with("Result[")
-            || tname.starts_with("Tuple[") {
+            || tname.starts_with("Tuple[") || tname.starts_with("Map[") || tname.starts_with("Set[")
+            || tname.starts_with("Frozen[") || tname.starts_with("Channel[")
+            || tname.starts_with("dyn ") || tname.starts_with("fn(") {
             return true
         }
         if m.find_record(tname) >= 0 || m.find_enum(tname) >= 0 {
@@ -447,6 +449,34 @@ impl KbcEmitter {
         }
         let didx = m.find_distinct(tname)
         didx >= 0 && didx < m.distincts.len() && m.distincts[didx].base_ty.is_text_rc()
+    }
+
+    /// Fail-closed positive predicate for concretely known non-RC, non-Text scalar list element types.
+    /// Generic type parameters (`"T"`, `"E"`, `""`, etc.) return `false` so `OpListSet`/`OpListGet`
+    /// dispatch through `__mir_list_set`/`__mir_list_get` and honor the runtime header `meta` flags!
+    pure fn mir_type_name_is_known_scalar(m MirModule, tname Text) bool {
+        if tname.is_empty() {
+            return false
+        }
+        let cn = mir_canonical_prim_name(tname)
+        if cn.match(
+            "Int" | "Int8" | "Int16" | "Int32" | "Int64"
+                | "UInt" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
+                | "ISize" | "USize" | "Bool" | "Char" | "Byte"
+                | "Float" | "Float32" | "Float64" | "Float16" | "BFloat16"
+                | "Unit" | "()" | "Ptr" | "MutPtr" | "CStr" | "CVoid" | "FnPtr"
+        ) {
+            return true
+        }
+        if tname.starts_with("Ptr[") || tname.starts_with("MutPtr[")
+            || tname.starts_with("Wrapping[") || tname.starts_with("Saturating[")
+            || tname.starts_with("ModInt[") {
+            return true
+        }
+        let didx = m.find_distinct(tname)
+        didx >= 0 && didx < m.distincts.len()
+            && !m.distincts[didx].base_ty.is_text_rc()
+            && !m.distincts[didx].base_ty.is_rc_managed()
     }
 
     pure fn emit_checked_int_binop(

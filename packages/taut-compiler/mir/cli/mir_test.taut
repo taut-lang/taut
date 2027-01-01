@@ -3819,3 +3819,103 @@ pub fn main() int {
     assert emitter.emit_module_for_target(m, "x86_64-macos").is_ok()
     assert emitter.emit_module_for_target(m, "x86_64-windows").is_ok()
 }
+
+@test
+fn test_generic_inout_list_set_and_get_preserves_rc_and_stride_live() {
+    // Regression for generic `inout List[T]` index write/read (`xs[idx] = val`, `xs[idx]`):
+    // must dispatch through `__mir_list_set`/`__mir_list_get` so runtime `meta` flags preserve
+    // Perceus RC for nested RC records & `Text` (zero UAF / double-free / leak) AND 4B packed `f32` stride!
+    let src = """
+record InnerRec {
+    path Text
+    tags List[Text]
+}
+record OuterRec {
+    idx int
+    note Text
+    inner InnerRec
+}
+
+pure fn set_slot[T](inout xs List[T], idx int, val T) {
+    if idx >= 0 && idx < xs.len() {
+        xs[idx] = val
+    }
+}
+
+pure fn get_slot[T](xs List[T], idx int) T {
+    xs[idx]
+}
+
+pub fn main() int {
+    var recs List[OuterRec] = []
+    var i = 0
+    while i < 8 {
+        recs.push(OuterRec { idx = i, note = "", inner = InnerRec { path = "", tags = [] } })
+        i = i + 1
+    }
+    var k = 0
+    while k < 8 {
+        let fresh = OuterRec {
+            idx = k
+            note = "note_" ++ k.to_text()
+            inner = InnerRec {
+                path = "mod_" ++ k.to_text() ++ ".lean"
+                tags = ["t" ++ k.to_text() ++ "_a", "t" ++ k.to_text() ++ "_b"]
+            }
+        }
+        set_slot(recs, k, fresh)
+        k = k + 1
+    }
+    var txts List[Text] = ["a", "b", "c", "d"]
+    set_slot(txts, 1, "dyn_" ++ 42.to_text())
+    set_slot(txts, 3, "dyn_" ++ 99.to_text())
+
+    var fs List[f32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+    set_slot(fs, 2, 7.5f32)
+
+    var ints List[int] = [10, 20, 30]
+    set_slot(ints, 1, 99)
+    let got_i = get_slot(ints, 1)
+
+    if recs[5].note != "note_5" || recs[5].inner.path != "mod_5.lean" || recs[5].inner.tags.len() != 2 {
+        return 1
+    }
+    if recs[5].inner.tags[1] != "t5_b" {
+        return 2
+    }
+    if txts[1] != "dyn_42" || txts[3] != "dyn_99" {
+        return 3
+    }
+    if fs[2] < 7.4f32 || fs[2] > 7.6f32 || fs[3] < 3.9f32 || fs[3] > 4.1f32 {
+        return 4
+    }
+    if got_i != 99 || ints[1] != 99 {
+        return 5
+    }
+    println("GENERIC_LIST_RC_STRIDE_OK")
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("generic_list_rc_stride", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("generic_list_rc_stride lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("generic_list_rc_stride kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("generic_list_rc_stride", kbc)
+    assert rc == 0 && out.contains("GENERIC_LIST_RC_STRIDE_OK")
+}

@@ -747,7 +747,10 @@ impl CheckSummary {
     {
         if self.ok || target.is_empty() {
             let h = self.format_human()
-            return if h.is_empty() { "PASS" } else { h }
+            if h.len() > 0 {
+                return h
+            }
+            return "PASS"
         }
         let b = text.TextBuilder.new()
         b.push("FAIL (diagnostics=")
@@ -791,7 +794,11 @@ impl CheckSummary {
             i = d_inc(i)
         }
         let out = b.finish()
-        if out.is_empty() { "FAIL" } else { out }
+        if out.len() > 0 {
+            out
+        } else {
+            "FAIL"
+        }
     }
 }
 
@@ -816,6 +823,11 @@ pure fn check_summary_extract_loc(msg Text) Text
                 } else {
                     break
                 }
+            }
+            while en > st && msg.byte_at(en - 1) == 58
+                invariant en >= st && en <= n
+            {
+                en = en - 1
             }
             if en > st && en <= n {
                 let candidate = msg[st..en]
