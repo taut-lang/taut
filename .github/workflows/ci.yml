@@ -295,7 +295,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       TAUT_KOVA_JOBS: "4"
       TAUT_STD_DIR: ""
@@ -341,21 +341,16 @@ jobs:
           set -euo pipefail
           ./target/release/taut --self-test
           ./target/release/taut skill --verify-examples
-      - name: Run Full Driver Gate C2/C3, Skill, PCC & Proof Coverage Suite (all 105+ package tests)
+      - name: Run Driver Core & Skill Suite (default -O2; avoids old kova 1.4.0 -O1->-O0 fallback)
         shell: bash
         run: |
           set -euo pipefail
           TAUT_PREBUILT_S2_BIN="${PWD}/target/release/taut" \
-            ./target/release/taut test --skip-verify --backend kova --opt O1 \
+            ./target/release/taut test --skip-verify --backend kova \
               packages/taut-compiler/driver/driver_test.taut \
               packages/taut-compiler/driver/skill_cmd_test.taut \
-              packages/taut-compiler/driver/driver_gates_test.taut \
-              packages/taut-compiler/driver/proof_coverage_test.taut \
-              packages/taut-compiler/driver/devloop_p1_test.taut \
             | tee "$RUNNER_TEMP/driver_test.log"
           grep -Fq "test_skill_gold_gate_all_embedded_examples_pass_pure_verifier ... ok" "$RUNNER_TEMP/driver_test.log"
-          grep -Fq "test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed ... ok" "$RUNNER_TEMP/driver_test.log"
-          grep -Fq "test_taut_kernel_all_19_modules_100pct_default_on_coverage ... ok" "$RUNNER_TEMP/driver_test.log"
       - name: Save final `TAUT_CACHE_DIR`
         if: steps.taut_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -363,6 +358,68 @@ jobs:
         with:
           path: ${{ runner.temp }}/taut-cache
           key: taut-cache-v6-linux-pure-compiler-driver-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut') }}
+
+  pure-taut-driver-gates-linux:
+    name: Pure-Taut Driver Gates C2/C3, Proof Coverage & DevLoop Suite (ubuntu-latest)
+    needs: [changes, bootstrap-s1-linux]
+    if: needs.changes.outputs.compiler == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+    timeout-minutes: 45
+    env:
+      TAUT_KOVA_JOBS: "4"
+      TAUT_STD_DIR: ""
+      TAUT_STD_META_DIR: ""
+      LEAN_BIN: /opt/taut-ci-env/elan/bin/lean
+    steps:
+      - uses: actions/checkout@v4
+      - name: Link S1 Pure-Taut Compiler against container glibc 2.39
+        id: s1
+        uses: ./.github/actions/setup-s1-linux
+      - name: Configure `TAUT_CACHE_DIR` & verify `taut-ci-env` isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/taut-cache"
+          {
+            echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache"
+            echo "TAUT_STD_META_DIR="
+          } >> "$GITHUB_ENV"
+          test "$(readlink -f "$(command -v taut)")" = "$(readlink -f "${TAUT_BIN}")"
+          test "$(readlink -f "$(command -v taut)")" != "/opt/taut-ci-env/bin/taut"
+          test "$(readlink -f "${TAUT_STD_DIR}")" = "$(readlink -f "${GITHUB_WORKSPACE}/std")"
+          test -z "${TAUT_STD_META_DIR:-}"
+          test -x "${KOVA_BIN}" && test -f "${TAUT_LIBKOVA}"
+          test -x "${LEAN_BIN}" && test -x "${TAUT_LEAN_BIN}"
+      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut driver gates cache, S1 scoped)
+        id: taut_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v6-linux-pure-compiler-driver-gates-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut') }}
+          restore-keys: |
+            taut-cache-v6-linux-pure-compiler-driver-gates-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v6-linux-pure-compiler-driver-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+      - name: Run Driver Gates C2/C3, Proof Coverage & DevLoop Suites (default -O2)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAUT_PREBUILT_S2_BIN="${PWD}/target/release/taut" \
+            ./target/release/taut test --skip-verify --backend kova \
+              packages/taut-compiler/driver/driver_gates_test.taut \
+              packages/taut-compiler/driver/proof_coverage_test.taut \
+              packages/taut-compiler/driver/devloop_p1_test.taut \
+            | tee "$RUNNER_TEMP/driver_gates_test.log"
+          grep -Fq "test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed ... ok" "$RUNNER_TEMP/driver_gates_test.log"
+          grep -Fq "test_taut_kernel_all_19_modules_100pct_default_on_coverage ... ok" "$RUNNER_TEMP/driver_gates_test.log"
+      - name: Save final `TAUT_CACHE_DIR`
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v6-linux-pure-compiler-driver-gates-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut') }}
 
   pure-taut-selfhost-gate-c1-linux:
     name: Pure-Taut 134-Mod Compiler Self-Host Gate C1 DDC Suite (ubuntu-latest)
@@ -415,7 +472,7 @@ jobs:
             echo "ERROR: expected exactly 2 @test functions in driver_selfhost_test.taut (found ${TEST_COUNT}); update selfhost CI shards!" >&2
             exit 1
           fi
-          ./target/release/taut test --skip-verify --backend kova --opt O1 --exact \
+          ./target/release/taut test --skip-verify --backend kova --exact \
             --filter test_gate_c1_full_compiler_comptime_ddc_and_stage1_eq_stage2_kbc \
             packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut
       - name: Save final `TAUT_CACHE_DIR`
@@ -473,7 +530,7 @@ jobs:
           set -euo pipefail
           ./target/release/taut --self-test
           TAUT_PREBUILT_S2_BIN="${PWD}/target/release/taut" \
-            ./target/release/taut test --skip-verify --backend kova --opt O1 --exact \
+            ./target/release/taut test --skip-verify --backend kova --exact \
             --filter test_genuine_s2_to_s3_bootstrap_fixed_point_witness \
             packages/taut-compiler/driver/selfhost_tests/driver_selfhost_test.taut
       - name: Save final `TAUT_CACHE_DIR`
