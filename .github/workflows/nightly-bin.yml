@@ -203,6 +203,10 @@ jobs:
           if (-not (Test-Path "$PkgDir\share\taut\packages\taut-kernel\main.taut")) {
             throw "missing bundled share/taut/packages/taut-kernel/main.taut"
           }
+          Copy-Item "packaging\windows\win_spawn_shim.c" "$PkgDir\share\taut\win_spawn_shim.c" -Force
+          if (-not (Test-Path "$PkgDir\share\taut\win_spawn_shim.c")) {
+            throw "missing bundled share/taut/win_spawn_shim.c"
+          }
           Set-Content -Path "$PkgDir\COMMIT_SHA" -Value $env:GITHUB_SHA -NoNewline
           Set-Content -Path "$PkgDir\SEED_TAG" -Value "${{ steps.stage0.outputs.stage0-tag }}" -NoNewline
 

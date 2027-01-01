@@ -4,6 +4,8 @@
 // link argument list exceeds `LINK_RSP_THRESHOLD_BYTES` (16 KiB) on any OS, deleting the
 // temporary `.rsp` file unconditionally after link completion.
 
+import std.crypto
+import std.os.env
 import std.os.fs
 import std.os.io
 import std.os.process
@@ -163,6 +165,238 @@ impl LinkRspHelper {
             remove_temp_dir_best_effort(dir)
         }
         Ok(out)
+    }
+
+    /// Returns `true` when `cc_bin` names a Clang driver (`clang`, `clang.exe`, `.../clang`, etc.).
+    pub pure fn is_clang_cc(cc_bin Text) bool
+        ensures cc_bin.len() == 0 => !result
+    {
+        if cc_bin.len() == 0 {
+            return false
+        }
+        cc_bin.contains("clang") || cc_bin.contains("CLANG") || cc_bin.contains("Clang")
+    }
+
+    /// Returns the `--target=*-pc-windows-msvc` flag for Clang on Windows targets (empty otherwise).
+    pub pure fn windows_clang_target_flag(target Text, cc_bin Text) Text
+        ensures cc_bin.len() == 0 => result.len() == 0
+    {
+        if cc_bin.len() == 0 || !LinkRspHelper.is_clang_cc(cc_bin) {
+            return ""
+        }
+        if target == "aarch64-windows" || target == "aarch64-pc-windows-msvc" {
+            "--target=aarch64-pc-windows-msvc"
+        } else if target == "x86_64-windows" || target == "x86_64-pc-windows-msvc" {
+            "--target=x86_64-pc-windows-msvc"
+        } else {
+            ""
+        }
+    }
+
+    /// Returns a 16 MiB stack-reserve linker flag on Windows executables so recursive Pure-Taut
+    /// tools match Unix 8+ MiB thread stacks instead of hitting Windows' 1 MiB PE default.
+    pub pure fn windows_stack_link_flag(target Text, cc_bin Text, is_exe bool) Text
+        ensures (!is_exe || target.len() == 0) => result.len() == 0
+    {
+        if !is_exe || target.len() == 0 || !LinkRspHelper.is_windows_target(target) {
+            return ""
+        }
+        if LinkRspHelper.is_clang_cc(cc_bin) {
+            "-Wl,/STACK:16777216"
+        } else {
+            "-Wl,--stack,16777216"
+        }
+    }
+
+    /// Appends target-specific Clang MSVC triple and Windows 16 MiB PE stack-reserve flags.
+    pub pure fn append_windows_target_and_stack_flags(
+        inout cc_args List[Text],
+        target Text,
+        cc_bin Text,
+        is_exe bool
+    )
+        ensures cc_args.len() >= old(cc_args.len())
+    {
+        let tgt_flag = LinkRspHelper.windows_clang_target_flag(target, cc_bin)
+        if !tgt_flag.is_empty() {
+            cc_args.push(tgt_flag)
+        }
+        let stack_flag = LinkRspHelper.windows_stack_link_flag(target, cc_bin, is_exe)
+        if !stack_flag.is_empty() {
+            cc_args.push(stack_flag)
+        }
+    }
+
+    /// Resolves host C compiler/linker for `target`: honors `CC` first; on Windows prefers LLVM
+    /// `clang` (MSVC UCRT PE-COFF parity with release builds) before falling back to `default_bin`.
+    pub fn find_cc_bin_for_target(target Text, default_bin Text = "cc") Text
+        ensures default_bin.len() >= 1 => result.len() >= 1
+    {
+        let cc_env = (env.Env.get("CC") ?? "").trim()
+        if cc_env.len() >= 1 {
+            return cc_env
+        }
+        if LinkRspHelper.is_windows_target(target) {
+            let llvm_fwd = "C:/Program Files/LLVM/bin/clang.exe"
+            if fs.is_file(llvm_fwd) {
+                return llvm_fwd
+            }
+            let llvm_back = "C:\\Program Files\\LLVM\\bin\\clang.exe"
+            if fs.is_file(llvm_back) {
+                return llvm_back
+            }
+            let probe = process.Process.spawn_capture("clang", ["--version"])
+            if probe.is_ok() {
+                return "clang"
+            }
+        }
+        default_bin
+    }
+
+    /// Locates bundled `win_spawn_shim.c` (`TAUT_WIN_SHIM_C` -> `<prefix>/share/taut/win_spawn_shim.c`
+    /// -> `<std_dir>/../win_spawn_shim.c` -> `packaging/windows/win_spawn_shim.c`).
+    pub fn resolve_win_spawn_shim_c(std_override Text) Text
+        ensures result.len() >= 0
+    {
+        let env_shim = (env.Env.get("TAUT_WIN_SHIM_C") ?? "").trim()
+        if !env_shim.is_empty() && fs.is_file(env_shim) {
+            return env_shim
+        }
+        let self_bin = VerifyParallelRunner.resolve_self_tautc_bin()
+        if !self_bin.is_empty() {
+            let bin_dir = loader.PathUtil.parent_dir(loader.PathUtil.normalize(self_bin))
+            let parent = loader.PathUtil.parent_dir(bin_dir)
+            let coloc = loader.PathUtil.join(parent, "share/taut/win_spawn_shim.c")
+            if fs.is_file(coloc) {
+                return coloc
+            }
+        }
+        let std_cand = if !std_override.is_empty() {
+            std_override
+        } else {
+            (env.Env.get("TAUT_STD_DIR") ?? "").trim()
+        }
+        if !std_cand.is_empty() {
+            let std_parent = loader.PathUtil.parent_dir(loader.PathUtil.normalize(std_cand))
+            let beside_std = loader.PathUtil.join(std_parent, "win_spawn_shim.c")
+            if fs.is_file(beside_std) {
+                return beside_std
+            }
+        }
+        let repo_rel = "packaging/windows/win_spawn_shim.c"
+        if fs.is_file(repo_rel) {
+            return repo_rel
+        }
+        ""
+    }
+
+    /// Compiles the Windows PAL shim (`win_spawn_shim.c`) into a cached `.o` for hosted Windows
+    /// executables/shared libs so user `taut build` / `taut test` binaries resolve
+    /// `__mir_os_spawn_capture`, `opendir`/`readdir`/`closedir`, `gettimeofday`, `lstat`, `fchmod`
+    /// identically under both MSVC Clang and MinGW GCC. Returns `Ok("")` for non-Windows or `--no-runtime`.
+    pub fn compile_win_spawn_shim_if_needed(
+        cc_bin Text,
+        target Text,
+        opts CompileOptions,
+        work_dir Text
+    ) Result[Text, Text]
+        ensures match result {
+        Ok(p) => p.len() >= 0
+        Err(_) => !opts.no_runtime
+    }
+    {
+        if opts.no_runtime || !LinkRspHelper.is_windows_target(target) {
+            return Ok("")
+        }
+        let shim_c = LinkRspHelper.resolve_win_spawn_shim_c(opts.std_override)
+        if shim_c.is_empty() {
+            return Ok("")
+        }
+        let raw_c = match fs.read_bytes(shim_c) {
+            Ok(bs) => bs
+            Err(e) => {
+                return Err("failed to read Windows PAL shim `" ++ shim_c ++ "`: " ++ e.message())
+            }
+        }
+        let sha_full = CompilerPipeline.sha256_hex_bytes(raw_c)
+        let sha12 = if sha_full.len() >= 12 { sha_full[0..12] } else { sha_full }
+        let cc_tag = if LinkRspHelper.is_clang_cc(cc_bin) { "clang" } else { "cc" }
+        let tgt_tag = target.replace_all("/", "_").replace_all("\\", "_")
+        let cache_base = if !opts.cache_dir.is_empty() {
+            opts.cache_dir
+        } else {
+            (env.Env.get("TAUT_CACHE_DIR") ?? "").trim()
+        }
+        let out_dir = if !cache_base.is_empty() {
+            loader.PathUtil.join(loader.PathUtil.normalize(cache_base), "win_shim")
+        } else if !work_dir.is_empty() && fs.is_dir(work_dir) {
+            work_dir
+        } else {
+            make_unique_temp_dir("tautc_wshim")?
+        }
+        discard fs.mkdir_all(out_dir)
+        let out_o = loader.PathUtil.join(
+            out_dir,
+            "win_spawn_shim_" ++ sha12 ++ "_" ++ tgt_tag ++ "_" ++ cc_tag ++ ".o"
+        )
+        if fs.is_file(out_o) {
+            return Ok(out_o)
+        }
+        let nonce = match crypto.random_bytes(6) {
+            Ok(rb) => crypto.crypto_bytes_to_hex(rb)
+            // @allow(silent_err_swallow: deterministic fallback temp suffix if CSPRNG unavailable)
+            Err(_) => sha12
+        }
+        let tmp_o = out_o ++ ".tmp." ++ nonce
+        var c_args List[Text] = ["-c", "-O2"]
+        let tgt_flag = LinkRspHelper.windows_clang_target_flag(target, cc_bin)
+        if !tgt_flag.is_empty() {
+            c_args.push(tgt_flag)
+        }
+        c_args.push(shim_c)
+        c_args.push("-o")
+        c_args.push(tmp_o)
+        let res = process.Process.spawn_capture(cc_bin, c_args)
+        if !res.is_ok() {
+            discard fs.remove_file(tmp_o)
+            return Err(
+                "Windows PAL shim compile failed for `" ++ shim_c ++ "` (exit="
+                    ++ text.from_int(res.exit_code) ++ "):\n" ++ res.stderr ++ res.stdout
+            )
+        }
+        if fs.rename(tmp_o, out_o) {
+            Ok(out_o)
+        } else if fs.is_file(out_o) {
+            discard fs.remove_file(tmp_o)
+            Ok(out_o)
+        } else {
+            Ok(tmp_o)
+        }
+    }
+
+    /// Compiles and appends the cached Windows PAL shim object to `cc_args` when needed,
+    /// cleaning up `aux_dir` when `cleanup_aux_on_err` is true and compilation fails.
+    pub fn append_win_shim_obj(
+        inout cc_args List[Text],
+        cc_bin Text,
+        target Text,
+        opts CompileOptions,
+        work_dir Text,
+        cleanup_aux_on_err bool = false
+    ) Result[bool, Text]
+        ensures cc_args.len() >= old(cc_args.len())
+    {
+        let win_shim_o = match LinkRspHelper.compile_win_spawn_shim_if_needed(cc_bin, target, opts, work_dir) {
+            Ok(so) => so
+            Err(e) => {
+                if cleanup_aux_on_err { remove_temp_dir_best_effort(work_dir) }
+                return Err(e)
+            }
+        }
+        if !win_shim_o.is_empty() {
+            cc_args.push(win_shim_o)
+        }
+        Ok(true)
     }
 }
 

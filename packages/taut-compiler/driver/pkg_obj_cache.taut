@@ -868,7 +868,7 @@ impl PkgObjCache {
                     zero_c_obj_bytes = ArtifactBytes.from(0), zero_c_obj_sha256 = ""
             })
         }
-        let cc_bin = CompanionBuildHelper.find_cc_bin()
+        let cc_bin = LinkRspHelper.find_cc_bin_for_target(target)
         var cc_args List[Text] = if opts.lib_kind == BuildLibKind.LibShared {
             LibArtifactLinker.build_shared_link_prefix_args(target, opts)
         } else {
@@ -878,6 +878,9 @@ impl PkgObjCache {
             cc_args.push("-arch")
             cc_args.push("x86_64")
         }
+        LinkRspHelper.append_windows_target_and_stack_flags(
+            cc_args, target, cc_bin, opts.lib_kind == BuildLibKind.LibExe
+        )
         CompanionBuildHelper.append_pre_obj_link_flags(cc_args, target, opts)
         CompanionBuildHelper.append_size_link_flags(cc_args, target, opts)
         if opts.lib_kind == BuildLibKind.LibShared {
@@ -903,6 +906,7 @@ impl PkgObjCache {
             cc_args.push(obj_paths[oi])
             oi = d_inc(oi)
         }
+        discard LinkRspHelper.append_win_shim_obj(cc_args, cc_bin, target, opts, aux_dir, need_aux_dir)?
         var ci = 0
         while ci < c_objs.len()
             invariant ci >= 0

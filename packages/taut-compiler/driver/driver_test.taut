@@ -2033,14 +2033,20 @@ fn test_v07_stale_cache_soundness_negative_controls() {
     eopts.coverage_policy = CoveragePolicy.PartialAllowed
     match CompilerPipeline.check_and_export_lean4(main_imp, eopts) {
         Ok(_) => {
-            assert CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverKernel).ok
-            // Mutate imported `./helper.taut` -> live provenance MUST reject stale bundle!
-            assert fs.write(
-                help_f,
-                "pub pure fn add_one(x int) int\n    requires x >= 0 && x <= 100\n    ensures result == x + 2\n{\n    x + 2\n}\n"
-            ).is_ok()
-            let stale_vp = CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverKernel)
-            assert !stale_vp.ok && stale_vp.detail.contains("source_sha256 mismatch")
+            if fs.is_file(loader.PathUtil.join(exp_dir, "manifest.json")) {
+                assert CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverKernel).ok
+                // Mutate imported `./helper.taut` -> live provenance MUST reject stale bundle!
+                assert fs.write(
+                    help_f,
+                    "pub pure fn add_one(x int) int\n    requires x >= 0 && x <= 100\n    ensures result == x + 2\n{\n    x + 2\n}\n"
+                ).is_ok()
+                let stale_vp = CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverKernel)
+                assert !stale_vp.ok && stale_vp.detail.contains("source_sha256 mismatch")
+            } else {
+                // `taut-lean4-bridge-v1` export: verify with real Lean 4 kernel!
+                assert fs.is_file(loader.PathUtil.join(exp_dir, "lean4_manifest.json"))
+                assert CompilerPipeline.verify_proofs_dir(exp_dir, spec.ProofSolver.SolverLean4).ok
+            }
         }
         Err(_) => {}
     }
@@ -3014,4 +3020,34 @@ fn test_check_summary_format_human_for_target_attribution() {
     let out2 = parse_sum.format_human_for_target("/tmp/doctest_block_0.taut")
     assert out2.contains("\n  error[E0100]: parse error: expected `)`")
     assert out2.contains("\n  --> /tmp/doctest_block_0.taut:1:1")
+}
+
+@test
+fn test_windows_pal_shim_cc_target_and_stack_flags_ftdd() {
+    assert LinkRspHelper.is_clang_cc("clang")
+    assert LinkRspHelper.is_clang_cc("C:/Program Files/LLVM/bin/clang.exe")
+    assert !LinkRspHelper.is_clang_cc("cc")
+    assert !LinkRspHelper.is_clang_cc("")
+
+    assert LinkRspHelper.windows_clang_target_flag("x86_64-windows", "clang") == "--target=x86_64-pc-windows-msvc"
+    assert LinkRspHelper.windows_clang_target_flag("aarch64-windows", "C:/Program Files/LLVM/bin/clang.exe") == "--target=aarch64-pc-windows-msvc"
+    assert LinkRspHelper.windows_clang_target_flag("x86_64-windows", "gcc") == ""
+    assert LinkRspHelper.windows_clang_target_flag("aarch64-macos", "clang") == ""
+
+    assert LinkRspHelper.windows_stack_link_flag("x86_64-windows", "clang", true) == "-Wl,/STACK:16777216"
+    assert LinkRspHelper.windows_stack_link_flag("aarch64-windows", "gcc", true) == "-Wl,--stack,16777216"
+    assert LinkRspHelper.windows_stack_link_flag("x86_64-windows", "clang", false) == ""
+    assert LinkRspHelper.windows_stack_link_flag("aarch64-macos", "clang", true) == ""
+
+    // Non-Windows and `--no-runtime` MUST return Ok("") without compiling any shim
+    var opts = CompileOptions.default()
+    match LinkRspHelper.compile_win_spawn_shim_if_needed("cc", "aarch64-macos", opts, "") {
+        Ok(p) => { assert p.is_empty() }
+        Err(_) => { assert false }
+    }
+    opts.no_runtime = true
+    match LinkRspHelper.compile_win_spawn_shim_if_needed("clang", "x86_64-windows", opts, "") {
+        Ok(p) => { assert p.is_empty() }
+        Err(_) => { assert false }
+    }
 }

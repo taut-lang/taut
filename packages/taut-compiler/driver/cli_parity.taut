@@ -64,7 +64,7 @@ impl CompanionBuildHelper {
             return Ok([])
         }
         discard CompanionBuildHelper.validate_c_srcs_exist(opts.c_srcs)?
-        let cc_bin = CompanionBuildHelper.find_cc_bin()
+        let cc_bin = LinkRspHelper.find_cc_bin_for_target(target)
         let is_mac = target.ends_with("-macos")
         let is_win = target.ends_with("-windows")
         let in_dir = if fs.is_dir(in_path) {
@@ -1309,12 +1309,6 @@ impl CliMultiPathRunner {
             }
             return if prep.ok && prep.parity_ok { 0 } else { 1 }
         }
-        let rep = CompilerPipeline.verify_proofs_dir(target, opts.proof_solver)
-        if opts.json_output {
-            io.println(rep.to_json())
-        } else {
-            io.println(rep.format_human())
-        }
-        if rep.ok { 0 } else { 1 }
+        ProofVerifyReport.exec_cli(target, opts)
     }
 }

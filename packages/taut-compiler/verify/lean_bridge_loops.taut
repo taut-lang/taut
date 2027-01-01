@@ -1,0 +1,609 @@
+// packages/taut-compiler/verify/lean_bridge_loops.taut
+// Hoare-logic single-`while` loop-invariant VC exporter (`loop0_init`, `loop0_pres`, `ensures_N`)
+// with symbolic branch exploration and zero-`sorry` Lean 4 proof synthesis.
+
+import std.crypto
+import std.text
+import taut_compiler.syntax
+
+record LbSymPath {
+    conds  List[Text]
+    vars_k List[Text]
+    vars_v List[Text]
+}
+
+pure fn lb_sym_path_empty() LbSymPath {
+    LbSymPath { conds = [], vars_k = [], vars_v = [] }
+}
+
+pure fn lb_render_expr_subst(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    sub_k List[Text],
+    sub_v List[Text],
+    eid syntax.ExprId,
+    as_prop bool,
+    depth int
+) Text {
+    if depth > 36 {
+        return "0"
+    }
+    match arena_get_expr(arena, eid) {
+        None => "()"
+        Some(en) => match en.kind {
+            syntax.ExprKind.ExIdent => {
+                lb_map_get(sub_k, sub_v, en.text) ?? lb_render_expr(arena, ctx, env.with_prop(as_prop), eid, v_inc(depth))
+            }
+            syntax.ExprKind.ExBinary => {
+                match en.bin_op {
+                    syntax.BinOpKind.BinAnd => {
+                        let l = lb_render_expr_subst_prop(arena, ctx, env, sub_k, sub_v, en.lhs, v_inc(depth))
+                        let r = lb_render_expr_subst_prop(arena, ctx, env, sub_k, sub_v, en.rhs, v_inc(depth))
+                        if as_prop { "(" ++ l ++ " ∧ " ++ r ++ ")" } else { "(" ++ l ++ " && " ++ r ++ ")" }
+                    }
+                    syntax.BinOpKind.BinOr => {
+                        let l = lb_render_expr_subst_prop(arena, ctx, env, sub_k, sub_v, en.lhs, v_inc(depth))
+                        let r = lb_render_expr_subst_prop(arena, ctx, env, sub_k, sub_v, en.rhs, v_inc(depth))
+                        if as_prop { "(" ++ l ++ " ∨ " ++ r ++ ")" } else { "(" ++ l ++ " || " ++ r ++ ")" }
+                    }
+                    syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt
+                        | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe => {
+                        let l = lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth))
+                        let r = lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.rhs, false, v_inc(depth))
+                        if as_prop {
+                            let op = match en.bin_op {
+                                syntax.BinOpKind.BinEq => " = "
+                                syntax.BinOpKind.BinNe => " ≠ "
+                                syntax.BinOpKind.BinLt => " < "
+                                syntax.BinOpKind.BinLe => " ≤ "
+                                syntax.BinOpKind.BinGt => " > "
+                                syntax.BinOpKind.BinGe => " ≥ "
+                                syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                                    | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor | syntax.BinOpKind.BinBitAnd
+                                    | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinAdd
+                                    | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMul
+                                    | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul => " = "
+                            }
+                            "(" ++ l ++ op ++ r ++ ")"
+                        } else {
+                            let op = match en.bin_op {
+                                syntax.BinOpKind.BinEq => " == "
+                                syntax.BinOpKind.BinNe => " != "
+                                syntax.BinOpKind.BinLt => " < "
+                                syntax.BinOpKind.BinLe => " ≤ "
+                                syntax.BinOpKind.BinGt => " > "
+                                syntax.BinOpKind.BinGe => " ≥ "
+                                syntax.BinOpKind.BinNone | syntax.BinOpKind.BinOr | syntax.BinOpKind.BinAnd
+                                    | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor | syntax.BinOpKind.BinBitAnd
+                                    | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr | syntax.BinOpKind.BinAdd
+                                    | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMul
+                                    | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem | syntax.BinOpKind.BinMatMul => " == "
+                            }
+                            if en.bin_op.tag() == syntax.BinOpKind.BinEq.tag()
+                                || en.bin_op.tag() == syntax.BinOpKind.BinNe.tag() {
+                                "(" ++ l ++ op ++ r ++ ")"
+                            } else {
+                                "(decide (" ++ l ++ op ++ r ++ "))"
+                            }
+                        }
+                    }
+                    syntax.BinOpKind.BinAdd => "(" ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth)) ++ " + " ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.rhs, false, v_inc(depth)) ++ ")"
+                    syntax.BinOpKind.BinSub => "(" ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth)) ++ " - " ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.rhs, false, v_inc(depth)) ++ ")"
+                    syntax.BinOpKind.BinMul => "(" ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth)) ++ " * " ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.rhs, false, v_inc(depth)) ++ ")"
+                    syntax.BinOpKind.BinDiv => "(" ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth)) ++ " / " ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.rhs, false, v_inc(depth)) ++ ")"
+                    syntax.BinOpKind.BinRem => "(" ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth)) ++ " % " ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.rhs, false, v_inc(depth)) ++ ")"
+                    syntax.BinOpKind.BinBitAnd => "(tautBand " ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth)) ++ " " ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.rhs, false, v_inc(depth)) ++ ")"
+                    syntax.BinOpKind.BinBitOr => "(tautBor " ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth)) ++ " " ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.rhs, false, v_inc(depth)) ++ ")"
+                    syntax.BinOpKind.BinBitXor => "(tautBxor " ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth)) ++ " " ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.rhs, false, v_inc(depth)) ++ ")"
+                    syntax.BinOpKind.BinShl => "(tautShl " ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth)) ++ " " ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.rhs, false, v_inc(depth)) ++ ")"
+                    syntax.BinOpKind.BinShr => "(tautShr " ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth)) ++ " " ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.rhs, false, v_inc(depth)) ++ ")"
+                    syntax.BinOpKind.BinConcat => "(" ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth)) ++ " ++ " ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.rhs, false, v_inc(depth)) ++ ")"
+                    syntax.BinOpKind.BinNone | syntax.BinOpKind.BinMatMul => "0"
+                }
+            }
+            syntax.ExprKind.ExUnary => match en.un_op {
+                syntax.UnOpKind.UnNot => {
+                    if as_prop {
+                        "(¬ " ++ lb_render_expr_subst_prop(arena, ctx, env, sub_k, sub_v, en.lhs, v_inc(depth)) ++ ")"
+                    } else {
+                        "(!" ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth)) ++ ")"
+                    }
+                }
+                syntax.UnOpKind.UnNeg => "(-" ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth)) ++ ")"
+                syntax.UnOpKind.UnBitNot => "((-" ++ lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth)) ++ ") - 1)"
+                syntax.UnOpKind.UnAwait => lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, as_prop, v_inc(depth))
+            }
+            syntax.ExprKind.ExImplies => {
+                "(" ++ lb_render_expr_subst_prop(arena, ctx, env, sub_k, sub_v, en.lhs, v_inc(depth))
+                    ++ " → " ++ lb_render_expr_subst_prop(arena, ctx, env, sub_k, sub_v, en.rhs, v_inc(depth)) ++ ")"
+            }
+            syntax.ExprKind.ExIndex => {
+                let a = lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth))
+                let i = lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.rhs, false, v_inc(depth))
+                "(tautIdx " ++ a ++ " " ++ i ++ ")"
+            }
+            syntax.ExprKind.ExField => {
+                let l = lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, en.lhs, false, v_inc(depth))
+                l ++ "." ++ lb_sanitize_ident(en.text)
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+                | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+                | syntax.ExprKind.ExFStr | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce
+                | syntax.ExprKind.ExCast | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall
+                | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+                | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExIf
+                | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+                | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+                | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {
+                lb_render_expr(arena, ctx, env.with_prop(as_prop), eid, v_inc(depth))
+            }
+        }
+    }
+}
+
+pure fn lb_render_expr_subst_prop(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    sub_k List[Text],
+    sub_v List[Text],
+    eid syntax.ExprId,
+    depth int
+) Text {
+    let s = lb_render_expr_subst(arena, ctx, env, sub_k, sub_v, eid, true, v_inc(depth))
+    if lb_expr_is_prop_native(arena, eid) { s } else { "(" ++ s ++ " = true)" }
+}
+
+pure fn lb_explore_loop_stmts(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    env LbRenderEnv,
+    stmts List[syntax.StmtId],
+    paths List[LbSymPath],
+    depth int
+) Option[List[LbSymPath]] {
+    if depth > 24 || paths.len() > 16 {
+        return None
+    }
+    var cur = paths
+    var si = 0
+    while si < stmts.len() {
+        match arena_get_stmt(arena, stmts[si]) {
+            None => {}
+            Some(st) => match st.kind {
+                syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StAssert
+                    | syntax.StmtKind.StDiscard => {}
+                syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                    if st.name.is_empty() || !lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, st.expr, false, 0) {
+                        return None
+                    }
+                    var next_p List[LbSymPath] = []
+                    var pi = 0
+                    while pi < cur.len() {
+                        var p = cur[pi]
+                        let vs = lb_render_expr_subst(arena, ctx, env, p.vars_k, p.vars_v, st.expr, false, 0)
+                        lb_map_set(p.vars_k, p.vars_v, st.name, vs)
+                        next_p.push(p)
+                        pi = v_inc(pi)
+                    }
+                    cur = next_p
+                }
+                syntax.StmtKind.StAssign => {
+                    var lhs_name = ""
+                    match arena_get_expr(arena, st.lhs) {
+                        Some(le) => {
+                            if le.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                lhs_name = le.text
+                            }
+                        }
+                        None => {}
+                    }
+                    if lhs_name.is_empty()
+                        || !lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, st.expr, false, 0) {
+                        return None
+                    }
+                    var next_p List[LbSymPath] = []
+                    var pi = 0
+                    while pi < cur.len() {
+                        var p = cur[pi]
+                        let cur_v = lb_map_get(p.vars_k, p.vars_v, lhs_name) ?? lb_sanitize_ident(lhs_name)
+                        let rhs_s = lb_render_expr_subst(arena, ctx, env, p.vars_k, p.vars_v, st.expr, false, 0)
+                        let nv = lb_apply_assign_op(st.assign_op, cur_v, rhs_s)
+                        lb_map_set(p.vars_k, p.vars_v, lhs_name, nv)
+                        next_p.push(p)
+                        pi = v_inc(pi)
+                    }
+                    cur = next_p
+                }
+                syntax.StmtKind.StExpr => {
+                    match arena_get_expr(arena, st.expr) {
+                        Some(en) => {
+                            if en.kind.tag() == syntax.ExprKind.ExIf.tag() && !en.pat.is_some() {
+                                if !lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, en.cond, false, 0) {
+                                    return None
+                                }
+                                var next_p List[LbSymPath] = []
+                                var pi = 0
+                                while pi < cur.len() {
+                                    let p = cur[pi]
+                                    let cs = lb_render_expr_subst_prop(arena, ctx, env, p.vars_k, p.vars_v, en.cond, 0)
+                                    // True branch
+                                    var tc = p.conds
+                                    tc.push(cs)
+                                    let tp = LbSymPath { conds = tc, vars_k = p.vars_k, vars_v = p.vars_v }
+                                    match lb_explore_loop_stmts(arena, ctx, env, en.stmts, [tp], v_inc(depth)) {
+                                        Some(t_out) => {
+                                            var ti = 0
+                                            while ti < t_out.len() {
+                                                next_p.push(t_out[ti])
+                                                ti = v_inc(ti)
+                                            }
+                                        }
+                                        None => { return None }
+                                    }
+                                    // False branch
+                                    var fc = p.conds
+                                    fc.push("(¬ " ++ cs ++ ")")
+                                    let fp = LbSymPath { conds = fc, vars_k = p.vars_k, vars_v = p.vars_v }
+                                    if en.rhs.is_some() {
+                                        match arena_get_expr(arena, en.rhs) {
+                                            Some(re) => {
+                                                if re.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                                                    match lb_explore_loop_stmts(arena, ctx, env, re.stmts, [fp], v_inc(depth)) {
+                                                        Some(f_out) => {
+                                                            var fi = 0
+                                                            while fi < f_out.len() {
+                                                                next_p.push(f_out[fi])
+                                                                fi = v_inc(fi)
+                                                            }
+                                                        }
+                                                        None => { return None }
+                                                    }
+                                                } else {
+                                                    return None
+                                                }
+                                            }
+                                            None => { next_p.push(fp) }
+                                        }
+                                    } else {
+                                        next_p.push(fp)
+                                    }
+                                    if next_p.len() > 16 {
+                                        return None
+                                    }
+                                    pi = v_inc(pi)
+                                }
+                                cur = next_p
+                            } else {
+                                return None
+                            }
+                        }
+                        None => { return None }
+                    }
+                }
+                syntax.StmtKind.StWhile | syntax.StmtKind.StFor | syntax.StmtKind.StReturn
+                    | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StDefer
+                    | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => { return None }
+            }
+        }
+        si = v_inc(si)
+    }
+    Some(cur)
+}
+
+/// Attempts to emit Hoare-logic loop-invariant VCs (`loop0_init`, `loop0_pres`, `ensures_N`)
+/// for a pure single-`while` function with explicit `invariant` clauses.
+/// Returns `true` if VCs were emitted, `false` if skipped fail-closed.
+pure fn lb_try_emit_single_while_vcs(
+    arena syntax.AstArena,
+    ctx LeanBridgeCtx,
+    ent LeanBridgeFnEntry,
+    d syntax.DeclNode,
+    param_binders Text,
+    req_binders Text,
+    base_env LbRenderEnv,
+    b text.TextBuilder,
+    inout obls List[LeanBridgeObligation]
+) bool
+    ensures obls.len() >= old(obls.len())
+{
+    // Must be a pure single-while function with no `inout` or `for` loops
+    if ent.inout_count != 0 || ent.has_for || !ent.has_while || ent.ens_clauses.len() == 0 {
+        return false
+    }
+    // Locate the single top-level `StWhile` statement
+    var while_idx = -1
+    var while_count = 0
+    var i = 0
+    while i < d.body.len() {
+        match arena_get_stmt(arena, d.body[i]) {
+            Some(st) => {
+                if st.kind.tag() == syntax.StmtKind.StWhile.tag() {
+                    while_idx = i
+                    while_count = v_inc(while_count)
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    if while_count != 1 || while_idx < 0 || while_idx >= d.body.len() {
+        return false
+    }
+    let wst = match arena_get_stmt(arena, d.body[while_idx]) {
+        Some(s) => s
+        None => { return false }
+    }
+    if wst.invariants.len() == 0 || wst.pat.is_some() {
+        return false
+    }
+    // Collect pre-loop scalar `let`/`var` initializations
+    var env = base_env
+    var loop_var_names List[Text] = []
+    var loop_var_tys List[Text] = []
+    var init_k List[Text] = []
+    var init_v List[Text] = []
+    var pi = 0
+    while pi < while_idx {
+        match arena_get_stmt(arena, d.body[pi]) {
+            None => {}
+            Some(st) => match st.kind {
+                syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                    if st.name.is_empty() || !lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, st.expr, false, 0) {
+                        return false
+                    }
+                    let vty = if st.ty.is_some() {
+                        lb_type_short_name(arena, st.ty)
+                    } else {
+                        lb_infer_expr_ty(arena, ctx, env.loc_k, env.loc_v, st.expr, 0)
+                    }
+                    let lean_ty = if st.ty.is_some() {
+                        lb_render_type_erased(arena, ctx, st.ty, ent.impl_target, 0)
+                    } else if lb_is_bool_type_name(vty) {
+                        "Bool"
+                    } else {
+                        "Int"
+                    }
+                    let init_s = lb_render_expr_subst(arena, ctx, env, init_k, init_v, st.expr, false, 0)
+                    lb_map_set(init_k, init_v, st.name, init_s)
+                    env = env.with_local(st.name, vty)
+                    if st.kind.tag() == syntax.StmtKind.StVar.tag() {
+                        loop_var_names.push(st.name)
+                        loop_var_tys.push(lean_ty)
+                    }
+                }
+                syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StAssert
+                    | syntax.StmtKind.StDiscard => {}
+                syntax.StmtKind.StAssign | syntax.StmtKind.StExpr | syntax.StmtKind.StReturn
+                    | syntax.StmtKind.StWhile | syntax.StmtKind.StFor | syntax.StmtKind.StBreak
+                    | syntax.StmtKind.StContinue | syntax.StmtKind.StDefer | syntax.StmtKind.StPhase
+                    | syntax.StmtKind.StDecl => { return false }
+            }
+        }
+        pi = v_inc(pi)
+    }
+    // Check loop condition and invariants are exportable
+    if !lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, wst.expr, false, 0) {
+        return false
+    }
+    var ii = 0
+    while ii < wst.invariants.len() {
+        if !lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, wst.invariants[ii], false, 0) {
+            return false
+        }
+        ii = v_inc(ii)
+    }
+    // Check post-loop return expression (must be a single tail expression or `return e`)
+    var post_ret = syntax.ExprId.none()
+    var qi = v_inc(while_idx)
+    while qi < d.body.len() {
+        match arena_get_stmt(arena, d.body[qi]) {
+            None => {}
+            Some(st) => match st.kind {
+                syntax.StmtKind.StExpr | syntax.StmtKind.StReturn => {
+                    if !st.expr.is_some()
+                        || !lb_expr_is_exportable(arena, ctx, env.loc_k, env.loc_v, st.expr, false, 0) {
+                        return false
+                    }
+                    post_ret = st.expr
+                }
+                syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StAssert
+                    | syntax.StmtKind.StDiscard => {}
+                syntax.StmtKind.StLet | syntax.StmtKind.StVar | syntax.StmtKind.StAssign
+                    | syntax.StmtKind.StWhile | syntax.StmtKind.StFor | syntax.StmtKind.StBreak
+                    | syntax.StmtKind.StContinue | syntax.StmtKind.StDefer | syntax.StmtKind.StPhase
+                    | syntax.StmtKind.StDecl => { return false }
+            }
+        }
+        qi = v_inc(qi)
+    }
+    if !post_ret.is_some() {
+        return false
+    }
+    // Check all ensures clauses are exportable
+    var ei_chk = 0
+    while ei_chk < ent.ens_clauses.len() {
+        var ek = env.loc_k
+        var ev = env.loc_v
+        lb_map_set(ek, ev, "result", ent.ret_ty_str)
+        if !lb_expr_is_exportable(arena, ctx, ek, ev, ent.ens_clauses[ei_chk], false, 0) {
+            return false
+        }
+        ei_chk = v_inc(ei_chk)
+    }
+    // Symbolically explore loop body paths
+    let start_paths = [lb_sym_path_empty()]
+    let paths = match lb_explore_loop_stmts(arena, ctx, env, wst.body, start_paths, 0) {
+        Some(ps) => ps
+        None => { return false }
+    }
+    if paths.len() == 0 {
+        return false
+    }
+
+    // Build shared binders
+    let fn_raw = lb_sanitize_ident_raw(ent.key)
+    let lv_b = text.TextBuilder.new()
+    var lvi = 0
+    while lvi < loop_var_names.len() && lvi < loop_var_tys.len() {
+        lv_b.push(" (")
+        lv_b.push(lb_sanitize_ident(loop_var_names[lvi]))
+        lv_b.push(" : ")
+        lv_b.push(loop_var_tys[lvi])
+        lv_b.push(")")
+        lvi = v_inc(lvi)
+    }
+    let loop_var_binders = lv_b.finish()
+
+    let inv_hb = text.TextBuilder.new()
+    var inv_raw_parts List[Text] = []
+    var inv_init_parts List[Text] = []
+    var k = 0
+    while k < wst.invariants.len() {
+        let inv_prop = lb_render_expr_as_prop(arena, ctx, env, wst.invariants[k], 0)
+        inv_raw_parts.push(inv_prop)
+        inv_hb.push(" (h_inv_")
+        inv_hb.push_int(k)
+        inv_hb.push(" : ")
+        inv_hb.push(inv_prop)
+        inv_hb.push(")")
+        let inv_init = lb_render_expr_subst_prop(arena, ctx, env, init_k, init_v, wst.invariants[k], 0)
+        inv_init_parts.push(inv_init)
+        k = v_inc(k)
+    }
+    let inv_hyps = inv_hb.finish()
+    let cond_prop = lb_render_expr_as_prop(arena, ctx, env, wst.expr, 0)
+
+    // 1. Emit `loop0_init`
+    let init_thm = "taut_obl_" ++ fn_raw ++ "_loop0_init"
+    let init_goal = lb_join_text(inv_init_parts, " ∧ ")
+    let init_stmt = "theorem " ++ init_thm ++ " " ++ param_binders ++ req_binders ++ " : " ++ init_goal
+    let init_sha = crypto.crypto_sha256_hex(init_stmt)
+    b.push("-- Taut Loop-Invariant VC: ")
+    b.push(ent.key)
+    b.push("::loop0_init [loop_init] sha256=")
+    b.push_line(init_sha[0..16])
+    b.push(init_stmt)
+    b.push_line(" := by")
+    b.push_line("  omega")
+    b.push_line("")
+    obls.push(LeanBridgeObligation {
+            obligation_id = ent.key ++ "::loop0_init"
+            fn_name = ent.key
+            kind = "loop_init"
+            lean_theorem_name = init_thm
+            lean_statement = init_stmt
+            statement_sha256 = init_sha
+    })
+
+    // 2. Emit `loop0_pres`
+    let pres_thm = "taut_obl_" ++ fn_raw ++ "_loop0_pres"
+    var path_goals List[Text] = []
+    var path_proofs List[Text] = []
+    var pti = 0
+    while pti < paths.len() {
+        let p = paths[pti]
+        var post_inv_parts List[Text] = []
+        var ik = 0
+        while ik < wst.invariants.len() {
+            post_inv_parts.push(lb_render_expr_subst_prop(arena, ctx, env, p.vars_k, p.vars_v, wst.invariants[ik], 0))
+            ik = v_inc(ik)
+        }
+        var g = lb_join_text(post_inv_parts, " ∧ ")
+        let pb = text.TextBuilder.new()
+        var ci = p.conds.len()
+        while ci > 0 {
+            ci = v_dec(ci)
+            // @allow(loop_text_concat: right-nested implication wrapping over bounded path conditions)
+            g = "(" ++ p.conds[ci] ++ " → " ++ g ++ ")"
+        }
+        var ic = 0
+        while ic < p.conds.len() {
+            pb.push("  intro h_pc_")
+            pb.push_int(pti)
+            pb.push("_")
+            pb.push_int(ic)
+            pb.push_line("")
+            ic = v_inc(ic)
+        }
+        pb.push("  omega")
+        path_goals.push(g)
+        path_proofs.push(pb.finish())
+        pti = v_inc(pti)
+    }
+    let pres_goal = lb_join_text(path_goals, " ∧ ")
+    let pres_stmt = "theorem " ++ pres_thm ++ " " ++ param_binders ++ loop_var_binders ++ req_binders
+        ++ inv_hyps ++ " (h_cond : " ++ cond_prop ++ ") : " ++ pres_goal
+    let pres_sha = crypto.crypto_sha256_hex(pres_stmt)
+    b.push("-- Taut Loop-Invariant VC: ")
+    b.push(ent.key)
+    b.push("::loop0_pres [loop_pres] sha256=")
+    b.push_line(pres_sha[0..16])
+    b.push(pres_stmt)
+    b.push_line(" := by")
+    if path_proofs.len() == 1 {
+        b.push_line(path_proofs[0])
+    } else {
+        b.push("  refine ⟨")
+        var pp = 0
+        while pp < path_proofs.len() {
+            if pp > 0 {
+                b.push_line(",")
+                b.push("    ")
+            }
+            b.push("(by\n")
+            b.push(path_proofs[pp])
+            b.push(")")
+            pp = v_inc(pp)
+        }
+        b.push_line("⟩")
+    }
+    b.push_line("")
+    obls.push(LeanBridgeObligation {
+            obligation_id = ent.key ++ "::loop0_pres"
+            fn_name = ent.key
+            kind = "loop_pres"
+            lean_theorem_name = pres_thm
+            lean_statement = pres_stmt
+            statement_sha256 = pres_sha
+    })
+
+    // 3. Emit loop-exit `ensures_N`
+    let ret_s = lb_render_expr(arena, ctx, env.with_prop(false), post_ret, 0)
+    var ens_env = env.with_local("result", ent.ret_ty_str)
+    var ei = 0
+    while ei < ent.ens_clauses.len()
+        invariant obls.len() >= old(obls.len())
+    {
+        let ens_thm = "taut_obl_" ++ fn_raw ++ "_ensures_" ++ text.from_int(ei)
+        let ens_prop = lb_render_expr_as_prop(arena, ctx, ens_env, ent.ens_clauses[ei], 0)
+        let ens_stmt = "theorem " ++ ens_thm ++ " " ++ param_binders ++ loop_var_binders ++ req_binders
+            ++ inv_hyps ++ " (h_exit : ¬ " ++ cond_prop ++ ") : (let result := " ++ ret_s ++ "; " ++ ens_prop ++ ")"
+        let ens_sha = crypto.crypto_sha256_hex(ens_stmt)
+        b.push("-- Taut Loop-Exit Obligation: ")
+        b.push(ent.key)
+        b.push("::ensures_")
+        b.push_int(ei)
+        b.push(" [loop_exit] sha256=")
+        b.push_line(ens_sha[0..16])
+        b.push(ens_stmt)
+        b.push_line(" := by")
+        b.push_line("  dsimp only")
+        b.push_line("  omega")
+        b.push_line("")
+        obls.push(LeanBridgeObligation {
+                obligation_id = ent.key ++ "::ensures_" ++ text.from_int(ei)
+                fn_name = ent.key
+                kind = "loop_exit"
+                lean_theorem_name = ens_thm
+                lean_statement = ens_stmt
+                statement_sha256 = ens_sha
+        })
+        ei = v_inc(ei)
+    }
+    true
+}

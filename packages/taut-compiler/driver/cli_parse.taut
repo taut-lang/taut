@@ -70,7 +70,7 @@ impl DriverCliParser {
         a.match(
             "-o" | "-l" | "-L" | "--backend" | "--c-src" | "--linker" | "--sysroot"
                 | "--emit-kir" | "--emit-asm" | "--pins" | "--root" | "--scan" | "--filter"
-                | "--receipt-out" | "--spec-receipt" | "--export-lean4" | "--proof-coverage-out" | "--solver"
+                | "--receipt-out" | "--report-json" | "--spec-receipt" | "--export-lean4" | "--proof-coverage-out" | "--solver"
                 | "--pcc-solver" | "--spec-mutate-fn" | "--spec-mutate-cache" | "--write-spec-lock"
                 | "--lock-specs" | "--diff-spec-guard" | "--emit-view-iface" | "--view-iface" | "--diff-oracle-fn"
                 | "--rt-dir" | "--opt" | "--emit-kbc" | "--emit-obj" | "--emit-header"
@@ -157,6 +157,8 @@ impl DriverCliParser {
             opts.backend = bk
         } else if key == "--receipt-out" {
             opts.receipt_out_path = val
+        } else if key == "--report-json" {
+            opts.report_json_path = val
         } else if key == "--spec-receipt" {
             opts.three_surface_receipt = true
             opts.receipt_out_path = val
@@ -166,7 +168,8 @@ impl DriverCliParser {
             opts.proof_coverage = true
             opts.proof_coverage_out = val
         } else if key == "--solver" {
-            opts.proof_solver = spec.ProofSolver.parse(val)
+            let norm_s = if val == "lean4-kernel" { "lean4" } else { val }
+            opts.proof_solver = spec.ProofSolver.parse(norm_s)
             if opts.proof_solver.tag() == spec.ProofSolver.SolverUnknown.tag() {
                 return Err(
                     "error: unknown `--solver` value `" ++ val ++ "` (expected `kernel`, `taut-lean`, or `lean4`)"

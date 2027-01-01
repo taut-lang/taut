@@ -1,0 +1,540 @@
+// packages/taut-compiler/verify/lean_bridge_core.taut
+// Core data structures, identifier sanitization, and shared utility helpers for the
+// Pure-Taut `taut-lean4-bridge-v1` exporter.
+
+import std.text
+import taut_compiler.syntax
+
+pub record LeanBridgeObligation {
+    pub obligation_id     Text
+    pub fn_name           Text
+    pub kind              Text
+    pub lean_theorem_name Text
+    pub lean_statement    Text
+    pub statement_sha256  Text
+}
+
+pub record LeanBridgeOutput {
+    pub module_name         Text
+    pub lean_source         Text
+    pub obligations         List[LeanBridgeObligation]
+    pub has_opaque_contract bool
+    pub opaque_fn_name      Text
+}
+
+record LeanBridgeConstInfo {
+    name     Text
+    ty_id    syntax.TypeId
+    val_expr syntax.ExprId
+}
+
+record LeanBridgeAliasInfo {
+    name           Text
+    base_ty_id     syntax.TypeId
+    where_expr     syntax.ExprId
+    is_distinct    bool
+    type_params    List[Text]
+}
+
+record LeanBridgeEnumInfo {
+    name         Text
+    variants     List[Text]
+    variant_tags List[int]
+    is_unit      bool
+    has_ffi_repr bool
+    type_params  List[Text]
+}
+
+record LeanBridgeRecInfo {
+    name          Text
+    decl_id       syntax.DeclId
+    field_names   List[Text]
+    field_ty_ids  List[syntax.TypeId]
+    field_ty_strs List[Text]
+    field_preds   List[syntax.ExprId]
+    where_clauses List[syntax.ExprId]
+    type_params   List[Text]
+    has_inv       bool
+}
+
+record LeanBridgeFnEntry {
+    key               Text
+    orig_name         Text
+    decl_id           syntax.DeclId
+    impl_target       Text
+    is_method         bool
+    has_self          bool
+    is_pure           bool
+    is_unsafe         bool
+    is_extern         bool
+    is_ghost          bool
+    is_test           bool
+    has_opaque_attr   bool
+    has_verify_lean   bool
+    inout_count       int
+    inout_param_idx   int
+    req_clauses       List[syntax.ExprId]
+    ens_clauses       List[syntax.ExprId]
+    has_while         bool
+    has_for           bool
+    ret_ty_str        Text
+    emitted           bool
+}
+
+record LeanBridgeCtx {
+    src                Text
+    consts             List[LeanBridgeConstInfo]
+    aliases            List[LeanBridgeAliasInfo]
+    enums              List[LeanBridgeEnumInfo]
+    recs               List[LeanBridgeRecInfo]
+    fns                List[LeanBridgeFnEntry]
+    const_names        List[Text]
+    distinct_types     List[Text]
+    overloaded_names   List[Text]
+    fn_ret_k           List[Text]
+    fn_ret_v           List[Text]
+    lifted_t           List[Text]
+    lifted_m           List[Text]
+    lifted_k           List[Text]
+    repr_tag_e         List[Text]
+    repr_tag_f         List[Text]
+    repr_from_e        List[Text]
+    repr_from_f        List[Text]
+    repr_name_e        List[Text]
+    repr_name_f        List[Text]
+    emitted_rec_invs   List[Text]
+    emitted_fn_keys    List[Text]
+    known_globals      List[Text]
+    fn_body_emitted    List[Text]
+}
+
+pure fn lb_get_type(arena syntax.AstArena, tid syntax.TypeId) Option[syntax.TypeNode] {
+    let raw = tid.raw()
+    if raw > 0 && raw <= arena.types.len() {
+        Some(arena.types[raw - 1])
+    } else {
+        None
+    }
+}
+
+pure fn lb_list_contains(xs List[Text], s Text) bool {
+    var i = 0
+    while i < xs.len() {
+        if xs[i] == s {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn lb_list_push_unique(inout xs List[Text], s Text)
+    ensures xs.len() >= old(xs.len())
+{
+    if !lb_list_contains(xs, s) {
+        xs.push(s)
+    }
+}
+
+pure fn lb_map_get(ks List[Text], vs List[Text], k Text) Option[Text] {
+    var i = 0
+    while i < ks.len() && i < vs.len() {
+        if ks[i] == k {
+            return Some(vs[i])
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+pure fn lb_map_set(inout ks List[Text], inout vs List[Text], k Text, v Text)
+    ensures ks.len() >= old(ks.len()) && vs.len() >= old(vs.len())
+{
+    var i = 0
+    while i < ks.len() && i < vs.len() {
+        if ks[i] == k {
+            vs[i] = v
+            return
+        }
+        i = v_inc(i)
+    }
+    ks.push(k)
+    vs.push(v)
+}
+
+pure fn lb_pair_get(k1s List[Text], k2s List[Text], vs List[Text], k1 Text, k2 Text) Option[Text] {
+    var i = 0
+    while i < k1s.len() && i < k2s.len() && i < vs.len() {
+        if k1s[i] == k1 && k2s[i] == k2 {
+            return Some(vs[i])
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+pure fn lb_short_name(raw Text) Text {
+    match raw.rfind(".") {
+        Some(idx) => {
+            let nxt = v_inc(idx)
+            if nxt >= 0 && nxt <= raw.len() {
+                raw[nxt..raw.len()]
+            } else {
+                raw
+            }
+        }
+        None => raw
+    }
+}
+
+pure fn lb_is_ascii_upper(b int) bool {
+    b >= 65 && b <= 90
+}
+
+pure fn lb_is_ascii_alpha_or_us(b int) bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+pure fn lb_is_ascii_alnum_or_us(b int) bool {
+    lb_is_ascii_alpha_or_us(b) || (b >= 48 && b <= 57)
+}
+
+pure fn lb_starts_upper(s Text) bool {
+    s.len() > 0 && lb_is_ascii_upper(s.byte_at(0))
+}
+
+pure fn lb_sanitize_ident_raw(s Text) Text {
+    let n = s.len()
+    if n == 0 {
+        return "_anon"
+    }
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if lb_is_ascii_alnum_or_us(ch) {
+            if i == 0 && ch >= 48 && ch <= 57 {
+                b.push("_")
+            }
+            b.push(s[i..v_inc(i)])
+        } else {
+            b.push("_")
+        }
+        i = v_inc(i)
+    }
+    let out = b.finish()
+    if out.is_empty() { "_anon" } else { out }
+}
+
+pure fn lb_is_forbidden_ident(out Text) bool {
+    out.match(
+        "sorry" | "admit" | "axiom" | "unsafe" | "implemented_by"
+            | "extern" | "native_decide" | "rec" | "sorryAx" | "ofReduceBool" | "trustCompiler"
+    )
+}
+
+pure fn lb_is_lean_keyword(out Text) bool {
+    out.match(
+        "def" | "theorem" | "lemma" | "abbrev" | "opaque" | "constant" | "structure"
+            | "inductive" | "coinductive" | "class" | "instance" | "example" | "mutual" | "where"
+            | "extends" | "deriving" | "extending" | "import" | "export" | "open"
+            | "namespace" | "section" | "end" | "prelude" | "module" | "public" | "private"
+            | "protected" | "noncomputable" | "partial" | "local" | "scoped" | "meta" | "expose"
+            | "variable" | "variables" | "universe" | "universes" | "attribute" | "renaming"
+            | "hiding" | "set_option" | "initialize" | "builtin_initialize" | "init_quot" | "let"
+            | "in" | "fun" | "match" | "with" | "nomatch" | "nofun" | "if" | "then" | "else"
+            | "do" | "return" | "for" | "while" | "repeat" | "break" | "continue" | "mut" | "try"
+            | "catch" | "finally" | "unless" | "by" | "have" | "show" | "from" | "suffices"
+            | "calc" | "forall" | "exists" | "syntax" | "macro" | "macro_rules" | "elab"
+            | "elab_rules" | "infix" | "infixl" | "infixr" | "prefix" | "postfix" | "notation"
+            | "declare_syntax_cat" | "builtin_syntax" | "type" | "Prop" | "Type" | "Sort" | "true"
+            | "false"
+    )
+}
+
+pub pure fn lb_sanitize_ident(s Text) Text
+    ensures result.len() >= 0
+{
+    let out = lb_sanitize_ident_raw(s)
+    if lb_is_forbidden_ident(out) {
+        return out ++ "_taut"
+    }
+    if lb_is_lean_keyword(out) {
+        return "«" ++ out ++ "»"
+    }
+    out
+}
+
+pure fn lb_is_prelude_builtin_type(name Text) bool {
+    let short = lb_short_name(name)
+    short.match(
+        "int" | "Int" | "i8" | "Int8" | "i16" | "Int16" | "i32" | "Int32" | "i64" | "Int64" | "isize" | "ISize"
+            | "u8" | "UInt8" | "byte" | "Byte" | "u16" | "UInt16" | "u32" | "UInt32" | "u64" | "UInt64" | "usize" | "USize"
+            | "bool" | "Bool" | "float" | "Float" | "f32" | "Float32" | "f64" | "Float64" | "f16" | "bf16"
+            | "char" | "Char" | "Text" | "String" | "Unit" | "List" | "Bytes" | "BytesSlice"
+            | "Map" | "Set" | "Option" | "Result" | "TautResult"
+            | "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+    )
+}
+
+pure fn lb_is_unsigned_type_name(name Text) bool {
+    let short = lb_short_name(name)
+    short.match("u8" | "UInt8" | "byte" | "Byte" | "u16" | "UInt16" | "u32" | "UInt32" | "u64" | "UInt64" | "usize" | "USize")
+}
+
+pure fn lb_is_u32_type_name(name Text) bool {
+    let short = lb_short_name(name)
+    short == "u32" || short == "UInt32"
+}
+
+pure fn lb_is_i32_type_name(name Text) bool {
+    let short = lb_short_name(name)
+    short == "i32" || short == "Int32"
+}
+
+pure fn lb_is_int_type_name(name Text) bool {
+    let short = lb_short_name(name)
+    short.match(
+        "int" | "Int" | "i8" | "Int8" | "i16" | "Int16" | "i32" | "Int32" | "i64" | "Int64" | "isize" | "ISize"
+            | "u8" | "UInt8" | "byte" | "Byte" | "u16" | "UInt16" | "u32" | "UInt32" | "u64" | "UInt64" | "usize" | "USize"
+            | "char" | "Char"
+    )
+}
+
+pure fn lb_is_float_type_name(name Text) bool {
+    let short = lb_short_name(name)
+    short.match("float" | "Float" | "f16" | "bf16" | "f32" | "Float32" | "f64" | "Float64")
+}
+
+pure fn lb_is_bool_type_name(name Text) bool {
+    let short = lb_short_name(name)
+    short == "bool" || short == "Bool"
+}
+
+pure fn lb_is_text_type_name(name Text) bool {
+    let short = lb_short_name(name)
+    short == "Text" || short == "String"
+}
+
+pure fn lb_int_width_bounds(name Text) Option[(int, int)] {
+    let short = lb_short_name(name)
+    if short.match("u8" | "UInt8" | "byte" | "Byte") {
+        return Some((0, 255))
+    }
+    if short == "u16" || short == "UInt16" {
+        return Some((0, 65535))
+    }
+    if short == "u32" || short == "UInt32" {
+        return Some((0, 4294967295))
+    }
+    if short == "i8" || short == "Int8" {
+        return Some((-128, 127))
+    }
+    if short == "i16" || short == "Int16" {
+        return Some((-32768, 32767))
+    }
+    if short == "i32" || short == "Int32" {
+        return Some((-2147483648, 2147483647))
+    }
+    None
+}
+
+pure fn lb_escape_lean_string(s Text) Text {
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < s.len() {
+        let ch = s.byte_at(i)
+        if ch == 92 {
+            b.push("\\\\")
+        } else if ch == 34 {
+            b.push("\\\"")
+        } else if ch == 10 {
+            b.push("\\n")
+        } else if ch == 13 {
+            b.push("\\r")
+        } else if ch == 9 {
+            b.push("\\t")
+        } else {
+            b.push(s[i..v_inc(i)])
+        }
+        i = v_inc(i)
+    }
+    b.finish()
+}
+
+pure fn lb_format_int_lit(v int) Text {
+    if v < 0 {
+        "(" ++ text.from_int(v) ++ ")"
+    } else {
+        text.from_int(v)
+    }
+}
+
+/// Parses a Taut integer literal (decimal, `0x` hex, `0b` binary, `0o` octal, underscores,
+/// optional width suffix `u8`..`u64`/`i8`..`i64`/`usize`/`isize`/`int`) into a two's-complement
+/// signed 64-bit `int` (handles `0xFFF8000000000000u64` -> `-2251799813685248`).
+pure fn lb_parse_int_lit_i64(raw Text) Option[int] {
+    var s = raw.trim()
+    if s.is_empty() {
+        return None
+    }
+    var neg = false
+    if s.starts_with("-") {
+        neg = true
+        s = s[1..s.len()]
+    }
+    // Strip known type suffixes
+    if s.ends_with("usize") || s.ends_with("isize") {
+        s = s[0..s.len() - 5]
+    } else if s.ends_with("u64") || s.ends_with("i64") || s.ends_with("u32") || s.ends_with("i32")
+        || s.ends_with("u16") || s.ends_with("i16") || s.ends_with("int") {
+        s = s[0..s.len() - 3]
+    } else if s.ends_with("u8") || s.ends_with("i8") {
+        s = s[0..s.len() - 2]
+    }
+    if s.is_empty() {
+        return None
+    }
+    var base = 10
+    var start = 0
+    if s.len() >= 2 && s.byte_at(0) == 48 {
+        let b1 = s.byte_at(1)
+        if b1 == 120 || b1 == 88 {
+            base = 16
+            start = 2
+        } else if b1 == 98 || b1 == 66 {
+            base = 2
+            start = 2
+        } else if b1 == 111 || b1 == 79 {
+            base = 8
+            start = 2
+        }
+    }
+    var acc = 0
+    var digits = 0
+    var i = start
+    while i < s.len() {
+        let ch = s.byte_at(i)
+        if ch == 95 {
+            i = v_inc(i)
+            continue
+        }
+        var d = -1
+        if ch >= 48 && ch <= 57 {
+            d = ch - 48
+        } else if ch >= 97 && ch <= 102 {
+            d = ch - 97 + 10
+        } else if ch >= 65 && ch <= 70 {
+            d = ch - 65 + 10
+        }
+        if d < 0 || d >= base {
+            return None
+        }
+        acc = wrapping { acc * base + d }
+        digits = v_inc(digits)
+        i = v_inc(i)
+    }
+    if digits == 0 {
+        return None
+    }
+    if neg {
+        Some(wrapping { 0 - acc })
+    } else {
+        Some(acc)
+    }
+}
+
+pure fn lb_has_attr(attrs List[syntax.AttrNode], name Text) bool {
+    var i = 0
+    while i < attrs.len() {
+        if attrs[i].path == name {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn lb_has_attr_prefix(attrs List[syntax.AttrNode], prefix Text) bool {
+    var i = 0
+    while i < attrs.len() {
+        if attrs[i].path == prefix || attrs[i].path.starts_with(prefix ++ ".") {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn lb_decl_clause_kind(src Text, arena syntax.AstArena, d syntax.DeclNode, ci int) FnClauseKind {
+    if ci >= 0 && ci < d.clause_kinds.len() {
+        let ck = d.clause_kinds[ci]
+        if ck == "requires" {
+            return FnClauseKind.FnRequires
+        }
+        if ck == "ensures" {
+            return FnClauseKind.FnEnsures
+        }
+        if ck == "decreases" {
+            return FnClauseKind.FnDecreases
+        }
+    }
+    if ci >= 0 && ci < d.clauses.len() {
+        return classify_fn_clause(src, arena, d.clauses[ci])
+    }
+    FnClauseKind.FnWhere
+}
+
+pure fn lb_pow2_k(v int) Option[int] {
+    if v <= 0 {
+        return None
+    }
+    var cur = 1
+    var k = 0
+    while k <= 62 {
+        if cur == v {
+            return Some(k)
+        }
+        if cur > 4611686018427387903 {
+            break
+        }
+        cur = cur * 2
+        k = v_inc(k)
+    }
+    None
+}
+
+pure fn lb_mask_width(v int) Option[int] {
+    if v < 1 || v > 4611686018427387903 {
+        return None
+    }
+    lb_pow2_k(v + 1)
+}
+
+pure fn lb_pow2_int(k int) int {
+    if k <= 0 || k > 62 {
+        return 1
+    }
+    var acc = 1
+    var i = 0
+    while i < k {
+        if acc <= 4611686018427387903 {
+            acc = acc * 2
+        }
+        i = v_inc(i)
+    }
+    acc
+}
+
+pure fn lb_join_text(xs List[Text], sep Text) Text {
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < xs.len() {
+        if i > 0 {
+            b.push(sep)
+        }
+        b.push(xs[i])
+        i = v_inc(i)
+    }
+    b.finish()
+}

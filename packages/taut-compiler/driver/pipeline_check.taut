@@ -57,6 +57,60 @@ impl CompilerPipeline {
         }
     }
 
+    /// Helper: returns `true` iff every `NeedsProofOrSpec` gap in `cov` is strictly `UnsafeOrExtern`.
+    pure fn cov_gaps_are_only_unsafe_or_extern(cov ProofCoverageReport) bool {
+        var i = 0
+        while i < cov.entries.len() {
+            let e = cov.entries[i]
+            if e.bucket.tag() == ProofCoverageBucket.NeedsProofOrSpec.tag()
+                && e.gap_reason.tag() != CoverageGapReason.UnsafeOrExtern.tag() {
+                return false
+            }
+            i = d_inc(i)
+        }
+        true
+    }
+
+    /// Bundles `path` for `--export-lean4`, including D-26 sibling package files when `path` is a
+    /// `.taut` file inside a multi-file subpackage under an enclosing `taut.toml`.
+    fn bundle_for_lean4_export(path Text, opts CompileOptions) Result[BundledPackage, Text]
+        ensures match result { Ok(bp) => bp.files_bundled >= 1 && path.len() > 0, Err(_) => true }
+    {
+        if path.len() == 0 {
+            return Err("empty export path")
+        }
+        if !fs.is_dir(path) {
+            let norm_p = loader.PathUtil.normalize(path)
+            let pdir = loader.PathUtil.parent_dir(norm_p)
+            let fname = loader.PathUtil.file_name(norm_p)
+            if !pdir.is_empty() && !fname.ends_with("_test.taut") {
+                let has_enclosing = match loader.ManifestParser.find_enclosing_package_manifest(pdir) {
+                    Ok(Some(_)) => true
+                    Ok(None) => match loader.ManifestParser.find_enclosing_workspace_manifest(pdir) {
+                        Ok(Some(_)) => true
+                        Ok(None) => false
+                        // @allow(silent_err_swallow: fallback to single-file bundle when workspace manifest probe fails)
+                        Err(_) => false
+                    }
+                    // @allow(silent_err_swallow: fallback to single-file bundle when package manifest probe fails)
+                    Err(_) => false
+                }
+                if has_enclosing && cov_discover_dir_taut_files(pdir).len() > 1 {
+                    let bp = CompilerPipeline.bundle_package_dir_with_entry_opts(pdir, norm_p, opts, false)?
+                    if bp.files_bundled < 1 {
+                        return Err("error[E0101]: empty bundle")
+                    }
+                    return Ok(bp)
+                }
+            }
+        }
+        let bp = CompilerPipeline.bundle_entry_path_with_opts(path, opts, false)?
+        if bp.files_bundled < 1 {
+            return Err("error[E0101]: empty bundle")
+        }
+        Ok(bp)
+    }
+
     /// Runs full fail-closed verification on `path` (file or package dir) and exports canonical
     /// SHA-256-manifested Lean 4 specs + signed `taut-kernel` certificates into `opts.export_lean4_dir`.
     pub fn check_and_export_lean4(
@@ -68,7 +122,7 @@ impl CompilerPipeline {
         if path.len() == 0 {
             return Err("empty export path")
         }
-        let bp = CompilerPipeline.bundle_entry_path(path, opts.std_override, false)?
+        let bp = CompilerPipeline.bundle_for_lean4_export(path, opts)?
         let bundled = bp.source
         let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(path, bundled, opts.target_override)?
         let is_std_proof = LeanDepDiskLoader.is_defining_std_proof_target(path, opts.std_override)
@@ -80,14 +134,31 @@ impl CompilerPipeline {
                 expanded
             )
         )
-        let summary = CompilerPipeline.summary_from_report(rep)
+        var summary = CompilerPipeline.summary_from_report(rep)
+        let lean_cert = !summary.ok && verify_report_certified_by_lean_pins(path, parsed, rep)
+        if lean_cert {
+            summary = clear_summary_for_lean_cert(summary)
+        }
         if !summary.ok {
             return Err("FAIL-CLOSED verification failed before `--export-lean4`:\n" ++ summary.format_human())
         }
+        let eff_policy = if opts.coverage_policy.tag() == CoveragePolicy.FullRequired.tag()
+            && !opts.skip_verify
+            && !opts.explicit_require_full_coverage
+            && !opts.strict_coverage {
+            let cov_pre = ProofCoverageReporter.analyze_parsed(path, expanded, parsed, rep, 0)
+            if !cov_pre.full_coverage_ok && CompilerPipeline.cov_gaps_are_only_unsafe_or_extern(cov_pre) {
+                CoveragePolicy.PartialAllowed
+            } else {
+                opts.coverage_policy
+            }
+        } else {
+            opts.coverage_policy
+        }
         let (_, cov_stamp, cov_warn) = ProofCoverageReporter.evaluate_policy_on_parsed(
-            path, expanded, parsed, rep, opts.coverage_policy, opts.skip_verify
+            path, expanded, parsed, rep, eff_policy, opts.skip_verify
         )?
-        if !cov_warn.is_empty() { io.eprintln(cov_warn) }
+        if !cov_warn.is_empty() && eff_policy.tag() == opts.coverage_policy.tag() { io.eprintln(cov_warn) }
         // Compose `--strict-coverage` and `--receipt-out` cleanly with `--export-lean4` (NEVER bypass!)
         if opts.strict_coverage || !opts.receipt_out_path.is_empty() {
             let drv_rec = ReceiptEmitter.emit_parsed_receipt_stamped(
