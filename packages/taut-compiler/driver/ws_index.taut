@@ -739,6 +739,8 @@ pure fn check_fstr_interp_tokens_indexed(
                     let mi = d_inc(di)
                     let is_contig_dot = di == d_inc(i) && mi >= 0 && mi < itoks.len()
                         && itoks[mi].is_kind(syntax.TokKind.Ident)
+                        && t.span.end.raw() == itoks[di].span.start.raw()
+                        && itoks[di].span.end.raw() == itoks[mi].span.start.raw()
                     if !is_contig_dot || mi < 0 || mi >= itoks.len() {
                         return Err(
                             "error[E0104]: f-string interpolation referencing inlined module qualifier `"
