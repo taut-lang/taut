@@ -481,7 +481,7 @@ impl AstLowerer {
             || dst_ty.kind.tag() == MirTypeKind.MtBool.tag()
             || dst_ty.kind.tag() == MirTypeKind.MtFloat.tag()
             || dst_ty.kind.tag() == MirTypeKind.MtPtr.tag()
-        if e.text == ".as?" {
+        if e.text == ".as?" || e.text == ".trunc_as?" {
             match self.try_lower_non_scalar_try_cast(src_v, src_ty, dst_ty)? {
                 Some(v) => { return Ok(v) }
                 None => {}
@@ -513,7 +513,7 @@ impl AstLowerer {
             self.emit_inst(ins)
             return Ok(dst)
         }
-        if e.text == ".as!" {
+        if e.text == ".as!" || e.text == ".trunc_as!" {
             if self.in_wrapping && src_ty.kind.is_int() && dst_ty.kind.is_int() {
                 let dst = self.fresh_val(dst_ty)
                 var ins = MirInst.make(dst, MirOpKind.OpIntCast, dst_ty)
@@ -533,6 +533,62 @@ impl AstLowerer {
         ins.a0 = src_v
         self.emit_inst(ins)
         Ok(dst)
+    }
+
+    /// Emits exact float-to-integer range check (`lo <= src_v && src_v < hi`, rejecting `NaN`/`±Inf`/overflow)
+    /// for `.as?(IntTy)` and `.trunc_as?(IntTy)`.
+    pure fn lower_try_cast_float_bounds(
+        inout self,
+        src_v MirValId,
+        src_ty MirType,
+        dst_ty MirType
+    ) MirValId {
+        let is_f32 = src_ty.is_float32()
+        let db = dst_ty.kind.int_bits()
+        let (lo_s, hi_s) = if dst_ty.kind.is_signed_int() {
+            if db == 8 { ("-128.0", "128.0") }
+            else if db == 16 { ("-32768.0", "32768.0") }
+            else if db == 32 { ("-2147483648.0", "2147483648.0") }
+            else { ("-9223372036854775808.0", "9223372036854775808.0") }
+        } else {
+            if db == 8 { ("0.0", "256.0") }
+            else if db == 16 { ("0.0", "65536.0") }
+            else if db == 32 { ("0.0", "4294967296.0") }
+            else { ("0.0", "18446744073709551616.0") }
+        }
+        let lo_v = self.emit_const_float_lit_typed(lo_s, is_f32)
+        let hi_v = self.emit_const_float_lit_typed(hi_s, is_f32)
+        let ge_lo = self.fresh_val(MirType.bool_ty())
+        var c_lo = MirInst.make(ge_lo, MirOpKind.OpGe, MirType.bool_ty())
+        c_lo.a0 = src_v
+        c_lo.a1 = lo_v
+        self.emit_inst(c_lo)
+        let lt_hi = self.fresh_val(MirType.bool_ty())
+        var c_hi = MirInst.make(lt_hi, MirOpKind.OpLt, MirType.bool_ty())
+        c_hi.a0 = src_v
+        c_hi.a1 = hi_v
+        self.emit_inst(c_hi)
+        self.emit_bool_and_val(ge_lo, lt_hi)
+    }
+
+    /// Dispatches `Rng.shuffle(xs)` to `Rng__shuffle_t` (`Text`), `Rng__shuffle_p` (RC), or `Rng__shuffle` (scalar).
+    pure fn resolve_rng_shuffle_method(
+        self,
+        place_ty MirType,
+        method Text,
+        args List[syntax.ExprId],
+        resolved Text
+    ) Text {
+        if place_ty.name == "Rng" && method == "shuffle" && args.len() == 1
+            && self.module.find_func("Rng__shuffle_t") >= 0 {
+            let a0_ty = self.infer_place_type(args[0], 0)
+            if !a0_ty.elem_name.is_empty() {
+                let ety = self.resolve_type_name(a0_ty.elem_name, 0)
+                if ety.is_text_rc() { return "Rng__shuffle_t" }
+                if ety.is_rc_managed() { return "Rng__shuffle_p" }
+            }
+        }
+        resolved
     }
 
     pure fn lower_record_lit_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {

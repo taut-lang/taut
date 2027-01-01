@@ -295,7 +295,7 @@ impl SyntaxFmt {
             }
             ExCast => {
                 SyntaxFmt.fmt_sub_expr(arena, e.lhs, b, step_inc(depth), true)
-                if e.text == ".as" || e.text == ".as?" || e.text == ".as!" || e.text == ".wrapping_as" {
+                if e.text.match(".as" | ".as?" | ".as!" | ".wrapping_as" | ".trunc_as?" | ".trunc_as!" | ".trunc_as") {
                     b.push(e.text)
                     b.push("(")
                     SyntaxFmt.fmt_type(arena, e.ty, b, step_inc(depth))

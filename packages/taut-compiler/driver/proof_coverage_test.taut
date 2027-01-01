@@ -1842,3 +1842,110 @@ impl Buf {
     }
     assert cov_hop.total_fns == 6 && cov_hop.auto_proved == 6 && cov_hop.needs_proof == 0
 }
+
+@test
+fn test_external_dep_lean_pin_resolution_and_fail_closed_controls() {
+    let tmp = match make_unique_temp_dir("tautc_ext_dep_lean_pin") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let app_dir = loader.PathUtil.join(tmp, "app")
+    let sub_dir = loader.PathUtil.join(app_dir, "backend/kova")
+    let ext_dir = loader.PathUtil.join(tmp, "ext_dep")
+    let ext_lean_dir = loader.PathUtil.join(ext_dir, "proofs/lean4")
+    let vend_dir = loader.PathUtil.join(app_dir, ".taut/deps/vend_dep")
+    let vend_lean_dir = loader.PathUtil.join(vend_dir, "proofs/lean4")
+    assert fs.mkdir_all(sub_dir)
+    assert fs.mkdir_all(ext_lean_dir)
+    assert fs.mkdir_all(vend_lean_dir)
+    assert fs.write(
+        loader.PathUtil.join(app_dir, "taut.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\next_dep = { path = \"../ext_dep\" }\n"
+    ).is_ok()
+    assert fs.write(
+        loader.PathUtil.join(ext_lean_dir, "ExtDepMetatheory.lean"),
+        "theorem thm_ext_ok : True := trivial\n"
+    ).is_ok()
+    assert fs.write(
+        loader.PathUtil.join(ext_lean_dir, "TaintedDep.lean"),
+        "theorem thm_tainted : True := by sorry\n"
+    ).is_ok()
+    assert fs.write(
+        loader.PathUtil.join(vend_lean_dir, "VendMetatheory.lean"),
+        "theorem thm_vend_ok : True := trivial\n"
+    ).is_ok()
+    assert fs.write(
+        loader.PathUtil.join(ext_lean_dir, "SharedAmbig.lean"),
+        "theorem thm_ambig : True := trivial\n"
+    ).is_ok()
+    assert fs.write(
+        loader.PathUtil.join(vend_lean_dir, "SharedAmbig.lean"),
+        "theorem thm_ambig : True := trivial\n"
+    ).is_ok()
+
+    // POS 1: path/git manifest `[dependencies]` root resolution from nested subdir
+    let r_ext = ProofCoverageReporter.audit_external_lean_pin_with_strength(
+        app_dir,
+        sub_dir,
+        "proofs/lean4/ExtDepMetatheory.lean",
+        "thm_ext_ok",
+        "ext_fn"
+    )
+    assert r_ext.is_ok()
+
+    // POS 2: vendored `.taut/deps/<name>` resolution
+    let r_vend = ProofCoverageReporter.audit_external_lean_pin_with_strength(
+        app_dir,
+        sub_dir,
+        "proofs/lean4/VendMetatheory.lean",
+        "thm_vend_ok",
+        "vend_fn"
+    )
+    assert r_vend.is_ok()
+
+    // NEG 1: `sorry` inside resolved external dep Lean file MUST still fail closed!
+    let r_sorry = ProofCoverageReporter.audit_external_lean_pin_with_strength(
+        app_dir,
+        sub_dir,
+        "proofs/lean4/TaintedDep.lean",
+        "thm_tainted",
+        "tainted_fn"
+    )
+    assert r_sorry.is_err()
+
+    // NEG 2: path traversal `..` MUST still fail closed!
+    let r_trav = ProofCoverageReporter.audit_external_lean_pin_with_strength(
+        app_dir,
+        sub_dir,
+        "../ext_dep/proofs/lean4/ExtDepMetatheory.lean",
+        "thm_ext_ok",
+        "trav_fn"
+    )
+    assert r_trav.is_err()
+
+    // NEG 3: ambiguous pin matching multiple deps MUST fail closed!
+    let r_ambig = ProofCoverageReporter.audit_external_lean_pin_with_strength(
+        app_dir,
+        sub_dir,
+        "proofs/lean4/SharedAmbig.lean",
+        "thm_ambig",
+        "ambig_fn"
+    )
+    match r_ambig {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("ambiguous") }
+    }
+
+    // NEG 4: missing file MUST fail closed!
+    let r_miss = ProofCoverageReporter.audit_external_lean_pin_with_strength(
+        app_dir,
+        sub_dir,
+        "proofs/lean4/NoSuchFile.lean",
+        "thm_missing",
+        "miss_fn"
+    )
+    assert r_miss.is_err()
+}

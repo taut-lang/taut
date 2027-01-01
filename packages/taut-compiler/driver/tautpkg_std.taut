@@ -192,8 +192,8 @@ pure fn tpkg_is_externalized_runtime_sym(mod_key Text, fn_name Text) bool {
         return true
     }
     if mod_key != "std.text"
-        && (fn_name.starts_with("Text__") || fn_name == "__text_eq_at"
-            || fn_name.match("Bytes__filled" | "Bytes__zeroed" | "Bytes__to_hex" | "Bytes__write_u32_le" | "join_text")) {
+        && (fn_name.starts_with("Text__") || fn_name.starts_with("Bytes__") || fn_name == "__text_eq_at"
+            || fn_name == "join_text") {
         return true
     }
     false

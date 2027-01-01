@@ -182,12 +182,7 @@ impl AstLowerer {
         let opt_ty = MirType.enum_of("Option", dst_ty.name)
         var ok_cond = self.emit_const_bool(true)
         if src_is_float {
-            let not_nan = self.fresh_val(MirType.bool_ty())
-            var c_nan = MirInst.make(not_nan, MirOpKind.OpEq, MirType.bool_ty())
-            c_nan.a0 = src_v
-            c_nan.a1 = src_v
-            self.emit_inst(c_nan)
-            ok_cond = not_nan
+            ok_cond = self.lower_try_cast_float_bounds(src_v, src_ty, dst_ty)
         } else {
             let s_signed = src_ty.kind.is_signed_int()
             let s_bits = src_ty.kind.int_bits()
@@ -1219,7 +1214,9 @@ impl AstLowerer {
             if sv.is_some() { return Ok(sv) }
         }
         if place_ty.kind.tag() != MirTypeKind.MtUnit.tag() {
-            let resolved_p = self.resolve_place_or_map_method(place_ty, e.text)?
+            let resolved_p = self.resolve_rng_shuffle_method(
+                place_ty, e.text, e.args, self.resolve_place_or_map_method(place_ty, e.text)?
+            )
             if !resolved_p.is_empty() {
                 let pfidx = self.module.find_func(resolved_p)
                 let io_self = pfidx >= 0 && pfidx < self.module.funcs.len()

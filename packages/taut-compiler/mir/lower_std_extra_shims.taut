@@ -38,6 +38,12 @@ impl AstLowerer {
             }
             return Some(if is_text { "Map__get_t" } else if is_rc { "Map__get_p" } else { "Map__get_i" })
         }
+        if method == "get_or" {
+            if is_int_key {
+                return Some(if is_text { "Map__get_or_ki_t" } else if is_rc { "Map__get_or_ki_p" } else { "Map__get_or_ki_i" })
+            }
+            return Some(if is_text { "Map__get_or_t" } else if is_rc { "Map__get_or_p" } else { "Map__get_or_i" })
+        }
         if method == "set" || method == "insert" {
             if is_int_key {
                 return Some(if is_text { "Map__set_ki_t" } else if is_rc { "Map__set_ki_p" } else { "Map__set_ki_i" })
@@ -57,6 +63,13 @@ impl AstLowerer {
         if idx < 0 || idx >= self.val_tys.len() { return }
         if callee.match("Map__get_i" | "Map__get_p" | "Map__get_t" | "Map__get_ki_i" | "Map__get_ki_p" | "Map__get_ki_t") {
             self.val_tys[idx] = MirType.enum_of("Option", recv_ty.elem_name)
+        } else if callee.match(
+            "Map__get_or_i" | "Map__get_or_p" | "Map__get_or_t"
+                | "Map__get_or_ki_i" | "Map__get_or_ki_p" | "Map__get_or_ki_t"
+        ) {
+            if !recv_ty.elem_name.is_empty() {
+                self.val_tys[idx] = self.resolve_type_name(recv_ty.elem_name, 0)
+            }
         } else if callee.match("Map__values_i" | "Map__values_p" | "Map__values_t") {
             self.val_tys[idx] = MirType.list_of(recv_ty.elem_name)
         } else if callee == "Map__keys_i" && !recv_ty.err_name.is_empty() {
@@ -412,54 +425,71 @@ pure fn std_shim_collections_fast_src() Text
             ++ "    }\n"
     )
     b.push(
-        "    pub pure fn set_i(inout self, k Text, v int) {\n"
-            ++ "        var ks = self.keys; var vs = self.vals_i; var sl = self.ht_slots\n"
-            ++ "        var lc = self.live_cnt; var us = self.used_slots\n"
-            ++ "        let ex = __hm_insert_slot(ks, sl, k, len(ks), lc, us)\n"
-            ++ "        if ex >= 0 && ex < len(vs) { vs[ex] = v } else { ks.push(k); vs.push(v) }\n"
-            ++ "        self.keys = ks; self.vals_i = vs; self.ht_slots = sl; self.live_cnt = lc; self.used_slots = us\n"
+        "    pub pure fn get_or_i(self, k Text, def int) int {\n"
+            ++ "        let s = __hm_find_slot(self.keys, self.ht_slots, k)\n"
+            ++ "        if s < 0 { return def }\n"
+            ++ "        let e = self.ht_slots[s]\n"
+            ++ "        if e >= 0 && e < len(self.vals_i) { self.vals_i[e] } else { def }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn get_or_p(self, k Text, def Bytes) Bytes {\n"
+            ++ "        let s = __hm_find_slot(self.keys, self.ht_slots, k)\n"
+            ++ "        if s < 0 { return def }\n"
+            ++ "        let e = self.ht_slots[s]\n"
+            ++ "        if e >= 0 && e < len(self.vals_p) { self.vals_p[e] } else { def }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn get_or_t(self, k Text, def Text) Text {\n"
+            ++ "        let s = __hm_find_slot(self.keys, self.ht_slots, k)\n"
+            ++ "        if s < 0 { return def }\n"
+            ++ "        let e = self.ht_slots[s]\n"
+            ++ "        if e >= 0 && e < len(self.vals_t) { self.vals_t[e] } else { def }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn get_or_ki_i(self, k int, def int) int {\n"
+            ++ "        let s = __hm_find_slot_i(self.keys_i, self.ht_slots, k)\n"
+            ++ "        if s < 0 { return def }\n"
+            ++ "        let e = self.ht_slots[s]\n"
+            ++ "        if e >= 0 && e < len(self.vals_i) { self.vals_i[e] } else { def }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn get_or_ki_p(self, k int, def Bytes) Bytes {\n"
+            ++ "        let s = __hm_find_slot_i(self.keys_i, self.ht_slots, k)\n"
+            ++ "        if s < 0 { return def }\n"
+            ++ "        let e = self.ht_slots[s]\n"
+            ++ "        if e >= 0 && e < len(self.vals_p) { self.vals_p[e] } else { def }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn get_or_ki_t(self, k int, def Text) Text {\n"
+            ++ "        let s = __hm_find_slot_i(self.keys_i, self.ht_slots, k)\n"
+            ++ "        if s < 0 { return def }\n"
+            ++ "        let e = self.ht_slots[s]\n"
+            ++ "        if e >= 0 && e < len(self.vals_t) { self.vals_t[e] } else { def }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn get_or(self, k Text, def int) int { self.get_or_i(k, def) }\n"
+            ++ "    pub pure fn set_i(inout self, k Text, v int) {\n"
+            ++ "        let ex = __hm_insert_slot(self.keys, self.ht_slots, k, len(self.keys), self.live_cnt, self.used_slots)\n"
+            ++ "        if ex >= 0 && ex < len(self.vals_i) { self.vals_i[ex] = v } else { self.keys.push(k); self.vals_i.push(v) }\n"
             ++ "    }\n"
             ++ "    pub pure fn set_p(inout self, k Text, v Bytes) {\n"
-            ++ "        var ks = self.keys; var vs = self.vals_p; var sl = self.ht_slots\n"
-            ++ "        var lc = self.live_cnt; var us = self.used_slots\n"
-            ++ "        let ex = __hm_insert_slot(ks, sl, k, len(ks), lc, us)\n"
-            ++ "        if ex >= 0 && ex < len(vs) { vs[ex] = v } else { ks.push(k); vs.push(v) }\n"
-            ++ "        self.keys = ks; self.vals_p = vs; self.ht_slots = sl; self.live_cnt = lc; self.used_slots = us\n"
+            ++ "        let ex = __hm_insert_slot(self.keys, self.ht_slots, k, len(self.keys), self.live_cnt, self.used_slots)\n"
+            ++ "        if ex >= 0 && ex < len(self.vals_p) { self.vals_p[ex] = v } else { self.keys.push(k); self.vals_p.push(v) }\n"
             ++ "    }\n"
             ++ "    pub pure fn set_t(inout self, k Text, v Text) {\n"
-            ++ "        var ks = self.keys; var vs = self.vals_t; var sl = self.ht_slots\n"
-            ++ "        var lc = self.live_cnt; var us = self.used_slots\n"
-            ++ "        let ex = __hm_insert_slot(ks, sl, k, len(ks), lc, us)\n"
-            ++ "        if ex >= 0 && ex < len(vs) { vs[ex] = v } else { ks.push(k); vs.push(v) }\n"
-            ++ "        self.keys = ks; self.vals_t = vs; self.ht_slots = sl; self.live_cnt = lc; self.used_slots = us\n"
+            ++ "        let ex = __hm_insert_slot(self.keys, self.ht_slots, k, len(self.keys), self.live_cnt, self.used_slots)\n"
+            ++ "        if ex >= 0 && ex < len(self.vals_t) { self.vals_t[ex] = v } else { self.keys.push(k); self.vals_t.push(v) }\n"
             ++ "    }\n"
             ++ "    pub pure fn set_ki_i(inout self, k int, v int) {\n"
-            ++ "        var ks = self.keys_i; var vs = self.vals_i; var sl = self.ht_slots\n"
-            ++ "        var lc = self.live_cnt; var us = self.used_slots\n"
-            ++ "        let ex = __hm_insert_slot_i(ks, sl, k, len(ks), lc, us)\n"
-            ++ "        if ex >= 0 && ex < len(vs) { vs[ex] = v } else { ks.push(k); vs.push(v) }\n"
-            ++ "        self.keys_i = ks; self.vals_i = vs; self.ht_slots = sl; self.live_cnt = lc; self.used_slots = us\n"
+            ++ "        let ex = __hm_insert_slot_i(self.keys_i, self.ht_slots, k, len(self.keys_i), self.live_cnt, self.used_slots)\n"
+            ++ "        if ex >= 0 && ex < len(self.vals_i) { self.vals_i[ex] = v } else { self.keys_i.push(k); self.vals_i.push(v) }\n"
             ++ "    }\n"
             ++ "    pub pure fn set_ki_p(inout self, k int, v Bytes) {\n"
-            ++ "        var ks = self.keys_i; var vs = self.vals_p; var sl = self.ht_slots\n"
-            ++ "        var lc = self.live_cnt; var us = self.used_slots\n"
-            ++ "        let ex = __hm_insert_slot_i(ks, sl, k, len(ks), lc, us)\n"
-            ++ "        if ex >= 0 && ex < len(vs) { vs[ex] = v } else { ks.push(k); vs.push(v) }\n"
-            ++ "        self.keys_i = ks; self.vals_p = vs; self.ht_slots = sl; self.live_cnt = lc; self.used_slots = us\n"
+            ++ "        let ex = __hm_insert_slot_i(self.keys_i, self.ht_slots, k, len(self.keys_i), self.live_cnt, self.used_slots)\n"
+            ++ "        if ex >= 0 && ex < len(self.vals_p) { self.vals_p[ex] = v } else { self.keys_i.push(k); self.vals_p.push(v) }\n"
             ++ "    }\n"
             ++ "    pub pure fn set_ki_t(inout self, k int, v Text) {\n"
-            ++ "        var ks = self.keys_i; var vs = self.vals_t; var sl = self.ht_slots\n"
-            ++ "        var lc = self.live_cnt; var us = self.used_slots\n"
-            ++ "        let ex = __hm_insert_slot_i(ks, sl, k, len(ks), lc, us)\n"
-            ++ "        if ex >= 0 && ex < len(vs) { vs[ex] = v } else { ks.push(k); vs.push(v) }\n"
-            ++ "        self.keys_i = ks; self.vals_t = vs; self.ht_slots = sl; self.live_cnt = lc; self.used_slots = us\n"
+            ++ "        let ex = __hm_insert_slot_i(self.keys_i, self.ht_slots, k, len(self.keys_i), self.live_cnt, self.used_slots)\n"
+            ++ "        if ex >= 0 && ex < len(self.vals_t) { self.vals_t[ex] = v } else { self.keys_i.push(k); self.vals_t.push(v) }\n"
             ++ "    }\n"
             ++ "    pub pure fn remove_i(inout self, k int) {\n"
             ++ "        let s = __hm_find_slot_i(self.keys_i, self.ht_slots, k)\n"
             ++ "        if s < 0 { return }\n"
-            ++ "        var sl = self.ht_slots\n"
-            ++ "        sl[s] = -2\n"
-            ++ "        self.ht_slots = sl\n"
+            ++ "        self.ht_slots[s] = -2\n"
             ++ "        if self.live_cnt > 0 { self.live_cnt = self.live_cnt - 1 }\n"
             ++ "    }\n"
             ++ "    pub pure fn get(self, k Text) Option[int] { self.get_i(k) }\n"
@@ -468,14 +498,10 @@ pure fn std_shim_collections_fast_src() Text
             ++ "    pub pure fn remove(inout self, k Text) {\n"
             ++ "        let s = __hm_find_slot(self.keys, self.ht_slots, k)\n"
             ++ "        if s < 0 { return }\n"
-            ++ "        var sl = self.ht_slots\n"
-            ++ "        let e = sl[s]\n"
-            ++ "        sl[s] = -2\n"
-            ++ "        self.ht_slots = sl\n"
+            ++ "        let e = self.ht_slots[s]\n"
+            ++ "        self.ht_slots[s] = -2\n"
             ++ "        if self.live_cnt > 0 { self.live_cnt = self.live_cnt - 1 }\n"
-            ++ "        if e >= 0 && e < len(self.keys) {\n"
-            ++ "            var ks = self.keys; ks[e] = \"\"; self.keys = ks\n"
-            ++ "        }\n"
+            ++ "        if e >= 0 && e < len(self.keys) { self.keys[e] = \"\" }\n"
             ++ "    }\n"
             ++ "}\n"
     )
@@ -570,32 +596,28 @@ pure fn std_shim_collections_fast_src() Text
             ++ "}\n"
             ++ "impl Set {\n"
             ++ "    pub pure fn new() Set { Set { m = Map.new() } }\n"
-            ++ "    pub pure fn with_capacity(n int) Set { Set { m = Map.new() } }\n"
+            ++ "    pub pure fn with_capacity(n int) Set { Set { m = Map.with_capacity(n) } }\n"
             ++ "    pub pure fn len(self) int { self.m.len() }\n"
             ++ "    pub pure fn is_empty(self) bool { self.m.is_empty() }\n"
-            ++ "    pub pure fn clear(inout self) { var mm = self.m; mm.clear(); self.m = mm }\n"
+            ++ "    pub pure fn clear(inout self) { self.m.clear() }\n"
             ++ "    pub pure fn contains_t(self, item Text) bool { self.m.has(item) }\n"
             ++ "    pub pure fn insert_t(inout self, item Text) bool {\n"
-            ++ "        var mm = self.m; let ex = mm.has(item); mm.set_i(item, 1); self.m = mm; !ex\n"
+            ++ "        let ex = self.m.has(item); if !ex { self.m.set_i(item, 1) }; !ex\n"
             ++ "    }\n"
             ++ "    pub pure fn remove_t(inout self, item Text) bool {\n"
-            ++ "        var mm = self.m; let ex = mm.has(item); if ex { mm.remove(item) }; self.m = mm; ex\n"
+            ++ "        let ex = self.m.has(item); if ex { self.m.remove(item) }; ex\n"
             ++ "    }\n"
             ++ "    pub pure fn items_t(self) List[Text] { self.m.keys() }\n"
     )
     b.push(
-        "    pub pure fn contains_i(self, item int) bool { self.m.has(item.to_text()) }\n"
+        "    pub pure fn contains_i(self, item int) bool { self.m.has_i(item) }\n"
             ++ "    pub pure fn insert_i(inout self, item int) bool {\n"
-            ++ "        let k = item.to_text(); var mm = self.m; let ex = mm.has(k); mm.set_i(k, 1); self.m = mm; !ex\n"
+            ++ "        let ex = self.m.has_i(item); if !ex { self.m.set_ki_i(item, 1) }; !ex\n"
             ++ "    }\n"
             ++ "    pub pure fn remove_i(inout self, item int) bool {\n"
-            ++ "        let k = item.to_text(); var mm = self.m; let ex = mm.has(k); if ex { mm.remove(k) }; self.m = mm; ex\n"
+            ++ "        let ex = self.m.has_i(item); if ex { self.m.remove_i(item) }; ex\n"
             ++ "    }\n"
-            ++ "    pub pure fn items_i(self) List[int] {\n"
-            ++ "        var out List[int] = []; let ks = self.m.keys(); var i = 0\n"
-            ++ "        while i < len(ks) { match ks[i].parse_int() { Ok(v) => { out.push(v) }, Err(_) => {} }; i = i + 1 }\n"
-            ++ "        out\n"
-            ++ "    }\n"
+            ++ "    pub pure fn items_i(self) List[int] { self.m.keys_i() }\n"
             ++ "    pub pure fn contains(self, item Text) bool { self.contains_t(item) }\n"
             ++ "    pub pure fn has(self, item Text) bool { self.contains_t(item) }\n"
             ++ "    pub pure fn insert(inout self, item Text) bool { self.insert_t(item) }\n"
@@ -801,25 +823,93 @@ pure fn std_shim_testing_src() Text
 
 /// Exact SplitMix64 `Rng` implementation matching `std/random/rng.taut` bit-for-bit.
 pure fn std_shim_random_src() Text {
-    "pub record Rng {\n"
-        ++ "    pub state int\n"
-        ++ "}\n"
-        ++ "pure fn __rng_splitmix_mix(s int) int {\n"
-        ++ "    var z = s\n"
-        ++ "    z = wrapping { (z ^ ((z >> 30) & 17179869183)) * -4658895280553007687 }\n"
-        ++ "    z = wrapping { (z ^ ((z >> 27) & 137438953471)) * -7723592293110705685 }\n"
-        ++ "    z ^ ((z >> 31) & 8589934591)\n"
-        ++ "}\n"
-        ++ "impl Rng {\n"
-        ++ "    pub pure fn from_seed(seed int) Rng {\n"
-        ++ "        Rng { state = seed }\n"
-        ++ "    }\n"
-        ++ "    pub pure fn next_int(inout self) int {\n"
-        ++ "        let prev = self.state\n"
-        ++ "        self.state = wrapping { prev - 7046029254386353131 }\n"
-        ++ "        __rng_splitmix_mix(self.state)\n"
-        ++ "    }\n"
-        ++ "}\n"
+    let b = text.TextBuilder.new()
+    b.push(
+        "pub record Rng {\n"
+            ++ "    pub state int\n"
+            ++ "}\n"
+            ++ "pure fn __rng_splitmix_mix(s int) int {\n"
+            ++ "    var z = s\n"
+            ++ "    z = wrapping { (z ^ ((z >> 30) & 17179869183)) * -4658895280553007687 }\n"
+            ++ "    z = wrapping { (z ^ ((z >> 27) & 137438953471)) * -7723592293110705685 }\n"
+            ++ "    z ^ ((z >> 31) & 8589934591)\n"
+            ++ "}\n"
+            ++ "impl Rng {\n"
+            ++ "    pub pure fn from_seed(seed int) Rng { Rng { state = seed } }\n"
+            ++ "    pub pure fn next_int(inout self) int {\n"
+            ++ "        let prev = self.state\n"
+            ++ "        self.state = wrapping { prev - 7046029254386353131 }\n"
+            ++ "        __rng_splitmix_mix(self.state)\n"
+            ++ "    }\n"
+            ++ "    pub pure fn next_non_neg(inout self) int {\n"
+            ++ "        let raw = self.next_int() & 9223372036854775807\n"
+            ++ "        if raw >= 0 { raw } else { 0 }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn next_bool(inout self) bool { (self.next_int() & 1) != 0 }\n"
+            ++ "    pub pure fn next_bounded(inout self, bound int) int {\n"
+            ++ "        if bound <= 1 { return 0 }\n"
+            ++ "        let max_val = 9223372036854775807\n"
+            ++ "        let limit = max_val - (max_val % bound)\n"
+            ++ "        var x = self.next_non_neg()\n"
+            ++ "        while x >= limit { x = self.next_non_neg() }\n"
+            ++ "        let rem = x % bound\n"
+            ++ "        if rem >= 0 && rem < bound { rem } else { 0 }\n"
+            ++ "    }\n"
+    )
+    b.push(
+        "    pub pure fn range_int(inout self, lo int, hi int) int {\n"
+            ++ "        if lo >= hi { return lo }\n"
+            ++ "        if lo >= 0 && hi <= 9223372036854775807 {\n"
+            ++ "            let v = lo + self.next_bounded(hi - lo)\n"
+            ++ "            return if v >= lo && v < hi { v } else { lo }\n"
+            ++ "        }\n"
+            ++ "        if hi <= 0 && (hi < 0 || lo >= -9223372036854775807) {\n"
+            ++ "            let v = lo + self.next_bounded(hi - lo)\n"
+            ++ "            return if v >= lo && v < hi { v } else { lo }\n"
+            ++ "        }\n"
+            ++ "        if hi > 0 && hi <= 9223372036854775807 + lo {\n"
+            ++ "            let v = lo + self.next_bounded(hi - lo)\n"
+            ++ "            return if v >= lo && v < hi { v } else { lo }\n"
+            ++ "        }\n"
+            ++ "        var x = self.next_int()\n"
+            ++ "        while x < lo || x >= hi { x = self.next_int() }\n"
+            ++ "        if x >= lo && x < hi { x } else { lo }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn next_float01(inout self) float {\n"
+            ++ "        let bits = self.next_non_neg() & 9007199254740991\n"
+            ++ "        let f = bits.as(float) / 9007199254740992.0\n"
+            ++ "        if f >= 0.0 && f < 1.0 { f } else { 0.0 }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn shuffle(inout self, inout xs List[int]) {\n"
+            ++ "        let n = len(xs); if n <= 1 { return }\n"
+            ++ "        var i = n - 1\n"
+            ++ "        while i > 0 {\n"
+            ++ "            let j = self.next_bounded(i + 1)\n"
+            ++ "            if j != i && j >= 0 && j < n { let t = xs[i]; xs[i] = xs[j]; xs[j] = t }\n"
+            ++ "            i = i - 1\n"
+            ++ "        }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn shuffle_t(inout self, inout xs List[Text]) {\n"
+            ++ "        let n = len(xs); if n <= 1 { return }\n"
+            ++ "        var i = n - 1\n"
+            ++ "        while i > 0 {\n"
+            ++ "            let j = self.next_bounded(i + 1)\n"
+            ++ "            if j != i && j >= 0 && j < n { let t = xs[i]; xs[i] = xs[j]; xs[j] = t }\n"
+            ++ "            i = i - 1\n"
+            ++ "        }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn shuffle_p(inout self, inout xs List[Bytes]) {\n"
+            ++ "        let n = len(xs); if n <= 1 { return }\n"
+            ++ "        var i = n - 1\n"
+            ++ "        while i > 0 {\n"
+            ++ "            let j = self.next_bounded(i + 1)\n"
+            ++ "            if j != i && j >= 0 && j < n { let t = xs[i]; xs[i] = xs[j]; xs[j] = t }\n"
+            ++ "            i = i - 1\n"
+            ++ "        }\n"
+            ++ "    }\n"
+            ++ "}\n"
+    )
+    b.finish()
 }
 
 /// Compact bodyless stubs (`SecPubSigs`) for built-in `std.*` modules when supplied by a verified `.tautpkg`.
@@ -851,6 +941,13 @@ pub pure fn std_shim_stub_source_for_mod(mod_key Text) Text
                 ++ "    pub pure fn get_ki_i(self, k int) Option[int] {}\n"
                 ++ "    pub pure fn get_ki_p(self, k int) Option[Bytes] {}\n"
                 ++ "    pub pure fn get_ki_t(self, k int) Option[Text] {}\n"
+                ++ "    pub pure fn get_or_i(self, k Text, def int) int {}\n"
+                ++ "    pub pure fn get_or_p(self, k Text, def Bytes) Bytes {}\n"
+                ++ "    pub pure fn get_or_t(self, k Text, def Text) Text {}\n"
+                ++ "    pub pure fn get_or_ki_i(self, k int, def int) int {}\n"
+                ++ "    pub pure fn get_or_ki_p(self, k int, def Bytes) Bytes {}\n"
+                ++ "    pub pure fn get_or_ki_t(self, k int, def Text) Text {}\n"
+                ++ "    pub pure fn get_or(self, k Text, def int) int {}\n"
                 ++ "    pub pure fn set_i(inout self, k Text, v int) {}\n"
                 ++ "    pub pure fn set_p(inout self, k Text, v Bytes) {}\n"
                 ++ "    pub pure fn set_t(inout self, k Text, v Text) {}\n"
@@ -936,6 +1033,14 @@ pub pure fn std_shim_stub_source_for_mod(mod_key Text) Text
             ++ "impl Rng {\n"
             ++ "    pub pure fn from_seed(seed int) Rng {}\n"
             ++ "    pub pure fn next_int(inout self) int {}\n"
+            ++ "    pub pure fn next_non_neg(inout self) int {}\n"
+            ++ "    pub pure fn next_bool(inout self) bool {}\n"
+            ++ "    pub pure fn next_bounded(inout self, bound int) int {}\n"
+            ++ "    pub pure fn range_int(inout self, lo int, hi int) int {}\n"
+            ++ "    pub pure fn next_float01(inout self) float {}\n"
+            ++ "    pub pure fn shuffle(inout self, inout xs List[int]) {}\n"
+            ++ "    pub pure fn shuffle_t(inout self, inout xs List[Text]) {}\n"
+            ++ "    pub pure fn shuffle_p(inout self, inout xs List[Bytes]) {}\n"
             ++ "}\n"
     }
     if mod_key == "std.text" {
@@ -970,6 +1075,9 @@ pub pure fn std_shim_stub_source_for_mod(mod_key Text) Text
             ++ "    pub pure fn write_u16_le(inout self, off int, val u16) {}\n"
             ++ "    pub pure fn write_u32_le(inout self, off int, val u32) {}\n"
             ++ "    pub pure fn write_u64_le(inout self, off int, val u64) {}\n"
+            ++ "    pub pure fn equals(self, other Bytes) bool {}\n"
+            ++ "    pub pure fn find_byte(self, target u8) Option[int] {}\n"
+            ++ "    pub pure fn clear(inout self) {}\n"
             ++ "}\n"
             ++ "pub pure fn join_text(parts List[Text], sep Text) Text {}\n"
     }
@@ -1052,6 +1160,8 @@ pub pure fn std_shim_extern_fns_for_mod(mod_key Text) List[Text]
             "Map__values_i", "Map__values_p", "Map__values_t", "Map__values",
             "Map__clear", "Map__has", "Map__has_i", "Map__contains_key", "Map__get_i", "Map__get_p", "Map__get_t",
             "Map__get_ki_i", "Map__get_ki_p", "Map__get_ki_t",
+            "Map__get_or_i", "Map__get_or_p", "Map__get_or_t",
+            "Map__get_or_ki_i", "Map__get_or_ki_p", "Map__get_or_ki_t", "Map__get_or",
             "Map__set_i", "Map__set_p", "Map__set_t", "Map__set_ki_i", "Map__set_ki_p", "Map__set_ki_t",
             "Map__remove_i", "Map__get", "Map__set",
             "Map__insert", "Map__remove",
@@ -1076,7 +1186,11 @@ pub pure fn std_shim_extern_fns_for_mod(mod_key Text) List[Text]
         ]
     }
     if mod_key == "std.random" {
-        return ["Rng__from_seed", "Rng__next_int"]
+        return [
+            "Rng__from_seed", "Rng__next_int", "Rng__next_non_neg", "Rng__next_bool",
+            "Rng__next_bounded", "Rng__range_int", "Rng__next_float01",
+            "Rng__shuffle", "Rng__shuffle_t", "Rng__shuffle_p"
+        ]
     }
     if mod_key == "std.text" {
         return [
@@ -1084,7 +1198,8 @@ pub pure fn std_shim_extern_fns_for_mod(mod_key Text) List[Text]
             "Text__parse_int", "Text__parse_float", "Text__find", "Text__find_from", "Text__find_byte", "Text__count_byte",
             "Text__rfind", "Text__contains", "Text__strip_prefix", "Text__strip_suffix", "Text__split",
             "Text__lines", "Text__repeat", "Text__pad_left", "Text__pad_right", "Text__replace_first", "Text__replace_all",
-            "Bytes__filled", "Bytes__zeroed", "Bytes__to_hex", "Bytes__write_u16_le", "Bytes__write_u32_le", "Bytes__write_u64_le", "join_text"
+            "Bytes__filled", "Bytes__zeroed", "Bytes__to_hex", "Bytes__write_u16_le", "Bytes__write_u32_le",
+            "Bytes__write_u64_le", "Bytes__equals", "Bytes__find_byte", "Bytes__clear", "join_text"
         ]
     }
     if mod_key == "std.os.path" {

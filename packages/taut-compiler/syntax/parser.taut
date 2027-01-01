@@ -1005,4 +1005,30 @@ impl Parser {
         dn.doc = doc
         Ok(self.arena.alloc_decl(dn))
     }
+
+    pure fn try_parse_postfix_trunc_as(inout self, expr_id ExprId, dot_sp Span) Result[Option[ExprId], SyntaxError]
+        ensures self.tokens.len() == old(self.tokens.len())
+    {
+        if !self.at_ident("trunc_as") {
+            return Ok(None)
+        }
+        if self.peek_offset(1).is_kind(TokKind.Question) && self.peek_offset(2).is_kind(TokKind.LParen) {
+            discard self.bump()
+            discard self.bump()
+            discard self.bump()
+            return Ok(Some(self.parse_postfix_dot_cast(expr_id, dot_sp, ".trunc_as?", true)?))
+        }
+        if self.peek_offset(1).is_kind(TokKind.Bang) && self.peek_offset(2).is_kind(TokKind.LParen) {
+            discard self.bump()
+            discard self.bump()
+            discard self.bump()
+            return Ok(Some(self.parse_postfix_dot_cast(expr_id, dot_sp, ".trunc_as!", false)?))
+        }
+        if self.peek_offset(1).is_kind(TokKind.LParen) {
+            discard self.bump()
+            discard self.bump()
+            return Ok(Some(self.parse_postfix_dot_cast(expr_id, dot_sp, ".trunc_as", false)?))
+        }
+        Ok(None)
+    }
 }

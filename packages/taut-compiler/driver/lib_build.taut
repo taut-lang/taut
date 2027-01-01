@@ -953,7 +953,7 @@ impl LibArtifactLinker {
                     "shared library link failed (exit="
                         ++ text.from_int(link_res.exit_code)
                         ++ "):\n"
-                        ++ link_res.stderr
+                        ++ ZeroCRuntimeLinker.link_failure_output_impl(link_res.stderr, link_res.stdout)
                 )
             }
             if opts.strip_symbols || (opts.opt_level.is_size_opt() && !opts.debug_info) {
@@ -1008,7 +1008,7 @@ impl LibArtifactLinker {
             }
             if need_aux_dir { remove_temp_dir_best_effort(aux_dir) }
             if !link_res.is_ok() {
-                return Err("cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
+                return Err("cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ ZeroCRuntimeLinker.link_failure_output_impl(link_res.stderr, link_res.stdout))
             }
         }
         if opts.strip_symbols || (opts.opt_level.is_size_opt() && !opts.debug_info) {

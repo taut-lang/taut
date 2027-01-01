@@ -995,7 +995,7 @@ impl ProofCoverageReporter {
         }
         let start = if fdir.is_empty() { root } else if fdir.starts_with("/") { fdir } else { loader.PathUtil.join(root, fdir) }
         let cand0 = cov_walk_up(start, pin, 6) ?? loader.PathUtil.join(root, pin)
-        let cand = if fs.is_file(cand0) { cand0 } else { cov_resolve_workspace_lean_pin(root, pin)? }
+        let cand = if fs.is_file(cand0) { cand0 } else { cov_resolve_workspace_lean_pin_from(root, start, pin)? }
         if !fs.is_file(cand) { return Err("missing external Lean file `" ++ pin ++ "`") }
         let lsrc = match fs.read(cand) { Ok(s) => s, Err(e) => { return Err("failed to read `" ++ cand ++ "`: " ++ e.message()) } }
         let sha = CompilerPipeline.sha256_hex_bytes(lsrc.to_bytes())

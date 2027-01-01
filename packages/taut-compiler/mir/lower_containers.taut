@@ -83,7 +83,10 @@ impl AstLowerer {
                         && self.module.find_func("Text__parse_float") < 0)
                     || (m == "join_text" && self.module.find_func("join_text") < 0)
                     || (m == "filled" && recv_name == "Bytes" && self.module.find_func("Bytes__filled") < 0)
-                    || (m.match("zeroed" | "to_hex" | "write_u16_le" | "write_u32_le" | "write_u64_le")
+                    || (m.match(
+                        "zeroed" | "to_hex" | "write_u16_le" | "write_u32_le" | "write_u64_le"
+                            | "equals" | "find_byte" | "clear"
+                    )
                         && self.module.find_func("Bytes__" ++ m) < 0) {
                     return true
                 }

@@ -347,7 +347,12 @@ impl ZeroCRuntimeLinker {
         } else {
             let link_res = LinkRspHelper.spawn_cc_link("cc", [app_obj, zero_c_obj, "-o", out_bin], "", "")?
             if !link_res.is_ok() {
-                return Err("Zero-C11 cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
+                return Err(
+                    "Zero-C11 cc link failed (exit="
+                        ++ text.from_int(link_res.exit_code)
+                        ++ "):\n"
+                        ++ ZeroCRuntimeLinker.link_failure_output_impl(link_res.stderr, link_res.stdout)
+                )
             }
             Ok(true)
         }
@@ -389,10 +394,20 @@ impl ZeroCRuntimeLinker {
             cc_args.push(out_bin)
             let link_res = LinkRspHelper.spawn_cc_link(cc_bin, cc_args, target, "")?
             if !link_res.is_ok() {
-                return Err("Zero-C11 cc link failed (exit=" ++ text.from_int(link_res.exit_code) ++ "):\n" ++ link_res.stderr)
+                return Err(
+                    "Zero-C11 cc link failed (exit="
+                        ++ text.from_int(link_res.exit_code)
+                        ++ "):\n"
+                        ++ ZeroCRuntimeLinker.link_failure_output_impl(link_res.stderr, link_res.stdout)
+                )
             }
             Ok(true)
         }
+    }
+
+    /// Combines linker `stderr` and `stdout` so MSVC `link.exe` (`LNK2019` on stdout) is always surfaced.
+    pure fn link_failure_output_impl(stderr Text, stdout Text) Text {
+        if stderr.is_empty() { stdout } else if stdout.is_empty() { stderr } else { stderr ++ "\n" ++ stdout }
     }
 
     /// Runs `otool -L <bin>` on macOS and returns the linked dynamic library paths.

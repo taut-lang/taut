@@ -671,7 +671,7 @@ fn compute_lean_pins_digest(target_path Text, parsed syntax.ParseOutput) Text
         let cand = if fs.is_file(cand0) {
             cand0
         } else {
-            match cov_resolve_workspace_lean_pin(audit_root, pin) {
+            match cov_resolve_workspace_lean_pin_from(audit_root, start, pin) {
                 Ok(wp) => wp
                 // @allow(silent_err_swallow: missing workspace Lean pin hashed as MISSING sentinel for cache invalidation)
                 Err(_) => ""

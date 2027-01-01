@@ -1059,3 +1059,27 @@ pure fn std_shim_args_src() Text {
     )
     b.finish()
 }
+
+/// Pure-Taut `Bytes.{equals,find_byte,clear}` helper method sources matching `std/collections/bytes.taut`.
+pure fn builtin_bytes_extra_methods_src() Text {
+    "    pub pure fn equals(self, other Bytes) bool {\n"
+        ++ "        let n = self.len()\n"
+        ++ "        if n != other.len() { return false }\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < n {\n"
+        ++ "            if self.get(i) != other.get(i) { return false }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        true\n"
+        ++ "    }\n"
+        ++ "    pub pure fn find_byte(self, target u8) Option[int] {\n"
+        ++ "        let n = self.len()\n"
+        ++ "        var i = 0\n"
+        ++ "        while i < n {\n"
+        ++ "            if self.get(i) == target { return Some(i) }\n"
+        ++ "            i = i + 1\n"
+        ++ "        }\n"
+        ++ "        None\n"
+        ++ "    }\n"
+        ++ "    pub pure fn clear(inout self) { self = Bytes.new() }\n"
+}

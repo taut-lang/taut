@@ -4901,6 +4901,43 @@ pub fn test_v08_rc2_embed_l0_bounds_and_fail_closed_path_audit() {
 }
 
 @test
+pub fn test_embed_dir_trailing_slash_pos_and_fail_closed_neg_controls() {
+    let pos_c = "@embed(\"include/c/\")\npub const BUILTIN_C_HEADERS EmbedDir\n"
+    let r_pos_c = PureVerifier.check_source_with_options(pos_c, VerifyOptions.default())
+    testing.assert_true(
+        r_pos_c.ok,
+        "POS: @embed(\"include/c/\") on EmbedDir MUST pass: " ++ PureVerifier.format_human(r_pos_c)
+    )
+    let pos_cxx = "@embed(\"include/cxx/\")\npub const BUILTIN_CXX_HEADERS EmbedDir\n"
+    let r_pos_cxx = PureVerifier.check_source_with_options(pos_cxx, VerifyOptions.default())
+    testing.assert_true(
+        r_pos_cxx.ok,
+        "POS: @embed(\"include/cxx/\") on EmbedDir MUST pass: " ++ PureVerifier.format_human(r_pos_cxx)
+    )
+
+    let bad_dirs = [
+        "@embed(\"/\")\npub const B0 EmbedDir\n",
+        "@embed(\"../a/\")\npub const B1 EmbedDir\n",
+        "@embed(\"/etc/\")\npub const B2 EmbedDir\n",
+        "@embed(\"a\\\\b/\")\npub const B3 EmbedDir\n",
+        "@embed(\"a//b/\")\npub const B4 EmbedDir\n",
+        "@embed(\"a/b//\")\npub const B5 EmbedDir\n",
+        "@embed(\"\")\npub const B6 EmbedDir\n",
+        "@embed(\"./a/\")\npub const B7 EmbedDir\n",
+        "@embed(\"include/c/\")\npub const B8 Span[u8]\n"
+    ]
+    var i = 0
+    while i < bad_dirs.len() {
+        let rb = PureVerifier.check_source_with_options(bad_dirs[i], VerifyOptions.default())
+        testing.assert_true(
+            !rb.ok && rb.has_code(DiagCode.E0414),
+            "NEG: unsafe or non-EmbedDir trailing-slash @embed MUST fail closed with E0414: " ++ bad_dirs[i]
+        )
+        i = v_inc(i)
+    }
+}
+
+@test
 pub fn test_def242_linear_ghost_record_tokens_and_e0703_negative_controls() {
     // POS: Full OS-kernel `@linear pub ghost record` lifecycle (gate-mint, return, inout update,
     // by-value handoff, transition returning another `@linear ghost record`, and Unit consume).

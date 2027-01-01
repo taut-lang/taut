@@ -19,18 +19,51 @@ pub record ComptimeTarget {
 
 pub alias TargetProfile = ComptimeTarget
 
+@target(os = "macos", arch = "aarch64")
+pure fn ct_host_default_triple_parts() (Text, Text, Text) {
+    ("aarch64-macos", "aarch64", "macos")
+}
+
+@target(os = "macos", arch = "x86_64")
+pure fn ct_host_default_triple_parts() (Text, Text, Text) {
+    ("x86_64-macos", "x86_64", "macos")
+}
+
+@target(os = "linux", arch = "x86_64")
+pure fn ct_host_default_triple_parts() (Text, Text, Text) {
+    ("x86_64-linux", "x86_64", "linux")
+}
+
+@target(os = "linux", arch = "aarch64")
+pure fn ct_host_default_triple_parts() (Text, Text, Text) {
+    ("aarch64-linux", "aarch64", "linux")
+}
+
+@target(os = "linux", arch = "riscv64")
+pure fn ct_host_default_triple_parts() (Text, Text, Text) {
+    ("riscv64-linux", "riscv64", "linux")
+}
+
+@target(os = "windows", arch = "x86_64")
+pure fn ct_host_default_triple_parts() (Text, Text, Text) {
+    ("x86_64-windows", "x86_64", "windows")
+}
+
+@target(os = "windows", arch = "aarch64")
+pure fn ct_host_default_triple_parts() (Text, Text, Text) {
+    ("aarch64-windows", "aarch64", "windows")
+}
+
+@target(not(os = "macos"), not(os = "linux"), not(os = "windows"))
+pure fn ct_host_default_triple_parts() (Text, Text, Text) {
+    ("aarch64-macos", "aarch64", "macos")
+}
+
 impl ComptimeTarget {
-    /// Default 64-bit host target profile (100% backwards-compatible with existing comptime entrypoints).
+    /// Default 64-bit host target profile specialized at compile time via `@target(...)`.
     pub pure fn host_default() ComptimeTarget {
-        ComptimeTarget {
-            triple = "aarch64-macos"
-            arch = "aarch64"
-            os = "macos"
-            ptr_bytes = 8
-            pointer_width = 64
-            endian = "little"
-            freestanding = false
-        }
+        let (triple, arch, os) = ct_host_default_triple_parts()
+        ComptimeTarget.make64(triple, arch, os, false)
     }
 
     pure fn make64(triple Text, arch Text, os Text, freestanding bool) ComptimeTarget
