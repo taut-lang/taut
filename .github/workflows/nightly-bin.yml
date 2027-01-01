@@ -17,6 +17,8 @@ on:
       - 'scripts/fetch_stage0.py'
       - '.github/actions/setup-stage0/**'
       - '.github/actions/setup-kova/**'
+      - '.github/actions/win-defender-exclude/**'
+      - '.github/actions/setup-z3-windows/**'
       - '.github/workflows/nightly-bin.yml'
   workflow_dispatch:
 
@@ -57,16 +59,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Exclude CI directories from Windows Defender (fail-safe)
+      - name: Exclude CI directories & toolchain processes from Windows Defender (fail-soft)
         if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Continue"
-          $paths = @($env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:GITHUB_WORKSPACE, $env:LOCALAPPDATA, "C:\t", "C:\tc", "C:\taut-ci-z3") | Where-Object { $_ } | Select-Object -Unique
-          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
-            try { Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue } catch {}
-          }
-          exit 0
+        uses: ./.github/actions/win-defender-exclude
 
       - name: Setup Rolling Pure-Taut Bootstrap Seed (SHA-256 verified)
         id: stage0
@@ -85,20 +80,37 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends z3 clang lld
 
-      - name: Cache Z3 binary (Windows)
+      - name: Setup slim cached Z3 binary (Windows)
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/setup-z3-windows
+
+      - name: Cache `TAUT_CACHE_DIR` (Unix nightly build)
+        if: runner.os != 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v7-nightly-${{ matrix.target }}-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut') }}
+          restore-keys: |
+            taut-cache-v7-nightly-${{ matrix.target }}-${{ steps.stage0.outputs.stage0-cache-key }}-
+
+      - name: Cache `TAUT_CACHE_DIR` (Windows nightly build)
         if: runner.os == 'Windows'
         uses: actions/cache@v4
         with:
-          path: C:\taut-ci-z3
-          key: windows-z3-bin-v1-${{ runner.arch }}
+          path: C:\tc
+          key: taut-cache-v7-nightly-${{ matrix.target }}-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut') }}
+          restore-keys: |
+            taut-cache-v7-nightly-${{ matrix.target }}-${{ steps.stage0.outputs.stage0-cache-key }}-
 
       - name: Package, build Pure-Taut `tautc` & smoke-test nightly archive (Unix)
         if: runner.os != 'Windows'
         shell: bash
         env:
-          TAUT_KOVA_JOBS: "1"
+          TAUT_KOVA_JOBS: ${{ runner.os == 'macOS' && '3' || '4' }}
+          TAUT_CACHE_DIR: ${{ runner.temp }}/taut-cache
         run: |
           set -euo pipefail
+          mkdir -p "${TAUT_CACHE_DIR}"
           TARGET="${{ matrix.target }}"
           PKG_DIR="taut-nightly-${TARGET}"
           mkdir -p dist "${PKG_DIR}/bin" "${PKG_DIR}/share/taut/packages"
@@ -213,17 +225,6 @@ jobs:
           if (Test-Path "C:\Program Files\LLVM\bin") {
             $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
           }
-          if (-not (Test-Path "C:\taut-ci-z3\z3.exe")) {
-            if (-not (Get-Command z3 -ErrorAction SilentlyContinue)) {
-              choco install -y z3 --no-progress | Out-Null
-            }
-            $realZ3 = Get-ChildItem -Path "C:\ProgramData\chocolatey\lib\z3" -Filter "z3.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-            $z3Dir = if ($realZ3) { $realZ3.DirectoryName } else { Split-Path -Parent (Get-Command z3.exe -ErrorAction Stop).Source }
-            New-Item -ItemType Directory -Force -Path "C:\taut-ci-z3" | Out-Null
-            Copy-Item -Path "$z3Dir\*" -Destination "C:\taut-ci-z3" -Recurse -Force
-          }
-          $env:PATH = "C:\taut-ci-z3;$env:PATH"
-
           clang --version
           $KovaTarget = if ($Target -eq "aarch64-pc-windows-msvc") { "aarch64-windows" } else { "x86_64-windows" }
           Write-Host "Building standalone Pure-Taut compiler (bin/tautc.exe + bin/taut.exe, target=$Target / kova=$KovaTarget) via 1-hop rolling Pure-Taut seed..."
@@ -259,6 +260,11 @@ jobs:
           Copy-Item "$PkgDir\bin\tautc.exe" "$PkgDir\bin\taut.exe"
           & "$PkgDir\bin\tautc.exe" --self-test
           if ($LASTEXITCODE -ne 0) { throw "standalone Pure-Taut bin/tautc.exe --self-test failed (exit=$LASTEXITCODE)" }
+
+          # Re-enable parallel Kova CGU compilation for smoke checks & `precompile-std` now that
+          # the single-KBC transitional `cli_s1.o` bridge step is complete.
+          Remove-Item Env:TAUT_KOVA_NO_SPLIT -ErrorAction SilentlyContinue
+          $env:TAUT_KOVA_JOBS = "4"
 
           $env:TAUT_STD_DIR = (Join-Path $PWD "$PkgDir\share\taut\std")
           & "$PkgDir\bin\taut.exe" --version
@@ -386,12 +392,22 @@ jobs:
         run: |
           brew list --formula z3 >/dev/null 2>&1 || brew install z3
 
+      - name: Cache `TAUT_CACHE_DIR` (macOS ARM64 nightly build)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v7-nightly-aarch64-apple-darwin-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut') }}
+          restore-keys: |
+            taut-cache-v7-nightly-aarch64-apple-darwin-${{ steps.stage0.outputs.stage0-cache-key }}-
+
       - name: Package, build Pure-Taut `tautc` & smoke-test nightly archive (macOS ARM64)
         shell: bash
         env:
-          TAUT_KOVA_JOBS: "1"
+          TAUT_KOVA_JOBS: "3"
+          TAUT_CACHE_DIR: ${{ runner.temp }}/taut-cache
         run: |
           set -euo pipefail
+          mkdir -p "${TAUT_CACHE_DIR}"
           TARGET="aarch64-apple-darwin"
           PKG_DIR="taut-nightly-${TARGET}"
           mkdir -p dist "${PKG_DIR}/bin" "${PKG_DIR}/share/taut/packages"

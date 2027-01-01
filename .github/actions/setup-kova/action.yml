@@ -85,7 +85,7 @@ runs:
 
     - name: Restore cached prebuilt Kova prefix
       id: cache
-      uses: actions/cache@v4
+      uses: actions/cache/restore@v4
       with:
         path: ${{ steps.meta.outputs.prefix }}
         key: kova-prebuilt-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.expected_sha }}
@@ -134,40 +134,70 @@ runs:
                 if actual_sha != expected_sha:
                     raise RuntimeError(f"FAIL-CLOSED SHA-256 mismatch for {asset}: expected {expected_sha}, got {actual_sha}")
 
-                unpack = tmp / "unpack"
-                unpack.mkdir()
+                if prefix.exists():
+                    shutil.rmtree(prefix)
+                (prefix / "bin").mkdir(parents=True, exist_ok=True)
+                found_bin = False
+                found_lib = False
                 if asset.endswith(".tar.gz"):
                     with tarfile.open(arc, "r:gz") as tf:
                         members = tf.getmembers()
+                        bin_member = None
+                        lib_member = None
                         for m in members:
                             if m.issym() or m.islnk():
                                 raise RuntimeError(f"unexpected symlink/hardlink in kova archive: {m.name}")
                             norm = m.name.replace("\\", "/")
                             if norm.startswith("/") or ".." in pathlib.Path(norm).parts:
                                 raise RuntimeError(f"path traversal in kova archive: {m.name}")
-                        tf.extractall(path=unpack, members=members)
+                            parts = pathlib.Path(norm.lstrip("./")).parts
+                            if m.isfile() and len(parts) >= 2 and parts[-2] == "bin" and parts[-1] == bin_name:
+                                bin_member = m
+                            elif m.isfile() and len(parts) >= 2 and parts[-2] == "lib" and parts[-1] == lib_name:
+                                lib_member = m
+                        if bin_member is None:
+                            raise RuntimeError(f"missing bin/{bin_name} in {asset}")
+                        src_b = tf.extractfile(bin_member)
+                        if src_b is None:
+                            raise RuntimeError(f"failed to extract bin/{bin_name} from {asset}")
+                        with src_b, kova_bin.open("wb") as out_b:
+                            shutil.copyfileobj(src_b, out_b)
+                        found_bin = True
+                        if lib_member is not None:
+                            (prefix / "lib").mkdir(parents=True, exist_ok=True)
+                            src_l = tf.extractfile(lib_member)
+                            if src_l is not None:
+                                with src_l, (prefix / "lib" / lib_name).open("wb") as out_l:
+                                    shutil.copyfileobj(src_l, out_l)
+                                found_lib = True
                 else:
                     with zipfile.ZipFile(arc, "r") as zf:
+                        bin_info = None
+                        lib_info = None
                         for info in zf.infolist():
                             norm = info.filename.replace("\\", "/")
                             if norm.startswith("/") or ".." in pathlib.Path(norm).parts:
                                 raise RuntimeError(f"path traversal in kova archive: {info.filename}")
-                        zf.extractall(path=unpack)
+                            parts = pathlib.Path(norm.lstrip("./")).parts
+                            if not info.is_dir() and len(parts) >= 2 and parts[-2] == "bin" and parts[-1] == bin_name:
+                                bin_info = info
+                            elif not info.is_dir() and len(parts) >= 2 and parts[-2] == "lib" and parts[-1] == lib_name:
+                                lib_info = info
+                        if bin_info is None:
+                            raise RuntimeError(f"missing bin/{bin_name} in {asset}")
+                        with zf.open(bin_info, "r") as src_b, kova_bin.open("wb") as out_b:
+                            shutil.copyfileobj(src_b, out_b)
+                        found_bin = True
+                        if lib_info is not None:
+                            (prefix / "lib").mkdir(parents=True, exist_ok=True)
+                            with zf.open(lib_info, "r") as src_l, (prefix / "lib" / lib_name).open("wb") as out_l:
+                                shutil.copyfileobj(src_l, out_l)
+                            found_lib = True
 
-                found_bin = next((p for p in unpack.rglob(bin_name) if p.is_file() and p.parent.name == "bin"), None)
-                if found_bin is None:
+                if not found_bin:
                     raise RuntimeError(f"missing bin/{bin_name} in {asset}")
-                found_lib = next((p for p in unpack.rglob(lib_name) if p.is_file() and p.parent.name == "lib"), None)
-
-                if prefix.exists():
-                    shutil.rmtree(prefix)
-                (prefix / "bin").mkdir(parents=True, exist_ok=True)
-                shutil.copy2(found_bin, kova_bin)
                 if not is_win:
                     kova_bin.chmod(kova_bin.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
-                if found_lib is not None:
-                    (prefix / "lib").mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(found_lib, prefix / "lib" / lib_name)
 
         lib_path = prefix / "lib" / lib_name
         lib_str = str(lib_path.resolve()) if lib_path.is_file() else ""
@@ -188,3 +218,11 @@ runs:
 
         subprocess.run([bin_str, "--version"], check=True)
         PY
+
+    - name: Save cached prebuilt Kova prefix
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      continue-on-error: true
+      with:
+        path: ${{ steps.meta.outputs.prefix }}
+        key: kova-prebuilt-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.meta.outputs.expected_sha }}

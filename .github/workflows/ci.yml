@@ -85,7 +85,7 @@ jobs:
           GPU_ROCM=$(match '^(packages/taut-gpu/|tests/gpu/|\.github/workflows/ci\.yml$)')
           APPS_DEMO=$(match '^(apps/|packages/|examples/browser_ai/|site/|editors/|\.github/workflows/ci\.yml$)')
           MACOS_NATIVE=$(match '^(packages/(taut-compiler|taut-rt|taut-gpu|taut-wasm|taut-pkg|taut-desktop|taut-python|taut-polyglot|taut-evolve)/|tests/(gpu|targets)/|\.github/workflows/ci\.yml$|\.github/actions/setup-(stage0|kova|s1-linux)/)')
-          WINDOWS_NATIVE=$(match '^(packages/(taut-compiler|taut-rt|taut-polyglot|taut-evolve|taut-wasm|taut-pkg|taut-gpu)/|std/|tests/targets/|\.github/workflows/ci\.yml$|\.github/actions/setup-(stage0|kova|s1-linux)/)')
+          WINDOWS_NATIVE=$(match '^(packages/(taut-compiler|taut-rt|taut-polyglot|taut-evolve|taut-wasm|taut-pkg|taut-gpu)/|std/|tests/targets/|\.github/workflows/ci\.yml$|\.github/actions/(setup-(stage0|kova|s1-linux|z3-windows)|win-defender-exclude)/)')
           DOCS_SITE=$(match '^(docs/|README\.md$|CHANGELOG\.md$|site/|examples/literate/|scripts/|tools/sync_site/|packaging/)')
 
           {
@@ -163,6 +163,18 @@ jobs:
         uses: ./.github/actions/setup-s1-linux
       - name: Setup Prebuilt Kova Backend (for Pure-Taut CLI tools)
         uses: ./.github/actions/setup-kova
+      - name: Configure `TAUT_CACHE_DIR`
+        shell: bash
+        run: |
+          mkdir -p "${RUNNER_TEMP}/taut-cache"
+          echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache" >> "$GITHUB_ENV"
+      - name: Cache `TAUT_CACHE_DIR` (hygiene tools & API check, S1 scoped)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v7-linux-hygiene-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'tools/**/*.taut', 'api/**') }}
+          restore-keys: |
+            taut-cache-v7-linux-hygiene-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
       - name: Install Z3 (for `taut api check` & stdlib L1 obligations)
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
@@ -173,19 +185,54 @@ jobs:
         run: |
           set -euo pipefail
           git rev-parse --verify --quiet origin/main >/dev/null || git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main"
-          python3 scripts/fetch_stage0.py --self-test
-          ./target/release/taut fmt --check std packages tools
-          ./target/release/taut build --allow-partial-coverage --backend kova --opt O2 tools/sync_skills/main.taut -o "$RUNNER_TEMP/sync_skills"
-          ./target/release/taut build --allow-partial-coverage --backend kova --opt O2 tools/sync_site/main.taut -o "$RUNNER_TEMP/sync_site"
-          ./target/release/taut build --allow-partial-coverage --backend kova --opt O2 tools/audit_hygiene/main.taut -o "$RUNNER_TEMP/audit_hygiene"
-          "$RUNNER_TEMP/sync_site" --check
-          "$RUNNER_TEMP/sync_skills" --check
-          "$RUNNER_TEMP/audit_hygiene"
-          python3 scripts/audit_proof_coverage_ratchet.py --self-test --check-ratchet
-          ./target/release/taut api check
-          for js in $(find site -name '*.js' | sort); do
-            node --check "$js"
-          done
+          # Run the 4 independent read-only gates in LPT parallel waves across 4 vCPUs with isolated cache subdirs.
+          (
+            set -euo pipefail
+            mkdir -p "$TAUT_CACHE_DIR/sync_site"
+            TAUT_CACHE_DIR="$TAUT_CACHE_DIR/sync_site" TAUT_KOVA_JOBS=1 \
+              ./target/release/taut build --allow-partial-coverage --backend kova --opt O2 tools/sync_site/main.taut -o "$RUNNER_TEMP/sync_site"
+            "$RUNNER_TEMP/sync_site" --check
+          ) > "$RUNNER_TEMP/hyg_sync_site.log" 2>&1 &
+          pid_site=$!
+          (
+            set -euo pipefail
+            mkdir -p "$TAUT_CACHE_DIR/audit_hygiene"
+            TAUT_CACHE_DIR="$TAUT_CACHE_DIR/audit_hygiene" TAUT_KOVA_JOBS=1 \
+              ./target/release/taut build --allow-partial-coverage --backend kova --opt O2 tools/audit_hygiene/main.taut -o "$RUNNER_TEMP/audit_hygiene"
+            "$RUNNER_TEMP/audit_hygiene"
+          ) > "$RUNNER_TEMP/hyg_audit.log" 2>&1 &
+          pid_hyg=$!
+          (
+            set -euo pipefail
+            mkdir -p "$TAUT_CACHE_DIR/api_check"
+            TAUT_CACHE_DIR="$TAUT_CACHE_DIR/api_check" ./target/release/taut api check
+          ) > "$RUNNER_TEMP/hyg_api.log" 2>&1 &
+          pid_api=$!
+          (
+            set -euo pipefail
+            mkdir -p "$TAUT_CACHE_DIR/sync_skills"
+            python3 scripts/fetch_stage0.py --self-test
+            ./target/release/taut fmt --check std packages tools
+            TAUT_CACHE_DIR="$TAUT_CACHE_DIR/sync_skills" TAUT_KOVA_JOBS=1 \
+              ./target/release/taut build --allow-partial-coverage --backend kova --opt O2 tools/sync_skills/main.taut -o "$RUNNER_TEMP/sync_skills"
+            "$RUNNER_TEMP/sync_skills" --check
+            python3 scripts/audit_proof_coverage_ratchet.py --self-test --check-ratchet
+            for js in $(find site -name '*.js' | sort); do
+              node --check "$js"
+            done
+          ) > "$RUNNER_TEMP/hyg_misc.log" 2>&1 &
+          pid_misc=$!
+
+          rc_site=0; wait "$pid_site" || rc_site=$?
+          rc_hyg=0;  wait "$pid_hyg"  || rc_hyg=$?
+          rc_api=0;  wait "$pid_api"  || rc_api=$?
+          rc_misc=0; wait "$pid_misc" || rc_misc=$?
+
+          echo "=== sync_site (rc=$rc_site) ==="; cat "$RUNNER_TEMP/hyg_sync_site.log"
+          echo "=== audit_hygiene (rc=$rc_hyg) ==="; cat "$RUNNER_TEMP/hyg_audit.log"
+          echo "=== taut api check (rc=$rc_api) ==="; cat "$RUNNER_TEMP/hyg_api.log"
+          echo "=== fmt + sync_skills + ratchet + JS (rc=$rc_misc) ==="; cat "$RUNNER_TEMP/hyg_misc.log"
+          [ "$rc_site" -eq 0 ] && [ "$rc_hyg" -eq 0 ] && [ "$rc_api" -eq 0 ] && [ "$rc_misc" -eq 0 ]
 
   pure-taut-unit-and-lean4-linux:
     name: Pure-Taut Compiler, Kernel, Tools Suites & Lean 4 Metatheory (ubuntu-latest)
@@ -229,64 +276,84 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-pure-compiler-unit-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'tools/**/*.taut') }}
+          key: taut-cache-v7-linux-pure-compiler-unit-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'tools/**/*.taut') }}
           restore-keys: |
-            taut-cache-v6-linux-pure-compiler-unit-warm-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'tools/**/*.taut') }}
-            taut-cache-v6-linux-pure-compiler-unit-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
-            taut-cache-v6-linux-pure-compiler-unit-warm-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
-      - name: Run Pure-Taut Compiler, Kernel & Tool Test Suites (S1, Kova)
+            taut-cache-v7-linux-pure-compiler-unit-warm-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'tools/**/*.taut') }}
+            taut-cache-v7-linux-pure-compiler-unit-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v7-linux-pure-compiler-unit-warm-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+      - name: Run Pure-Taut Compiler, Kernel & Tool Test Suites (S1, Kova, LPT 2-way parallel)
         shell: bash
         run: |
           set -euo pipefail
           ./target/release/taut --self-test
-          ./target/release/taut test --skip-verify --backend kova packages/taut-compiler/syntax_test.taut
-          ./target/release/taut test --skip-verify --backend kova packages/taut-compiler/comptime/comptime_test.taut
-          ./target/release/taut test --skip-verify --backend kova packages/taut-compiler/verify/verify_test.taut
-          ./target/release/taut test --skip-verify --backend kova packages/taut-compiler/mir/cli/mir_test.taut
-          ./target/release/taut test --skip-verify --backend kova packages/taut-compiler/lsp/loader_lsp_test.taut
-          ./target/release/taut test --backend kova packages/taut-compiler/playground/playground_test.taut
-          ./target/release/taut test --backend kova packages/taut-kernel/kernel_test.taut
-          ./target/release/taut test --backend kova tools/sync_skills/sync_skills_test.taut
-          ./target/release/taut test --backend kova tools/audit_std_formal_coverage/audit_std_formal_coverage_test.taut
-          ./target/release/taut test --backend kova tools/sync_ecosystem_repos/sync_ecosystem_repos_test.taut
-          ./target/release/taut test --skip-verify --backend kova tools/audit_hygiene/audit_hygiene_test.taut
-          ./target/release/taut test --backend kova tools/sync_site/sync_site_test.taut
+          # LPT (Longest Processing Time First) order across 2 concurrent workers (TAUT_KOVA_JOBS=2 each => 4 vCPUs)
+          # with isolated per-suite TAUT_CACHE_DIR subdirs so concurrent builds never contend on cache `.tmp` renames.
+          printf '%s\n' \
+            "skip|packages/taut-compiler/verify/verify_test.taut" \
+            "skip|packages/taut-compiler/mir/cli/mir_test.taut" \
+            "verify|packages/taut-kernel/kernel_test.taut" \
+            "skip|packages/taut-compiler/comptime/comptime_test.taut" \
+            "skip|packages/taut-compiler/syntax_test.taut" \
+            "skip|packages/taut-compiler/lsp/loader_lsp_test.taut" \
+            "verify|packages/taut-compiler/playground/playground_test.taut" \
+            "verify|tools/sync_site/sync_site_test.taut" \
+            "skip|tools/audit_hygiene/audit_hygiene_test.taut" \
+            "verify|tools/audit_std_formal_coverage/audit_std_formal_coverage_test.taut" \
+            "verify|tools/sync_skills/sync_skills_test.taut" \
+            "verify|tools/sync_ecosystem_repos/sync_ecosystem_repos_test.taut" \
+          | xargs -P 2 -I {} bash -c '
+              set -euo pipefail
+              spec="$1"
+              mode="${spec%%|*}"
+              suite="${spec#*|}"
+              slug="${suite//\//_}"
+              slug="${slug//./_}"
+              scache="${TAUT_CACHE_DIR}/suite_${slug}"
+              mkdir -p "${scache}"
+              log="${RUNNER_TEMP}/unit_${slug}.log"
+              rc=0
+              if [ "$mode" = "skip" ]; then
+                TAUT_CACHE_DIR="${scache}" TAUT_KOVA_JOBS=2 \
+                  ./target/release/taut test --skip-verify --backend kova "${suite}" > "${log}" 2>&1 || rc=$?
+              else
+                TAUT_CACHE_DIR="${scache}" TAUT_KOVA_JOBS=2 \
+                  ./target/release/taut test --backend kova "${suite}" > "${log}" 2>&1 || rc=$?
+              fi
+              printf "=== %s (rc=%d) ===\n" "${suite}" "${rc}"
+              cat "${log}"
+              exit "${rc}"
+            ' _ {}
       - name: Save early warm `TAUT_CACHE_DIR` checkpoint
         if: steps.taut_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-pure-compiler-unit-warm-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'tools/**/*.taut') }}
-      - name: Verify Pure-Taut Compiler & Kernel Lean 4 Metatheory Workspaces (0 sorry, parallel)
+          key: taut-cache-v7-linux-pure-compiler-unit-warm-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'tools/**/*.taut') }}
+      - name: Verify Pure-Taut Compiler & Kernel Lean 4 Metatheory Workspaces (0 sorry, LPT parallel)
         shell: bash
         run: |
           set -euo pipefail
-          pids=()
-          workspaces=(
-            packages/taut-compiler/proofs/lean4
-            packages/taut-compiler/verify/proofs/lean4
-            packages/taut-compiler/mir/proofs/lean4
-            packages/taut-compiler/driver/proofs/lean4
-            packages/taut-kernel/proofs/lean4
-          )
-          for ws in "${workspaces[@]}"; do
-            (
+          # LPT order (largest .lean workspaces first), capped at 4 concurrent builds on 4-vCPU runner.
+          printf '%s\n' \
+            packages/taut-compiler/verify/proofs/lean4 \
+            packages/taut-compiler/proofs/lean4 \
+            packages/taut-kernel/proofs/lean4 \
+            packages/taut-compiler/mir/proofs/lean4 \
+            packages/taut-compiler/driver/proofs/lean4 \
+          | xargs -P 4 -I {} bash -c '
+              set -euo pipefail
+              ws="$1"
               echo "=== lake build ${ws} ==="
               cd "${ws}" && lake build
-            ) &
-            pids+=("$!")
-          done
-          for pid in "${pids[@]}"; do
-            wait "$pid"
-          done
+            ' _ {}
       - name: Save final `TAUT_CACHE_DIR`
         if: steps.taut_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-pure-compiler-unit-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'tools/**/*.taut') }}
+          key: taut-cache-v7-linux-pure-compiler-unit-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'tools/**/*.taut') }}
 
   pure-taut-driver-unit-linux:
     name: Pure-Taut Driver Gate C2/C3, PCC & Proof Coverage Suite (ubuntu-latest)
@@ -668,11 +735,12 @@ jobs:
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/tautc-s3" check --proof-coverage packages/taut-kernel
+          # LPT order (largest taut-kernel modules first) so `xargs -P 4` has zero tail stragglers.
           printf '%s\n' \
-            bv_bounds dep_check dep_codec dep_guard dep_inductive \
-            dep_kernel dep_level euf farkas main receipt \
-            receipt_canon receipt_coverage receipt_seal receipt_surfaces receipt_types \
-            spec_mutate spec_mutate_score trust_report types \
+            receipt_coverage receipt_canon receipt_surfaces receipt dep_check \
+            spec_mutate dep_inductive receipt_types dep_codec receipt_seal \
+            dep_kernel trust_report bv_bounds dep_level farkas \
+            euf dep_guard spec_mutate_score main types \
           | xargs -P 4 -I {} "$RUNNER_TEMP/tautc-s3" check --proof-coverage "packages/taut-kernel/{}.taut"
       - name: Save final `TAUT_CACHE_DIR`
         if: steps.taut_cache.outputs.cache-hit != 'true'
@@ -730,12 +798,40 @@ jobs:
           set -euo pipefail
           ./target/release/taut --self-test
           python3 scripts/audit_proof_coverage_ratchet.py --tautc "${PWD}/target/release/taut" --cache-dir "$TAUT_CACHE_DIR" --jobs 4 --self-test --check-ratchet --verify-live
-          for f in std/proof/nat.taut std/proof/logic.taut std/proof/algebra.taut std/proof/proof.taut packages/taut-math-proofs/peano_ring.taut; do
-            ./target/release/taut check --std std --cache-dir "$TAUT_CACHE_DIR" --allow-partial-coverage "$f"
-          done
+          # LPT-ordered parallel check of standalone Stage-3 proof modules (isolated per-file cache subdirs).
+          printf '%s\n' \
+            packages/taut-math-proofs/peano_ring.taut \
+            std/proof/proof.taut \
+            std/proof/algebra.taut \
+            std/proof/logic.taut \
+            std/proof/nat.taut \
+          | xargs -P 4 -I {} bash -c '
+              set -euo pipefail
+              f="$1"
+              slug="${f//\//_}"; slug="${slug//./_}"
+              mkdir -p "${TAUT_CACHE_DIR}/pf_${slug}"
+              ./target/release/taut check --std std --cache-dir "${TAUT_CACHE_DIR}/pf_${slug}" --allow-partial-coverage "$f"
+            ' _ {}
           ./target/release/taut check --std std --cache-dir "$TAUT_CACHE_DIR" --require-full-coverage --proof-coverage packages/taut-math-proofs
-          ./target/release/taut test --std std --skip-verify --backend kova packages/taut-math-proofs/math_proofs_test.taut
-          ./target/release/taut test --std std --skip-verify --backend kova examples/formal_proofs/math_and_compiler_proofs.taut
+          (
+            set -euo pipefail
+            mkdir -p "$TAUT_CACHE_DIR/test_math_proofs"
+            TAUT_CACHE_DIR="$TAUT_CACHE_DIR/test_math_proofs" TAUT_KOVA_JOBS=2 \
+              ./target/release/taut test --std std --skip-verify --backend kova packages/taut-math-proofs/math_proofs_test.taut
+          ) > "$RUNNER_TEMP/a12_math_test.log" 2>&1 &
+          pid_m1=$!
+          (
+            set -euo pipefail
+            mkdir -p "$TAUT_CACHE_DIR/test_formal_examples"
+            TAUT_CACHE_DIR="$TAUT_CACHE_DIR/test_formal_examples" TAUT_KOVA_JOBS=2 \
+              ./target/release/taut test --std std --skip-verify --backend kova examples/formal_proofs/math_and_compiler_proofs.taut
+          ) > "$RUNNER_TEMP/a12_formal_test.log" 2>&1 &
+          pid_m2=$!
+          rc_m1=0; wait "$pid_m1" || rc_m1=$?
+          rc_m2=0; wait "$pid_m2" || rc_m2=$?
+          cat "$RUNNER_TEMP/a12_math_test.log"
+          cat "$RUNNER_TEMP/a12_formal_test.log"
+          [ "$rc_m1" -eq 0 ] && [ "$rc_m2" -eq 0 ]
       - name: Save final `TAUT_CACHE_DIR`
         if: steps.taut_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -810,20 +906,30 @@ jobs:
           set -euo pipefail
           ./target/release/taut check --allow-partial-coverage packages/taut-gpu/shader
           ./target/release/taut test --skip-verify --backend kova packages/taut-gpu/shader/shader_test.taut
-          for tgt in linux-x86_64 windows-x86_64 linux-arm64 linux-riscv64 wasm32; do
-            obj="$RUNNER_TEMP/wide_${tgt}.o"
-            ./target/release/taut build --allow-partial-coverage --skip-verify --backend kova --lib obj --opt O2 --target "$tgt" tests/targets/wide_branches.taut -o "$obj"
-            test -s "$obj"
-          done
-          python3 tests/gpu/check_mlp.py --taut "${PWD}/target/release/taut" --expect cpu
-          python3 benchmarks/snapshots/run.py --taut "${PWD}/target/release/taut" --rounds 1
+          printf '%s\n' linux-x86_64 windows-x86_64 linux-arm64 linux-riscv64 wasm32 \
+          | xargs -P 4 -I {} bash -c '
+              set -euo pipefail
+              tgt="$1"
+              obj="${RUNNER_TEMP}/wide_${tgt}.o"
+              mkdir -p "${TAUT_CACHE_DIR}/xt_${tgt}"
+              TAUT_CACHE_DIR="${TAUT_CACHE_DIR}/xt_${tgt}" TAUT_KOVA_JOBS=1 \
+                ./target/release/taut build --allow-partial-coverage --skip-verify --backend kova --lib obj --opt O2 --target "$tgt" tests/targets/wide_branches.taut -o "$obj"
+              test -s "$obj"
+            ' _ {}
+          # Pass `target/release/tautc` (identical S1 binary) so `check_mlp.py` enables Stage-3 shared disk cache across JIT/AOT runs.
+          python3 tests/gpu/check_mlp.py --taut "${PWD}/target/release/tautc" --expect cpu
+          python3 benchmarks/snapshots/run.py --taut "${PWD}/target/release/tautc" --rounds 1
       - name: Verify zero-Rust portable C-ABI GPU & Window/WebView shims compile cleanly
         run: |
-          clang -O2 -Wall -Wextra -c packages/taut-gpu/vulkan/vulkan_shim.c -o "$RUNNER_TEMP/vulkan_shim.o"
-          clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_linux.c -o "$RUNNER_TEMP/webview_linux.o"
-          clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_windows.c -o "$RUNNER_TEMP/webview_windows.o"
-          clang -O2 -Wall -Wextra -Werror -c packages/taut-ai/nccl_shim.c -o "$RUNNER_TEMP/nccl_shim.o"
-          clang -O2 -Wall -Wextra -Werror tests/gpu/rocm_self_test.c -ldl -lm -o "$RUNNER_TEMP/rocm-self-test"
+          set -euo pipefail
+          clang -O2 -Wall -Wextra -c packages/taut-gpu/vulkan/vulkan_shim.c -o "$RUNNER_TEMP/vulkan_shim.o" & p1=$!
+          clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_linux.c -o "$RUNNER_TEMP/webview_linux.o" & p2=$!
+          clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_windows.c -o "$RUNNER_TEMP/webview_windows.o" & p3=$!
+          clang -O2 -Wall -Wextra -Werror -c packages/taut-ai/nccl_shim.c -o "$RUNNER_TEMP/nccl_shim.o" & p4=$!
+          clang -O2 -Wall -Wextra -Werror tests/gpu/rocm_self_test.c -ldl -lm -o "$RUNNER_TEMP/rocm-self-test" & p5=$!
+          rc=0
+          for pid in "$p1" "$p2" "$p3" "$p4" "$p5"; do wait "$pid" || rc=1; done
+          [ "$rc" -eq 0 ]
           "$RUNNER_TEMP/rocm-self-test"
 
   formal-eval-fuzz-linux:
@@ -939,9 +1045,20 @@ jobs:
           ./target/release/taut fmt --check std packages tools
           ./target/release/taut test --skip-verify --backend kova packages/taut-pkg/api/api_test.taut
           ./target/release/taut test --skip-verify --backend kova packages/taut-gpu/shader/shader_test.taut
-          for f in std/proof/nat.taut std/proof/logic.taut std/proof/algebra.taut std/proof/proof.taut examples/refinements/percent.taut examples/refinements/date_and_odd.taut; do
-            ./target/release/taut check --allow-partial-coverage "$f"
-          done
+          printf '%s\n' \
+            std/proof/proof.taut \
+            std/proof/algebra.taut \
+            std/proof/logic.taut \
+            std/proof/nat.taut \
+            examples/refinements/date_and_odd.taut \
+            examples/refinements/percent.taut \
+          | xargs -P 4 -I {} bash -c '
+              set -euo pipefail
+              f="$1"
+              slug="${f//\//_}"; slug="${slug//./_}"
+              mkdir -p "${TAUT_CACHE_DIR}/chk_${slug}"
+              TAUT_CACHE_DIR="${TAUT_CACHE_DIR}/chk_${slug}" ./target/release/taut check --allow-partial-coverage "$f"
+            ' _ {}
           ./target/release/taut skill --verify-examples
           pct_out=$(TAUT_PRINT_STATS=1 ./target/release/taut run --allow-partial-coverage --backend kova --opt O2 examples/refinements/percent.taut)
           echo "$pct_out"
@@ -956,7 +1073,9 @@ jobs:
             local name="$1"
             local expected="$2"
             local bin="$RUNNER_TEMP/taut_ci_${name}"
-            ./target/release/taut build --allow-partial-coverage --skip-verify --backend kova "benchmarks/taut/${name}.taut" -o "$bin" --opt O3
+            mkdir -p "$TAUT_CACHE_DIR/bench_${name}"
+            TAUT_CACHE_DIR="$TAUT_CACHE_DIR/bench_${name}" TAUT_KOVA_JOBS=1 \
+              ./target/release/taut build --allow-partial-coverage --skip-verify --backend kova "benchmarks/taut/${name}.taut" -o "$bin" --opt O3
             local out
             out=$(TAUT_PRINT_STATS=1 "$bin")
             rm -f "$bin"
@@ -970,9 +1089,14 @@ jobs:
             echo "$out" | grep -q "cow_clones=0"
             echo "$out" | grep -q "live_objects=0"
           }
-          check_bench 01_fib 102334155
-          check_bench 12_list_sort 11262112335
-          check_bench 16_pod_record_vec 42482301608634
+          check_bench 16_pod_record_vec 42482301608634 > "$RUNNER_TEMP/bench_16.log" 2>&1 & p1=$!
+          check_bench 12_list_sort 11262112335 > "$RUNNER_TEMP/bench_12.log" 2>&1 & p2=$!
+          check_bench 01_fib 102334155 > "$RUNNER_TEMP/bench_01.log" 2>&1 & p3=$!
+          rc1=0; wait "$p1" || rc1=$?
+          rc2=0; wait "$p2" || rc2=$?
+          rc3=0; wait "$p3" || rc3=$?
+          cat "$RUNNER_TEMP/bench_16.log" "$RUNNER_TEMP/bench_12.log" "$RUNNER_TEMP/bench_01.log"
+          [ "$rc1" -eq 0 ] && [ "$rc2" -eq 0 ] && [ "$rc3" -eq 0 ]
       - name: Verify compile-time shape bug rejection & LLDB/GDB pretty-printer self-tests
         shell: bash
         run: |
@@ -1008,9 +1132,9 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-ecosystem-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut') }}
+          key: taut-cache-v7-linux-ecosystem-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut') }}
           restore-keys: |
-            taut-cache-v6-linux-ecosystem-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v7-linux-ecosystem-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
       - name: Install Z3, Clang, LLD & Python dev (Linux)
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
@@ -1035,9 +1159,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for pkg in packages/taut-web packages/taut-db packages/taut-game packages/taut-desktop packages/taut-pkg/api packages/taut-gpu/shader packages/taut-vscode; do
-            ./target/release/taut check --allow-partial-coverage --verify-timeout 15000 "$pkg"
-          done
+          # LPT order (largest packages first) across 4 workers with isolated per-package cache subdirs.
+          printf '%s\n' \
+            packages/taut-pkg/api \
+            packages/taut-gpu/shader \
+            packages/taut-db \
+            packages/taut-web \
+            packages/taut-game \
+            packages/taut-vscode \
+            packages/taut-desktop \
+          | xargs -P 4 -I {} bash -c '
+              set -euo pipefail
+              pkg="$1"
+              slug="${pkg//\//_}"
+              mkdir -p "${TAUT_CACHE_DIR}/eco_${slug}"
+              TAUT_CACHE_DIR="${TAUT_CACHE_DIR}/eco_${slug}" \
+                ./target/release/taut check --allow-partial-coverage --verify-timeout 15000 "$pkg"
+            ' _ {}
           clang -std=c11 -O2 -Wall -Wextra -Werror -c packages/taut-python/src/cpython_abi.c -o "$RUNNER_TEMP/cpython_abi.o"
           rm -f "$RUNNER_TEMP/cpython_abi.o"
           ./target/release/taut fmt --check packages/taut-python
@@ -1051,7 +1189,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-ecosystem-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut') }}
+          key: taut-cache-v7-linux-ecosystem-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut') }}
 
   apps-and-site-wasm-linux:
     name: Industrial Apps, WASM Playground, Browser AI Demo & Site (ubuntu-latest)
@@ -1223,6 +1361,10 @@ jobs:
           set -euo pipefail
           ./target/release/taut build --allow-partial-coverage --skip-verify --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
           "$RUNNER_TEMP/tautc" --self-test
+          # Stage verified macOS S1 binary for `ecosystem-apps-and-site-macos` (eliminates duplicate 134-mod rebuild).
+          mkdir -p "$RUNNER_TEMP/macos-s1-artifact"
+          cp "$RUNNER_TEMP/tautc" "$RUNNER_TEMP/macos-s1-artifact/tautc"
+          (cd "$RUNNER_TEMP/macos-s1-artifact" && shasum -a 256 tautc > tautc.sha256)
           "$RUNNER_TEMP/tautc" fmt --check std packages tools
           "$RUNNER_TEMP/tautc" skill --verify-examples
           "$RUNNER_TEMP/tautc" test --backend kova packages/taut-kernel/kernel_test.taut
@@ -1231,19 +1373,24 @@ jobs:
           python3 tests/gpu/check_mlp.py --taut "$RUNNER_TEMP/tautc" --expect auto
           python3 benchmarks/snapshots/run.py --taut "$RUNNER_TEMP/tautc" --rounds 1
 
-          clang -O2 -Wall -Wextra -c packages/taut-gpu/vulkan/vulkan_shim.c -o "$RUNNER_TEMP/vulkan_shim.o"
-          clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_linux.c -o "$RUNNER_TEMP/webview_linux.o"
-          clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_windows.c -o "$RUNNER_TEMP/webview_windows.o"
-          clang -O2 -Wall -Wextra -Werror -c packages/taut-ai/nccl_shim.c -o "$RUNNER_TEMP/nccl_shim.o"
-          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-desktop/webview_macos.m -o "$RUNNER_TEMP/webview_macos.o"
-          clang -O2 -Wall -Wextra -Werror tests/gpu/rocm_self_test.c -ldl -lm -o "$RUNNER_TEMP/rocm-self-test"
+          clang -O2 -Wall -Wextra -c packages/taut-gpu/vulkan/vulkan_shim.c -o "$RUNNER_TEMP/vulkan_shim.o" & p1=$!
+          clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_linux.c -o "$RUNNER_TEMP/webview_linux.o" & p2=$!
+          clang -O2 -Wall -Wextra -Werror -c packages/taut-desktop/webview_windows.c -o "$RUNNER_TEMP/webview_windows.o" & p3=$!
+          clang -O2 -Wall -Wextra -Werror -c packages/taut-ai/nccl_shim.c -o "$RUNNER_TEMP/nccl_shim.o" & p4=$!
+          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-desktop/webview_macos.m -o "$RUNNER_TEMP/webview_macos.o" & p5=$!
+          clang -O2 -Wall -Wextra -Werror tests/gpu/rocm_self_test.c -ldl -lm -o "$RUNNER_TEMP/rocm-self-test" & p6=$!
+          rc=0
+          for pid in "$p1" "$p2" "$p3" "$p4" "$p5" "$p6"; do wait "$pid" || rc=1; done
+          [ "$rc" -eq 0 ]
           "$RUNNER_TEMP/rocm-self-test"
 
           check_bench() {
             local name="$1"
             local expected="$2"
             local bin="$RUNNER_TEMP/taut_ci_${name}"
-            "$RUNNER_TEMP/tautc" build --allow-partial-coverage --skip-verify --backend kova "benchmarks/taut/${name}.taut" -o "$bin" --opt O3
+            mkdir -p "$TAUT_CACHE_DIR/bench_${name}"
+            TAUT_CACHE_DIR="$TAUT_CACHE_DIR/bench_${name}" TAUT_KOVA_JOBS=1 \
+              "$RUNNER_TEMP/tautc" build --allow-partial-coverage --skip-verify --backend kova "benchmarks/taut/${name}.taut" -o "$bin" --opt O3
             local out
             out=$(TAUT_PRINT_STATS=1 "$bin")
             rm -f "$bin"
@@ -1256,22 +1403,44 @@ jobs:
             echo "$out" | grep -q "cow_clones=0"
             echo "$out" | grep -q "live_objects=0"
           }
-          check_bench 01_fib 102334155
-          check_bench 12_list_sort 11262112335
-          check_bench 16_pod_record_vec 42482301608634
+          check_bench 16_pod_record_vec 42482301608634 > "$RUNNER_TEMP/mb_16.log" 2>&1 & b1=$!
+          check_bench 12_list_sort 11262112335 > "$RUNNER_TEMP/mb_12.log" 2>&1 & b2=$!
+          check_bench 01_fib 102334155 > "$RUNNER_TEMP/mb_01.log" 2>&1 & b3=$!
+          rcb1=0; wait "$b1" || rcb1=$?
+          rcb2=0; wait "$b2" || rcb2=$?
+          rcb3=0; wait "$b3" || rcb3=$?
+          cat "$RUNNER_TEMP/mb_16.log" "$RUNNER_TEMP/mb_12.log" "$RUNNER_TEMP/mb_01.log"
+          [ "$rcb1" -eq 0 ] && [ "$rcb2" -eq 0 ] && [ "$rcb3" -eq 0 ]
 
           if "$RUNNER_TEMP/tautc" check --allow-partial-coverage --verify-timeout 2000 --no-verify-watchdog examples/showcase/bad_nn_shape.taut; then
             echo "ERROR: expected bad_nn_shape.taut to be rejected at compile time!"
             exit 1
           fi
-          for f in std/proof/nat.taut std/proof/logic.taut std/proof/algebra.taut std/proof/proof.taut packages/taut-math-proofs/peano_ring.taut; do
-            "$RUNNER_TEMP/tautc" check --std std --cache-dir "$TAUT_CACHE_DIR" --allow-partial-coverage "$f"
-          done
+          printf '%s\n' \
+            packages/taut-math-proofs/peano_ring.taut \
+            std/proof/proof.taut \
+            std/proof/algebra.taut \
+            std/proof/logic.taut \
+            std/proof/nat.taut \
+          | xargs -P 3 -I {} bash -c '
+              set -euo pipefail
+              f="$1"
+              slug="${f//\//_}"; slug="${slug//./_}"
+              mkdir -p "${TAUT_CACHE_DIR}/mpf_${slug}"
+              "$RUNNER_TEMP/tautc" check --std std --cache-dir "${TAUT_CACHE_DIR}/mpf_${slug}" --allow-partial-coverage "$f"
+            ' _ {}
           "$RUNNER_TEMP/tautc" check --std std --cache-dir "$TAUT_CACHE_DIR" --require-full-coverage --proof-coverage packages/taut-math-proofs
           "$RUNNER_TEMP/tautc" test --std std --skip-verify --backend kova packages/taut-math-proofs/math_proofs_test.taut
           "$RUNNER_TEMP/tautc" test --std std --skip-verify --backend kova examples/formal_proofs/math_and_compiler_proofs.taut
           python3 editors/lldb_taut.py
           python3 editors/gdb_taut.py
+      - name: Upload macOS S1 `tautc` artifact for downstream macOS ecosystem job
+        uses: actions/upload-artifact@v4
+        with:
+          name: tautc-s1-macos-arm64
+          path: ${{ runner.temp }}/macos-s1-artifact
+          retention-days: 1
+          if-no-files-found: error
       - name: Save final `TAUT_CACHE_DIR`
         if: steps.taut_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -1307,9 +1476,15 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-macos-ecosystem-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
+          key: taut-cache-v7-macos-ecosystem-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
           restore-keys: |
-            taut-cache-v6-macos-ecosystem-${{ steps.stage0.outputs.stage0-cache-key }}-
+            taut-cache-v7-macos-ecosystem-${{ steps.stage0.outputs.stage0-cache-key }}-
+      - name: Download prebuilt macOS S1 `tautc` from `metal-and-stdlib-macos` (avoids redundant rebuild)
+        if: needs.metal-and-stdlib-macos.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: tautc-s1-macos-arm64
+          path: ${{ runner.temp }}/macos-s1-artifact
       - name: Install Z3 & LLD (macOS; Xcode CLT provides clang & swift, LLD provides wasm-ld)
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -1322,19 +1497,62 @@ jobs:
           if [ "${#missing[@]}" -gt 0 ]; then
             brew install "${missing[@]}"
           fi
-      - name: Build macOS S1 `tautc`, Wasm32 Playground & Verify Ecosystem, Shims, LSP & Site
+      - name: Reuse or build macOS S1 `tautc`, Wasm32 Playground & Verify Ecosystem, Shims, LSP & Site
         shell: bash
         run: |
           set -euo pipefail
-          ./target/release/taut build --allow-partial-coverage --skip-verify --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
+          if [ -f "$RUNNER_TEMP/macos-s1-artifact/tautc.sha256" ]; then
+            (cd "$RUNNER_TEMP/macos-s1-artifact" && shasum -a 256 -c tautc.sha256)
+            cp "$RUNNER_TEMP/macos-s1-artifact/tautc" "$RUNNER_TEMP/tautc"
+            chmod +x "$RUNNER_TEMP/tautc"
+            "$RUNNER_TEMP/tautc" --version
+          else
+            TAUT_KOVA_JOBS=3 ./target/release/taut build --allow-partial-coverage --skip-verify --backend kova --opt O2 packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc"
+          fi
           export TAUT_BIN="$RUNNER_TEMP/tautc"
-          bash scripts/build_wasm_playground.sh
-          for pkg in packages/taut-web packages/taut-db packages/taut-game packages/taut-desktop packages/taut-pkg/api packages/taut-gpu/shader packages/taut-vscode apps/prism-tempo; do
-            "$TAUT_BIN" check --allow-partial-coverage --verify-timeout 2000 "$pkg"
-          done
-          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c apps/prism-tempo/desktop/metal_3d_engine.m -o "$RUNNER_TEMP/metal_3d_engine.o"
-          clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-gpu/metal/metal_hal.m -o "$RUNNER_TEMP/metal_hal.o"
-          clang -std=c11 -O2 -Wall -Wextra -Werror -c packages/taut-python/src/cpython_abi.c -o "$RUNNER_TEMP/cpython_abi.o"
+
+          # Run Wasm32 Playground build in parallel with LPT-ordered ecosystem package checks & ObjC/C shims.
+          (
+            set -euo pipefail
+            mkdir -p "$TAUT_CACHE_DIR/wasm_playground"
+            TAUT_CACHE_DIR="$TAUT_CACHE_DIR/wasm_playground" bash scripts/build_wasm_playground.sh
+          ) > "$RUNNER_TEMP/macos_playground_wasm.log" 2>&1 &
+          pid_wasm=$!
+
+          rc_eco=0
+          (
+            set -euo pipefail
+            printf '%s\n' \
+              packages/taut-pkg/api \
+              packages/taut-gpu/shader \
+              packages/taut-db \
+              apps/prism-tempo \
+              packages/taut-web \
+              packages/taut-game \
+              packages/taut-vscode \
+              packages/taut-desktop \
+            | xargs -P 2 -I {} bash -c '
+                set -euo pipefail
+                pkg="$1"
+                slug="${pkg//\//_}"
+                mkdir -p "${TAUT_CACHE_DIR}/meco_${slug}"
+                TAUT_CACHE_DIR="${TAUT_CACHE_DIR}/meco_${slug}" \
+                  "$TAUT_BIN" check --allow-partial-coverage --verify-timeout 2000 "$pkg"
+              ' _ {}
+            clang -O2 -fobjc-arc -Wall -Wextra -Werror -c apps/prism-tempo/desktop/metal_3d_engine.m -o "$RUNNER_TEMP/metal_3d_engine.o" & s1=$!
+            clang -O2 -fobjc-arc -Wall -Wextra -Werror -c packages/taut-gpu/metal/metal_hal.m -o "$RUNNER_TEMP/metal_hal.o" & s2=$!
+            clang -std=c11 -O2 -Wall -Wextra -Werror -c packages/taut-python/src/cpython_abi.c -o "$RUNNER_TEMP/cpython_abi.o" & s3=$!
+            rc_s=0
+            for pid in "$s1" "$s2" "$s3"; do wait "$pid" || rc_s=1; done
+            [ "$rc_s" -eq 0 ]
+          ) || rc_eco=$?
+
+          rc_wasm=0
+          wait "$pid_wasm" || rc_wasm=$?
+          echo "=== macOS Pure-Taut Wasm32 Playground build (rc=$rc_wasm) ==="
+          cat "$RUNNER_TEMP/macos_playground_wasm.log"
+          [ "$rc_eco" -eq 0 ] && [ "$rc_wasm" -eq 0 ] && test -s site/playground/taut_playground.wasm
+
           (cd editors/vscode && npm test)
           python3 scripts/verify_site_and_examples.py
           python3 benchmarks/track.py --verify-schema
@@ -1345,7 +1563,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-macos-ecosystem-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
+          key: taut-cache-v7-macos-ecosystem-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'apps/**/*.taut', 'examples/browser_ai/**/*.taut', 'examples/showcase/**/*.taut') }}
 
   rocm-hiprtc:
     name: Compile ROCm kernels with HIPRTC
@@ -1373,35 +1591,24 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Exclude CI directories from Windows Defender (fail-safe)
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Continue"
-          $paths = @($env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:GITHUB_WORKSPACE, $env:LOCALAPPDATA, "C:\t", "C:\tc", "C:\taut-ci-z3") | Where-Object { $_ } | Select-Object -Unique
-          if (Get-Command Add-MpPreference -ErrorAction SilentlyContinue) {
-            try { Add-MpPreference -ExclusionPath $paths -ErrorAction SilentlyContinue } catch {}
-          }
-          exit 0
-      - name: Setup Rolling Pure-Taut Bootstrap Seed (SHA-256 verified, zero local builds)
+      - name: Exclude CI directories & toolchain processes from Windows Defender (fail-soft)
+        uses: ./.github/actions/win-defender-exclude
+      - name: Setup Rolling Pure-Taut Bootstrap Seed (SHA-256 verified, slim-cached)
         id: stage0
         uses: ./.github/actions/setup-stage0
       - name: Setup Prebuilt Kova Backend
         uses: ./.github/actions/setup-kova
-      - name: Restore cached Z3 binary on Windows
-        id: z3-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: C:\taut-ci-z3
-          key: windows-z3-bin-v1
+      - name: Setup slim cached Z3 binary (Windows)
+        uses: ./.github/actions/setup-z3-windows
       - name: Restore `TAUT_CACHE_DIR` (Windows verification & build cache, Stage-0 scoped)
         id: taut_cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}\taut-cache
-          key: taut-cache-v6-windows-native-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'tests/targets/**/*.taut', 'packages/taut-compiler/syntax_test.taut', 'packages/taut-kernel/**/*.taut') }}
+          key: taut-cache-v7-windows-native-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'tests/targets/**/*.taut', 'packages/taut-compiler/syntax_test.taut', 'packages/taut-kernel/**/*.taut') }}
           restore-keys: |
-            taut-cache-v6-windows-native-${{ steps.stage0.outputs.stage0-cache-key }}-
-      - name: Ensure LLVM/Clang & Install Z3 on Windows
+            taut-cache-v7-windows-native-${{ steps.stage0.outputs.stage0-cache-key }}-
+      - name: Ensure LLVM/Clang on PATH (Windows)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -1409,62 +1616,150 @@ jobs:
             "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
             $env:PATH = "C:\Program Files\LLVM\bin;$env:PATH"
           }
-          if (-not (Test-Path "C:\taut-ci-z3\z3.exe")) {
-            choco install -y z3 --no-progress
-            $realZ3 = Get-ChildItem -Path "C:\ProgramData\chocolatey\lib\z3" -Filter "z3.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-            $z3Dir = if ($realZ3) { $realZ3.DirectoryName } else { Split-Path -Parent (Get-Command z3.exe -ErrorAction Stop).Source }
-            New-Item -ItemType Directory -Force -Path "C:\taut-ci-z3" | Out-Null
-            Copy-Item -Path "$z3Dir\*" -Destination "C:\taut-ci-z3" -Recurse -Force
-          }
-          "C:\taut-ci-z3" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          $env:PATH = "C:\taut-ci-z3;$env:PATH"
           clang --version
           z3 --version
-      - name: Save Z3 binary cache checkpoint (Windows)
-        if: steps.z3-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        continue-on-error: true
-        with:
-          path: C:\taut-ci-z3
-          key: windows-z3-bin-v1
-      - name: Verify native Windows Pure-Taut + Kova build, suites & cross-targets
+      - name: Verify native Windows Pure-Taut + Kova build, suites & cross-targets (LPT parallel)
         shell: pwsh
         env:
-          TAUT_CACHE_DIR: ${{ runner.temp }}\taut-cache
           TAUT_PRINT_STATS: "1"
           TAUT_KOVA_TARGET: "x86_64-windows"
           CC: "clang"
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
-          $taut = ".\target\release\taut.exe"
-          & $taut --version
-          & $taut api check
-          & $taut skill --verify-examples
-          & $taut check --allow-partial-coverage benchmarks/taut/01_fib.taut
-          & $taut build --allow-partial-coverage --skip-verify --backend kova benchmarks/taut/01_fib.taut --opt O2 -o "$env:RUNNER_TEMP\fib_win.exe"
-          $fibOut = (& "$env:RUNNER_TEMP\fib_win.exe") -join "`n"
-          Write-Host $fibOut
-          if (-not ($fibOut -match "102334155") -or -not ($fibOut -match "main\(\) => 0")) { throw "unexpected fib_win.exe output: $fibOut" }
-          & $taut build --allow-partial-coverage --backend kova examples/refinements/percent.taut --opt O2 -o "$env:RUNNER_TEMP\percent_win.exe"
-          $pctOut = (& "$env:RUNNER_TEMP\percent_win.exe") -join "`n"
-          Write-Host $pctOut
-          if (-not ($pctOut -match "58") -or -not ($pctOut -match "main\(\) => 0") -or -not ($pctOut -match "live_objects=0")) {
-            throw "unexpected percent_win.exe output: $pctOut"
+          $tautAbs = (Resolve-Path ".\target\release\taut.exe").Path
+          $cacheRoot = Join-Path $env:RUNNER_TEMP "taut-cache"
+          New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
+          & $tautAbs --version
+
+          # LPT (Longest Processing Time First) task queue across 4 parallel workers.
+          # Each child process receives its own isolated `TAUT_CACHE_DIR` subdir via ProcessStartInfo
+          # (zero cross-runspace $env mutation and zero Windows rename/sharing races).
+          $tasks = @(
+            @{ Name = "taut-kernel"; Kind = "taut"; Args = @("check", "--proof-coverage", "--require-full-coverage", "packages/taut-kernel") }
+            @{ Name = "api-check"; Kind = "taut"; Args = @("api", "check") }
+            @{ Name = "skill-and-proofs"; Kind = "seq"; Steps = @(
+                @("skill", "--verify-examples"),
+                @("check", "--std", "std", "--allow-partial-coverage", "std/proof/proof.taut"),
+                @("check", "--std", "std", "--allow-partial-coverage", "std/proof/nat.taut")
+              ) }
+            @{ Name = "bench-sort"; Kind = "build-run"; BuildArgs = @("build", "--allow-partial-coverage", "--skip-verify", "--backend", "kova", "benchmarks/taut/12_list_sort.taut", "--opt", "O2", "-o", (Join-Path $env:RUNNER_TEMP "sort_win.exe")); Exe = (Join-Path $env:RUNNER_TEMP "sort_win.exe"); MustMatch = @("11262112335", "main\(\) => 0", "live_objects=0") }
+            @{ Name = "bench-percent"; Kind = "build-run"; BuildArgs = @("build", "--allow-partial-coverage", "--backend", "kova", "examples/refinements/percent.taut", "--opt", "O2", "-o", (Join-Path $env:RUNNER_TEMP "percent_win.exe")); Exe = (Join-Path $env:RUNNER_TEMP "percent_win.exe"); MustMatch = @("58", "main\(\) => 0", "live_objects=0") }
+            @{ Name = "bench-fib"; Kind = "check-build-run"; CheckArgs = @("check", "--allow-partial-coverage", "benchmarks/taut/01_fib.taut"); BuildArgs = @("build", "--allow-partial-coverage", "--skip-verify", "--backend", "kova", "benchmarks/taut/01_fib.taut", "--opt", "O2", "-o", (Join-Path $env:RUNNER_TEMP "fib_win.exe")); Exe = (Join-Path $env:RUNNER_TEMP "fib_win.exe"); MustMatch = @("102334155", "main\(\) => 0") }
+            @{ Name = "xtarget-linux-x86_64"; Kind = "xtarget"; Target = "linux-x86_64" }
+            @{ Name = "xtarget-windows-x86_64"; Kind = "xtarget"; Target = "windows-x86_64" }
+            @{ Name = "xtarget-linux-arm64"; Kind = "xtarget"; Target = "linux-arm64" }
+            @{ Name = "xtarget-linux-riscv64"; Kind = "xtarget"; Target = "linux-riscv64" }
+            @{ Name = "xtarget-wasm32"; Kind = "xtarget"; Target = "wasm32" }
+          )
+
+          $cwd = (Get-Location).Path
+          $runnerTemp = $env:RUNNER_TEMP
+          $results = $tasks | ForEach-Object -ThrottleLimit 4 -Parallel {
+            $task = $_
+            $taskCache = Join-Path $using:cacheRoot $task.Name
+            New-Item -ItemType Directory -Force -Path $taskCache | Out-Null
+
+            function Invoke-Isolated {
+              param([string]$FilePath, [string[]]$ArgList = @(), [string]$CacheDir, [string]$WorkDir)
+              $psi = [System.Diagnostics.ProcessStartInfo]::new()
+              $psi.FileName = $FilePath
+              $psi.WorkingDirectory = $WorkDir
+              $psi.UseShellExecute = $false
+              $psi.RedirectStandardOutput = $true
+              $psi.RedirectStandardError = $true
+              foreach ($a in $ArgList) { [void]$psi.ArgumentList.Add($a) }
+              $psi.Environment["TAUT_CACHE_DIR"] = $CacheDir
+              $psi.Environment["TAUT_KOVA_JOBS"] = "1"
+              $proc = [System.Diagnostics.Process]::new()
+              $proc.StartInfo = $psi
+              [void]$proc.Start()
+              $outTask = $proc.StandardOutput.ReadToEndAsync()
+              $errTask = $proc.StandardError.ReadToEndAsync()
+              $proc.WaitForExit()
+              $stdout = $outTask.GetAwaiter().GetResult()
+              $stderr = $errTask.GetAwaiter().GetResult()
+              return [PSCustomObject]@{ ExitCode = $proc.ExitCode; StdOut = $stdout; StdErr = $stderr }
+            }
+
+            $logs = [System.Collections.Generic.List[string]]::new()
+            $failed = $false
+            $errMsg = ""
+            try {
+              switch ($task.Kind) {
+                "taut" {
+                  $r = Invoke-Isolated $using:tautAbs $task.Args $taskCache $using:cwd
+                  if ($r.StdOut) { $logs.Add($r.StdOut.TrimEnd()) }
+                  if ($r.StdErr) { $logs.Add($r.StdErr.TrimEnd()) }
+                  if ($r.ExitCode -ne 0) { throw "taut exited with $($r.ExitCode)" }
+                }
+                "seq" {
+                  foreach ($stepArgs in $task.Steps) {
+                    $r = Invoke-Isolated $using:tautAbs $stepArgs $taskCache $using:cwd
+                    if ($r.StdOut) { $logs.Add($r.StdOut.TrimEnd()) }
+                    if ($r.StdErr) { $logs.Add($r.StdErr.TrimEnd()) }
+                    if ($r.ExitCode -ne 0) { throw "taut $($stepArgs -join ' ') exited with $($r.ExitCode)" }
+                  }
+                }
+                "build-run" {
+                  $rb = Invoke-Isolated $using:tautAbs $task.BuildArgs $taskCache $using:cwd
+                  if ($rb.StdOut) { $logs.Add($rb.StdOut.TrimEnd()) }
+                  if ($rb.StdErr) { $logs.Add($rb.StdErr.TrimEnd()) }
+                  if ($rb.ExitCode -ne 0) { throw "build failed (exit=$($rb.ExitCode))" }
+                  $rr = Invoke-Isolated $task.Exe @() $taskCache $using:cwd
+                  $combined = ($rr.StdOut + "`n" + $rr.StdErr).Trim()
+                  if ($combined) { $logs.Add($combined) }
+                  if ($rr.ExitCode -ne 0) { throw "$($task.Exe) exited with $($rr.ExitCode)" }
+                  foreach ($pat in $task.MustMatch) {
+                    if ($combined -notmatch $pat) { throw "unexpected $($task.Name) output (missing /$pat/): $combined" }
+                  }
+                }
+                "check-build-run" {
+                  $rc = Invoke-Isolated $using:tautAbs $task.CheckArgs $taskCache $using:cwd
+                  if ($rc.StdOut) { $logs.Add($rc.StdOut.TrimEnd()) }
+                  if ($rc.StdErr) { $logs.Add($rc.StdErr.TrimEnd()) }
+                  if ($rc.ExitCode -ne 0) { throw "check failed (exit=$($rc.ExitCode))" }
+                  $rb = Invoke-Isolated $using:tautAbs $task.BuildArgs $taskCache $using:cwd
+                  if ($rb.StdOut) { $logs.Add($rb.StdOut.TrimEnd()) }
+                  if ($rb.StdErr) { $logs.Add($rb.StdErr.TrimEnd()) }
+                  if ($rb.ExitCode -ne 0) { throw "build failed (exit=$($rb.ExitCode))" }
+                  $rr = Invoke-Isolated $task.Exe @() $taskCache $using:cwd
+                  $combined = ($rr.StdOut + "`n" + $rr.StdErr).Trim()
+                  if ($combined) { $logs.Add($combined) }
+                  if ($rr.ExitCode -ne 0) { throw "$($task.Exe) exited with $($rr.ExitCode)" }
+                  foreach ($pat in $task.MustMatch) {
+                    if ($combined -notmatch $pat) { throw "unexpected $($task.Name) output (missing /$pat/): $combined" }
+                  }
+                }
+                "xtarget" {
+                  $t = $task.Target
+                  $obj = Join-Path $using:runnerTemp "$t.o"
+                  $xArgs = @("build", "--allow-partial-coverage", "--skip-verify", "--backend", "kova", "tests/targets/wide_branches.taut", "--lib", "obj", "--opt", "O2", "--target", $t, "-o", $obj)
+                  $rx = Invoke-Isolated $using:tautAbs $xArgs $taskCache $using:cwd
+                  if ($rx.StdOut) { $logs.Add($rx.StdOut.TrimEnd()) }
+                  if ($rx.StdErr) { $logs.Add($rx.StdErr.TrimEnd()) }
+                  if ($rx.ExitCode -ne 0) { throw "cross-target $t build failed (exit=$($rx.ExitCode))" }
+                  if (-not (Test-Path $obj) -or (Get-Item $obj).Length -eq 0) { throw "empty cross-target object for $t" }
+                }
+              }
+            } catch {
+              $failed = $true
+              $errMsg = $_.Exception.Message
+            }
+            [PSCustomObject]@{ Name = $task.Name; Failed = $failed; Error = $errMsg; Log = ($logs -join "`n") }
           }
-          & $taut build --allow-partial-coverage --skip-verify --backend kova benchmarks/taut/12_list_sort.taut --opt O2 -o "$env:RUNNER_TEMP\sort_win.exe"
-          $sortOut = (& "$env:RUNNER_TEMP\sort_win.exe") -join "`n"
-          Write-Host $sortOut
-          if (-not ($sortOut -match "11262112335") -or -not ($sortOut -match "main\(\) => 0") -or -not ($sortOut -match "live_objects=0")) {
-            throw "unexpected sort_win.exe output: $sortOut"
+
+          $failures = @()
+          foreach ($res in $results) {
+            Write-Host "=== [$($res.Name)] $(if ($res.Failed) { 'FAIL' } else { 'PASS' }) ==="
+            if ($res.Log) { Write-Host $res.Log }
+            if ($res.Failed) {
+              Write-Host "::error::$($res.Name): $($res.Error)"
+              $failures += "$($res.Name): $($res.Error)"
+            }
           }
-          & $taut check --proof-coverage --require-full-coverage packages/taut-kernel
-          & $taut check --std std --allow-partial-coverage std/proof/proof.taut
-          & $taut check --std std --allow-partial-coverage std/proof/nat.taut
-          foreach ($t in @("linux-x86_64", "windows-x86_64", "linux-arm64", "linux-riscv64", "wasm32")) {
-            $obj = Join-Path $env:RUNNER_TEMP "$t.o"
-            & $taut build --allow-partial-coverage --skip-verify --backend kova tests/targets/wide_branches.taut --lib obj --opt O2 --target $t -o $obj
-            if (-not (Test-Path $obj) -or (Get-Item $obj).Length -eq 0) { throw "empty cross-target object for $t" }
+          if ($failures.Count -gt 0) {
+            throw "Windows native CI failed ($($failures.Count) task(s)): $($failures -join '; ')"
           }
       - name: Save final `TAUT_CACHE_DIR` (Windows)
         if: steps.taut_cache.outputs.cache-hit != 'true'
@@ -1472,7 +1767,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}\taut-cache
-          key: taut-cache-v6-windows-native-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'tests/targets/**/*.taut', 'packages/taut-compiler/syntax_test.taut', 'packages/taut-kernel/**/*.taut') }}
+          key: taut-cache-v7-windows-native-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('std/**/*.taut', 'tests/targets/**/*.taut', 'packages/taut-compiler/syntax_test.taut', 'packages/taut-kernel/**/*.taut') }}
 
   nightly-continuous-fuzz:
     name: Nightly Continuous Differential Fuzzing & Formal Audit (D-30)

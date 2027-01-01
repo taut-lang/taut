@@ -297,6 +297,25 @@ def entry_matches_allowlist(pkg: str, entry: Dict, allowed: Set[str]) -> bool:
     return f"{sub}::{fn_name}" in allowed
 
 
+def _target_source_bytes(pkg: str) -> int:
+    """Estimate verification work for LPT (Longest Processing Time First) scheduling."""
+    p = REPO_ROOT / pkg
+    if p.is_file():
+        return p.stat().st_size
+    if p.is_dir():
+        return sum(
+            f.stat().st_size
+            for f in p.rglob("*.taut")
+            if f.is_file() and not f.name.endswith("_test.taut")
+        )
+    return 0
+
+
+def order_lpt_targets(pkgs: List[str]) -> List[str]:
+    """Order targets heaviest-first (LPT) with deterministic lexicographical tie-breaking."""
+    return sorted(pkgs, key=lambda pkg: (-_target_source_bytes(pkg), pkg))
+
+
 def verify_live(
     tautc: str,
     policy: RatchetPolicy,
@@ -310,7 +329,14 @@ def verify_live(
     workers = max(1, jobs)
 
     print("=== A-12 Live Gate 1: LOCKED_100 Packages & Safe Modules ===")
-    locked_items = sorted(policy.locked_100.items())
+    # Schedule heaviest targets first (LPT) when parallelized so large packages like
+    # `packages/taut-compiler/verify` start at t=0 rather than tail-straggling, while
+    # still reporting results in deterministic alphabetical order.
+    locked_items = (
+        [(pkg, policy.locked_100[pkg]) for pkg in order_lpt_targets(list(policy.locked_100.keys()))]
+        if workers > 1
+        else sorted(policy.locked_100.items())
+    )
 
     def _run_locked(item: Tuple[str, int]) -> Tuple[str, int, int, Dict]:
         pkg, fmax = item
@@ -326,7 +352,7 @@ def verify_live(
         locked_results = [_run_locked(it) for it in locked_items]
     else:
         with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-            locked_results = list(ex.map(_run_locked, locked_items))
+            locked_results = sorted(ex.map(_run_locked, locked_items), key=lambda row: row[0])
 
     for pkg, fmax, rc, data in locked_results:
         if "error" in data:
@@ -362,7 +388,11 @@ def verify_live(
 
     if not only_locked:
         print("\n=== A-12 Live Gate 2: Shrink-Only ALLOWLIST Partial Packages ===")
-        partial_pkgs = sorted(policy.partial_packages)
+        partial_pkgs = (
+            order_lpt_targets(list(policy.partial_packages))
+            if workers > 1
+            else sorted(policy.partial_packages)
+        )
 
         def _run_partial(pkg: str) -> Tuple[str, int, Dict]:
             slug = pkg.replace("/", "_").replace(".", "_")
@@ -377,7 +407,7 @@ def verify_live(
             partial_results = [_run_partial(p) for p in partial_pkgs]
         else:
             with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
-                partial_results = list(ex.map(_run_partial, partial_pkgs))
+                partial_results = sorted(ex.map(_run_partial, partial_pkgs), key=lambda row: row[0])
 
         for pkg, rc, data in partial_results:
             fmax = policy.ffi_max_partial.get(pkg, 0)
@@ -480,6 +510,11 @@ ALLOWLIST pkg/partial fn_b
     # NEG 7: Malformed / conflicting syntax -> REJECTED
     _, e7 = parse_allowlist("LOCKED_100 a (ffi_max=0)\nFFI_MAX a 0\nBOGUS_DIRECTIVE x\n", "neg7")
     assert len(e7) >= 2, f"NEG7 malformed policy must fail: {e7}"
+
+    # POS 3: LPT scheduler places heaviest compiler package (`verify`) before smaller packages
+    if (REPO_ROOT / "packages/taut-compiler/verify").is_dir() and (REPO_ROOT / "packages/taut-compiler/lsp").is_dir():
+        lpt_sample = order_lpt_targets(["packages/taut-compiler/lsp", "packages/taut-compiler/verify"])
+        assert lpt_sample[0] == "packages/taut-compiler/verify", f"POS3 LPT order failed: {lpt_sample}"
 
     # NEG 8 (Optional live Pure-Taut regression check when `--tautc` is available)
     live_note = "skipped (no --tautc)"

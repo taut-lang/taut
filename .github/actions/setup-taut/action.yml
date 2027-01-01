@@ -180,7 +180,13 @@ runs:
                 Write-Host "Verified SHA-256: $Actual"
 
                 New-Item -ItemType Directory -Force -Path $InstallRoot | Out-Null
-                Expand-Archive -Path $ArchivePath -DestinationPath $InstallRoot -Force
+                $SevenZip = Join-Path $env:ProgramFiles "7-Zip\7z.exe"
+                if (Test-Path $SevenZip) {
+                    & $SevenZip x $ArchivePath "-o$InstallRoot" -y -bsp0 | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "7-Zip extraction failed for $Archive (exit=$LASTEXITCODE)" }
+                } else {
+                    Expand-Archive -Path $ArchivePath -DestinationPath $InstallRoot -Force
+                }
             }
         }
         finally {
@@ -228,6 +234,75 @@ runs:
       if: runner.os == 'Windows' && inputs.install-z3 == 'true'
       shell: pwsh
       run: |
-        if (-not (Get-Command z3 -ErrorAction SilentlyContinue)) {
-          choco install -y z3 --no-progress
+        $ErrorActionPreference = "Stop"
+        if (Get-Command z3 -ErrorAction SilentlyContinue) {
+          exit 0
         }
+        $Z3Ver = "5.4.2"
+        switch ($env:RUNNER_ARCH) {
+          "ARM64" {
+            $Asset = "z3-$Z3Ver-arm64-win.zip"
+            $ExpectedSha = "a0aed633b676d8c27de92c6968ee66b7dcd5422bc3a84530f0ef5acfa4d4eb36"
+          }
+          "X86" {
+            $Asset = "z3-$Z3Ver-x86-win.zip"
+            $ExpectedSha = "914787bbf5a07df087153d8160e1935dc0951012918b4317b42cf1487f890344"
+          }
+          default {
+            $Asset = "z3-$Z3Ver-x64-win.zip"
+            $ExpectedSha = "f726a44748326d07a63fae4dfdd420b05b2995aca17a17bba821286b25a4bfc9"
+          }
+        }
+        $InstallDir = Join-Path $env:RUNNER_TOOL_CACHE "z3\$Z3Ver\$($env:RUNNER_ARCH)"
+        $Z3Exe = Join-Path $InstallDir "z3.exe"
+        if (-not (Test-Path $Z3Exe)) {
+          New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+          $TmpZip = Join-Path $env:RUNNER_TEMP ("z3-" + [System.Guid]::NewGuid().ToString("N") + ".zip")
+          $Downloaded = $false
+          try {
+            & curl.exe -fsSL --retry 3 --retry-delay 2 -o $TmpZip "https://github.com/Z3Prover/z3/releases/download/z3-$Z3Ver/$Asset"
+            if ($LASTEXITCODE -eq 0 -and (Test-Path $TmpZip)) { $Downloaded = $true }
+          } catch {
+            $Downloaded = $false
+          }
+          try {
+            if ($Downloaded) {
+              $ActualSha = (Get-FileHash -Path $TmpZip -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($ActualSha -ne $ExpectedSha) {
+                throw "FAIL-CLOSED SHA-256 mismatch for ${Asset}: expected ${ExpectedSha}, got ${ActualSha}"
+              }
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              $zip = [System.IO.Compression.ZipFile]::OpenRead($TmpZip)
+              try {
+                $runtimePattern = '^(z3\.exe|msvcp140.*\.dll|vcruntime140.*\.dll|vcomp140\.dll)$'
+                $libz3Entry = $null
+                foreach ($entry in $zip.Entries) {
+                  $norm = $entry.FullName.Replace('\', '/')
+                  if ($norm -notmatch '/bin/([^/]+)$') { continue }
+                  $leaf = $Matches[1]
+                  if ($leaf -ieq 'libz3.dll') { $libz3Entry = $entry }
+                  if ($leaf -imatch $runtimePattern) {
+                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, (Join-Path $InstallDir $leaf), $true)
+                  }
+                }
+                $prevEap = $ErrorActionPreference
+                $ErrorActionPreference = "Continue"
+                & $Z3Exe --version *> $null
+                $smokeRc = $LASTEXITCODE
+                $ErrorActionPreference = $prevEap
+                if ($smokeRc -ne 0 -and $null -ne $libz3Entry) {
+                  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($libz3Entry, (Join-Path $InstallDir "libz3.dll"), $true)
+                }
+              } finally {
+                $zip.Dispose()
+              }
+            } else {
+              choco install -y z3 --no-progress
+              exit 0
+            }
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue $TmpZip
+          }
+        }
+        Add-Content -Path $env:GITHUB_PATH -Value $InstallDir
+        & $Z3Exe --version

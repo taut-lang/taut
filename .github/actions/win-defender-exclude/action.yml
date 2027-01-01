@@ -1,0 +1,72 @@
+name: 'Exclude CI Directories & Toolchain Processes from Windows Defender'
+description: 'Fail-soft PowerShell step adding Windows Defender path and process exclusions for CI workspaces, caches, temp dirs, and Taut/Kova/LLVM/Z3 binaries.'
+author: 'Taut Language'
+
+inputs:
+  extra-paths:
+    description: 'Optional extra directory paths to exclude (separated by semicolons or newlines).'
+    required: false
+    default: ''
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Exclude CI directories & toolchain processes from Windows Defender (fail-soft)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        EXTRA_PATHS: ${{ inputs.extra-paths }}
+      run: |
+        $ErrorActionPreference = "Continue"
+        if (-not (Get-Command Add-MpPreference -ErrorAction SilentlyContinue)) {
+          exit 0
+        }
+
+        $rawPaths = @(
+          $env:RUNNER_TEMP,
+          $env:RUNNER_TOOL_CACHE,
+          $env:GITHUB_WORKSPACE,
+          $env:LOCALAPPDATA,
+          $env:TEMP,
+          $env:TMP,
+          "C:\taut",
+          "C:\t",
+          "C:\tc",
+          "C:\taut-ci-z3"
+        )
+        if ($env:EXTRA_PATHS) {
+          $rawPaths += ($env:EXTRA_PATHS -split "[;\r\n]+" | ForEach-Object { $_.Trim() })
+        }
+        $paths = @($rawPaths | Where-Object { $_ -and $_.Trim().Length -gt 0 } | Select-Object -Unique)
+
+        if ($paths.Count -gt 0) {
+          try {
+            Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
+          } catch {
+            foreach ($p in $paths) {
+              try { Add-MpPreference -ExclusionPath $p -ErrorAction SilentlyContinue } catch {}
+            }
+          }
+        }
+
+        $procs = @(
+          "taut.exe",
+          "tautc.exe",
+          "kova.exe",
+          "kova_win_wrap.exe",
+          "clang.exe",
+          "clang-cl.exe",
+          "lld-link.exe",
+          "link.exe",
+          "z3.exe",
+          "python.exe",
+          "7z.exe"
+        )
+        try {
+          Add-MpPreference -ExclusionProcess $procs -ErrorAction Stop
+        } catch {
+          foreach ($proc in $procs) {
+            try { Add-MpPreference -ExclusionProcess $proc -ErrorAction SilentlyContinue } catch {}
+          }
+        }
+        exit 0
