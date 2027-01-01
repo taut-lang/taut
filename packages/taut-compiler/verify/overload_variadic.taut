@@ -717,6 +717,51 @@ impl Resolver {
             self.types.ty_unknown()
         }
     }
+
+    pure fn check_if_let_then_branch(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        en syntax.ExprNode,
+        cond_ty SemTypeId,
+        depth int
+    ) SemTypeId {
+        if !en.pat.is_some() {
+            return self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, depth)
+        }
+        let imark = self.syms.entries.len()
+        let isc = self.syms.enter_scope()
+        self.bind_pattern(arena, isc, en.pat, cond_ty, 0)
+        let r_t = self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, depth)
+        self.syms.truncate_to(imark)
+        r_t
+    }
+
+    pure fn resolve_span_as_ptr_ty(inout self, recv_t Ty) SemTypeId {
+        let elem_id = if recv_t.elem.raw() > 0 { recv_t.elem } else { self.types.lookup_named_type("UInt8") }
+        self.types.intern_compound(TyKind.TyUnknown, "Ptr", elem_id, self.types.ty_unknown())
+    }
+
+    pure fn resolve_scalar_float_method_ty(
+        inout self,
+        recv_id SemTypeId,
+        method Text,
+        argc int
+    ) Option[SemTypeId] {
+        if argc == 0
+            && method.match(
+            "sqrt" | "abs" | "floor" | "ceil" | "trunc" | "rint" | "round"
+                | "exp" | "log" | "log2" | "log10" | "sin" | "cos" | "tan"
+                | "asin" | "acos" | "atan"
+        ) {
+            return Some(recv_id)
+        }
+        if argc == 0 && method.match("to_int" | "to_bits") { return Some(self.types.ty_int()) }
+        if argc == 0 && method.match("is_finite" | "is_nan" | "is_infinite") { return Some(self.types.ty_bool()) }
+        if argc == 1 && method.match("pow" | "min" | "max" | "copysign" | "atan2") { return Some(recv_id) }
+        if argc == 2 && method == "fma" { return Some(recv_id) }
+        None
+    }
 }
 
 impl TypeTable {

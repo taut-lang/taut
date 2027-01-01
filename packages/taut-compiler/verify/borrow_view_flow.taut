@@ -431,7 +431,7 @@ impl BorrowViewChecker {
             None => { return (false, "", OriginState.static_or_empty()) }
         }
         match en.kind {
-            syntax.ExprKind.ExByteStr => (false, "Bytes", OriginState.static_or_empty())
+            syntax.ExprKind.ExByteStr => (false, "Span[UInt8]", OriginState.static_or_empty())
             syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
                 | syntax.ExprKind.ExCStr | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {
                 (false, "", OriginState.static_or_empty())

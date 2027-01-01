@@ -509,6 +509,34 @@ pure fn build_os_now_ns(gettimeofday_idx int) KbcFnBuf {
     fb
 }
 
+/// Returns WASI Preview 1 wall-clock milliseconds via `clock_time_get(CLOCKID_REALTIME=0, 1_000_000, &out)`.
+pure fn build_wasi_os_now_ms(clock_time_get_idx int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_os_now_ms", [], [K_TY_I64])
+    let out_p = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
+    let z64 = fb.const_int(K_TY_I64, 0)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, out_p, z64, MK_A0_A1_VID)
+    let cid = fb.const_int(K_TY_I32, 0)
+    let prec = fb.const_int(K_TY_I64, 1000000)
+    discard fb.emit_call(clock_time_get_idx, K_TY_I32, [cid, prec, out_p])
+    let ns = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, out_p, 0, MK_A0_VID)
+    let ms = fb.emit(K_OP_UDIV, K_FLAG_NONE, K_TY_I64, 0, ns, prec, MK_A0_A1_VID)
+    fb.emit_ret([ms])
+    fb
+}
+
+/// Returns WASI Preview 1 monotonic nanoseconds via `clock_time_get(CLOCKID_MONOTONIC=1, 0, &out)`.
+pure fn build_wasi_os_now_ns(clock_time_get_idx int) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_os_now_ns", [], [K_TY_I64])
+    let out_p = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
+    let z64 = fb.const_int(K_TY_I64, 0)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, out_p, z64, MK_A0_A1_VID)
+    let cid = fb.const_int(K_TY_I32, 1)
+    discard fb.emit_call(clock_time_get_idx, K_TY_I32, [cid, z64, out_p])
+    let ns = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, out_p, 0, MK_A0_VID)
+    fb.emit_ret([ns])
+    fb
+}
+
 // ============================================================================
 // Wave 2: Interprocedural Callee-Unique (`__uniq`) Verification & Specialization
 // ============================================================================

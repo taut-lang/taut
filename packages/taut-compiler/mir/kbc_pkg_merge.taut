@@ -1246,6 +1246,13 @@ pure fn kbc_emit_mir_intrin(
         MirIntrinKind.MiFsqrtNonneg => {
             kbc_emit_fsqrt_nonneg_intrin(fb, ins.ty.is_float32(), v0, t0, mt0)
         }
+        MirIntrinKind.MiFma => {
+            let fty = if ins.ty.is_float32() { K_TY_F32 } else { K_TY_F64 }
+            let fa = kbc_coerce_to_float_kty(fb, v0, t0, mt0, fty)
+            let fb_v = kbc_coerce_to_float_kty(fb, v1, t1, mt1, fty)
+            let fc = kbc_coerce_to_float_kty(fb, v2, t2, mt2, fty)
+            fb.emit_intrin(KbcIntrinId.Fma, fty, [fa, fb_v, fc])
+        }
         MirIntrinKind.MiListDataPtr => {
             let lp = KbcEmitter.coerce_val_mir(fb, v0, t0, mt0, K_TY_PTR)
             fb.emit_list_data_ptr(lp)

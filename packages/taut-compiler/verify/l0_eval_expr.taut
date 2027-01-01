@@ -478,7 +478,11 @@ impl L0Verifier {
                 let tty = types.get(self.resolve_param_ty(arena, en.ty, types))
                 let target_iv = self.initial_interval_for_ty(tty, types)
                 if en.text == ".as!" {
-                    self.classify_and_record_cast_proof(arena, eid, en.lhs, inner, target_iv, tty, types)
+                    if self.in_wrapping && tty.is_int_scalar() && !self.is_float_expr(arena, en.lhs, types, 0) {
+                        self.record_proved_site(eid, ProvedSiteKind.PsCastSafe)
+                    } else {
+                        self.classify_and_record_cast_proof(arena, eid, en.lhs, inner, target_iv, tty, types)
+                    }
                 } else if en.text == ".as" {
                     self.check_proved_as_float_cast(arena, en, env, types)
                     if !self.in_wrapping { self.check_proved_as_cast(arena, en, inner, env, types) }
@@ -524,13 +528,15 @@ impl L0Verifier {
             ExMatch => self.eval_match_expr(arena, en, env, types, v_inc(depth))
             ExIf => {
                 discard self.eval_expr(arena, en.cond, env, types, v_inc(depth))
-                let then_locals = collect_block_local_decls(arena, en.stmts)
+                var then_locals = collect_block_local_decls(arena, en.stmts)
                 let then_writes = collect_outer_write_paths_stmts(arena, en.stmts, [], 0)
                 var then_env = env.clone_env()
-                refine_env_from_cond_subst(arena, en.cond, true, [], [], self.active_var_names, [], then_env, 0)
-                self.apply_active_bool_implies(arena, then_env)
+                if !prepare_if_let_then_scope(arena, en, then_locals, then_env) {
+                    refine_env_from_cond_subst(arena, en.cond, true, [], [], self.active_var_names, [], then_env, 0)
+                    self.apply_active_bool_implies(arena, then_env)
+                }
                 let prev_ap = self.trait_state.assumed_preds
-                if en.cond.is_some() { self.trait_state.assumed_preds.push(en.cond) }
+                if en.cond.is_some() && !en.pat.is_some() { self.trait_state.assumed_preds.push(en.cond) }
                 let t_iv = self.eval_stmt_list(arena, en.stmts, then_env, types, v_inc(depth))
                 self.trait_state.assumed_preds = prev_ap
                 let then_div = stmt_list_diverges_all_paths(arena, en.stmts, 0) || then_env.is_unreachable()
@@ -541,7 +547,9 @@ impl L0Verifier {
                     then_out.commit_block_scope(then_env, then_locals, then_writes)
                 }
                 var else_env = env.clone_env()
-                refine_env_from_cond_subst(arena, en.cond, false, [], [], self.active_var_names, [], else_env, 0)
+                if !en.pat.is_some() {
+                    refine_env_from_cond_subst(arena, en.cond, false, [], [], self.active_var_names, [], else_env, 0)
+                }
                 if en.rhs.is_some() {
                     let e_iv = self.eval_expr(arena, en.rhs, else_env, types, v_inc(depth))
                     let else_div = expr_diverges_all_paths(arena, en.rhs, 0) || else_env.is_unreachable()

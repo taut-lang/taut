@@ -534,8 +534,9 @@ impl AstLowerer {
             self.emit_inst(fin)
             return Ok(dst)
         }
-        if mir_canonical_prim_name(type_name).match("Float" | "Float64" | "Float32") && arg_vals.len() == 1 {
-            let fv = self.lower_float_static(mir_canonical_prim_name(type_name), method_name, arg_vals)
+        if mir_canonical_prim_name(type_name).match("Float" | "Float64" | "Float32")
+            && arg_vals.len() >= 1 && arg_vals.len() <= 3 {
+            let fv = self.lower_float_static(mir_canonical_prim_name(type_name), method_name, arg_vals)?
             if fv.is_some() { return Ok(fv) }
         }
         if mir_canonical_prim_name(type_name).match("Float" | "Float64")
@@ -1250,7 +1251,7 @@ impl AstLowerer {
             return self.emit_const_str(cb.str_val)
         }
         if cb.ty.kind.tag() == MirTypeKind.MtFloat.tag() {
-            return self.emit_const_float_lit_typed(cb.str_val, cb.ty.is_float32())
+            return self.emit_const_float_binding(cb)
         }
         if cb.ty.kind.tag() == MirTypeKind.MtBool.tag() {
             return self.emit_const_bool(cb.val != 0)

@@ -348,6 +348,8 @@ pub record CompileOptions {
     pub show_erased           bool
     pub show_spans            bool
     pub warn_redundant_checks bool
+    pub check_include_tests   bool
+    pub trust_report          bool
     pub audit_ffi_boundary    bool
     pub diff_spec_guard_base  Text
     pub pins_path             Text
@@ -388,6 +390,7 @@ pub record CompileOptions {
     pub tautpkg_dir                Text
     pub no_tautpkg                 bool
     pub preloaded_embeds           List[PreloadedEmbed]
+    pub lean_pin_base_path         Text
 }
 
 impl CompileOptions {
@@ -457,6 +460,8 @@ impl CompileOptions {
             show_erased = false
             show_spans = false
             warn_redundant_checks = false
+            check_include_tests = false
+            trust_report = false
             audit_ffi_boundary = false
             diff_spec_guard_base = ""
             pins_path = ""
@@ -497,6 +502,7 @@ impl CompileOptions {
             tautpkg_dir = ""
             no_tautpkg = false
             preloaded_embeds = []
+            lean_pin_base_path = ""
         }
     }
 
@@ -574,6 +580,8 @@ impl CompileOptions {
             show_erased = self.show_erased
             show_spans = self.show_spans
             warn_redundant_checks = self.warn_redundant_checks
+            check_include_tests = self.check_include_tests
+            trust_report = self.trust_report
             audit_ffi_boundary = self.audit_ffi_boundary
             diff_spec_guard_base = self.diff_spec_guard_base
             pins_path = self.pins_path
@@ -614,6 +622,7 @@ impl CompileOptions {
             tautpkg_dir = self.tautpkg_dir
             no_tautpkg = self.no_tautpkg
             preloaded_embeds = self.preloaded_embeds
+            lean_pin_base_path = self.lean_pin_base_path
         }
     }
 }
@@ -729,6 +738,126 @@ impl CheckSummary {
         }
         b.finish()
     }
+
+    /// Formats `CheckSummary` with explicit `--> <target>:<line>:<col>` attribution lines beneath
+    /// structured `error[E|V|W...]` diagnostics so IDE problem matchers and DocTest `compile_fail`
+    /// runners can attribute every failure directly to `target` fail-closed.
+    pub pure fn format_human_for_target(self, target Text) Text
+        ensures result.len() > 0
+    {
+        if self.ok || target.is_empty() {
+            let h = self.format_human()
+            if h.len() > 0 {
+                return h
+            }
+            return "PASS"
+        }
+        let b = text.TextBuilder.new()
+        b.push("FAIL (diagnostics=")
+        b.push_int(self.diag_count.raw())
+        if self.clauses_refuted.raw() > 0 || self.clauses_unsupported.raw() > 0 {
+            b.push(", clauses_refuted=")
+            b.push_int(self.clauses_refuted.raw())
+            b.push(", clauses_unsupported=")
+            b.push_int(self.clauses_unsupported.raw())
+        }
+        b.push(")")
+        var i = 0
+        while i < self.messages.len()
+            invariant i >= 0
+        {
+            let m = self.messages[i]
+            let is_direct_diag = m.starts_with("error[E") || m.starts_with("error[V") || m.starts_with("error[W")
+            if is_direct_diag {
+                b.push("\n  ")
+                b.push(m)
+                b.push("\n  --> ")
+                b.push(target)
+                b.push(":")
+                b.push(check_summary_extract_loc(m))
+            } else {
+                let split_pos = check_summary_find_embedded_diag(m)
+                if split_pos > 0 && split_pos + 2 < m.len() {
+                    let pfx = m[0..split_pos]
+                    let diag = m[(split_pos + 2)..m.len()]
+                    b.push("\n  ")
+                    b.push(diag)
+                    b.push("\n  --> ")
+                    b.push(pfx)
+                    b.push(":")
+                    b.push(check_summary_extract_loc(diag))
+                } else {
+                    b.push("\n  ")
+                    b.push(m)
+                }
+            }
+            i = d_inc(i)
+        }
+        let out = b.finish()
+        if out.len() > 0 {
+            out
+        } else {
+            "FAIL"
+        }
+    }
+}
+
+/// Extracts `line:col` after `"] at "` inside a formatted diagnostic, defaulting to `"1:1"`.
+pure fn check_summary_extract_loc(msg Text) Text
+    ensures result.len() >= 3
+{
+    let n = msg.len()
+    var i = 0
+    while i + 5 <= n
+        invariant i >= 0
+    {
+        if msg[i..(i + 5)] == "] at " {
+            let st = i + 5
+            var en = st
+            while en < n
+                invariant en >= st && en <= n
+            {
+                let ch = msg.byte_at(en)
+                if (ch >= 48 && ch <= 57) || ch == 58 {
+                    en = d_inc(en)
+                } else {
+                    break
+                }
+            }
+            while en > st && msg.byte_at(en - 1) == 58
+                invariant en >= st && en <= n
+            {
+                en = en - 1
+            }
+            if en > st && en <= n {
+                let candidate = msg[st..en]
+                if candidate.contains(":") && candidate.len() >= 3 {
+                    return candidate
+                }
+            }
+            break
+        }
+        i = d_inc(i)
+    }
+    "1:1"
+}
+
+/// Finds the `: ` index preceding an embedded `error[E|V|W` header (`<path>: error[E0100]...`), or `-1`.
+pure fn check_summary_find_embedded_diag(msg Text) int
+    ensures result >= -1 && result <= msg.len()
+{
+    let n = msg.len()
+    var i = 0
+    while i + 9 <= n
+        invariant i >= 0
+    {
+        let sub = msg[i..(i + 9)]
+        if sub.match(": error[E" | ": error[V" | ": error[W") {
+            return i
+        }
+        i = d_inc(i)
+    }
+    -1
 }
 
 pub record BuildArtifact {

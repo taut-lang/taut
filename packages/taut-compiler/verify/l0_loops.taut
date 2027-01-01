@@ -242,7 +242,7 @@ impl L0Verifier {
                         }
                         lj = v_inc(lj)
                     }
-                } else if in_e.kind.tag() == syntax.ExprKind.ExStr.tag() {
+                } else if in_e.kind.match(syntax.ExprKind.ExStr | syntax.ExprKind.ExByteStr) {
                     env.set_len(name, Interval.point(in_e.text.len()))
                 } else if in_e.kind.tag() == syntax.ExprKind.ExCall.tag() && in_e.args.len() == 1 {
                     match match_verified_pos_dec_call(arena, init_eid, self.pos_dec_fns, self.active_var_names, env) {

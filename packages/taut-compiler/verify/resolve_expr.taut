@@ -124,7 +124,7 @@ impl Resolver {
             }
             res = self.types.ty_text()
         } else if en.kind.tag() == syntax.ExprKind.ExByteStr.tag() {
-            res = self.types.ty_bytes()
+            res = self.types.intern_compound(TyKind.TyRecord, "Span", self.types.lookup_named_type("UInt8"), self.types.ty_unknown())
         } else if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
             match self.syms.lookup(en.text) {
                 Some(sym) => { res = sym.ty }
@@ -428,8 +428,8 @@ impl Resolver {
         } else if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
             res = self.check_fn_call(arena, owner, eid, en, outer_expected_ty, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
-            discard self.check_expr(arena, owner, en.cond, v_inc(depth))
-            let t_ty = self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, v_inc(depth))
+            let cond_ty = self.check_expr(arena, owner, en.cond, v_inc(depth))
+            let t_ty = self.check_if_let_then_branch(arena, owner, en, cond_ty, v_inc(depth))
             let t_div = self.stmt_list_diverges_resolved(arena, en.stmts, 0)
             if en.rhs.is_some() {
                 let prev_exp = self.expected_call_ty
@@ -810,7 +810,7 @@ impl Resolver {
         match self.resolve_embed_dir_method_ty(recv_t.name, en.text) { Some(et) => { return et }, None => {} }
         if en.text == "as_ptr" && en.args.len() == 0
             && (recv_t.name == "Span" || recv_t.name.starts_with("Span[")
-                || recv_t.name == "MutSpan" || recv_t.name.starts_with("MutSpan[")) { return self.types.lookup_named_type("CStr") }
+                || recv_t.name == "MutSpan" || recv_t.name.starts_with("MutSpan[")) { return self.resolve_span_as_ptr_ty(recv_t) }
         if en.text == "push" && recv_t.kind.tag() == TyKind.TyList.tag() { return self.types.ty_unit() }
         if en.text == "pop" && recv_t.kind.tag() == TyKind.TyList.tag() { return self.types.intern_compound(TyKind.TyOption, "Option", recv_t.elem, self.types.ty_unknown()) }
         if en.text == "enumerate" && recv_t.kind.tag() == TyKind.TyList.tag() {
@@ -845,9 +845,8 @@ impl Resolver {
         ) {
             return recv_id
         }
-        if recv_t.kind.is_float_scalar() && en.args.len() == 0
-            && en.text.match("sqrt" | "abs" | "floor" | "ceil" | "trunc" | "rint") {
-            return recv_id
+        if recv_t.kind.is_float_scalar() {
+            match self.resolve_scalar_float_method_ty(recv_id, en.text, en.args.len()) { Some(ft) => { return ft }, None => {} }
         }
         match self.resolve_builtin_simd_instance_call(eid, recv_id, recv_t.name, en.text, en.args.len()) {
             Some(st) => { return st }

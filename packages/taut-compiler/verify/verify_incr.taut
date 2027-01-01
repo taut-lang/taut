@@ -630,6 +630,7 @@ impl L0Verifier {
                             else if ie.kind.tag() == syntax.ExprKind.ExBool.tag() { "Bool" }
                             else if ie.kind.tag() == syntax.ExprKind.ExFloat.tag() { "Float" }
                             else if ie.kind.tag() == syntax.ExprKind.ExStr.tag() { "Text" }
+                            else if ie.kind.tag() == syntax.ExprKind.ExByteStr.tag() { "Span[UInt8]" }
                             else if ie.kind.tag() == syntax.ExprKind.ExIdent.tag() {
                                 let src_ty = self.lookup_active_var_ty(ie.text)
                                 if src_ty == "TextBuilder" || src_ty.ends_with(".TextBuilder") {
@@ -952,4 +953,21 @@ pure fn refine_env_parity_from_cond(arena syntax.AstArena, cn syntax.ExprNode, o
     } else if c == 0 {
         env.record_parity(xk, Parity.Odd)
     }
+}
+
+pure fn prepare_if_let_then_scope(
+    arena syntax.AstArena,
+    en syntax.ExprNode,
+    inout then_locals List[Text],
+    inout then_env L0Env
+) bool {
+    if !en.pat.is_some() { return false }
+    let pat_names = collect_pat_bound_names(arena, en.pat, 0)
+    var pni = 0
+    while pni < pat_names.len() {
+        scope_push_unique(then_locals, pat_names[pni])
+        then_env.invalidate_var(pat_names[pni])
+        pni = v_inc(pni)
+    }
+    true
 }

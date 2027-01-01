@@ -45,11 +45,13 @@ pure fn shim_mod_skipped(skips List[Text], mod_key Text) bool {
 }
 
 impl AstLowerer {
-    /// Resolves `collections.Map[K, V]` / `Map[K, V]` retaining `V`'s `MirType` key in `elem_name`.
+    /// Resolves `collections.Map[K, V]` / `Map[K, V]` retaining `K` in `err_name` and `V` in `elem_name`.
     pure fn resolve_map_type_node(self, tn syntax.TypeNode, depth int) MirType {
+        let kty = if tn.args.len() >= 1 { self.resolve_type_id(tn.args[0], mir_inc(depth)) } else { MirType.text_ty() }
         let vty = if tn.args.len() >= 2 { self.resolve_type_id(tn.args[1], mir_inc(depth)) } else { MirType.int64() }
-        var mty = MirType.record_ty("Map", 7)
+        var mty = MirType.record_ty("Map", 8)
         mty.elem_name = AstLowerer.mir_type_key(vty)
+        mty.err_name = AstLowerer.mir_type_key(kty)
         mty
     }
 
@@ -63,18 +65,16 @@ impl AstLowerer {
 
     /// Dispatches `Map`/`Set` methods to RC-safe scalar (`_i`), 0-offset RC (`_p`), vs `-16`-offset `Text` (`_t`) variants.
     pure fn resolve_place_or_map_method(self, recv_ty MirType, method Text) Result[Text, Text] {
+        // Builtin parameterized `Span[T]` / `MutSpan[T]` methods must lower via `try_lower_span_method`
+        // rather than colliding with user-defined non-generic `record Span` methods (e.g. `diag.Span.len`).
+        if recv_ty.name.match("Span" | "MutSpan") && !recv_ty.elem_name.is_empty()
+            && method.match("len" | "is_empty" | "as_ptr") {
+            return Ok("")
+        }
         if recv_ty.name == "Map" && self.module.find_func("Map__get_i") >= 0 {
-            let vty = if !recv_ty.elem_name.is_empty() { self.resolve_type_name(recv_ty.elem_name, 0) } else { MirType.int64() }
-            let is_text = vty.is_text_rc()
-            let is_rc = !is_text && vty.is_rc_managed()
-            if method == "get" {
-                return Ok(if is_text { "Map__get_t" } else if is_rc { "Map__get_p" } else { "Map__get_i" })
-            }
-            if method == "set" || method == "insert" {
-                return Ok(if is_text { "Map__set_t" } else if is_rc { "Map__set_p" } else { "Map__set_i" })
-            }
-            if method == "values" {
-                return Ok(if is_text { "Map__values_t" } else if is_rc { "Map__values_p" } else { "Map__values_i" })
+            match self.resolve_map_method_for_types(recv_ty, method) {
+                Some(mf) => { return Ok(mf) }
+                None => {}
             }
         }
         if recv_ty.name == "Set" && self.module.find_func("Set__insert_t") >= 0 {
@@ -119,11 +119,7 @@ impl AstLowerer {
         if idx < 0 || idx >= self.val_tys.len() {
             return
         }
-        if callee.match("Map__get_i" | "Map__get_p" | "Map__get_t") {
-            self.val_tys[idx] = MirType.enum_of("Option", recv_ty.elem_name)
-        } else if callee.match("Map__values_i" | "Map__values_p" | "Map__values_t") {
-            self.val_tys[idx] = MirType.list_of(recv_ty.elem_name)
-        }
+        self.refine_map_only_call_result_ty(idx, recv_ty, callee)
     }
 
     /// Scans top-level `DkImport` declarations to detect which `std.*` runtime shims are required.

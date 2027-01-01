@@ -3658,3 +3658,264 @@ pub pure fn f(a int) u8 { pack_bits[u8](8: a) }
         Err(msg) => { assert msg.contains("out of bounds") }
     }
 }
+
+@test
+fn test_byte_str_rodata_blob_symbols_scoped_per_fn() {
+    let src = """
+pub pure fn pkg_a__hex() Span[u8] { b"0123456789abcdef" }
+pub pure fn pkg_b__tag() Span[u8] { b"kbc-cert-sha256:" }
+"""
+    let m = match mir.AstLowerer.lower_source("bstr_scope", src) {
+        Ok(mm) => mm
+        Err(msg) => {
+            assert false
+            mir.MirModule.new("err")
+        }
+    }
+    var seen_a = false
+    var seen_b = false
+    var i = 0
+    while i < m.data_blobs.len() {
+        let nm = m.data_blobs[i].name
+        if nm.starts_with("__taut_bstr_pkg_a__hex_") { seen_a = true }
+        if nm.starts_with("__taut_bstr_pkg_b__tag_") { seen_b = true }
+        i = i + 1
+    }
+    assert seen_a && seen_b
+}
+
+@test
+fn test_byte_str_span_does_not_collide_with_user_record_span() {
+    let src = """
+pub record Span {
+    pub file Text
+    pub start int
+    pub end int
+}
+
+impl Span {
+    pub pure fn len(self) int {
+        self.end - self.start
+    }
+
+    pub pure fn is_empty(self) bool {
+        self.start == self.end
+    }
+}
+
+pub pure fn user_span_len(s Span) int {
+    s.len()
+}
+
+pub pure fn byte_span_len(p Span[u8]) int {
+    p.len()
+}
+
+pub fn main() int {
+    let prefix = b"kbc-cert-sha256:"
+    if prefix.len() != 16 { return 1 }
+    if prefix.is_empty() { return 2 }
+    if prefix[0] != 107u8 || prefix[15] != 58u8 { return 3 }
+    if byte_span_len(prefix) != 16 { return 4 }
+    let empty_b = b""
+    if !empty_b.is_empty() || empty_b.len() != 0 { return 5 }
+    let s = Span { file = "source_map.taut", start = 10, end = 17 }
+    if s.len() != 7 || s.is_empty() { return 6 }
+    if user_span_len(s) != 7 { return 7 }
+    if s.file != "source_map.taut" { return 8 }
+    let es = Span { file = "empty.taut", start = 4, end = 4 }
+    if !es.is_empty() || es.len() != 0 { return 9 }
+    println("DUAL_SPAN_NO_COLLISION_OK")
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("dual_span_no_collision", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("dual_span_no_collision lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("dual_span_no_collision kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("dual_span_no_collision", kbc)
+    assert rc == 0 && out.contains("DUAL_SPAN_NO_COLLISION_OK")
+}
+
+@test
+fn test_std_vmem_wx_writable_to_exec_code_mem_live() {
+    let src = """
+import std.os.vmem
+
+pub fn main() int {
+    var wm = match vmem.WritableCodeMem.alloc(64) {
+        Ok(m) => m
+        Err(_) => { return 1 }
+    }
+    if !wm.is_valid() || wm.addr() == 0 || wm.size() != 64 || wm.mapped_size() < 64 {
+        wm.release()
+        return 2
+    }
+    let payload = Bytes.from_text("ABCD")
+    if !wm.write_bytes(0, payload) {
+        wm.release()
+        return 3
+    }
+    if !wm.write_byte(4, 0x90u8) {
+        wm.release()
+        return 4
+    }
+    let xm = match wm.seal_exec() {
+        Ok(x) => x
+        Err(_) => { return 5 }
+    }
+    if !xm.is_valid() || xm.addr() == 0 || xm.size() != 64 {
+        xm.release()
+        return 6
+    }
+    xm.release()
+    println("VMEM_WX_SHIM_OK")
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("vmem_wx_shim", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("vmem_wx_shim lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    // Emit KBC targeting the current host OS so `mmap` / `MAP_JIT` / `VirtualAlloc` match native runner!
+    let emitter = mir.KbcEmitter.new()
+    let host_t = detect_kova_target_for_mir_test()
+    let kbc = match emitter.emit_module_for_target(m, host_t) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("vmem_wx_shim kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("vmem_wx_shim", kbc)
+    assert rc == 0 && out.contains("VMEM_WX_SHIM_OK")
+    // Cross-target KBC emission check (Linux x64/ARM64, macOS x64, Windows x64)
+    assert emitter.emit_module_for_target(m, "x86_64-linux").is_ok()
+    assert emitter.emit_module_for_target(m, "aarch64-linux").is_ok()
+    assert emitter.emit_module_for_target(m, "x86_64-macos").is_ok()
+    assert emitter.emit_module_for_target(m, "x86_64-windows").is_ok()
+}
+
+@test
+fn test_generic_inout_list_set_and_get_preserves_rc_and_stride_live() {
+    // Regression for generic `inout List[T]` index write/read (`xs[idx] = val`, `xs[idx]`):
+    // must dispatch through `__mir_list_set`/`__mir_list_get` so runtime `meta` flags preserve
+    // Perceus RC for nested RC records & `Text` (zero UAF / double-free / leak) AND 4B packed `f32` stride!
+    let src = """
+record InnerRec {
+    path Text
+    tags List[Text]
+}
+record OuterRec {
+    idx int
+    note Text
+    inner InnerRec
+}
+
+pure fn set_slot[T](inout xs List[T], idx int, val T) {
+    if idx >= 0 && idx < xs.len() {
+        xs[idx] = val
+    }
+}
+
+pure fn get_slot[T](xs List[T], idx int) T {
+    xs[idx]
+}
+
+pub fn main() int {
+    var recs List[OuterRec] = []
+    var i = 0
+    while i < 8 {
+        recs.push(OuterRec { idx = i, note = "", inner = InnerRec { path = "", tags = [] } })
+        i = i + 1
+    }
+    var k = 0
+    while k < 8 {
+        let fresh = OuterRec {
+            idx = k
+            note = "note_" ++ k.to_text()
+            inner = InnerRec {
+                path = "mod_" ++ k.to_text() ++ ".lean"
+                tags = ["t" ++ k.to_text() ++ "_a", "t" ++ k.to_text() ++ "_b"]
+            }
+        }
+        set_slot(recs, k, fresh)
+        k = k + 1
+    }
+    var txts List[Text] = ["a", "b", "c", "d"]
+    set_slot(txts, 1, "dyn_" ++ 42.to_text())
+    set_slot(txts, 3, "dyn_" ++ 99.to_text())
+
+    var fs List[f32] = [1.0f32, 2.0f32, 3.0f32, 4.0f32]
+    set_slot(fs, 2, 7.5f32)
+
+    var ints List[int] = [10, 20, 30]
+    set_slot(ints, 1, 99)
+    let got_i = get_slot(ints, 1)
+
+    if recs[5].note != "note_5" || recs[5].inner.path != "mod_5.lean" || recs[5].inner.tags.len() != 2 {
+        return 1
+    }
+    if recs[5].inner.tags[1] != "t5_b" {
+        return 2
+    }
+    if txts[1] != "dyn_42" || txts[3] != "dyn_99" {
+        return 3
+    }
+    if fs[2] < 7.4f32 || fs[2] > 7.6f32 || fs[3] < 3.9f32 || fs[3] > 4.1f32 {
+        return 4
+    }
+    if got_i != 99 || ints[1] != 99 {
+        return 5
+    }
+    println("GENERIC_LIST_RC_STRIDE_OK")
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("generic_list_rc_stride", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("generic_list_rc_stride lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("generic_list_rc_stride kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("generic_list_rc_stride", kbc)
+    assert rc == 0 && out.contains("GENERIC_LIST_RC_STRIDE_OK")
+}

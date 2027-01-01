@@ -12,7 +12,9 @@ impl AstLowerer {
     pure fn refine_map_new_val(inout self, static_name Text, type_args List[syntax.TypeId], sv MirValId) MirValId {
         if (static_name == "Map__new" || static_name == "Map__with_capacity")
             && type_args.len() >= 2 && sv.raw() >= 0 && sv.raw() < self.val_tys.len() {
+            let kty = self.resolve_type_id(type_args[0], 0)
             let vty = self.resolve_type_id(type_args[1], 0)
+            self.val_tys[sv.raw()].err_name = AstLowerer.mir_type_key(kty)
             self.val_tys[sv.raw()].elem_name = AstLowerer.mir_type_key(vty)
         } else if (static_name == "Set__new" || static_name == "Set__with_capacity")
             && type_args.len() >= 1 && sv.raw() >= 0 && sv.raw() < self.val_tys.len() {
@@ -20,6 +22,46 @@ impl AstLowerer {
             self.val_tys[sv.raw()].elem_name = AstLowerer.mir_type_key(ety)
         }
         sv
+    }
+
+    pure fn resolve_map_method_for_types(self, recv_ty MirType, method Text) Option[Text] {
+        let kty = if !recv_ty.err_name.is_empty() { self.resolve_type_name(recv_ty.err_name, 0) } else { MirType.text_ty() }
+        let is_int_key = !recv_ty.err_name.is_empty()
+            && (kty.kind.is_int() || kty.kind.tag() == MirTypeKind.MtBool.tag())
+            && self.module.find_func("Map__get_ki_i") >= 0
+        let vty = if !recv_ty.elem_name.is_empty() { self.resolve_type_name(recv_ty.elem_name, 0) } else { MirType.int64() }
+        let is_text = vty.is_text_rc()
+        let is_rc = !is_text && vty.is_rc_managed()
+        if method == "get" {
+            if is_int_key {
+                return Some(if is_text { "Map__get_ki_t" } else if is_rc { "Map__get_ki_p" } else { "Map__get_ki_i" })
+            }
+            return Some(if is_text { "Map__get_t" } else if is_rc { "Map__get_p" } else { "Map__get_i" })
+        }
+        if method == "set" || method == "insert" {
+            if is_int_key {
+                return Some(if is_text { "Map__set_ki_t" } else if is_rc { "Map__set_ki_p" } else { "Map__set_ki_i" })
+            }
+            return Some(if is_text { "Map__set_t" } else if is_rc { "Map__set_p" } else { "Map__set_i" })
+        }
+        if is_int_key && (method == "has" || method == "contains_key") { return Some("Map__has_i") }
+        if is_int_key && method == "remove" { return Some("Map__remove_i") }
+        if is_int_key && method == "keys" { return Some("Map__keys_i") }
+        if method == "values" {
+            return Some(if is_text { "Map__values_t" } else if is_rc { "Map__values_p" } else { "Map__values_i" })
+        }
+        None
+    }
+
+    pure fn refine_map_only_call_result_ty(inout self, idx int, recv_ty MirType, callee Text) {
+        if idx < 0 || idx >= self.val_tys.len() { return }
+        if callee.match("Map__get_i" | "Map__get_p" | "Map__get_t" | "Map__get_ki_i" | "Map__get_ki_p" | "Map__get_ki_t") {
+            self.val_tys[idx] = MirType.enum_of("Option", recv_ty.elem_name)
+        } else if callee.match("Map__values_i" | "Map__values_p" | "Map__values_t") {
+            self.val_tys[idx] = MirType.list_of(recv_ty.elem_name)
+        } else if callee == "Map__keys_i" && !recv_ty.err_name.is_empty() {
+            self.val_tys[idx] = MirType.list_of(recv_ty.err_name)
+        }
     }
 
     /// Parses precompiled `.tautpkg` `SecPubSigs` bodyless stubs and registers their types & `extern`
@@ -95,12 +137,85 @@ pure fn std_shim_collections_fast_src() Text
     b.push(
         "pub record Map {\n"
             ++ "    pub keys       List[Text]\n"
+            ++ "    pub keys_i     List[int]\n"
             ++ "    pub vals_i     List[int]\n"
             ++ "    pub vals_p     List[Bytes]\n"
             ++ "    pub vals_t     List[Text]\n"
             ++ "    pub ht_slots   List[int]\n"
             ++ "    pub live_cnt   int\n"
             ++ "    pub used_slots int\n"
+            ++ "}\n"
+            ++ "pure fn __hm_hash_int(k int) int {\n"
+            ++ "    var h = k\n"
+            ++ "    h = wrapping { (h ^ (h >> 30)) * -4658895280553007687 }\n"
+            ++ "    h = wrapping { (h ^ (h >> 27)) * -7723592293110705685 }\n"
+            ++ "    h = wrapping { h ^ (h >> 31) }\n"
+            ++ "    h & 9223372036854775807\n"
+            ++ "}\n"
+            ++ "pure fn __hm_find_slot_i(keys List[int], slots List[int], k int) int {\n"
+            ++ "    let cap = len(slots)\n"
+            ++ "    if cap == 0 { return -1 }\n"
+            ++ "    let mask = cap - 1\n"
+            ++ "    var idx = __hm_hash_int(k) & mask\n"
+            ++ "    var probes = 0\n"
+            ++ "    while probes < cap {\n"
+            ++ "        let e = slots[idx]\n"
+            ++ "        if e == -1 { return -1 }\n"
+            ++ "        if e >= 0 && e < len(keys) && keys[e] == k { return idx }\n"
+            ++ "        idx = (idx + 1) & mask\n"
+            ++ "        probes = probes + 1\n"
+            ++ "    }\n"
+            ++ "    -1\n"
+            ++ "}\n"
+            ++ "pure fn __hm_rehash_i(keys List[int], slots List[int], new_cap int) List[int] {\n"
+            ++ "    var ns = List.filled(new_cap, -1)\n"
+            ++ "    let mask = new_cap - 1\n"
+            ++ "    let old_cap = len(slots)\n"
+            ++ "    var i = 0\n"
+            ++ "    while i < old_cap {\n"
+            ++ "        let e = slots[i]\n"
+            ++ "        if e >= 0 && e < len(keys) {\n"
+            ++ "            var p = __hm_hash_int(keys[e]) & mask\n"
+            ++ "            while ns[p] != -1 { p = (p + 1) & mask }\n"
+            ++ "            ns[p] = e\n"
+            ++ "        }\n"
+            ++ "        i = i + 1\n"
+            ++ "    }\n"
+            ++ "    ns\n"
+            ++ "}\n"
+            ++ "pure fn __hm_insert_slot_i(keys List[int], inout slots List[int], k int, new_entry_idx int, inout live_cnt int, inout used_slots int) int {\n"
+            ++ "    var cap = len(slots)\n"
+            ++ "    if cap == 0 {\n"
+            ++ "        slots = List.filled(16, -1)\n"
+            ++ "        cap = 16\n"
+            ++ "    } else if (used_slots + 1) * 10 >= cap * 7 {\n"
+            ++ "        let next_cap = if live_cnt * 2 >= cap { cap * 2 } else { cap }\n"
+            ++ "        slots = __hm_rehash_i(keys, slots, next_cap)\n"
+            ++ "        cap = next_cap\n"
+            ++ "        used_slots = live_cnt\n"
+            ++ "    }\n"
+            ++ "    let mask = cap - 1\n"
+            ++ "    var idx = __hm_hash_int(k) & mask\n"
+            ++ "    var first_tomb = -1\n"
+            ++ "    var probes = 0\n"
+            ++ "    while probes < cap {\n"
+            ++ "        let e = slots[idx]\n"
+            ++ "        if e == -1 {\n"
+            ++ "            let dst = if first_tomb >= 0 { first_tomb } else { idx }\n"
+            ++ "            slots[dst] = new_entry_idx\n"
+            ++ "            live_cnt = live_cnt + 1\n"
+            ++ "            if first_tomb < 0 { used_slots = used_slots + 1 }\n"
+            ++ "            return -1\n"
+            ++ "        }\n"
+            ++ "        if e == -2 {\n"
+            ++ "            if first_tomb < 0 { first_tomb = idx }\n"
+            ++ "        } else if e >= 0 && e < len(keys) && keys[e] == k {\n"
+            ++ "            return e\n"
+            ++ "        }\n"
+            ++ "        idx = (idx + 1) & mask\n"
+            ++ "        probes = probes + 1\n"
+            ++ "    }\n"
+            ++ "    -1\n"
             ++ "}\n"
             ++ "pure fn __hm_hash_text(s Text) int {\n"
             ++ "    let n = s.len()\n"
@@ -186,9 +301,15 @@ pure fn std_shim_collections_fast_src() Text
     b.push(
         "impl Map {\n"
             ++ "    pub pure fn new() Map {\n"
-            ++ "        Map { keys = [], vals_i = [], vals_p = [], vals_t = [], ht_slots = [], live_cnt = 0, used_slots = 0 }\n"
+            ++ "        Map { keys = [], keys_i = [], vals_i = [], vals_p = [], vals_t = [], ht_slots = [], live_cnt = 0, used_slots = 0 }\n"
             ++ "    }\n"
-            ++ "    pub pure fn with_capacity(n int) Map { Map.new() }\n"
+            ++ "    pub pure fn with_capacity(n int) Map {\n"
+            ++ "        if n <= 0 { return Map.new() }\n"
+            ++ "        var cap = 16\n"
+            ++ "        let need = (n * 10) / 7 + 2\n"
+            ++ "        while cap < need && cap < 16777216 { cap = cap * 2 }\n"
+            ++ "        Map { keys = [], keys_i = [], vals_i = [], vals_p = [], vals_t = [], ht_slots = List.filled(cap, -1), live_cnt = 0, used_slots = 0 }\n"
+            ++ "    }\n"
             ++ "    pub pure fn len(self) int { self.live_cnt }\n"
             ++ "    pub pure fn is_empty(self) bool { self.live_cnt == 0 }\n"
             ++ "    pub pure fn keys(self) List[Text] {\n"
@@ -197,6 +318,16 @@ pure fn std_shim_collections_fast_src() Text
             ++ "        while i < len(self.ht_slots) {\n"
             ++ "            let e = self.ht_slots[i]\n"
             ++ "            if e >= 0 && e < len(self.keys) { out.push(self.keys[e]) }\n"
+            ++ "            i = i + 1\n"
+            ++ "        }\n"
+            ++ "        out\n"
+            ++ "    }\n"
+            ++ "    pub pure fn keys_i(self) List[int] {\n"
+            ++ "        var out List[int] = []\n"
+            ++ "        var i = 0\n"
+            ++ "        while i < len(self.ht_slots) {\n"
+            ++ "            let e = self.ht_slots[i]\n"
+            ++ "            if e >= 0 && e < len(self.keys_i) { out.push(self.keys_i[e]) }\n"
             ++ "            i = i + 1\n"
             ++ "        }\n"
             ++ "        out\n"
@@ -235,10 +366,11 @@ pure fn std_shim_collections_fast_src() Text
             ++ "    }\n"
             ++ "    pub pure fn values(self) List[int] { self.values_i() }\n"
             ++ "    pub pure fn clear(inout self) {\n"
-            ++ "        self.keys = []; self.vals_i = []; self.vals_p = []; self.vals_t = []\n"
+            ++ "        self.keys = []; self.keys_i = []; self.vals_i = []; self.vals_p = []; self.vals_t = []\n"
             ++ "        self.ht_slots = []; self.live_cnt = 0; self.used_slots = 0\n"
             ++ "    }\n"
             ++ "    pub pure fn has(self, k Text) bool { __hm_find_slot(self.keys, self.ht_slots, k) >= 0 }\n"
+            ++ "    pub pure fn has_i(self, k int) bool { __hm_find_slot_i(self.keys_i, self.ht_slots, k) >= 0 }\n"
             ++ "    pub pure fn contains_key(self, k Text) bool { self.has(k) }\n"
     )
     b.push(
@@ -256,6 +388,24 @@ pure fn std_shim_collections_fast_src() Text
             ++ "    }\n"
             ++ "    pub pure fn get_t(self, k Text) Option[Text] {\n"
             ++ "        let s = __hm_find_slot(self.keys, self.ht_slots, k)\n"
+            ++ "        if s < 0 { return None }\n"
+            ++ "        let e = self.ht_slots[s]\n"
+            ++ "        if e >= 0 && e < len(self.vals_t) { Some(self.vals_t[e]) } else { None }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn get_ki_i(self, k int) Option[int] {\n"
+            ++ "        let s = __hm_find_slot_i(self.keys_i, self.ht_slots, k)\n"
+            ++ "        if s < 0 { return None }\n"
+            ++ "        let e = self.ht_slots[s]\n"
+            ++ "        if e >= 0 && e < len(self.vals_i) { Some(self.vals_i[e]) } else { None }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn get_ki_p(self, k int) Option[Bytes] {\n"
+            ++ "        let s = __hm_find_slot_i(self.keys_i, self.ht_slots, k)\n"
+            ++ "        if s < 0 { return None }\n"
+            ++ "        let e = self.ht_slots[s]\n"
+            ++ "        if e >= 0 && e < len(self.vals_p) { Some(self.vals_p[e]) } else { None }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn get_ki_t(self, k int) Option[Text] {\n"
+            ++ "        let s = __hm_find_slot_i(self.keys_i, self.ht_slots, k)\n"
             ++ "        if s < 0 { return None }\n"
             ++ "        let e = self.ht_slots[s]\n"
             ++ "        if e >= 0 && e < len(self.vals_t) { Some(self.vals_t[e]) } else { None }\n"
@@ -282,6 +432,35 @@ pure fn std_shim_collections_fast_src() Text
             ++ "        let ex = __hm_insert_slot(ks, sl, k, len(ks), lc, us)\n"
             ++ "        if ex >= 0 && ex < len(vs) { vs[ex] = v } else { ks.push(k); vs.push(v) }\n"
             ++ "        self.keys = ks; self.vals_t = vs; self.ht_slots = sl; self.live_cnt = lc; self.used_slots = us\n"
+            ++ "    }\n"
+            ++ "    pub pure fn set_ki_i(inout self, k int, v int) {\n"
+            ++ "        var ks = self.keys_i; var vs = self.vals_i; var sl = self.ht_slots\n"
+            ++ "        var lc = self.live_cnt; var us = self.used_slots\n"
+            ++ "        let ex = __hm_insert_slot_i(ks, sl, k, len(ks), lc, us)\n"
+            ++ "        if ex >= 0 && ex < len(vs) { vs[ex] = v } else { ks.push(k); vs.push(v) }\n"
+            ++ "        self.keys_i = ks; self.vals_i = vs; self.ht_slots = sl; self.live_cnt = lc; self.used_slots = us\n"
+            ++ "    }\n"
+            ++ "    pub pure fn set_ki_p(inout self, k int, v Bytes) {\n"
+            ++ "        var ks = self.keys_i; var vs = self.vals_p; var sl = self.ht_slots\n"
+            ++ "        var lc = self.live_cnt; var us = self.used_slots\n"
+            ++ "        let ex = __hm_insert_slot_i(ks, sl, k, len(ks), lc, us)\n"
+            ++ "        if ex >= 0 && ex < len(vs) { vs[ex] = v } else { ks.push(k); vs.push(v) }\n"
+            ++ "        self.keys_i = ks; self.vals_p = vs; self.ht_slots = sl; self.live_cnt = lc; self.used_slots = us\n"
+            ++ "    }\n"
+            ++ "    pub pure fn set_ki_t(inout self, k int, v Text) {\n"
+            ++ "        var ks = self.keys_i; var vs = self.vals_t; var sl = self.ht_slots\n"
+            ++ "        var lc = self.live_cnt; var us = self.used_slots\n"
+            ++ "        let ex = __hm_insert_slot_i(ks, sl, k, len(ks), lc, us)\n"
+            ++ "        if ex >= 0 && ex < len(vs) { vs[ex] = v } else { ks.push(k); vs.push(v) }\n"
+            ++ "        self.keys_i = ks; self.vals_t = vs; self.ht_slots = sl; self.live_cnt = lc; self.used_slots = us\n"
+            ++ "    }\n"
+            ++ "    pub pure fn remove_i(inout self, k int) {\n"
+            ++ "        let s = __hm_find_slot_i(self.keys_i, self.ht_slots, k)\n"
+            ++ "        if s < 0 { return }\n"
+            ++ "        var sl = self.ht_slots\n"
+            ++ "        sl[s] = -2\n"
+            ++ "        self.ht_slots = sl\n"
+            ++ "        if self.live_cnt > 0 { self.live_cnt = self.live_cnt - 1 }\n"
             ++ "    }\n"
             ++ "    pub pure fn get(self, k Text) Option[int] { self.get_i(k) }\n"
             ++ "    pub pure fn set(inout self, k Text, v int) { self.set_i(k, v) }\n"
@@ -650,26 +829,35 @@ pub pure fn std_shim_stub_source_for_mod(mod_key Text) Text
     if mod_key == "std.collections" {
         let b = text.TextBuilder.new()
         b.push(
-            "pub record Map {\n    pub keys List[Text]\n    pub vals_i List[int]\n    pub vals_p List[Bytes]\n    pub vals_t List[Text]\n    pub ht_slots List[int]\n    pub live_cnt int\n    pub used_slots int\n}\n"
+            "pub record Map {\n    pub keys List[Text]\n    pub keys_i List[int]\n    pub vals_i List[int]\n    pub vals_p List[Bytes]\n    pub vals_t List[Text]\n    pub ht_slots List[int]\n    pub live_cnt int\n    pub used_slots int\n}\n"
                 ++ "impl Map {\n"
                 ++ "    pub pure fn new() Map {}\n"
                 ++ "    pub pure fn with_capacity(n int) Map {}\n"
                 ++ "    pub pure fn len(self) int {}\n"
                 ++ "    pub pure fn is_empty(self) bool {}\n"
                 ++ "    pub pure fn keys(self) List[Text] {}\n"
+                ++ "    pub pure fn keys_i(self) List[int] {}\n"
                 ++ "    pub pure fn values_i(self) List[int] {}\n"
                 ++ "    pub pure fn values_p(self) List[Bytes] {}\n"
                 ++ "    pub pure fn values_t(self) List[Text] {}\n"
                 ++ "    pub pure fn values(self) List[int] {}\n"
                 ++ "    pub pure fn clear(inout self) {}\n"
                 ++ "    pub pure fn has(self, k Text) bool {}\n"
+                ++ "    pub pure fn has_i(self, k int) bool {}\n"
                 ++ "    pub pure fn contains_key(self, k Text) bool {}\n"
                 ++ "    pub pure fn get_i(self, k Text) Option[int] {}\n"
                 ++ "    pub pure fn get_p(self, k Text) Option[Bytes] {}\n"
                 ++ "    pub pure fn get_t(self, k Text) Option[Text] {}\n"
+                ++ "    pub pure fn get_ki_i(self, k int) Option[int] {}\n"
+                ++ "    pub pure fn get_ki_p(self, k int) Option[Bytes] {}\n"
+                ++ "    pub pure fn get_ki_t(self, k int) Option[Text] {}\n"
                 ++ "    pub pure fn set_i(inout self, k Text, v int) {}\n"
                 ++ "    pub pure fn set_p(inout self, k Text, v Bytes) {}\n"
                 ++ "    pub pure fn set_t(inout self, k Text, v Text) {}\n"
+                ++ "    pub pure fn set_ki_i(inout self, k int, v int) {}\n"
+                ++ "    pub pure fn set_ki_p(inout self, k int, v Bytes) {}\n"
+                ++ "    pub pure fn set_ki_t(inout self, k int, v Text) {}\n"
+                ++ "    pub pure fn remove_i(inout self, k int) {}\n"
                 ++ "    pub pure fn get(self, k Text) Option[int] {}\n"
                 ++ "    pub pure fn set(inout self, k Text, v int) {}\n"
                 ++ "    pub pure fn insert(inout self, k Text, v int) {}\n"
@@ -860,10 +1048,12 @@ pub pure fn std_shim_extern_fns_for_mod(mod_key Text) List[Text]
 {
     if mod_key == "std.collections" {
         return [
-            "Map__new", "Map__with_capacity", "Map__len", "Map__is_empty", "Map__keys",
+            "Map__new", "Map__with_capacity", "Map__len", "Map__is_empty", "Map__keys", "Map__keys_i",
             "Map__values_i", "Map__values_p", "Map__values_t", "Map__values",
-            "Map__clear", "Map__has", "Map__contains_key", "Map__get_i", "Map__get_p", "Map__get_t",
-            "Map__set_i", "Map__set_p", "Map__set_t", "Map__get", "Map__set",
+            "Map__clear", "Map__has", "Map__has_i", "Map__contains_key", "Map__get_i", "Map__get_p", "Map__get_t",
+            "Map__get_ki_i", "Map__get_ki_p", "Map__get_ki_t",
+            "Map__set_i", "Map__set_p", "Map__set_t", "Map__set_ki_i", "Map__set_ki_p", "Map__set_ki_t",
+            "Map__remove_i", "Map__get", "Map__set",
             "Map__insert", "Map__remove",
             "Set__new", "Set__with_capacity", "Set__len", "Set__is_empty", "Set__clear",
             "Set__contains_t", "Set__insert_t", "Set__remove_t", "Set__items_t",

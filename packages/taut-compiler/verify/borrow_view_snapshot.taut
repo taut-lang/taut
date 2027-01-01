@@ -1144,6 +1144,8 @@ impl L0Verifier {
             return
         }
         let md = self.find_fn_or_extern_decl_fast(arena, fname) ?? return
+        let ret_head = if md.ret_ty.is_some() { self.ast_type_head_name(arena, md.ret_ty) } else { "" }
+        let bind_dot_len = ret_head.match("Span" | "MutSpan") || !is_builtin_len_container_name(ret_head)
         // Build a parameter-substituted environment so callee `ensures result.len == end - start`
         // evaluates using the caller's actual argument intervals & linear expressions!
         var call_env = env.clone_env()
@@ -1189,19 +1191,25 @@ impl L0Verifier {
                                     let riv = rlin.eval_interval(call_env)
                                     if !riv.empty && !riv.is_top() {
                                         if ce.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
-                                            env.set(name ++ ".len", riv)
-                                            env.set_len(name, riv)
+                                            if bind_dot_len {
+                                                env.set(name ++ ".len", riv)
+                                                env.set_sym_lin(name ++ ".len", rlin)
+                                            }
+                                            env.set_len(name, env.get_len(name).intersect(riv))
                                             env.set_sym_len_lin(name, rlin)
-                                            env.set_sym_lin(name ++ ".len", rlin)
                                         } else if ce.bin_op.tag() == syntax.BinOpKind.BinGe.tag() {
                                             let ge_iv = Interval.range(riv.lo, MAX_ALLOC_LEN)
-                                            env.set(name ++ ".len", ge_iv)
-                                            env.set_len(name, ge_iv)
+                                            if bind_dot_len {
+                                                env.set(name ++ ".len", ge_iv)
+                                            }
+                                            env.set_len(name, env.get_len(name).intersect(ge_iv))
                                         } else if ce.bin_op.tag() == syntax.BinOpKind.BinGt.tag()
                                             && riv.lo < MAX_ALLOC_LEN {
                                             let gt_iv = Interval.range(v_inc(riv.lo), MAX_ALLOC_LEN)
-                                            env.set(name ++ ".len", gt_iv)
-                                            env.set_len(name, gt_iv)
+                                            if bind_dot_len {
+                                                env.set(name ++ ".len", gt_iv)
+                                            }
+                                            env.set_len(name, env.get_len(name).intersect(gt_iv))
                                         }
                                     }
                                 }

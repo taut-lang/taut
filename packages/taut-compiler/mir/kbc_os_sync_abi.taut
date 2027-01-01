@@ -503,3 +503,216 @@ pure fn build_os_setenv(setenv_idx int, is_win bool, is_wasi bool) KbcFnBuf {
     fb.emit_ret([ok])
     fb
 }
+
+/// Appends the 5 OS virtual-memory / W^X code-memory C-ABI extern slots (`base_idx + 30..34`).
+pure fn kbc_append_vmem_os_externs(os_rt KbcOsSyms, base_idx int, is_wasi bool, inout fbs List[KbcFnBuf]) {
+    if is_wasi {
+        fbs.push(KbcFnBuf.new_extern("__mir_os_vmem_alloc_unused", [K_TY_PTR, K_TY_I64], [K_TY_PTR]))
+        fbs.push(KbcFnBuf.new_extern("__mir_os_vmem_protect_unused", [K_TY_PTR, K_TY_I64, K_TY_I32], [K_TY_I32]))
+        fbs.push(KbcFnBuf.new_extern("__mir_os_vmem_free_unused", [K_TY_PTR, K_TY_I64], [K_TY_I32]))
+        fbs.push(KbcFnBuf.new_extern("__mir_os_vmem_jit_wp_unused", [K_TY_I32], []))
+        fbs.push(KbcFnBuf.new_extern("__mir_os_vmem_icache_unused", [K_TY_PTR, K_TY_I64], []))
+        return
+    }
+    if os_rt.is_win {
+        fbs.push(kbc_rt_extern_slot(os_rt.vmem_alloc_idx, base_idx + 30, "VirtualAlloc", [K_TY_PTR, K_TY_I64, K_TY_I32, K_TY_I32], [K_TY_PTR]))
+        fbs.push(kbc_rt_extern_slot(os_rt.vmem_protect_idx, base_idx + 31, "VirtualProtect", [K_TY_PTR, K_TY_I64, K_TY_I32, K_TY_PTR], [K_TY_I32]))
+        fbs.push(kbc_rt_extern_slot(os_rt.vmem_free_idx, base_idx + 32, "VirtualFree", [K_TY_PTR, K_TY_I64, K_TY_I32], [K_TY_I32]))
+        fbs.push(KbcFnBuf.new_extern("__mir_os_vmem_jit_wp_unused", [K_TY_I32], []))
+        fbs.push(kbc_rt_extern_slot(os_rt.vmem_icache_idx, base_idx + 34, "FlushInstructionCache", [K_TY_PTR, K_TY_PTR, K_TY_I64], [K_TY_I32]))
+        return
+    }
+    fbs.push(kbc_rt_extern_slot(os_rt.vmem_alloc_idx, base_idx + 30, "mmap", [K_TY_PTR, K_TY_I64, K_TY_I32, K_TY_I32, K_TY_I32, K_TY_I64], [K_TY_PTR]))
+    fbs.push(kbc_rt_extern_slot(os_rt.vmem_protect_idx, base_idx + 31, "mprotect", [K_TY_PTR, K_TY_I64, K_TY_I32], [K_TY_I32]))
+    fbs.push(kbc_rt_extern_slot(os_rt.vmem_free_idx, base_idx + 32, "munmap", [K_TY_PTR, K_TY_I64], [K_TY_I32]))
+    if !os_rt.is_linux && !os_rt.is_x86 {
+        fbs.push(kbc_rt_extern_slot(os_rt.vmem_jit_wp_idx, base_idx + 33, "pthread_jit_write_protect_np", [K_TY_I32], []))
+    } else {
+        fbs.push(KbcFnBuf.new_extern("__mir_os_vmem_jit_wp_unused", [K_TY_I32], []))
+    }
+    if !os_rt.is_linux {
+        fbs.push(kbc_rt_extern_slot(os_rt.vmem_icache_idx, base_idx + 34, "sys_icache_invalidate", [K_TY_PTR, K_TY_I64], []))
+    } else if !os_rt.is_x86 {
+        fbs.push(kbc_rt_extern_slot(os_rt.vmem_icache_idx, base_idx + 34, "__clear_cache", [K_TY_PTR, K_TY_PTR], []))
+    } else {
+        fbs.push(KbcFnBuf.new_extern("__mir_os_vmem_icache_unused", [K_TY_PTR, K_TY_I64], []))
+    }
+}
+
+/// Allocates a page-aligned W^X code region (`mmap`+`MAP_JIT` on macOS, `mmap` RW on Linux, `VirtualAlloc` on Windows).
+pure fn build_os_vmem_alloc_code(os_rt KbcOsSyms, is_wasi bool) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_os_vmem_alloc_code", [K_TY_I64], [K_TY_I64])
+    let z0 = fb.const_int(K_TY_I64, 0)
+    if is_wasi {
+        fb.emit_ret([z0])
+        return fb
+    }
+    let null_p = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, z0, 0, MK_A0_VID)
+    if os_rt.is_win {
+        let fl = fb.const_int(K_TY_I32, 12288)
+        let pr = fb.const_int(K_TY_I32, 4)
+        let p = fb.emit_call(os_rt.vmem_alloc_idx, K_TY_PTR, [null_p, 0, fl, pr])
+        let pi = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, p, 0, MK_A0_VID)
+        fb.emit_ret([pi])
+        return fb
+    }
+    let prot = fb.const_int(K_TY_I32, if !os_rt.is_linux && !os_rt.is_x86 { 7 } else { 3 })
+    let flags = fb.const_int(K_TY_I32, if os_rt.is_linux { 34 } else { 6146 })
+    let neg1_32 = fb.const_int(K_TY_I32, -1)
+    let p = fb.emit_call(os_rt.vmem_alloc_idx, K_TY_PTR, [null_p, 0, prot, flags, neg1_32, z0])
+    let pi = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, p, 0, MK_A0_VID)
+    let neg1_64 = fb.const_int(K_TY_I64, -1)
+    let is_fail = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, pi, neg1_64, MK_A0_A1_VID)
+    let bb_fail = fb.alloc_bb()
+    let bb_ok = fb.alloc_bb()
+    fb.emit_br(is_fail, bb_fail, [], bb_ok, [])
+    fb.switch_to(bb_fail)
+    if !os_rt.is_linux && os_rt.is_x86 {
+        let fl_fb = fb.const_int(K_TY_I32, 4098)
+        let p2 = fb.emit_call(os_rt.vmem_alloc_idx, K_TY_PTR, [null_p, 0, prot, fl_fb, neg1_32, z0])
+        let pi2 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, p2, 0, MK_A0_VID)
+        let fail2 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, pi2, neg1_64, MK_A0_A1_VID)
+        let bb_f2 = fb.alloc_bb()
+        let bb_o2 = fb.alloc_bb()
+        fb.emit_br(fail2, bb_f2, [], bb_o2, [])
+        fb.switch_to(bb_f2)
+        fb.emit_ret([z0])
+        fb.switch_to(bb_o2)
+        fb.emit_ret([pi2])
+    } else {
+        fb.emit_ret([z0])
+    }
+    fb.switch_to(bb_ok)
+    fb.emit_ret([pi])
+    fb
+}
+
+/// Copies `n` bytes from `Bytes` buffer `data` into W^X code region `[base + offset..]` (toggling macOS ARM64 JIT WP).
+pure fn build_os_vmem_write_bytes(memcpy_idx int, os_rt KbcOsSyms, is_wasi bool) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_os_vmem_write_bytes", [K_TY_I64, K_TY_I64, K_TY_PTR, K_TY_I64], [K_TY_I64])
+    if is_wasi {
+        let z0 = fb.const_int(K_TY_I64, 0)
+        fb.emit_ret([z0])
+        return fb
+    }
+    let base_p = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, 0, 0, MK_A0_VID)
+    let dst_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base_p, 1, MK_A0_A1_VID)
+    let off32 = fb.const_int(K_TY_I64, 32)
+    let p_dat = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, 2, off32, MK_A0_A1_VID)
+    let src_p = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
+    if !os_rt.is_linux && !os_rt.is_win && !os_rt.is_x86 {
+        let z32 = fb.const_int(K_TY_I32, 0)
+        discard fb.emit_call(os_rt.vmem_jit_wp_idx, K_TY_VOID, [z32])
+        discard fb.emit_call(memcpy_idx, K_TY_PTR, [dst_p, src_p, 3])
+        let o32 = fb.const_int(K_TY_I32, 1)
+        discard fb.emit_call(os_rt.vmem_jit_wp_idx, K_TY_VOID, [o32])
+    } else {
+        discard fb.emit_call(memcpy_idx, K_TY_PTR, [dst_p, src_p, 3])
+    }
+    let ok1 = fb.const_int(K_TY_I64, 1)
+    fb.emit_ret([ok1])
+    fb
+}
+
+/// Copies `n` bytes from raw pointer `src` into W^X code region `[base + offset..]` (toggling macOS ARM64 JIT WP).
+pure fn build_os_vmem_write_ptr(memcpy_idx int, os_rt KbcOsSyms, is_wasi bool) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_os_vmem_write_ptr", [K_TY_I64, K_TY_I64, K_TY_PTR, K_TY_I64], [K_TY_I64])
+    if is_wasi {
+        let z0 = fb.const_int(K_TY_I64, 0)
+        fb.emit_ret([z0])
+        return fb
+    }
+    let base_p = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, 0, 0, MK_A0_VID)
+    let dst_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base_p, 1, MK_A0_A1_VID)
+    if !os_rt.is_linux && !os_rt.is_win && !os_rt.is_x86 {
+        let z32 = fb.const_int(K_TY_I32, 0)
+        discard fb.emit_call(os_rt.vmem_jit_wp_idx, K_TY_VOID, [z32])
+        discard fb.emit_call(memcpy_idx, K_TY_PTR, [dst_p, 2, 3])
+        let o32 = fb.const_int(K_TY_I32, 1)
+        discard fb.emit_call(os_rt.vmem_jit_wp_idx, K_TY_VOID, [o32])
+    } else {
+        discard fb.emit_call(memcpy_idx, K_TY_PTR, [dst_p, 2, 3])
+    }
+    let ok1 = fb.const_int(K_TY_I64, 1)
+    fb.emit_ret([ok1])
+    fb
+}
+
+/// Seals a W^X code region from RW to RX and flushes the instruction cache (`0` on success).
+pure fn build_os_vmem_seal_code(os_rt KbcOsSyms, is_wasi bool) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_os_vmem_seal_code", [K_TY_I64, K_TY_I64], [K_TY_I64])
+    if is_wasi {
+        let e3 = fb.const_int(K_TY_I64, -3)
+        fb.emit_ret([e3])
+        return fb
+    }
+    let base_p = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, 0, 0, MK_A0_VID)
+    if os_rt.is_win {
+        let old_slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
+        let rx32 = fb.const_int(K_TY_I32, 32)
+        let ok = fb.emit_call(os_rt.vmem_protect_idx, K_TY_I32, [base_p, 1, rx32, old_slot])
+        let z32 = fb.const_int(K_TY_I32, 0)
+        let is_bad = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, ok, z32, MK_A0_A1_VID)
+        let bb_bad = fb.alloc_bb()
+        let bb_ok = fb.alloc_bb()
+        fb.emit_br(is_bad, bb_bad, [], bb_ok, [])
+        fb.switch_to(bb_bad)
+        let e3 = fb.const_int(K_TY_I64, -3)
+        fb.emit_ret([e3])
+        fb.switch_to(bb_ok)
+        let neg1 = fb.const_int(K_TY_I64, -1)
+        let hproc = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, neg1, 0, MK_A0_VID)
+        discard fb.emit_call(os_rt.vmem_icache_idx, K_TY_I32, [hproc, base_p, 1])
+        let z0 = fb.const_int(K_TY_I64, 0)
+        fb.emit_ret([z0])
+        return fb
+    }
+    if !os_rt.is_linux && !os_rt.is_x86 {
+        let o32 = fb.const_int(K_TY_I32, 1)
+        discard fb.emit_call(os_rt.vmem_jit_wp_idx, K_TY_VOID, [o32])
+        discard fb.emit_call(os_rt.vmem_icache_idx, K_TY_VOID, [base_p, 1])
+        let z0 = fb.const_int(K_TY_I64, 0)
+        fb.emit_ret([z0])
+        return fb
+    }
+    let rx32 = fb.const_int(K_TY_I32, 5)
+    let rc = fb.emit_call(os_rt.vmem_protect_idx, K_TY_I32, [base_p, 1, rx32])
+    let z32 = fb.const_int(K_TY_I32, 0)
+    let is_ok = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, rc, z32, MK_A0_A1_VID)
+    let bb_ok = fb.alloc_bb()
+    let bb_ret = fb.alloc_bb()
+    fb.emit_br(is_ok, bb_ok, [], bb_ret, [])
+    fb.switch_to(bb_ok)
+    if !os_rt.is_linux {
+        discard fb.emit_call(os_rt.vmem_icache_idx, K_TY_VOID, [base_p, 1])
+    } else if !os_rt.is_x86 {
+        let end_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, base_p, 1, MK_A0_A1_VID)
+        discard fb.emit_call(os_rt.vmem_icache_idx, K_TY_VOID, [base_p, end_p])
+    }
+    fb.emit_jmp(bb_ret, [])
+    fb.switch_to(bb_ret)
+    let rc64 = fb.emit(K_OP_SEXT, K_FLAG_NONE, K_TY_I64, 0, rc, 0, MK_A0_VID)
+    fb.emit_ret([rc64])
+    fb
+}
+
+/// Unmaps a W^X code region (`munmap` on POSIX, `VirtualFree(MEM_RELEASE)` on Windows).
+pure fn build_os_vmem_unmap(os_rt KbcOsSyms, is_wasi bool) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_os_vmem_unmap", [K_TY_I64, K_TY_I64], [K_TY_I64])
+    let z0 = fb.const_int(K_TY_I64, 0)
+    if is_wasi {
+        fb.emit_ret([z0])
+        return fb
+    }
+    let base_p = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, 0, 0, MK_A0_VID)
+    if os_rt.is_win {
+        let rel = fb.const_int(K_TY_I32, 32768)
+        discard fb.emit_call(os_rt.vmem_free_idx, K_TY_I32, [base_p, z0, rel])
+        fb.emit_ret([z0])
+        return fb
+    }
+    let rc = fb.emit_call(os_rt.vmem_free_idx, K_TY_I32, [base_p, 1])
+    let rc64 = fb.emit(K_OP_SEXT, K_FLAG_NONE, K_TY_I64, 0, rc, 0, MK_A0_VID)
+    fb.emit_ret([rc64])
+    fb
+}

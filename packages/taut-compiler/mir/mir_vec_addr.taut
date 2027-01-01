@@ -476,6 +476,10 @@ pure fn mir_inst_is_pure_dce_eligible(ins MirInst) bool {
                     | MirIntrinKind.MiSimdF32x4ReduceMaxGt | MirIntrinKind.MiSimdI32x4New
                     | MirIntrinKind.MiSimdI32x4Splat | MirIntrinKind.MiSimdI32x4Add | MirIntrinKind.MiSimdI32x4Sub
                     | MirIntrinKind.MiSimdI32x4Mul | MirIntrinKind.MiSimdI32x4ReduceSum
+                    | MirIntrinKind.MiFma | MirIntrinKind.MiFsqrt | MirIntrinKind.MiFabs
+                    | MirIntrinKind.MiFfloor | MirIntrinKind.MiFceil | MirIntrinKind.MiFtrunc
+                    | MirIntrinKind.MiFrint | MirIntrinKind.MiBitClz | MirIntrinKind.MiBitCtz
+                    | MirIntrinKind.MiBitPopcnt
             ) || (ins.proved_safe && k.match(
                     MirIntrinKind.MiSimdF32x4Load | MirIntrinKind.MiSimdF32x4Lane | MirIntrinKind.MiSimdI32x4Lane
             ))

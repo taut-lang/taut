@@ -766,7 +766,7 @@ impl AstLowerer {
 
                 let sp_v = lf.alloc_val()
                 var ri = MirInst.make(sp_v, MirOpKind.OpAllocRecord, span_ty)
-                ri.imm_str = "Span"
+                ri.imm_str = "__taut_builtin_span"
                 ri.imm_int = 2
                 ri.args = [ptr_v, lv]
                 lf.push_inst(hit_bb, ri)

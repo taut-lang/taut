@@ -32,15 +32,8 @@ impl AstLowerer {
             syntax.ExprKind.ExBool => {
                 Ok(self.emit_const_bool(e.text == "true"))
             }
-            syntax.ExprKind.ExStr | syntax.ExprKind.ExByteStr => {
-                let sidx = self.module.intern_string(e.text)
-                let dst = self.fresh_val(MirType.text_ty())
-                var ins = MirInst.make(dst, MirOpKind.OpConstStr, MirType.text_ty())
-                ins.imm_int = sidx
-                ins.imm_str = e.text
-                self.emit_inst(ins)
-                Ok(dst)
-            }
+            syntax.ExprKind.ExStr => Ok(self.emit_const_str(e.text))
+            syntax.ExprKind.ExByteStr => Ok(self.emit_byte_str_span(e.text))
             syntax.ExprKind.ExCStr => {
                 let sidx = self.module.intern_string(e.text)
                 let cty = AstLowerer.cstr_mir_ty()

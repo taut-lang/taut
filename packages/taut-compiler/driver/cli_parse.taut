@@ -392,6 +392,108 @@ impl DriverCliParser {
         }
     }
 
+    pure fn try_apply_bool_flag(inout opts CompileOptions, a Text) bool {
+        if a == "--checked-overflow" {
+            opts.strict_overflow = true
+        } else if a.match("--strict-coverage" | "--strict") {
+            opts.strict_coverage = true
+        } else if a == "--proof-coverage" {
+            opts.proof_coverage = true
+        } else if a == "--parity" {
+            opts.verify_parity = true
+        } else if a == "--proof-coverage-json" {
+            opts.proof_coverage = true
+            opts.proof_coverage_json = true
+        } else if a == "--require-full-coverage" {
+            opts.explicit_require_full_coverage = true
+            opts.require_full_coverage = true
+            opts.coverage_policy = CoveragePolicy.FullRequired
+        } else if a == "--allow-partial-coverage" {
+            opts.explicit_allow_partial = true
+            opts.require_full_coverage = false
+            opts.coverage_policy = CoveragePolicy.PartialAllowed
+        } else if a == "--unproved" {
+            opts.explicit_unproved = true
+            opts.require_full_coverage = false
+            opts.coverage_policy = CoveragePolicy.UnprovedOptOut
+        } else if a == "--verify-pcc" {
+            opts.verify_pcc = true
+        } else if a == "--verbose-pcc" {
+            opts.verbose_pcc = true
+        } else if a == "--spec-mutate" {
+            opts.spec_mutate = true
+        } else if a == "--three-surface-receipt" {
+            opts.three_surface_receipt = true
+        } else if a == "--diff-oracle" {
+            opts.diff_oracle = true
+        } else if a == "--no-runtime" {
+            opts.no_runtime = true
+        } else if a == "--strip" {
+            opts.strip_symbols = true
+        } else if a.match("--debug" | "-g") {
+            opts.debug_info = true
+        } else if a == "--size" {
+            opts.opt_level = spec.OptLevel.OptOz
+        } else if a == "--warn-redundant-checks" {
+            opts.warn_redundant_checks = true
+        } else if a == "--tests" {
+            opts.check_include_tests = true
+        } else if a == "--trust-report" {
+            opts.trust_report = true
+        } else if a == "--audit-ffi-boundary" {
+            opts.audit_ffi_boundary = true
+        } else if a == "--strict-wired" {
+            opts.strict_wired = true
+        } else if a == "--exact" {
+            opts.test_exact = true
+        } else if a == "--affected" {
+            opts.affected_only = true
+        } else if a == "--force" {
+            opts.force_test = true
+        } else if a == "--no-cache" {
+            opts.no_cache = true
+        } else if a == "--no-tautpkg" {
+            opts.no_tautpkg = true
+        } else if a == "--tautpkg" {
+            opts.no_tautpkg = false
+        } else if a == "--daemon" {
+            opts.use_daemon = true
+        } else if a == "--no-mc-jit" {
+            opts.mc_jit = false
+        } else if a == "--explain-deopt" {
+            opts.mc_explain_deopt = true
+        } else if a == "--explain-slow" {
+            opts.mc_explain_slow = true
+        } else if a == "--no-verify-watchdog" {
+            opts.watchdog_enabled = false
+        } else if a == "--parallel-gid" {
+            opts.parallel_gid = true
+        } else if a == "--pbt-on-unknown" {
+            opts.pbt_on_unknown = true
+        } else if a == "--zero-c-rt" {
+            opts.zero_c_rt = true
+        } else if a == "--skip-verify" {
+            opts.skip_verify = true
+        } else if a == "--json" {
+            opts.json_output = true
+        } else if a == "--ai-json" {
+            opts.ai_json = true
+        } else if a == "--check" {
+            opts.fmt_check_only = true
+        } else if a == "--no-origins" {
+            opts.no_origins = true
+        } else if a == "--show-erased" {
+            opts.show_erased = true
+        } else if a == "--spans" {
+            opts.show_spans = true
+        } else if a == "--stdio" {
+            // default mode for `lsp`
+        } else {
+            return false
+        }
+        true
+    }
+
     /// Parses all CLI arguments after `argv[0]` into validated `(opts, target, extra_targets)` or exit code 2.
     pub pure fn parse(argv List[Text]) ParsedDriverCli
         ensures result.exit_code >= 0 && result.exit_code <= 2
@@ -402,6 +504,7 @@ impl DriverCliParser {
         var opts = CompileOptions.default()
         var target = ""
         var extra_targets List[Text] = []
+        var want_workspace = false
         var i = 1
         while i < argv.len()
             invariant i >= 1
@@ -438,68 +541,18 @@ impl DriverCliParser {
                     extra_targets = []
                     opts = opts
                 }
-            } else if a == "--checked-overflow" {
-                opts.strict_overflow = true
-            } else if a.match("--strict-coverage" | "--strict") {
-                opts.strict_coverage = true
-            } else if a == "--proof-coverage" {
-                opts.proof_coverage = true
-            } else if a == "--parity" {
-                opts.verify_parity = true
-            } else if a == "--proof-coverage-json" {
-                opts.proof_coverage = true
-                opts.proof_coverage_json = true
-            } else if a == "--require-full-coverage" {
-                opts.explicit_require_full_coverage = true
-                opts.require_full_coverage = true
-                opts.coverage_policy = CoveragePolicy.FullRequired
-            } else if a == "--allow-partial-coverage" {
-                opts.explicit_allow_partial = true
-                opts.require_full_coverage = false
-                opts.coverage_policy = CoveragePolicy.PartialAllowed
-            } else if a == "--unproved" {
-                opts.explicit_unproved = true
-                opts.require_full_coverage = false
-                opts.coverage_policy = CoveragePolicy.UnprovedOptOut
-            } else if a == "--verify-pcc" {
-                opts.verify_pcc = true
-            } else if a == "--verbose-pcc" {
-                opts.verbose_pcc = true
-            } else if a == "--spec-mutate" {
-                opts.spec_mutate = true
-            } else if a == "--three-surface-receipt" {
-                opts.three_surface_receipt = true
-            } else if a == "--diff-oracle" {
-                opts.diff_oracle = true
-            } else if a == "--no-runtime" {
-                opts.no_runtime = true
-            } else if a == "--strip" {
-                opts.strip_symbols = true
-            } else if a.match("--debug" | "-g") {
-                opts.debug_info = true
-            } else if a == "--size" {
-                opts.opt_level = spec.OptLevel.OptOz
-            } else if a == "--warn-redundant-checks" {
-                opts.warn_redundant_checks = true
-            } else if a == "--audit-ffi-boundary" {
-                opts.audit_ffi_boundary = true
-            } else if a == "--strict-wired" {
-                opts.strict_wired = true
-            } else if a == "--exact" {
-                opts.test_exact = true
-            } else if a == "--affected" {
-                opts.affected_only = true
-            } else if a == "--force" {
-                opts.force_test = true
-            } else if a == "--no-cache" {
-                opts.no_cache = true
-            } else if a == "--no-tautpkg" {
-                opts.no_tautpkg = true
-            } else if a == "--tautpkg" {
-                opts.no_tautpkg = false
-            } else if a == "--daemon" {
-                opts.use_daemon = true
-            } else if a == "--mc-jit" {
+            }
+            if a == "--workspace" {
+                want_workspace = true
+                i = d_inc(i)
+                continue
+            }
+            let bool_handled = DriverCliParser.try_apply_bool_flag(opts, a)
+            if bool_handled {
+                i = d_inc(i)
+                continue
+            }
+            if a == "--mc-jit" {
                 opts.mc_jit = true
                 let next_i = d_inc(i)
                 if next_i < argv.len() {
@@ -511,19 +564,7 @@ impl DriverCliParser {
                         None => {}
                     }
                 }
-            } else if a == "--no-mc-jit" {
-                opts.mc_jit = false
-            } else if a == "--explain-deopt" {
-                opts.mc_explain_deopt = true
-            } else if a == "--explain-slow" {
-                opts.mc_explain_slow = true
-            } else if a == "--no-verify-watchdog" {
-                opts.watchdog_enabled = false
-            } else if a == "--parallel-gid" {
-                opts.parallel_gid = true
-            } else if a == "--pbt-on-unknown" {
-                opts.pbt_on_unknown = true
-            } else if a == "--profile-slow-fns" {
+            } else if a.match("--profile-slow-fns" | "--profile-proofs") {
                 opts.profile_slow_fns_enabled = true
                 opts.profile_slow_fns_print = true
                 opts.profile_slow_fns_top = 20
@@ -600,24 +641,6 @@ impl DriverCliParser {
                 } else {
                     opts.emit_cex_test_path = "-"
                 }
-            } else if a == "--zero-c-rt" {
-                opts.zero_c_rt = true
-            } else if a == "--skip-verify" {
-                opts.skip_verify = true
-            } else if a == "--json" {
-                opts.json_output = true
-            } else if a == "--ai-json" {
-                opts.ai_json = true
-            } else if a == "--check" {
-                opts.fmt_check_only = true
-            } else if a == "--no-origins" {
-                opts.no_origins = true
-            } else if a == "--show-erased" {
-                opts.show_erased = true
-            } else if a == "--spans" {
-                opts.show_spans = true
-            } else if a == "--stdio" {
-                // default mode for `lsp`
             } else if DriverCliParser.is_strict_value_option(a) {
                 let next_i = d_inc(i)
                 if next_i >= argv.len() {
@@ -688,6 +711,9 @@ impl DriverCliParser {
             return DriverCliParser.fail_parse(
                 "error: single-target output flags (`--export-lean4`, `--receipt-out`, `--write-spec-lock`, `--emit-view-iface`) cannot be combined with multiple `check` paths"
             )
+        }
+        if want_workspace && target.is_empty() {
+            target = "."
         }
         if opts.skip_verify && !opts.explicit_allow_partial && !opts.explicit_unproved {
             opts.coverage_policy = CoveragePolicy.UnprovedOptOut

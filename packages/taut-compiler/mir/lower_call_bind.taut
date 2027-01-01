@@ -1153,6 +1153,22 @@ impl AstLowerer {
             }
         }
         let explicit_ty = if has_ret_ty { self.resolve_type_id(d.ret_ty, 0) } else { MirType.unit() }
+        if en.kind.tag() == syntax.ExprKind.ExByteStr.tag() {
+            let bsym = "__taut_bstr_const_" ++ const_name
+            let bbytes = en.text.to_bytes()
+            if self.module.find_data_blob(bsym).is_none() {
+                discard self.module.add_rodata_blob(bsym, bbytes, 1, "")
+            }
+            self.ensure_span_record_registered()
+            self.consts.push(ConstBinding {
+                    name = const_name
+                    val = bbytes.len()
+                    str_val = bsym
+                    ty = MirType { kind = MirTypeKind.MtRecord, name = "Span", word_len = 2, elem_name = "UInt8", err_name = "" }
+                    is_embed_blob = true
+            })
+            return Ok(true)
+        }
         // Support constant List/Record/Tuple aggregate `const` declarations (e.g. `const INTERLEAVED List[Int] = [...]`)
         // by storing their AST `ExprId` for on-demand lowering at use sites; keep fixed arrays fail-closed.
         if !is_array_ty
@@ -1213,8 +1229,27 @@ impl AstLowerer {
                 return Ok(true)
             }
             None => {
-                if has_ret_ty && explicit_ty.kind.tag() == MirTypeKind.MtFloat.tag() {
-                    return Err("MIR lower fail-closed: unsupported non-constant Float expression in `const " ++ const_name ++ "`")
+                let want_float_fold = (has_ret_ty && explicit_ty.kind.tag() == MirTypeKind.MtFloat.tag())
+                    || (!has_ret_ty && self.expr_mentions_float_const_or_lit(en, 0))
+                if want_float_fold {
+                    match self.eval_const_float_val_d(en, 0, [const_name]) {
+                        Some((fv, inf_f32)) => {
+                            let is_f32 = if has_ret_ty { explicit_ty.is_float32() } else { inf_f32 }
+                            let cty = if has_ret_ty { explicit_ty } else if is_f32 { MirType.float32() } else { MirType.float64() }
+                            let fbits = if is_f32 { fv.as!(f32).to_bits() } else { fv.to_bits() }
+                            self.consts.push(ConstBinding {
+                                    name = const_name
+                                    val = fbits
+                                    str_val = if is_f32 { "__mir_f32_bits__" } else { "__mir_f64_bits__" }
+                                    ty = cty
+                                    is_embed_blob = false
+                            })
+                            return Ok(true)
+                        }
+                        None => {
+                            return Err("MIR lower fail-closed: unsupported non-constant Float expression in `const " ++ const_name ++ "`")
+                        }
+                    }
                 }
             }
         }

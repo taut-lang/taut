@@ -408,7 +408,7 @@ impl AstLowerer {
             return MirType.unit()
         }
         if tname == "List" {
-            return MirType.list_of("Int")
+            return MirType.list_of("")
         }
         if tname.starts_with("List[") && tname.ends_with("]") && tname.len() > 6 {
             return MirType.list_of(tname[5..tname.len() - 1])
@@ -506,7 +506,13 @@ impl AstLowerer {
                 return self.resolve_type_name(base_nm, mir_inc(depth))
             }
         }
-        MirType.int64()
+        MirType {
+            kind = MirTypeKind.MtInt
+            name = "__TypeParam:" ++ tname
+            word_len = 1
+            elem_name = ""
+            err_name = ""
+        }
     }
 
     pure fn tuple_elem_type(self, tty MirType, idx int) MirType {
@@ -657,10 +663,10 @@ impl AstLowerer {
             }
         }
         if a.kind.is_int() && b.kind.is_int() {
-            if a.name == "Int" && b.name != "Int" {
+            if a.name == "Int" && b.name != "Int" && !b.name.starts_with("__TypeParam:") {
                 return b
             }
-            if b.name == "Int" && a.name != "Int" {
+            if b.name == "Int" && a.name != "Int" && !a.name.starts_with("__TypeParam:") {
                 return a
             }
         }

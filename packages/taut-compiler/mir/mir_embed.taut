@@ -227,15 +227,12 @@ impl AstLowerer {
                     err_name = ""
             })
         }
-        if tname == "Span" || tname == "MutSpan"
-            || (tname.starts_with("Span[") && tname.ends_with("]") && tname.len() > 6)
+        if (tname.starts_with("Span[") && tname.ends_with("]") && tname.len() > 6)
             || (tname.starts_with("MutSpan[") && tname.ends_with("]") && tname.len() > 9) {
             let elem = if tname.starts_with("Span[") {
                 tname[5..tname.len() - 1]
-            } else if tname.starts_with("MutSpan[") {
-                tname[8..tname.len() - 1]
             } else {
-                "UInt8"
+                tname[8..tname.len() - 1]
             }
             return Some(MirType {
                     kind = MirTypeKind.MtRecord
@@ -245,14 +242,30 @@ impl AstLowerer {
                     err_name = ""
             })
         }
+        if tname == "Span" || tname == "MutSpan" {
+            let ridx = self.module.find_record(tname)
+            let is_user_rec = ridx >= 0 && ridx < self.module.records.len()
+                && self.module.records[ridx].field_names.len() > 0
+                && !self.module.records[ridx].field_names[0].match("__ptr" | "ptr")
+            if !is_user_rec {
+                return Some(MirType {
+                        kind = MirTypeKind.MtRecord
+                        name = "Span"
+                        word_len = 2
+                        elem_name = "UInt8"
+                        err_name = ""
+                })
+            }
+        }
         None
     }
 
-    /// Ensures built-in 2-field POD `Span` record (`{ __ptr: Ptr, __len: USize }`) exists in MIR.
+    /// Ensures built-in 2-field POD byte-span record (`{ __ptr: Ptr, __len: USize }`) exists in MIR
+    /// under a reserved internal name so user `record Span` declarations cannot collide with its layout.
     pure fn ensure_span_record_registered(inout self) {
-        if self.module.find_record("Span") < 0 {
+        if self.module.find_record("__taut_builtin_span") < 0 {
             self.module.records.push(MirRecordDef {
-                    name = "Span"
+                    name = "__taut_builtin_span"
                     field_names = ["__ptr", "__len"]
                     field_tys = [MirType.ptr_ty(), MirType.usize_ty(self.ptr_bits)]
             })
@@ -337,7 +350,7 @@ impl AstLowerer {
         }
         let dst = self.fresh_val(span_ty)
         var rec_ins = MirInst.make(dst, MirOpKind.OpAllocRecord, span_ty)
-        rec_ins.imm_str = "Span"
+        rec_ins.imm_str = "__taut_builtin_span"
         rec_ins.imm_int = 2
         rec_ins.args = [ptr_v, len_v]
         self.emit_inst(rec_ins)
@@ -452,7 +465,7 @@ impl AstLowerer {
         idx MirValId
     ) Result[Option[MirValId], Text] {
         let bty = self.val_type(base)
-        if !bty.name.match("Span" | "MutSpan") {
+        if !bty.name.match("Span" | "MutSpan") || bty.elem_name.is_empty() {
             return Ok(None)
         }
         let ptr_v = self.fresh_val(MirType.ptr_ty())
@@ -482,7 +495,7 @@ impl AstLowerer {
         arg_vals List[MirValId]
     ) Result[MirValId, Text] {
         let rty = self.val_type(recv)
-        if !rty.name.match("Span" | "MutSpan") || arg_vals.len() != 0 {
+        if !rty.name.match("Span" | "MutSpan") || rty.elem_name.is_empty() || arg_vals.len() != 0 {
             return Ok(MirValId.none())
         }
         if method_name == "as_ptr" {

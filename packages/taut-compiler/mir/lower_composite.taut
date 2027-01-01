@@ -6,6 +6,251 @@ import std.text
 import taut_compiler.syntax
 
 impl AstLowerer {
+    pure fn parse_const_float_lit_val(raw Text) Option[(float, bool)] {
+        let is_f32 = raw.ends_with("f32") || raw.ends_with("F32")
+        let tb = text.TextBuilder.new()
+        var i = 0
+        while i < raw.len() {
+            let ch = raw.byte_at(i)
+            if ch == b'_' {
+                i = mir_inc(i)
+                continue
+            }
+            if ch == b'f' || ch == b'F' {
+                break
+            }
+            tb.push_byte(ch)
+            i = mir_inc(i)
+        }
+        let clean = tb.finish()
+        if clean.is_empty() { return None }
+        let fv = if is_f32 { f32.parse_lossy(clean).as(float) } else { float.parse_lossy(clean) }
+        if !fv.is_finite() { return None }
+        Some((fv, is_f32))
+    }
+
+    pure fn const_float_from_binding(cb ConstBinding) Option[(float, bool)] {
+        if cb.is_embed_blob { return None }
+        if cb.ty.kind.tag() == MirTypeKind.MtFloat.tag() {
+            if cb.str_val == "__mir_f64_bits__" {
+                return Some((float.from_bits(cb.val), false))
+            }
+            if cb.str_val == "__mir_f32_bits__" {
+                return Some((f32.from_bits(cb.val).as(float), true))
+            }
+            return AstLowerer.parse_const_float_lit_val(cb.str_val)
+        }
+        if cb.ty.kind.is_int() {
+            return Some((float.from_int(cb.val), false))
+        }
+        None
+    }
+
+    pure fn expr_mentions_float_const_or_lit(self, en syntax.ExprNode, depth int) bool {
+        if depth > 32 { return false }
+        if en.kind.tag() == syntax.ExprKind.ExFloat.tag() { return true }
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            let cidx = self.find_const(en.text)
+            if cidx >= 0 && cidx < self.consts.len() {
+                return self.consts[cidx].ty.kind.tag() == MirTypeKind.MtFloat.tag()
+            }
+            return false
+        }
+        if en.kind.tag() == syntax.ExprKind.ExField.tag() && en.lhs.is_some() {
+            let cidx = self.find_const(en.text)
+            if cidx >= 0 && cidx < self.consts.len() {
+                return self.consts[cidx].ty.kind.tag() == MirTypeKind.MtFloat.tag()
+            }
+            return en.text.match("PI" | "TAU" | "E" | "SQRT2" | "LN2")
+        }
+        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.lhs.is_some() {
+            let li = en.lhs.raw() - 1
+            return li >= 0 && li < self.arena.exprs.len()
+                && self.expr_mentions_float_const_or_lit(self.arena.exprs[li], mir_inc(depth))
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() && en.lhs.is_some() && en.rhs.is_some() {
+            let li = en.lhs.raw() - 1
+            let ri = en.rhs.raw() - 1
+            let hl = li >= 0 && li < self.arena.exprs.len()
+                && self.expr_mentions_float_const_or_lit(self.arena.exprs[li], mir_inc(depth))
+            let hr = ri >= 0 && ri < self.arena.exprs.len()
+                && self.expr_mentions_float_const_or_lit(self.arena.exprs[ri], mir_inc(depth))
+            return hl || hr
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.ty.is_some() {
+            return self.resolve_type_id(en.ty, 0).kind.tag() == MirTypeKind.MtFloat.tag()
+        }
+        false
+    }
+
+    pure fn eval_const_float_val_d(self, en syntax.ExprNode, depth int, seen List[Text]) Option[(float, bool)] {
+        if depth > 64 { return None }
+        if en.kind.tag() == syntax.ExprKind.ExFloat.tag() {
+            return AstLowerer.parse_const_float_lit_val(en.text)
+        }
+        if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+            return match AstLowerer.parse_int_literal_bits(en.text) {
+                Ok(iv) => Some((float.from_int(iv), false))
+                Err(_) => None
+            }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            var si = 0
+            while si < seen.len() {
+                if seen[si] == en.text { return None }
+                si = mir_inc(si)
+            }
+            let cidx = self.find_const(en.text)
+            if cidx >= 0 && cidx < self.consts.len() {
+                return AstLowerer.const_float_from_binding(self.consts[cidx])
+            }
+            var di = 0
+            while di < self.arena.decls.len() {
+                let decl = self.arena.decls[di]
+                if decl.kind.tag() == syntax.DeclKind.DkConst.tag() && decl.name == en.text && decl.expr.is_some() {
+                    let dei = decl.expr.raw() - 1
+                    if dei >= 0 && dei < self.arena.exprs.len() {
+                        var next_seen = seen
+                        next_seen.push(en.text)
+                        return self.eval_const_float_val_d(self.arena.exprs[dei], mir_inc(depth), next_seen)
+                    }
+                }
+                di = mir_inc(di)
+            }
+            return None
+        }
+        if en.kind.tag() == syntax.ExprKind.ExField.tag() && en.lhs.is_some() {
+            let cidx = self.find_const(en.text)
+            if cidx >= 0 && cidx < self.consts.len() {
+                return AstLowerer.const_float_from_binding(self.consts[cidx])
+            }
+            if en.text == "PI" { return Some((3.141592653589793, false)) }
+            if en.text == "TAU" { return Some((6.283185307179586, false)) }
+            if en.text == "E" { return Some((2.718281828459045, false)) }
+            if en.text == "SQRT2" { return Some((1.4142135623730951, false)) }
+            if en.text == "LN2" { return Some((0.6931471805599453, false)) }
+            return None
+        }
+        if en.kind.tag() == syntax.ExprKind.ExUnary.tag()
+            && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag()
+            && en.lhs.is_some() {
+            let li = en.lhs.raw() - 1
+            if li >= 0 && li < self.arena.exprs.len() {
+                let Some((lv, lf32)) = self.eval_const_float_val_d(self.arena.exprs[li], mir_inc(depth), seen) else {
+                    return None
+                }
+                return Some((0.0 - lv, lf32))
+            }
+            return None
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() && en.lhs.is_some() && en.rhs.is_some() {
+            let li = en.lhs.raw() - 1
+            let ri = en.rhs.raw() - 1
+            if li < 0 || li >= self.arena.exprs.len() || ri < 0 || ri >= self.arena.exprs.len() { return None }
+            let Some((lv, lf32)) = self.eval_const_float_val_d(self.arena.exprs[li], mir_inc(depth), seen) else {
+                return None
+            }
+            let Some((rv, rf32)) = self.eval_const_float_val_d(self.arena.exprs[ri], mir_inc(depth), seen) else {
+                return None
+            }
+            let out_f32 = lf32 && rf32
+            let op = en.bin_op.tag()
+            var res = 0.0
+            if op == syntax.BinOpKind.BinAdd.tag() { res = lv + rv }
+            else if op == syntax.BinOpKind.BinSub.tag() { res = lv - rv }
+            else if op == syntax.BinOpKind.BinMul.tag() { res = lv * rv }
+            else if op == syntax.BinOpKind.BinDiv.tag() {
+                if rv == 0.0 { return None }
+                res = lv / rv
+            } else {
+                return None
+            }
+            if !res.is_finite() { return None }
+            return Some((res, out_f32))
+        }
+        if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.lhs.is_some() && en.ty.is_some() {
+            let tty = self.resolve_type_id(en.ty, 0)
+            if tty.kind.tag() == MirTypeKind.MtFloat.tag() {
+                let li = en.lhs.raw() - 1
+                if li >= 0 && li < self.arena.exprs.len() {
+                    let Some((lv, _)) = self.eval_const_float_val_d(self.arena.exprs[li], mir_inc(depth), seen) else {
+                        return None
+                    }
+                    return Some((lv, tty.is_float32()))
+                }
+            }
+            return None
+        }
+        if en.kind.match(syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExUnsafe)
+            && en.stmts.len() == 1 && en.stmts[0].is_some() {
+            let si = en.stmts[0].raw() - 1
+            if si >= 0 && si < self.arena.stmts.len() {
+                let sn = self.arena.stmts[si]
+                if sn.kind.tag() == syntax.StmtKind.StExpr.tag() && sn.expr.is_some() {
+                    let ei = sn.expr.raw() - 1
+                    if ei >= 0 && ei < self.arena.exprs.len() {
+                        return self.eval_const_float_val_d(self.arena.exprs[ei], mir_inc(depth), seen)
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Materializes a static `.rodata` `Span[UInt8]` (`{ptr, len}`, 0 heap allocs) for a `b"..."` byte-string literal.
+    pure fn emit_byte_str_span(inout self, raw Text) MirValId {
+        self.ensure_span_record_registered()
+        let bs = raw.to_bytes()
+        var sym = ""
+        var di = 0
+        while di < self.module.data_blobs.len() {
+            let db = self.module.data_blobs[di]
+            if db.name.starts_with("__taut_bstr_") && !db.name.starts_with("__taut_bstr_const_")
+                && db.bytes.len() == bs.len() {
+                var same = true
+                var bi = 0
+                while bi < bs.len() && bi < db.bytes.len() {
+                    if db.bytes[bi] != bs[bi] {
+                        same = false
+                        break
+                    }
+                    bi = mir_inc(bi)
+                }
+                if same {
+                    sym = db.name
+                    break
+                }
+            }
+            di = mir_inc(di)
+        }
+        if sym.is_empty() {
+            let fn_tag = if self.cur_fn.name.is_empty() { "mod" } else { self.cur_fn.name }
+            sym = "__taut_bstr_" ++ fn_tag ++ "_" ++ text.from_int(self.module.data_blobs.len())
+            discard self.module.add_rodata_blob(sym, bs, 1, "")
+        }
+        let ptr_v = self.fresh_val(MirType.ptr_ty())
+        var p_ins = MirInst.make(ptr_v, MirOpKind.OpConstStr, MirType.ptr_ty())
+        p_ins.imm_int = -1
+        p_ins.imm_str = sym
+        self.emit_inst(p_ins)
+        let len_ty = MirType.usize_ty(self.ptr_bits)
+        let len_v = self.emit_const_int_typed(bs.len(), len_ty)
+        let span_ty = MirType {
+            kind = MirTypeKind.MtRecord
+            name = "Span"
+            word_len = 2
+            elem_name = "UInt8"
+            err_name = ""
+        }
+        let dst = self.fresh_val(span_ty)
+        var rec_ins = MirInst.make(dst, MirOpKind.OpAllocRecord, span_ty)
+        rec_ins.imm_str = "__taut_builtin_span"
+        rec_ins.imm_int = 2
+        rec_ins.args = [ptr_v, len_v]
+        self.emit_inst(rec_ins)
+        dst
+    }
+
     /// Resolves parameterized container type keys (`Map[V]`, `Set[T]`, `Frozen[T]`, `Channel[T]`),
     /// preserving `elem_name` across `Result`/`Option`/`List`/`Tuple` wrapping (`tautc-next-v2`).
     pure fn try_resolve_container_type_name(self, tname Text) Option[MirType] {
@@ -24,13 +269,15 @@ impl AstLowerer {
                 }
                 mi = mir_inc(mi)
             }
+            let key_k = if split > 0 { inner[0..split].trim() } else { "" }
             let val_k = if split >= 0 && mir_inc(split) < inner.len() {
                 inner[mir_inc(split)..inner.len()].trim()
             } else {
                 inner.trim()
             }
-            var mty = MirType.record_ty("Map", 7)
+            var mty = MirType.record_ty("Map", 8)
             mty.elem_name = val_k
+            mty.err_name = key_k
             return Some(mty)
         }
         if tname.starts_with("Set[") && tname.ends_with("]") && tname.len() > 5 {
@@ -66,7 +313,13 @@ impl AstLowerer {
         if t.kind.tag() == MirTypeKind.MtTuple.tag() && !t.elem_name.is_empty() {
             return "Tuple[" ++ t.elem_name ++ "]"
         }
-        if t.name.match("Map" | "Set" | "Frozen" | "Channel" | "Ptr" | "MutPtr" | "Span" | "MutSpan")
+        if t.name == "Map" && !t.elem_name.is_empty() {
+            if !t.err_name.is_empty() {
+                return "Map[" ++ t.err_name ++ "," ++ t.elem_name ++ "]"
+            }
+            return "Map[" ++ t.elem_name ++ "]"
+        }
+        if t.name.match("Set" | "Frozen" | "Channel" | "Ptr" | "MutPtr" | "Span" | "MutSpan")
             && !t.elem_name.is_empty() {
             return t.name ++ "[" ++ t.elem_name ++ "]"
         }
@@ -258,6 +511,13 @@ impl AstLowerer {
             return Ok(dst)
         }
         if e.text == ".as!" {
+            if self.in_wrapping && src_ty.kind.is_int() && dst_ty.kind.is_int() {
+                let dst = self.fresh_val(dst_ty)
+                var ins = MirInst.make(dst, MirOpKind.OpIntCast, dst_ty)
+                ins.a0 = src_v
+                self.emit_inst(ins)
+                return Ok(dst)
+            }
             let dst = self.fresh_val(dst_ty)
             var ins = MirInst.make(dst, MirOpKind.OpIntCastChecked, dst_ty)
             ins.a0 = src_v
