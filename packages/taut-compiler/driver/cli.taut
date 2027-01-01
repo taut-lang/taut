@@ -495,7 +495,7 @@ impl TautcDriver {
                             if opts.json_output {
                                 io.println(summary.json_body)
                             } else {
-                                io.println(summary.format_human())
+                                io.println(summary.format_human_for_target(target))
                             }
                             if summary.ok { return 0 } else { return 1 }
                         }
@@ -536,7 +536,7 @@ impl TautcDriver {
                                 io.println(ws_sum.json_body)
                             } else {
                                 io.println(lr.stdout)
-                                io.println(ws_sum.format_human())
+                                io.println(ws_sum.format_human_for_target(target))
                             }
                             if ws_sum.ok { return 0 } else { return 1 }
                         }
@@ -551,7 +551,7 @@ impl TautcDriver {
                             io.println(summary.json_body)
                         } else {
                             io.println(lr.stdout)
-                            io.println(summary.format_human())
+                            io.println(summary.format_human_for_target(target))
                             if summary.ok {
                                 match cov_opt {
                                     Some(cov) => { io.println("  " ++ cov.format_concise_summary()) }
@@ -680,7 +680,7 @@ impl TautcDriver {
                             if opts.json_output {
                                 io.println(summary.json_body)
                             } else {
-                                io.println(summary.format_human())
+                                io.println(summary.format_human_for_target(target))
                             }
                             if summary.ok { 0 } else { 1 }
                         }
@@ -702,7 +702,7 @@ impl TautcDriver {
                     } else if opts.json_output {
                         io.println(summary.json_body)
                     } else {
-                        io.println(summary.format_human())
+                        io.println(summary.format_human_for_target(target))
                         if opts.trust_report {
                             io.println(
                                 "  trust-report: ok=" ++ (if summary.ok { "true" } else { "false" })
@@ -763,7 +763,7 @@ impl TautcDriver {
                     if opts.json_output {
                         io.println(summary.json_body)
                     } else {
-                        io.println(summary.format_human())
+                        io.println(summary.format_human_for_target(target))
                         if summary.ok {
                             match cov_opt {
                                 Some(cov) => { io.println("  " ++ cov.format_concise_summary()) }

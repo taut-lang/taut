@@ -2976,3 +2976,42 @@ fn test_target_attr_strip_and_cross_os_reexpand_ftdd() {
     }
     assert re_exp.contains("fn plat_dir()") && re_exp.contains("\"/tmp\"")
 }
+
+@test
+fn test_check_summary_format_human_for_target_attribution() {
+    let type_sum = CheckSummary {
+        ok = false
+        files_checked = 1
+        modules_loaded = 1
+        l0_proofs = ProofTotal.from(0)
+        farkas_certified = ProofTotal.from(0)
+        bv_certified = ProofTotal.from(0)
+        clauses_proved = ProofTotal.from(0)
+        clauses_refuted = DiagTotal.from(0)
+        clauses_unsupported = DiagTotal.from(0)
+        diag_count = DiagTotal.from(1)
+        messages = ["error[E0205] at 2:5: type mismatch on `z`: expected `int`, found `Text`"]
+        json_body = "{}"
+    }
+    let out1 = type_sum.format_human_for_target("/tmp/doctest_block_3.taut")
+    assert out1.contains("error[E0205] at 2:5: type mismatch")
+    assert out1.contains("\n  --> /tmp/doctest_block_3.taut:2:5")
+
+    let parse_sum = CheckSummary {
+        ok = false
+        files_checked = 1
+        modules_loaded = 1
+        l0_proofs = ProofTotal.from(0)
+        farkas_certified = ProofTotal.from(0)
+        bv_certified = ProofTotal.from(0)
+        clauses_proved = ProofTotal.from(0)
+        clauses_refuted = DiagTotal.from(0)
+        clauses_unsupported = DiagTotal.from(0)
+        diag_count = DiagTotal.from(1)
+        messages = ["/tmp/doctest_block_0.taut: error[E0100]: parse error: expected `)`"]
+        json_body = "{}"
+    }
+    let out2 = parse_sum.format_human_for_target("/tmp/doctest_block_0.taut")
+    assert out2.contains("\n  error[E0100]: parse error: expected `)`")
+    assert out2.contains("\n  --> /tmp/doctest_block_0.taut:1:1")
+}
