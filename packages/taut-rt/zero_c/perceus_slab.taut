@@ -837,23 +837,38 @@ fn slab_free_known_slab(cache VirtAddr, ptr VirtAddr) {
         return
     }
 
-    // Cross-thread remote free: lock-free CAS on active owner, or serialized reclamation on abandoned page.
+    // Cross-thread remote free: lock-free `CAS(Release=2, Acquire=1)` on active owner (zero
+    // post-publish page deref!), or `Acquire`-synchronized abandoned reclamation (`v1_model`).
     let tf_p = page.add_offset(TautSlabPageHdr.type.offset_of(thread_free)).as_mut_i64()
     let ptr_i = ptr.raw().wrapping_as(int)
+    var old_tf = unsafe { atomic_load_raw(tf_p, 0) }.wrapping_as(u64)
+    var has_acq = false
     while true {
-        let old_tf = unsafe { atomic_load_raw(tf_p, 1) }.wrapping_as(u64)
         if (old_tf & TF_ABANDONED_BIT) == 0u64 {
             ptr.write_i64((old_tf & TF_PTR_MASK).wrapping_as(int))
-            let prev = unsafe { atomic_cas_val_raw(tf_p, old_tf.wrapping_as(int), ptr_i, 3, 1) }
+            // Success ordering = Release (2), failure ordering = Acquire (1): establishes HB with
+            // owner's `AcqRel xchg((0, Abandoned))` on failure, and synchronizes-with owner's
+            // `AcqRel xchg(0)` drain on success. Never dereference `page` after CAS succeeds!
+            let prev = unsafe { atomic_cas_val_raw(tf_p, old_tf.wrapping_as(int), ptr_i, 2, 1) }
             if prev == old_tf.wrapping_as(int) {
                 return
             }
+            old_tf = prev.wrapping_as(u64)
+            has_acq = true
         } else {
+            if !has_acq {
+                old_tf = unsafe { atomic_load_raw(tf_p, 1) }.wrapping_as(u64)
+                has_acq = true
+                if (old_tf & TF_ABANDONED_BIT) == 0u64 {
+                    continue
+                }
+            }
             let ab_lock = unsafe { static_addr(g_zc_ab_lock) }
             zc_spin_acquire(ab_lock)
             let cur_tf = unsafe { atomic_load_raw(tf_p, 1) }.wrapping_as(u64)
             if (cur_tf & TF_ABANDONED_BIT) == 0u64 {
                 zc_spin_release(ab_lock)
+                old_tf = cur_tf
                 continue
             }
             let lf_addr = page.add_offset(TautSlabPageHdr.type.offset_of(local_free))

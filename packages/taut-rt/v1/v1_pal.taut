@@ -1,0 +1,367 @@
+// packages/taut-rt/v1/v1_pal.taut
+// Zero-Legacy Pure-Taut V1 Runtime Core PAL:
+//   - `V1Addr` (`usize`-backed nominal address, `S045` clean)
+//   - 128B & 64 KiB aligned OS allocation (`posix_memalign`)
+//   - POSIX pthreads (`pthread_create`/`join`/`mutex`/`cond`/`key`), `sched_yield`, `usleep`
+//   - macOS `kqueue`/`kevent`/`pipe`/`read`/`write`/`close` & `TASK_VM_INFO` (`phys_footprint`/`rss`)
+//   - Zero `std.os` / `std.net` imports (`H24` `arch_dag.txt` clean!)
+
+import std.ffi
+import std.mem
+import std.time
+
+@derive(Eq, Ord, Hash)
+pub type V1Addr = usize
+
+pub const V1_NULL V1Addr = V1Addr.from(0usize)
+
+@inline
+@mem.no_heap
+pub fn v1_null_cvoid() MutPtr[CVoid] {
+    0usize.as(MutPtr[CVoid])
+}
+
+@inline
+@mem.no_heap
+pub fn v1_null_const_cvoid() Ptr[CVoid] {
+    0usize.as(Ptr[CVoid])
+}
+
+impl V1Addr {
+    @inline
+    @mem.no_heap
+    pub fn from_cvoid(p MutPtr[CVoid]) V1Addr {
+        V1Addr.from(p.as(usize))
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) bool {
+        self.raw() == 0usize
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn add_off(self, delta int) V1Addr {
+        V1Addr.from(self.raw().wrapping_add(delta.wrapping_as(usize)))
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_mut_cvoid(self) MutPtr[CVoid] {
+        self.raw().as(MutPtr[CVoid])
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_mut_i64(self) MutPtr[int] {
+        self.raw().as(MutPtr[int])
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn as_mut_u32(self) MutPtr[u32] {
+        self.raw().as(MutPtr[u32])
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_i64(self) int {
+        unsafe { self.raw().as(MutPtr[int]).read() }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_i64(self, v int) {
+        unsafe { self.raw().as(MutPtr[int]).write(v) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_u32(self) u32 {
+        unsafe { self.raw().as(MutPtr[u32]).read() }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_u32(self, v u32) {
+        unsafe { self.raw().as(MutPtr[u32]).write(v) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_u64(self) u64 {
+        unsafe { self.raw().as(MutPtr[u64]).read() }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_u64(self, v u64) {
+        unsafe { self.raw().as(MutPtr[u64]).write(v) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn read_i32(self) i32 {
+        unsafe { self.raw().as(MutPtr[i32]).read() }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_i32(self, v i32) {
+        unsafe { self.raw().as(MutPtr[i32]).write(v) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_i16(self, v i16) {
+        unsafe { self.raw().as(MutPtr[i16]).write(v) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn write_u16(self, v u16) {
+        unsafe { self.raw().as(MutPtr[u16]).write(v) }
+    }
+
+    @mem.no_heap
+    pub fn free_raw(self) {
+        if !self.is_null() {
+            unsafe { free(self.as_mut_cvoid()) }
+        }
+    }
+
+    @mem.no_heap
+    pub fn mu_free(self) {
+        if !self.is_null() {
+            unsafe { discard pthread_mutex_destroy(self.as_mut_cvoid()) }
+            self.free_raw()
+        }
+    }
+
+    @mem.no_heap
+    pub fn mu_lock(self) {
+        if !self.is_null() {
+            unsafe { discard pthread_mutex_lock(self.as_mut_cvoid()) }
+        }
+    }
+
+    @mem.no_heap
+    pub fn mu_unlock(self) {
+        if !self.is_null() {
+            unsafe { discard pthread_mutex_unlock(self.as_mut_cvoid()) }
+        }
+    }
+
+    @mem.no_heap
+    pub fn cv_free(self) {
+        if !self.is_null() {
+            unsafe { discard pthread_cond_destroy(self.as_mut_cvoid()) }
+            self.free_raw()
+        }
+    }
+
+    @mem.no_heap
+    pub fn cv_wait(self, mu V1Addr) {
+        if !self.is_null() && !mu.is_null() {
+            unsafe { discard pthread_cond_wait(self.as_mut_cvoid(), mu.as_mut_cvoid()) }
+        }
+    }
+
+    @mem.no_heap
+    pub fn cv_signal(self) {
+        if !self.is_null() {
+            unsafe { discard pthread_cond_signal(self.as_mut_cvoid()) }
+        }
+    }
+
+    @mem.no_heap
+    pub fn cv_broadcast(self) {
+        if !self.is_null() {
+            unsafe { discard pthread_cond_broadcast(self.as_mut_cvoid()) }
+        }
+    }
+}
+
+@mem.no_heap
+extern "C" fn malloc(n usize) MutPtr[CVoid]
+@mem.no_heap
+extern "C" fn calloc(nmemb usize, size usize) MutPtr[CVoid]
+@mem.no_heap
+extern "C" fn free(p MutPtr[CVoid])
+@mem.no_heap
+extern "C" fn memset(dst MutPtr[CVoid], ch CInt, n usize) MutPtr[CVoid]
+@mem.no_heap
+extern "C" fn posix_memalign(memptr MutPtr[MutPtr[CVoid]], align usize, size usize) CInt
+@mem.no_heap
+pub extern "C" fn pthread_create(
+    out_tid MutPtr[u64],
+    attr Ptr[CVoid],
+    start Ptr[CVoid],
+    arg MutPtr[CVoid],
+) CInt
+@mem.no_heap
+pub extern "C" fn pthread_join(tid u64, out_ret MutPtr[MutPtr[CVoid]]) CInt
+@mem.no_heap
+extern "C" fn pthread_mutex_init(mu MutPtr[CVoid], attr Ptr[CVoid]) CInt
+@mem.no_heap
+extern "C" fn pthread_mutex_destroy(mu MutPtr[CVoid]) CInt
+@mem.no_heap
+extern "C" fn pthread_mutex_lock(mu MutPtr[CVoid]) CInt
+@mem.no_heap
+extern "C" fn pthread_mutex_unlock(mu MutPtr[CVoid]) CInt
+@mem.no_heap
+extern "C" fn pthread_cond_init(cv MutPtr[CVoid], attr Ptr[CVoid]) CInt
+@mem.no_heap
+extern "C" fn pthread_cond_destroy(cv MutPtr[CVoid]) CInt
+@mem.no_heap
+extern "C" fn pthread_cond_wait(cv MutPtr[CVoid], mu MutPtr[CVoid]) CInt
+@mem.no_heap
+extern "C" fn pthread_cond_signal(cv MutPtr[CVoid]) CInt
+@mem.no_heap
+extern "C" fn pthread_cond_broadcast(cv MutPtr[CVoid]) CInt
+@mem.no_heap
+extern "C" fn pthread_key_create(key MutPtr[u64], dtor Ptr[CVoid]) CInt
+@mem.no_heap
+extern "C" fn pthread_getspecific(key u64) MutPtr[CVoid]
+@mem.no_heap
+extern "C" fn pthread_setspecific(key u64, val Ptr[CVoid]) CInt
+@mem.no_heap
+extern "C" fn sched_yield() CInt
+@mem.no_heap
+extern "C" fn usleep(usec u32) CInt
+@mem.no_heap
+pub extern "C" fn pipe(fds MutPtr[i32]) CInt
+@mem.no_heap
+pub extern "C" fn read(fd CInt, buf MutPtr[CVoid], n usize) isize
+@mem.no_heap
+pub extern "C" fn write(fd CInt, buf Ptr[CVoid], n usize) isize
+@mem.no_heap
+pub extern "C" fn close(fd CInt) CInt
+
+@target(os = "macos")
+@mem.no_heap
+extern "C" fn kqueue() CInt
+@target(os = "macos")
+@mem.no_heap
+extern "C" fn kevent(
+    kq CInt,
+    changelist Ptr[CVoid],
+    nchanges CInt,
+    eventlist MutPtr[CVoid],
+    nevents CInt,
+    timeout Ptr[CVoid],
+) CInt
+@target(os = "macos")
+@mem.no_heap
+extern "C" fn mach_task_self() u32
+@target(os = "macos")
+@mem.no_heap
+extern "C" fn task_info(target u32, flavor CInt, out MutPtr[CVoid], count MutPtr[u32]) CInt
+@target(os = "macos")
+@mem.no_heap
+extern "C" fn clock_gettime_nsec_np(clock_id CInt) u64
+
+@target(os = "macos")
+@mem.no_heap
+pub fn v1_now_ns() int {
+    // CLOCK_UPTIME_RAW = 8 (24 MHz / 41.67 ns Apple Silicon hardware timer, zero 1us quantization!)
+    unsafe { clock_gettime_nsec_np(8i32) }.wrapping_as(int)
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn v1_now_ms() int {
+    v1_now_ns() / 1000000
+}
+
+@target(os = "linux")
+pub fn v1_now_ns() int {
+    time.monotonic_ns()
+}
+
+@target(os = "linux")
+pub fn v1_now_ms() int {
+    time.monotonic_ns() / 1000000
+}
+
+@mem.no_heap
+pub fn v1_alloc_zeroed(bytes int) V1Addr {
+    if bytes <= 0 { return V1_NULL }
+    V1Addr.from_cvoid(unsafe { calloc(1usize, bytes.wrapping_as(usize)) })
+}
+
+/// Allocates zeroed memory guaranteed aligned to `align` (must be power of 2 >= 8, e.g. 128 or 65536).
+@mem.no_heap
+pub fn v1_alloc_aligned(align int, bytes int) V1Addr {
+    if bytes <= 0 || align < 8 { return V1_NULL }
+    var out = v1_null_cvoid()
+    let rc = unsafe {
+        posix_memalign(MutPtr.of(out), align.wrapping_as(usize), bytes.wrapping_as(usize))
+    }
+    if rc != 0i32 || out.as(usize) == 0usize {
+        return V1_NULL
+    }
+    unsafe { discard memset(out, 0i32, bytes.wrapping_as(usize)) }
+    V1Addr.from_cvoid(out)
+}
+
+@mem.no_heap
+pub fn v1_mu_new() V1Addr {
+    let p = v1_alloc_zeroed(64)
+    if p.is_null() { return V1_NULL }
+    if unsafe { pthread_mutex_init(p.as_mut_cvoid(), v1_null_const_cvoid()) } != 0i32 {
+        p.free_raw()
+        return V1_NULL
+    }
+    p
+}
+
+@mem.no_heap
+pub fn v1_cv_new() V1Addr {
+    let p = v1_alloc_zeroed(64)
+    if p.is_null() { return V1_NULL }
+    if unsafe { pthread_cond_init(p.as_mut_cvoid(), v1_null_const_cvoid()) } != 0i32 {
+        p.free_raw()
+        return V1_NULL
+    }
+    p
+}
+
+@mem.no_heap
+pub fn v1_yield() {
+    unsafe { discard sched_yield() }
+}
+
+@mem.no_heap
+pub fn v1_sleep_us(us int) {
+    if us > 0 {
+        unsafe { discard usleep(us.wrapping_as(u32)) }
+    }
+}
+
+/// Returns current process physical footprint (`phys_footprint`) in bytes on macOS (`TASK_VM_INFO`).
+@target(os = "macos")
+@mem.no_heap
+pub fn v1_phys_footprint_bytes() int {
+    let buf = v1_alloc_zeroed(384)
+    if buf.is_null() { return 0 }
+    var cnt u32 = 93u32
+    let rc = unsafe { task_info(mach_task_self(), 22i32, buf.as_mut_cvoid(), MutPtr.of(cnt)) }
+    let fp = if rc == 0i32 { buf.add_off(144).read_u64().wrapping_as(int) } else { 0 }
+    buf.free_raw()
+    fp
+}
+
+/// Returns current process resident size (`resident_size`) in bytes on macOS (`TASK_VM_INFO`).
+@target(os = "macos")
+@mem.no_heap
+pub fn v1_rss_bytes() int {
+    let buf = v1_alloc_zeroed(384)
+    if buf.is_null() { return 0 }
+    var cnt u32 = 93u32
+    let rc = unsafe { task_info(mach_task_self(), 22i32, buf.as_mut_cvoid(), MutPtr.of(cnt)) }
+    let rss = if rc == 0i32 { buf.add_off(16).read_u64().wrapping_as(int) } else { 0 }
+    buf.free_raw()
+    rss
+}

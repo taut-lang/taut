@@ -356,26 +356,7 @@ fn pal_thread_hw_concurrency() int {
     if n > 0 { n } else { 1 }
 }
 
-@target(os = "macos")
-fn pal_reactor_wait_raw(rfd PalReactorId, out_ptr MutPtr[int], cap int, timeout_ms int) int {
-    if !rfd.is_valid_posix() || (out_ptr.as(int)) == 0 || cap < 1 { return 0 }
-    let c = if cap > 64 { 64 } else { cap }
-    let evs = unsafe { malloc((c * 32).as(usize)) }
-    if (evs.as(int)) == 0 { return 0 }
-    let ms = if timeout_ms < 0 { 0 } else { timeout_ms }
-    var ts = PalTimespec16 { sec = ms / 1000, nsec = (ms % 1000) * 1000000 }
-    let tsp = if timeout_ms < 0 { 0.as(Ptr[CVoid]) } else { mut_ptr_of(ts).as(Ptr[CVoid]) }
-    let nr = unsafe { kevent(rfd.raw().as!(i32), 0.as(Ptr[CVoid]), 0i32, evs, c.as(i32), tsp).as(int) }
-    let n = if nr <= 0 { 0 } else if nr > c { c } else { nr }
-    var i = 0
-    while i < n {
-        let tok = unsafe { ptr_read(((evs.as(int)) + i * 32 + 24).as(Ptr[int])) }
-        unsafe { ptr_write((out_ptr.as(int) + i * 8).as(MutPtr[int]), tok) }
-        i = i + 1
-    }
-    unsafe { free(evs) }
-    n
-}
+// (`pal_reactor_wait_raw` for macOS/Linux/Windows now lives in `pal_reactor_v1.taut`)
 
 @target(os = "macos")
 fn pal_sys_exec_args(prog PalObjPtr, args_list PalObjPtr) PalObjPtr {
@@ -712,28 +693,7 @@ fn pal_thread_hw_concurrency() int {
     if n > 0 { n } else { 1 }
 }
 
-@target(os = "linux")
-fn pal_reactor_wait_raw(rfd PalReactorId, out_ptr MutPtr[int], cap int, timeout_ms int) int {
-    if !rfd.is_valid_posix() || (out_ptr.as(int)) == 0 || cap < 1 { return 0 }
-    let c = if cap > 64 { 64 } else { cap }
-    let packed = linux_epoll_is_packed()
-    let stride = if packed { 12 } else { 16 }
-    let doff = if packed { 4 } else { 8 }
-    let evs = unsafe { malloc((c * stride).as(usize)) }
-    if (evs.as(int)) == 0 { return 0 }
-    let nr = unsafe { epoll_wait(rfd.raw().as!(i32), evs, c.as(i32), timeout_ms.as!(i32)).as(int) }
-    let n = if nr <= 0 { 0 } else if nr > c { c } else { nr }
-    var i = 0
-    while i < n {
-        let e = (evs.as(int)) + i * stride
-        let lo = unsafe { ptr_read((e + doff).as(Ptr[u32])).as(int) }
-        let hi = unsafe { ptr_read((e + doff + 4).as(Ptr[u32])).as(int) }
-        unsafe { ptr_write((out_ptr.as(int) + i * 8).as(MutPtr[int]), lo | (hi << 32)) }
-        i = i + 1
-    }
-    unsafe { free(evs) }
-    n
-}
+// (`pal_reactor_wait_raw` for Linux lives in `pal_reactor_v1.taut`)
 
 @target(os = "linux")
 fn pal_sys_exec_args(prog PalObjPtr, args_list PalObjPtr) PalObjPtr {
@@ -1086,32 +1046,7 @@ fn pal_thread_hw_concurrency() int {
     if n > 0 { n } else { 1 }
 }
 
-@target(os = "windows")
-fn pal_reactor_wait_raw(rfd PalReactorId, out_ptr MutPtr[int], cap int, timeout_ms int) int {
-    if !rfd.is_valid_win() || (out_ptr.as(int)) == 0 || cap < 1 { return 0 }
-    let rfd_raw = rfd.raw()
-    let cnt = unsafe { ptr_read((rfd_raw + 24576).as(Ptr[int])) }
-    if cnt <= 0 {
-        if timeout_ms > 0 { pal_os_sleep_ms(timeout_ms) }
-        return 0
-    }
-    let f = win_ws2_fn(19)
-    if f == 0 { return 0 }
-    let r = unsafe { (c_call_ptr(f, rfd_raw, cnt, timeout_ms).wrapping_as(i32)).as(int) }
-    if r <= 0 { return 0 }
-    var n = 0
-    var i = 0
-    while i < cnt && n < cap {
-        let re = unsafe { ptr_read((rfd_raw + i * 16 + 10).as(Ptr[i16])).as(int) }
-        if re != 0 {
-            let tok = unsafe { ptr_read((rfd_raw + 16384 + i * 8).as(Ptr[int])) }
-            unsafe { ptr_write((out_ptr.as(int) + n * 8).as(MutPtr[int]), tok) }
-            n = n + 1
-        }
-        i = i + 1
-    }
-    n
-}
+// (`pal_reactor_wait_raw` for Windows lives in `pal_reactor_v1.taut`)
 
 @target(os = "windows")
 fn win_drain_pipe_worker(ctx MutPtr[CVoid]) int {

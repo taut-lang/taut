@@ -1,0 +1,376 @@
+// packages/taut-rt/sync/m_region.taut
+// Taut 1.0 V1 `RegionDesc`, Lazy Geometric Chunks, Atomic `FixedBuf` + `dtor_list` Commit/Rollback,
+// `mark`/`rewind` Ownership Verification, and Single-Pointer `M.active_region` Dispatch Guards.
+//
+// Faithfully implements `packages/taut-rt/proofs/v1_model/{m_region_nesting_and_fixedbuf,
+// long_park_reclaim_and_region_safety}.taut`:
+//   - Lazy initialization: `cur = end = head_chunk = 0` (`0 B` / `0` chunks preallocated!).
+//   - Stable-address geometric chunk growth: `512 -> 1024 -> 2048 -> ... -> 65536` B;
+//     chunks link via `prev` and are NEVER `realloc`ed -> existing borrowed views stay valid!
+//   - `@mem.no_heap` `FixedBuf` atomic object + `dtor_list` commit/rollback:
+//     if object fits but 24B `dtor_list` node does NOT fit, restores `cur = saved_cur` AND runs
+//     `dtor_fn(obj)` EXACTLY ONCE with ZERO hidden heap fallback!
+//   - `mark`/`rewind` verifies `mark.region_id == self.region_id` & `active_borrows == 0`,
+//     runs LIFO `dtor_list` FIRST, then O(1) cursor reset (same chunk) or O(#chunks) chunk free.
+//   - Single-pointer `M.active_region` save-null-restore across worker dispatch, `join` work-helping,
+//     inline sync-closure `join` fast path, cooperative `yield`, and FFI callback re-entry.
+
+import std.ffi
+import std.mem
+import std.verify
+
+@ffi.repr(u32)
+pub enum V1RegionPolicy {
+    HeapGeometric = 0
+    FixedBufFailClosed = 1
+    FixedBufTrap = 2
+}
+
+const REG_CHUNK_HDR_BYTES int = 24 // +0 prev, +8 cap, +16 end_addr
+const REG_DTOR_NODE_BYTES int = 24 // +0 prev, +8 dtor_fn, +16 obj_ptr
+const REG_INITIAL_CHUNK_CAP int = 512
+const REG_MAX_CHUNK_CAP int = 65536
+
+@static_global var g_v1_next_region_id int = 1
+@static_global var g_v1_implicit_region_chunks int = 0
+
+@mem.no_heap
+fn v1_next_region_id() int {
+    unsafe { atomic_fetch_add_raw(static_addr(g_v1_next_region_id), 1, 0) }
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn v1_reg_align_up(addr int, align int) int
+    requires 1 <= align && align <= 64
+{
+    let mask = align - 1
+    (addr.wrapping_add(mask)) & (0.wrapping_sub(align))
+}
+
+@mem.no_heap
+@verify.checkfree
+pub pure fn v1_reg_next_chunk_cap(cur_cap int) int
+    ensures REG_INITIAL_CHUNK_CAP <= result && result <= REG_MAX_CHUNK_CAP
+{
+    if cur_cap < REG_INITIAL_CHUNK_CAP {
+        REG_INITIAL_CHUNK_CAP
+    } else if cur_cap >= REG_MAX_CHUNK_CAP / 2 {
+        REG_MAX_CHUNK_CAP
+    } else {
+        cur_cap * 2
+    }
+}
+
+/// Captured region rewind mark carrying owning `region_id` for fail-closed ownership verification.
+@ffi.repr(C)
+pub record V1RegionMark {
+    pub region_id       int
+    pub saved_chunk     int
+    pub saved_cur       int
+    pub saved_dtor_head int
+}
+
+impl V1RegionMark {
+    @mem.no_heap
+    pub pure fn is_owned_by(self, region_id int) bool {
+        self.region_id != 0 && self.region_id == region_id
+    }
+}
+
+/// Stack-allocated or caller-owned region descriptor pointed to by `M.active_region`.
+/// Opening a lazy region allocates `0 B` / `0` chunks until the first allocation!
+@ffi.repr(C)
+pub record V1RegionDesc {
+    pub cur            int
+    pub end            int
+    pub head_chunk     int
+    pub dtor_head      int
+    pub region_id      int
+    pub next_chunk_cap int
+    pub policy         u32
+    pub chunk_count    u32
+    pub active_borrows u32
+    pub is_implicit    u32
+    pub fixed_base     int
+    pub fixed_cap      int
+}
+
+impl V1RegionDesc {
+    /// Opens an empty lazy heap region (`0 B` / `0` chunks preallocated!).
+    @mem.no_heap
+    pub fn new_lazy(is_implicit bool) V1RegionDesc {
+        V1RegionDesc {
+            cur = 0,
+            end = 0,
+            head_chunk = 0,
+            dtor_head = 0,
+            region_id = v1_next_region_id(),
+            next_chunk_cap = REG_INITIAL_CHUNK_CAP,
+            policy = V1RegionPolicy.HeapGeometric.tag(),
+            chunk_count = 0u32,
+            active_borrows = 0u32,
+            is_implicit = if is_implicit { 1u32 } else { 0u32 },
+            fixed_base = 0,
+            fixed_cap = 0,
+        }
+    }
+
+    /// Opens a `@mem.no_heap` `FixedBuf` region over caller-owned `[buf_addr, buf_addr + buf_len)`.
+    @mem.no_heap
+    pub fn new_fixed_buf(buf_addr SyncAddr, buf_len int, trap_on_oom bool) V1RegionDesc {
+        let base = buf_addr.raw()
+        let clamped_len = if base != 0 && buf_len > 0 { buf_len } else { 0 }
+        let pol = if trap_on_oom {
+            V1RegionPolicy.FixedBufTrap.tag()
+        } else {
+            V1RegionPolicy.FixedBufFailClosed.tag()
+        }
+        V1RegionDesc {
+            cur = base,
+            end = base + clamped_len,
+            head_chunk = 0,
+            dtor_head = 0,
+            region_id = v1_next_region_id(),
+            next_chunk_cap = 0,
+            policy = pol,
+            chunk_count = 0u32,
+            active_borrows = 0u32,
+            is_implicit = 0u32,
+            fixed_base = base,
+            fixed_cap = clamped_len,
+        }
+    }
+
+    @mem.no_heap
+    pub fn chunks_allocated(self) int {
+        self.chunk_count.as(int)
+    }
+
+    @mem.no_heap
+    pub fn mark(self) V1RegionMark {
+        V1RegionMark {
+            region_id = self.region_id,
+            saved_chunk = self.head_chunk,
+            saved_cur = self.cur,
+            saved_dtor_head = self.dtor_head,
+        }
+    }
+
+    @mem.no_heap
+    pub fn borrow_enter(inout self) {
+        self.active_borrows = self.active_borrows.wrapping_add(1u32)
+    }
+
+    @mem.no_heap
+    pub fn borrow_exit(inout self) {
+        if self.active_borrows > 0u32 {
+            self.active_borrows = self.active_borrows.wrapping_sub(1u32)
+        }
+    }
+
+    @mem.no_heap
+    fn try_bump_fast(inout self, size int, align int) SyncAddr
+        requires 1 <= align && align <= 64
+    {
+        if self.cur == 0 || size < 0 { return NULL_SYNC_ADDR }
+        let aligned = v1_reg_align_up(self.cur, align)
+        if aligned < self.cur || aligned > self.end || size > self.end - aligned {
+            return NULL_SYNC_ADDR
+        }
+        self.cur = aligned + size
+        SyncAddr.from(aligned)
+    }
+
+    /// Allocates aligned raw bytes; grows via stable-address geometric chunks on `HeapGeometric`,
+    /// or fails closed (`NULL_SYNC_ADDR`, zero heap fallback!) on `FixedBuf`.
+    @mem.no_heap
+    pub fn try_alloc_raw(inout self, size int, req_align int) SyncAddr {
+        let align = if req_align == 64 {
+            64
+        } else if req_align == 32 {
+            32
+        } else if req_align == 16 {
+            16
+        } else if req_align == 8 {
+            8
+        } else if req_align == 4 {
+            4
+        } else if req_align == 2 {
+            2
+        } else {
+            1
+        }
+        let fast = self.try_bump_fast(size, align)
+        if !fast.is_null() { return fast }
+        if self.policy != V1RegionPolicy.HeapGeometric.tag() {
+            // FixedBuf: strictly `@mem.no_heap`, NEVER silently falls back to malloc!
+            return NULL_SYNC_ADDR
+        }
+        let min_payload = size + align
+        let cap_pick = if min_payload > self.next_chunk_cap { min_payload } else { self.next_chunk_cap }
+        let total = REG_CHUNK_HDR_BYTES + cap_pick
+        let raw = unsafe { malloc(total.as!(usize)).as(int) }
+        if raw == 0 { return NULL_SYNC_ADDR }
+        let chunk = SyncAddr.from(raw)
+        let data_start = raw + REG_CHUNK_HDR_BYTES
+        let data_end = raw + total
+        chunk.wr(self.head_chunk)
+        chunk.offset(8).wr(cap_pick)
+        chunk.offset(16).wr(data_end)
+        self.head_chunk = raw
+        self.cur = data_start
+        self.end = data_end
+        self.chunk_count = self.chunk_count.wrapping_add(1u32)
+        self.next_chunk_cap = v1_reg_next_chunk_cap(self.next_chunk_cap)
+        if self.is_implicit != 0u32 {
+            unsafe { discard atomic_fetch_add_raw(static_addr(g_v1_implicit_region_chunks), 1, 0) }
+        }
+        self.try_bump_fast(size, align)
+    }
+
+    /// Atomic `object + dtor_list` commit/rollback (`m_region_nesting_and_fixedbuf.taut`):
+    ///   1. Allocates object storage and invokes `init_fn(obj, init_ctx)` (if non-zero).
+    ///   2. Allocates 24B `RegionDtorNode` strictly from the SAME region / `FixedBuf` (0 hidden heap!).
+    ///   3. If `dtor_list` node fits -> links onto `dtor_head` and commits.
+    ///   4. If `dtor_list` node OOMs -> rolls back `cur`/`head_chunk`, invokes `dtor_fn(obj)`
+    ///      EXACTLY ONCE, and returns `NULL_SYNC_ADDR`!
+    pub fn try_alloc_with_dtor(
+        inout self,
+        size int,
+        align int,
+        init_fn int,
+        init_ctx int,
+        dtor_fn int,
+    ) SyncAddr {
+        let saved_cur = self.cur
+        let saved_end = self.end
+        let saved_chunk = self.head_chunk
+        let obj = self.try_alloc_raw(size, align)
+        if obj.is_null() { return NULL_SYNC_ADDR }
+        if init_fn != 0 {
+            discard unsafe { c_call_ptr(init_fn.as(Ptr[CVoid]), obj.raw(), init_ctx) }
+        }
+        if dtor_fn == 0 {
+            return obj
+        }
+        let node = self.try_alloc_raw(REG_DTOR_NODE_BYTES, 8)
+        if node.is_null() {
+            // ATOMIC ROLLBACK: clean up initialized object exact-once, then restore cursor & chunks!
+            discard unsafe { c_call_ptr(dtor_fn.as(Ptr[CVoid]), obj.raw()) }
+            var c = self.head_chunk
+            while c != 0 && c != saved_chunk {
+                let prev = SyncAddr.from(c).rd()
+                unsafe { free(c.as(MutPtr[CVoid])) }
+                c = prev
+            }
+            self.head_chunk = saved_chunk
+            self.cur = saved_cur
+            self.end = saved_end
+            return NULL_SYNC_ADDR
+        }
+        node.wr(self.dtor_head)
+        node.offset(8).wr(dtor_fn)
+        node.offset(16).wr(obj.raw())
+        self.dtor_head = node.raw()
+        obj
+    }
+
+    /// Rewinds region to `mk` with fail-closed mark-ownership & active-borrow verification:
+    ///   1. Rejects foreign marks (`mk.region_id != self.region_id`) or active borrows (`active_borrows != 0`).
+    ///   2. Runs LIFO `dtor_list` back to `mk.saved_dtor_head` FIRST (while storage is still live!).
+    ///   3. Same chunk -> O(1) cursor reset; cross-chunk -> O(#chunks) chunk chain release.
+    pub fn rewind(inout self, mk V1RegionMark) bool {
+        if !mk.is_owned_by(self.region_id) || self.active_borrows != 0u32 {
+            return false
+        }
+        var d = self.dtor_head
+        while d != 0 && d != mk.saved_dtor_head {
+            let dp = SyncAddr.from(d)
+            let prev_d = dp.rd()
+            let dtor_fn = dp.offset(8).rd()
+            let obj_ptr = dp.offset(16).rd()
+            if dtor_fn != 0 {
+                discard unsafe { c_call_ptr(dtor_fn.as(Ptr[CVoid]), obj_ptr) }
+            }
+            d = prev_d
+        }
+        self.dtor_head = mk.saved_dtor_head
+        if self.head_chunk == mk.saved_chunk {
+            self.cur = mk.saved_cur
+            return true
+        }
+        var c = self.head_chunk
+        while c != 0 && c != mk.saved_chunk {
+            let prev_c = SyncAddr.from(c).rd()
+            unsafe { free(c.as(MutPtr[CVoid])) }
+            c = prev_c
+        }
+        self.head_chunk = mk.saved_chunk
+        self.cur = mk.saved_cur
+        if mk.saved_chunk != 0 {
+            self.end = SyncAddr.from(mk.saved_chunk).offset(16).rd()
+        } else if self.policy != V1RegionPolicy.HeapGeometric.tag() {
+            self.end = self.fixed_base + self.fixed_cap
+        } else {
+            self.end = 0
+        }
+        true
+    }
+
+    /// Runs all remaining LIFO destructors and frees all heap chunks (0 free for `FixedBuf`).
+    pub fn close(inout self) {
+        let base_mk = V1RegionMark {
+            region_id = self.region_id,
+            saved_chunk = 0,
+            saved_cur = if self.policy != V1RegionPolicy.HeapGeometric.tag() { self.fixed_base } else { 0 },
+            saved_dtor_head = 0,
+        }
+        self.active_borrows = 0u32
+        discard self.rewind(base_mk)
+    }
+}
+
+// =========================================================================
+// Single-Pointer `M.active_region` Save-Null-Restore Dispatch & FFI Guards
+// =========================================================================
+
+impl SyncAddr {
+    @inline
+    @mem.no_heap
+    pub fn region_guard_enter(self) int {
+        if self.is_null() { return 0 }
+        let slot = self.offset(V1MOff.ActiveRegion.off())
+        let saved = slot.rd()
+        slot.wr(0)
+        saved
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn region_guard_exit(self, saved int) {
+        if !self.is_null() {
+            self.offset(V1MOff.ActiveRegion.off()).wr(saved)
+        }
+    }
+}
+
+/// FFI callback re-entry guard (`m_region_nesting_and_fixedbuf.taut`):
+/// saves & clears `M.active_region` before entering a Taut callback invoked from C.
+@mem.no_heap
+@ffi.export("taut_rt_ffi_reentry_enter")
+pub fn rt_ffi_reentry_enter() int {
+    mn_tls_get_m().region_guard_enter()
+}
+
+@mem.no_heap
+@ffi.export("taut_rt_ffi_reentry_exit")
+pub fn rt_ffi_reentry_exit(saved_region int) {
+    mn_tls_get_m().region_guard_exit(saved_region)
+}
+
+@mem.no_heap
+@ffi.export("taut_v1_implicit_region_chunks_abi")
+pub fn rt_v1_implicit_region_chunks_abi() int {
+    unsafe { atomic_load_raw(static_addr(g_v1_implicit_region_chunks), 1) }
+}

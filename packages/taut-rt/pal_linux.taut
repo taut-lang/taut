@@ -1002,121 +1002,13 @@ fn pal_net_connect_nb(fd PalSockFd, sa Ptr[u8], slen int, out_inprog MutPtr[int]
     }
 }
 
-// --- Cross-OS Event Reactor (`epoll`, handles 12B packed x86_64 vs 16B aligned arm64/riscv64) ---
-
-@target(os = "linux")
-extern "C" fn epoll_ctl(epfd CInt, op CInt, fd CInt, ev MutPtr[CVoid]) CInt
-
-@target(os = "linux")
-extern "C" fn epoll_wait(epfd CInt, evs MutPtr[CVoid], maxevents CInt, timeout CInt) CInt
+// --- Cross-OS Event Reactor (`epoll` per-fd R/W coexistence lives in `pal_reactor_v1.taut`) ---
 
 @target(os = "linux")
 @inline
 @mem.no_heap
 fn linux_epoll_is_packed() bool {
     linux_is_x86_64()
-}
-
-@target(os = "linux")
-@ffi.repr(C)
-record LinuxEpollEvent16 {
-    w0 int,
-    w1 int,
-}
-
-@target(os = "linux")
-@mem.no_heap
-pub fn pal_reactor_new() PalReactorId {
-    // SYS_epoll_create1(EPOLL_CLOEXEC=0x80000=524288): x86_64=291, aarch64=20
-    PalReactorId.from(linux_syscall1(linux_sys_nr(291, 20), 524288))
-}
-
-@target(os = "linux")
-@mem.no_heap
-fn linux_reactor_add_into(ep MutPtr[u8], rfd PalReactorId, fd PalSockFd, mask int, token int) int {
-    let packed = linux_epoll_is_packed()
-    let data_off = if packed { 4 } else { 8 }
-    // EPOLLIN=1, EPOLLRDHUP=8192, EPOLLOUT=4
-    var ev_bits = 0
-    if (mask & 1) != 0 { ev_bits = ev_bits | 8193 }
-    if (mask & 2) != 0 { ev_bits = ev_bits | 4 }
-    unsafe {
-        ptr_write(ep.as(MutPtr[u32]), ev_bits.as(u32))
-        ptr_write((ep.as(int) + data_off).as(MutPtr[u32]), (token & 4294967295).as(u32))
-        ptr_write((ep.as(int) + data_off + 4).as(MutPtr[u32]), ((token >> 32) & 4294967295).as(u32))
-        if epoll_ctl(rfd.raw().as!(i32), 1i32, fd.as_cint(), ep.as(MutPtr[CVoid])) == 0i32 { return 1 }
-        if pal_errno() == 17i32 { // EEXIST -> EPOLL_CTL_MOD(3)
-            if epoll_ctl(rfd.raw().as!(i32), 3i32, fd.as_cint(), ep.as(MutPtr[CVoid])) == 0i32 { return 1 }
-        }
-    }
-    0
-}
-
-@target(os = "linux")
-fn pal_reactor_add(rfd PalReactorId, fd PalSockFd, mask int, token int) int {
-    var ev = LinuxEpollEvent16 { w0 = 0, w1 = 0 }
-    linux_reactor_add_into(mut_ptr_of(ev).as(MutPtr[u8]), rfd, fd, mask, token)
-}
-
-@target(os = "linux")
-@mem.no_heap
-fn pal_reactor_del(rfd PalReactorId, fd PalSockFd) int {
-    unsafe { discard epoll_ctl(rfd.raw().as!(i32), 2i32, fd.as_cint(), 0.as(MutPtr[CVoid])) }
-    1
-}
-
-@target(os = "linux")
-fn pal_reactor_wait(rfd PalReactorId, timeout_ms int, cap int) int {
-    let packed = linux_epoll_is_packed()
-    let stride = if packed { 12 } else { 16 }
-    let data_off = if packed { 4 } else { 8 }
-    let evs = unsafe { malloc((cap * stride).as!(usize)) }
-    if (evs.as(int)) == 0 {
-        return unsafe { taut_rc_alloc_raw_abi(4, 0isize, 1) }.raw()
-    }
-    let deadline_ns = if timeout_ms > 0 { pal_time_now_ns() + timeout_ms * 1000000 } else { 0 }
-    var n = 0
-    while true {
-        var wait_ms = timeout_ms
-        if timeout_ms > 0 {
-            let rem_ns = deadline_ns - pal_time_now_ns()
-            if rem_ns <= 0 {
-                n = 0
-                break
-            }
-            wait_ms = (rem_ns + 999999) / 1000000
-            if wait_ms > 2147483647 { wait_ms = 2147483647 }
-        }
-        n = unsafe { epoll_wait(rfd.raw().as!(i32), evs, cap.as!(i32), wait_ms.as!(i32)).as(int) }
-        if n < 0 && pal_errno() == 4i32 { continue }
-        if n < 0 { n = 0 }
-        break
-    }
-    let list_cap = if n > 0 { n } else { 1 }
-    let list = unsafe { taut_rc_alloc_raw_abi(4, n.as!(isize), list_cap) }.raw()
-    var i = 0
-    while i < n {
-        let off = evs.as(int) + i * stride
-        let bits = unsafe { ptr_read(off.as(Ptr[u32])).as(int) }
-        let lo = unsafe { ptr_read((off + data_off).as(Ptr[u32])).as(int) }
-        let hi = unsafe { ptr_read((off + data_off + 4).as(Ptr[u32])).as(int) }
-        let tok = (hi << 32) | (lo & 4294967295)
-        var rev = 0
-        if (bits & 1) != 0 { rev = rev | 1 }   // EPOLLIN
-        if (bits & 4) != 0 { rev = rev | 2 }   // EPOLLOUT
-        if (bits & 24) != 0 { rev = rev | 4 }  // EPOLLERR(8) | EPOLLHUP(16)
-        unsafe { ptr_write((list + 40 + i * 8).as(MutPtr[int]), (tok << 8) | rev) }
-        i += 1
-    }
-    unsafe { free(evs) }
-    list
-}
-
-@target(os = "linux")
-@mem.no_heap
-fn pal_reactor_close(rfd PalReactorId) int {
-    if rfd.is_valid_posix() { discard pal_close_fd(rfd.raw().as!(i32)) }
-    0
 }
 
 @target(os = "linux")

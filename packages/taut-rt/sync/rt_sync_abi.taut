@@ -55,6 +55,8 @@ extern "C" fn taut_reactor_add(rfd int, fd int, mask int, token int) int
 @mem.no_heap
 extern "C" fn taut_reactor_del(rfd int, fd int) int
 @mem.no_heap
+extern "C" fn taut_reactor_del_dir(rfd int, fd int, is_write int, expected_tok int) int
+@mem.no_heap
 extern "C" fn taut_reactor_wait_raw_abi(rfd int, out_ptr SyncAddr, cap isize, timeout_ms int) int
 @mem.no_heap
 extern "C" fn taut_net_dns_lookup(host_text SyncObjPtr) SyncObjPtr

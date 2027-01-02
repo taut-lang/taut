@@ -1,0 +1,219 @@
+// packages/taut-rt/bench_v1/bench_poller_e2e.taut
+// Suite (b): End-to-End Poller Lock-Hold & Wakeup Latency Under Concurrent Cancel, Timeout & Stale Events.
+// Runs a real macOS `kqueue` poller thread with real `pipe()` fds while a concurrent stressor
+// OS thread fires concurrent cancels, short timeouts, and stale `wait_token` injections!
+
+import std.ffi
+import std.io
+import taut_rt_v1
+
+@static_global var g_b_double_wakes int = 0
+
+fn bench_poller_cb(task_raw int, kind int) int {
+    let slot = taut_rt_v1.V1Addr.from(task_raw.wrapping_as(usize))
+    let prev = unsafe { atomic_fetch_add_raw(slot.as_mut_i64(), 1, 3) }
+    if prev != 0 {
+        unsafe { discard atomic_fetch_add_raw(static_addr(g_b_double_wakes), 1, 3) }
+    }
+    0
+}
+
+// Stressor arg (40 bytes):
+//   +0  poller_state_addr
+//   +8  cancel_pipes_base (16 * 8B: r(i32), w(i32))
+//   +16 timeout_pipes_base (16 * 8B)
+//   +24 cancel_tasks_base (16 * 8B)
+//   +32 stop_flag (atomic int*)
+fn bench_poller_stressor(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
+    let arg = taut_rt_v1.V1Addr.from_cvoid(raw_arg)
+    let poller = taut_rt_v1.V1Poller { state = taut_rt_v1.V1Addr.from(arg.read_i64().wrapping_as(usize)) }
+    let c_pipes = taut_rt_v1.V1Addr.from(arg.add_off(8).read_i64().wrapping_as(usize))
+    let t_pipes = taut_rt_v1.V1Addr.from(arg.add_off(16).read_i64().wrapping_as(usize))
+    let c_tasks = taut_rt_v1.V1Addr.from(arg.add_off(24).read_i64().wrapping_as(usize))
+    let stop_p = taut_rt_v1.V1Addr.from(arg.add_off(32).read_i64().wrapping_as(usize)).as_mut_i64()
+
+    var byte u8 = 7u8
+    var drain u8 = 0u8
+    var iter = 0
+    while unsafe { atomic_load_raw(stop_p, 1) } == 0 {
+        let idx = iter & 15
+        let rfd = c_pipes.add_off(idx * 8).read_i32()
+        let wfd = c_pipes.add_off(idx * 8 + 4).read_i32()
+        let task = c_tasks.add_off(idx * 8)
+        task.write_i64(0)
+        // 1. Register + race cancel + post-cancel stale write + explicit stale injection
+        let tok = poller.register_fd_wait(task, rfd, 0, 5000, taut_rt_v1.v1_now_ns())
+        if tok > 0 {
+            if (iter & 1) == 0 {
+                discard poller.cancel_wait(tok)
+                unsafe { discard taut_rt_v1.write(wfd, MutPtr.of(byte).as(Ptr[CVoid]), 1usize) }
+                discard poller.inject_stale_token(tok)
+                unsafe { discard taut_rt_v1.read(rfd, MutPtr.of(drain).as(MutPtr[CVoid]), 1usize) }
+            } else {
+                // Race write + cancel concurrently!
+                unsafe { discard taut_rt_v1.write(wfd, MutPtr.of(byte).as(Ptr[CVoid]), 1usize) }
+                discard poller.cancel_wait(tok)
+                while unsafe { atomic_load_raw(task.as_mut_i64(), 1) } == 0 {
+                    taut_rt_v1.v1_yield()
+                }
+                discard poller.inject_stale_token(tok)
+                unsafe { discard taut_rt_v1.read(rfd, MutPtr.of(drain).as(MutPtr[CVoid]), 1usize) }
+            }
+        }
+        // Nonstop rapid cancel + race + stale-token injection (zero sleeps!)
+        iter += 1
+    }
+    taut_rt_v1.v1_null_cvoid()
+}
+
+// Dedicated concurrent timeout stressor (fires 16 simultaneous 5ms timeouts in waves!)
+fn bench_poller_timeout_stressor(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
+    let arg = taut_rt_v1.V1Addr.from_cvoid(raw_arg)
+    let poller = taut_rt_v1.V1Poller { state = taut_rt_v1.V1Addr.from(arg.read_i64().wrapping_as(usize)) }
+    let t_pipes = taut_rt_v1.V1Addr.from(arg.add_off(16).read_i64().wrapping_as(usize))
+    let stop_p = taut_rt_v1.V1Addr.from(arg.add_off(32).read_i64().wrapping_as(usize)).as_mut_i64()
+    let slots = taut_rt_v1.v1_alloc_zeroed(16 * 8)
+    let toks = taut_rt_v1.v1_alloc_zeroed(16 * 8)
+    while unsafe { atomic_load_raw(stop_p, 1) } == 0 {
+        for i in 0..16 {
+            slots.add_off(i * 8).write_i64(0)
+            let trfd = t_pipes.add_off(i * 8).read_i32()
+            let tk = poller.register_fd_wait(slots.add_off(i * 8), trfd, 0, 5, taut_rt_v1.v1_now_ns())
+            toks.add_off(i * 8).write_i64(tk)
+        }
+        // Wait for all 16 timeouts to fire (or stop requested)
+        var done = 0
+        while done < 16 && unsafe { atomic_load_raw(stop_p, 1) } == 0 {
+            done = 0
+            for i in 0..16 {
+                if unsafe { atomic_load_raw(slots.add_off(i * 8).as_mut_i64(), 1) } != 0 {
+                    done += 1
+                }
+            }
+            if done < 16 { taut_rt_v1.v1_sleep_us(500) }
+        }
+        for i in 0..16 {
+            if unsafe { atomic_load_raw(slots.add_off(i * 8).as_mut_i64(), 1) } == 0 {
+                let tk = toks.add_off(i * 8).read_i64()
+                if tk > 0 { discard poller.cancel_wait(tk) }
+            }
+        }
+    }
+    toks.free_raw()
+    slots.free_raw()
+    taut_rt_v1.v1_null_cvoid()
+}
+
+pub fn run_suite_b_poller_e2e() {
+    io.println("=== Suite (b): End-to-End Live kqueue Poller Under Concurrent Cancel, Timeout & Stale Events ===")
+    unsafe { static_addr(g_b_double_wakes).write(0) }
+    let max_samples = 32768
+    let cb = unsafe { c_fn_ptr(bench_poller_cb) }
+    let poller = taut_rt_v1.V1Poller.start(1024, max_samples, cb)
+
+    // Create 16 ready pipes, 16 cancel-race pipes, 16 timeout pipes
+    let r_pipes = taut_rt_v1.v1_alloc_zeroed(16 * 8)
+    let c_pipes = taut_rt_v1.v1_alloc_zeroed(16 * 8)
+    let t_pipes = taut_rt_v1.v1_alloc_zeroed(16 * 8)
+    for i in 0..16 {
+        unsafe {
+            discard taut_rt_v1.pipe(r_pipes.add_off(i * 8).raw().as(MutPtr[i32]))
+            discard taut_rt_v1.pipe(c_pipes.add_off(i * 8).raw().as(MutPtr[i32]))
+            discard taut_rt_v1.pipe(t_pipes.add_off(i * 8).raw().as(MutPtr[i32]))
+        }
+    }
+    let r_tasks = taut_rt_v1.v1_alloc_zeroed(16 * 8)
+    let c_tasks = taut_rt_v1.v1_alloc_zeroed(16 * 8)
+    let stop_box = taut_rt_v1.v1_alloc_zeroed(8)
+    let sarg = taut_rt_v1.v1_alloc_zeroed(40)
+    sarg.write_i64(poller.state.raw().wrapping_as(int))
+    sarg.add_off(8).write_i64(c_pipes.raw().wrapping_as(int))
+    sarg.add_off(16).write_i64(t_pipes.raw().wrapping_as(int))
+    sarg.add_off(24).write_i64(c_tasks.raw().wrapping_as(int))
+    sarg.add_off(32).write_i64(stop_box.raw().wrapping_as(int))
+
+    var stid u64 = 0u64
+    var ttid u64 = 0u64
+    let sentry = unsafe { c_fn_ptr(bench_poller_stressor) }
+    let tentry = unsafe { c_fn_ptr(bench_poller_timeout_stressor) }
+    unsafe {
+        discard taut_rt_v1.pthread_create(MutPtr.of(stid), taut_rt_v1.v1_null_const_cvoid(), sentry, sarg.as_mut_cvoid())
+        discard taut_rt_v1.pthread_create(MutPtr.of(ttid), taut_rt_v1.v1_null_const_cvoid(), tentry, sarg.as_mut_cvoid())
+    }
+
+    // Drive 10,000 real end-to-end ready pipe I/O wakeups while stressor hammers cancels/timeouts/stales!
+    let n_ready = 10000
+    let e2e_samples = taut_rt_v1.v1_alloc_zeroed(n_ready * 8)
+    var byte u8 = 99u8
+    var drain u8 = 0u8
+    var lost_wakes = 0
+    for i in 0..n_ready {
+        let idx = i & 15
+        let rfd = r_pipes.add_off(idx * 8).read_i32()
+        let wfd = r_pipes.add_off(idx * 8 + 4).read_i32()
+        let task = r_tasks.add_off(idx * 8)
+        task.write_i64(0)
+        let t_write = taut_rt_v1.v1_now_ns()
+        let tok = poller.register_fd_wait(task, rfd, 0, 5000, t_write)
+        unsafe { discard taut_rt_v1.write(wfd, MutPtr.of(byte).as(Ptr[CVoid]), 1usize) }
+        var spins = 0
+        while unsafe { atomic_load_raw(task.as_mut_i64(), 1) } == 0 && spins < 5000000 {
+            spins += 1
+        }
+        let dt = taut_rt_v1.v1_now_ns() - t_write
+        e2e_samples.add_off(i * 8).write_i64(dt)
+        if unsafe { atomic_load_raw(task.as_mut_i64(), 1) } != 1 {
+            lost_wakes += 1
+        }
+        unsafe { discard taut_rt_v1.read(rfd, MutPtr.of(drain).as(MutPtr[CVoid]), 1usize) }
+    }
+
+    unsafe { discard atomic_store_raw(stop_box.as_mut_i64(), 1, 2) }
+    var sret = taut_rt_v1.v1_null_cvoid()
+    var tret = taut_rt_v1.v1_null_cvoid()
+    unsafe {
+        discard taut_rt_v1.pthread_join(stid, MutPtr.of(sret))
+        discard taut_rt_v1.pthread_join(ttid, MutPtr.of(tret))
+    }
+
+    let st = poller.state
+    let lock_n_raw = unsafe { atomic_load_raw(st.add_off(taut_rt_v1.PollerOff.LockCount.off()).as_mut_i64(), 1) }
+    let lock_n = if lock_n_raw > max_samples { max_samples } else { lock_n_raw }
+    let lock_buf = taut_rt_v1.V1Addr.from(st.add_off(taut_rt_v1.PollerOff.LockBuf.off()).read_i64().wrapping_as(usize))
+    let w_n_raw = unsafe { atomic_load_raw(st.add_off(taut_rt_v1.PollerOff.WakeLatCount.off()).as_mut_i64(), 1) }
+    let w_n = if w_n_raw > max_samples { max_samples } else { w_n_raw }
+    let w_buf = taut_rt_v1.V1Addr.from(st.add_off(taut_rt_v1.PollerOff.WakeLatBuf.off()).read_i64().wrapping_as(usize))
+
+    let ready_c = unsafe { atomic_load_raw(st.add_off(taut_rt_v1.PollerOff.ReadyWakes.off()).as_mut_i64(), 1) }
+    let cancel_c = unsafe { atomic_load_raw(st.add_off(taut_rt_v1.PollerOff.CancelWakes.off()).as_mut_i64(), 1) }
+    let to_c = unsafe { atomic_load_raw(st.add_off(taut_rt_v1.PollerOff.TimeoutWakes.off()).as_mut_i64(), 1) }
+    let stale_c = unsafe { atomic_load_raw(st.add_off(taut_rt_v1.PollerOff.StaleIgnored.off()).as_mut_i64(), 1) }
+    let dbl_c = unsafe { atomic_load_raw(static_addr(g_b_double_wakes), 1) }
+
+    BenchSummary.compute(lock_buf, lock_n).print_row("g_poller_mu lock-hold latency (ns)")
+    BenchSummary.compute(w_buf, w_n).print_row("poller register->cb wakeup latency (ns)")
+    BenchSummary.compute(e2e_samples, n_ready).print_row("producer register+write->wake E2E latency (ns)")
+    io.println(
+        f"    events: ready={ready_c} cancel={cancel_c} timeout={to_c} stale_ignored={stale_c} double_wakes={dbl_c} lost_wakes={lost_wakes}",
+    )
+
+    poller.stop_and_destroy()
+    for i in 0..16 {
+        unsafe {
+            discard taut_rt_v1.close(r_pipes.add_off(i * 8).read_i32())
+            discard taut_rt_v1.close(r_pipes.add_off(i * 8 + 4).read_i32())
+            discard taut_rt_v1.close(c_pipes.add_off(i * 8).read_i32())
+            discard taut_rt_v1.close(c_pipes.add_off(i * 8 + 4).read_i32())
+            discard taut_rt_v1.close(t_pipes.add_off(i * 8).read_i32())
+            discard taut_rt_v1.close(t_pipes.add_off(i * 8 + 4).read_i32())
+        }
+    }
+    e2e_samples.free_raw()
+    sarg.free_raw()
+    stop_box.free_raw()
+    c_tasks.free_raw()
+    r_tasks.free_raw()
+    t_pipes.free_raw()
+    c_pipes.free_raw()
+    r_pipes.free_raw()
+}
