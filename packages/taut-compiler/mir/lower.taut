@@ -59,6 +59,8 @@ pub record AstLowerer {
     pub fn_decl_ids         List[syntax.DeclId]
     pub import_aliases      List[MirImportAlias]
     pub type_param_defaults List[MirTypeParamDefault]
+    pub mono_templates      List[MirMonoTemplate]
+    pub mono_queue          List[MirMonoInstance]
     pub coro_xor_lhs        Text
     pub coro_xor_rhs        Text
     pub coro_xor_local      MirLocalId
@@ -159,6 +161,8 @@ impl AstLowerer {
             fn_decl_ids = []
             import_aliases = []
             type_param_defaults = []
+            mono_templates = []
+            mono_queue = []
             coro_xor_lhs = ""
             coro_xor_rhs = ""
             coro_xor_local = MirLocalId.zero()
@@ -394,7 +398,7 @@ impl AstLowerer {
         if tname == "Float" || tname == "Float64" { return MirType.float64() }
         if tname == "Text" { return MirType.text_ty() }
         if tname == "CStr" { return AstLowerer.cstr_mir_ty() }
-        if self.is_ghost_record_name(tname) { return AstLowerer.ghost_erased_mir_ty() }
+        if self.is_ghost_record_name(tname) { return AstLowerer.ghost_erased_mir_ty_named(tname) }
         if tname == "V128" { return MirType.v128() }
         if tname == "Float32x4" { return MirType.f32x4() }
         if tname == "Float64x2" { return MirType.f64x2() }
@@ -977,11 +981,19 @@ impl AstLowerer {
                                         Err(e) => { return Err(e) }
                                     }
                                 } else {
-                                    let new_fid = self.module.funcs.len()
                                     let is_ext = mir_text_list_has(self.extern_fn_names, d.name)
-                                    match self.register_fn_sig(d, d.name, "", is_ext) {
-                                        Ok(_) => { self.record_fn_decl_id(new_fid, did) }
-                                        Err(e) => { return Err(e) }
+                                    if !is_ext && AstLowerer.decl_has_trait_bound_type_params(d) {
+                                        self.mono_templates.push(MirMonoTemplate {
+                                                full_name = d.name
+                                                decl_id = did
+                                                owner_type = ""
+                                        })
+                                    } else {
+                                        let new_fid = self.module.funcs.len()
+                                        match self.register_fn_sig(d, d.name, "", is_ext) {
+                                            Ok(_) => { self.record_fn_decl_id(new_fid, did) }
+                                            Err(e) => { return Err(e) }
+                                        }
                                     }
                                 }
                             }
@@ -1006,10 +1018,7 @@ impl AstLowerer {
                         }
                         syntax.DeclKind.DkImpl => {
                             let owner_ty = mir_canonical_scalar_impl_owner(d.name)
-                            if self.is_ghost_record_name(owner_ty) {
-                                i = mir_inc(i)
-                                continue
-                            }
+                            let is_ghost_owner = self.is_ghost_record_name(owner_ty)
                             let pfx = if !d.target_name.is_empty() {
                                 owner_ty ++ "__" ++ d.target_name ++ "__"
                             } else {
@@ -1024,13 +1033,22 @@ impl AstLowerer {
                                         let md = self.arena.decls[midx]
                                         if md.kind.tag() == syntax.DeclKind.DkConst.tag() {
                                             discard self.register_const_decl_named(md, owner_ty ++ "__CONST__" ++ md.name)?
-                                        } else if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
-                                            let new_mfid = self.module.funcs.len()
+                                        } else if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof
+                                            && (!is_ghost_owner || self.ghost_impl_method_has_runtime_body(md)) {
                                             let mfull = pfx ++ md.name
                                             let m_ext = mir_text_list_has(self.extern_fn_names, mfull)
-                                            match self.register_fn_sig(md, mfull, owner_ty, m_ext) {
-                                                Ok(_) => { self.record_fn_decl_id(new_mfid, mdid) }
-                                                Err(e) => { return Err(e) }
+                                            if !m_ext && AstLowerer.decl_has_trait_bound_type_params(md) {
+                                                self.mono_templates.push(MirMonoTemplate {
+                                                        full_name = mfull
+                                                        decl_id = mdid
+                                                        owner_type = owner_ty
+                                                })
+                                            } else {
+                                                let new_mfid = self.module.funcs.len()
+                                                match self.register_fn_sig(md, mfull, owner_ty, m_ext) {
+                                                    Ok(_) => { self.record_fn_decl_id(new_mfid, mdid) }
+                                                    Err(e) => { return Err(e) }
+                                                }
                                             }
                                         }
                                     }
@@ -1117,6 +1135,7 @@ impl AstLowerer {
                     match d.kind {
                         syntax.DeclKind.DkFn => {
                             if !d.is_ghost && !d.is_proof
+                                && !AstLowerer.decl_has_trait_bound_type_params(d)
                                 && !mir_text_list_has(self.extern_fn_names, d.name)
                                 && (!use_reach || mir_text_list_has(reach, d.name)) {
                                 if d.is_async {
@@ -1134,10 +1153,7 @@ impl AstLowerer {
                         }
                         syntax.DeclKind.DkImpl => {
                             let owner_ty = mir_canonical_scalar_impl_owner(d.name)
-                            if self.is_ghost_record_name(owner_ty) {
-                                i = mir_inc(i)
-                                continue
-                            }
+                            let is_ghost_owner = self.is_ghost_record_name(owner_ty)
                             let pfx = if !d.target_name.is_empty() {
                                 owner_ty ++ "__" ++ d.target_name ++ "__"
                             } else {
@@ -1151,6 +1167,8 @@ impl AstLowerer {
                                     if midx >= 0 && midx < self.arena.decls.len() {
                                         let md = self.arena.decls[midx]
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof
+                                            && (!is_ghost_owner || self.ghost_impl_method_has_runtime_body(md))
+                                            && !AstLowerer.decl_has_trait_bound_type_params(md)
                                             && !mir_text_list_has(self.extern_fn_names, pfx ++ md.name)
                                             && (!use_reach || ((mir_text_list_has(reach, owner_ty) || owner_ty.match("Text" | "List" | "Bytes" | "Option" | "Result")) && mir_text_list_has(reach, md.name))) {
                                             match self.lower_fn_body(md, pfx ++ md.name, owner_ty) {
@@ -1186,6 +1204,7 @@ impl AstLowerer {
             }
             i = mir_inc(i)
         }
+        discard self.lower_pending_mono_instances()?
         Ok(true)
     }
 

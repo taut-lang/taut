@@ -5,7 +5,7 @@
 
 import std.text
 
-pub const KBC_OS_HELPER_COUNT int = 50
+pub const KBC_OS_HELPER_COUNT int = 51
 pub const KBC_OS_DATA_BLOB_COUNT int = 4
 
 pub record KbcOsSyms {
@@ -59,6 +59,7 @@ pub record KbcOsSyms {
     pub fdopendir_idx    int
     pub rewinddir_idx    int
     pub errno_ptr_idx    int
+    pub poll_idx         int
     pub cli_args_blob    int
     pub mode_rb_blob     int
     pub mode_wb_blob     int
@@ -150,6 +151,7 @@ impl KbcOsSyms {
             fdopendir_idx = base_idx + 47
             rewinddir_idx = base_idx + 48
             errno_ptr_idx = base_idx + 49
+            poll_idx = base_idx + 50
             cli_args_blob = cli_args_blob
             mode_rb_blob = blob_base
             mode_wb_blob = blob_base + 1
@@ -215,6 +217,8 @@ impl KbcOsSyms {
         } else {
             self.setenv_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "setenv", [K_TY_PTR, K_TY_PTR, K_TY_I32], [K_TY_I32]), self.setenv_idx)
             self.utimensat_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "utimensat", [K_TY_I32, K_TY_PTR, K_TY_PTR, K_TY_I32], [K_TY_I32]), self.utimensat_idx)
+            let poll_nfds_ty = if self.is_linux { K_TY_I64 } else { K_TY_I32 }
+            self.poll_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "poll", [K_TY_PTR, poll_nfds_ty, K_TY_I32], [K_TY_I32]), self.poll_idx)
             self.vmem_alloc_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "mmap", [K_TY_PTR, K_TY_I64, K_TY_I32, K_TY_I32, K_TY_I32, K_TY_I64], [K_TY_PTR]), self.vmem_alloc_idx)
             self.vmem_protect_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "mprotect", [K_TY_PTR, K_TY_I64, K_TY_I32], [K_TY_I32]), self.vmem_protect_idx)
             self.vmem_free_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "munmap", [K_TY_PTR, K_TY_I64], [K_TY_I32]), self.vmem_free_idx)
@@ -277,10 +281,20 @@ impl KbcOsSyms {
             fbs.push(kbc_rt_extern_slot(self.uexit_idx, base_idx + 21, "_exit", [K_TY_I32], []))
         }
         fbs.push(kbc_clock_extern_slot(is_wasi, self.gettimeofday_idx, base_idx))
-        if is_wasi {
-            fbs.push(KbcFnBuf.new_extern("__mir_os_drain_fd_stub", [K_TY_I32], [K_TY_PTR]))
+        if is_wasi || self.is_win {
+            fbs.push(KbcFnBuf.new_extern("__mir_os_drain_fd_stub", [K_TY_I32, K_TY_I32, K_TY_PTR, K_TY_PTR], []))
         } else {
-            fbs.push(build_os_drain_fd_helper(rt.malloc_idx, rt.realloc_idx, self.read_idx, self.close_idx, rt.rc_stat_alloc_idx))
+            fbs.push(
+                build_os_drain_two_fds_helper(
+                    rt.malloc_idx,
+                    rt.realloc_idx,
+                    self.read_idx,
+                    self.close_idx,
+                    self.poll_idx,
+                    rt.rc_stat_alloc_idx,
+                    self.is_linux
+                )
+            )
         }
         fbs.push(kbc_rt_extern_slot(self.rename_idx, base_idx + 24, "rename", [K_TY_PTR, K_TY_PTR], [K_TY_I32]))
         fbs.push(kbc_rt_extern_slot(self.open_idx, base_idx + 25, "open", [K_TY_PTR, K_TY_I32, K_TY_I32], [K_TY_I32]))
@@ -300,6 +314,12 @@ impl KbcOsSyms {
         }
         kbc_append_vmem_os_externs(self, base_idx, is_wasi, fbs)
         kbc_append_fs_posix_os_externs(self, base_idx, is_wasi, fbs)
+        if is_wasi || self.is_win {
+            fbs.push(KbcFnBuf.new_extern("__mir_os_poll_unused", [K_TY_PTR, K_TY_I32, K_TY_I32], [K_TY_I32]))
+        } else {
+            let poll_nfds_ty = if self.is_linux { K_TY_I64 } else { K_TY_I32 }
+            fbs.push(kbc_rt_extern_slot(self.poll_idx, base_idx + 50, "poll", [K_TY_PTR, poll_nfds_ty, K_TY_I32], [K_TY_I32]))
+        }
     }
 }
 
@@ -874,72 +894,7 @@ pure fn kbc_emit_os_helper_for_target(
     Err("unknown `__mir_os_*` helper `" ++ name ++ "`")
 }
 
-/// Drains a POSIX file descriptor into a freshly allocated negative-offset RC-managed `Text` and closes `fd`.
-pure fn build_os_drain_fd_helper(
-    malloc_idx int,
-    realloc_idx int,
-    read_idx int,
-    close_idx int,
-    rc_stat_alloc_idx int
-) KbcFnBuf {
-    var fb = KbcFnBuf.new_defined("__mir_os_drain_fd", [K_TY_I32], [K_TY_PTR])
-    let v_fd = 0
-    let bb_loop = fb.alloc_bb()
-    let bb_grow = fb.alloc_bb()
-    let bb_read = fb.alloc_bb()
-    let bb_done = fb.alloc_bb()
-    let v_raw = fb.add_bb_param(bb_loop, K_TY_PTR)
-    let v_len = fb.add_bb_param(bb_loop, K_TY_I64)
-    let v_cap = fb.add_bb_param(bb_loop, K_TY_I64)
-    let v_raw2 = fb.add_bb_param(bb_read, K_TY_PTR)
-    let v_cap2 = fb.add_bb_param(bb_read, K_TY_I64)
-
-    let c16 = fb.const_int(K_TY_I64, 16)
-    let init_cap = fb.const_int(K_TY_I64, 4096)
-    let init_tot = fb.const_int(K_TY_I64, 4112)
-    let init_raw = fb.emit_call(malloc_idx, K_TY_PTR, [init_tot])
-    if rc_stat_alloc_idx >= 0 {
-        discard fb.emit_call(rc_stat_alloc_idx, K_TY_VOID, [])
-    }
-    let one = fb.const_int(K_TY_I64, 1)
-    let off8 = fb.const_int(K_TY_I64, 8)
-    let meta = fb.const_int(K_TY_I64, KBC_OBJ_META_TEXT)
-    let p_meta = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, init_raw, off8, MK_A0_A1_VID)
-    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, init_raw, one, MK_A0_A1_VID)
-    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_meta, meta, MK_A0_A1_VID)
-    let zero = fb.const_int(K_TY_I64, 0)
-    fb.emit_jmp(bb_loop, [init_raw, zero, init_cap])
-
-    fb.switch_to(bb_loop)
-    let chunk = fb.const_int(K_TY_I64, 4096)
-    let need_extra = fb.const_int(K_TY_I64, 4097)
-    let req = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_len, need_extra, MK_A0_A1_VID)
-    let need_grow = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, req, v_cap, MK_A0_A1_VID)
-    fb.emit_br(need_grow, bb_grow, [], bb_read, [v_raw, v_cap])
-
-    fb.switch_to(bb_grow)
-    let two = fb.const_int(K_TY_I64, 2)
-    let ncap = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, v_cap, two, MK_A0_A1_VID)
-    let ntot = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, ncap, c16, MK_A0_A1_VID)
-    let nraw = fb.emit_call(realloc_idx, K_TY_PTR, [v_raw, ntot])
-    fb.emit_jmp(bb_read, [nraw, ncap])
-
-    fb.switch_to(bb_read)
-    let pay_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_raw2, c16, MK_A0_A1_VID)
-    let dst = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, pay_p, v_len, MK_A0_A1_VID)
-    let got = fb.emit_call(read_idx, K_TY_I64, [v_fd, dst, chunk])
-    let pos = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, got, zero, MK_A0_A1_VID)
-    let nlen = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_len, got, MK_A0_A1_VID)
-    fb.emit_br(pos, bb_loop, [v_raw2, nlen, v_cap2], bb_done, [])
-
-    fb.switch_to(bb_done)
-    discard fb.emit_call(close_idx, K_TY_I32, [v_fd])
-    let nul_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, pay_p, v_len, MK_A0_A1_VID)
-    let nul8 = fb.const_int(K_TY_I8, 0)
-    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, nul_p, nul8, MK_A0_A1_VID)
-    fb.emit_ret([pay_p])
-    fb
-}
+/// `__mir_os_drain_two_fds` lives in `kbc_os_sync_abi.taut` (interleaved `poll(2)` drain).
 
 pure fn build_os_write_fd(strlen_idx int, write_idx int) KbcFnBuf {
     var fb = KbcFnBuf.new_defined("__mir_os_write_fd", [K_TY_I64, K_TY_PTR], [K_TY_I64])
@@ -1216,6 +1171,8 @@ pure fn build_os_spawn_capture(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
     let out_p = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
     let err_p = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
     let st_p = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
+    let out_res_p = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
+    let err_res_p = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
 
     let r_p1 = fb.emit_call(os_rt.pipe_idx, K_TY_I32, [out_p])
     let ok_p1 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, r_p1, z32, MK_A0_A1_VID)
@@ -1281,8 +1238,9 @@ pure fn build_os_spawn_capture(rt KbcRtSyms, os_rt KbcOsSyms) KbcFnBuf {
     fb.switch_to(bb_parent)
     discard fb.emit_call(os_rt.close_idx, K_TY_I32, [out_w])
     discard fb.emit_call(os_rt.close_idx, K_TY_I32, [err_w])
-    let out_s = fb.emit_call(os_rt.drain_fd_idx, K_TY_PTR, [out_r])
-    let err_s = fb.emit_call(os_rt.drain_fd_idx, K_TY_PTR, [err_r])
+    discard fb.emit_call(os_rt.drain_fd_idx, K_TY_VOID, [out_r, err_r, out_res_p, err_res_p])
+    let out_s = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, out_res_p, 0, MK_A0_VID)
+    let err_s = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, err_res_p, 0, MK_A0_VID)
     let old_out64 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, 2, 0, MK_A0_VID)
     let old_err64 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, 3, 0, MK_A0_VID)
     let out64 = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, out_s, 0, MK_A0_VID)

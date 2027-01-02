@@ -200,7 +200,7 @@ impl AstLowerer {
     /// Materializes a static `.rodata` `Span[UInt8]` (`{ptr, len}`, 0 heap allocs) for a `b"..."` byte-string literal.
     pure fn emit_byte_str_span(inout self, raw Text) MirValId {
         self.ensure_span_record_registered()
-        let bs = raw.to_bytes()
+        let bs = syntax.decode_byte_str_lit(raw)
         var sym = ""
         var di = 0
         while di < self.module.data_blobs.len() {
@@ -684,7 +684,7 @@ impl AstLowerer {
             }
         }
         if self.is_ghost_record_name(rname) {
-            return Ok(self.emit_ghost_erased_val())
+            return Ok(self.emit_ghost_erased_val_named(rname))
         }
         match self.try_lower_bitfield_lit(rname, e, depth)? { Some(v) => { return Ok(v) }, None => {} }
         let has_base = e.rhs.is_some()

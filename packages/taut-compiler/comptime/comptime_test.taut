@@ -1979,3 +1979,53 @@ pub const SHADOWED HasCountVariant = comptime { HasCountVariant.COUNT }
         "enum with explicit COUNT variant MUST preserve variant access"
     )
 }
+
+@test
+fn test_v090_next4_comptime_dot_match_const_patterns_ftdd() {
+    let src = """
+const C1 u64 = 12u64
+const C2 u64 = 13u64
+const C3 u64 = 15u64
+const NEG_TAG int = 99
+
+pure fn check_match_u64(x u64) bool {
+    x.match(C1 | C2 | C3)
+}
+
+pure fn check_match_arm(x u64) int {
+    match x {
+        C1 | C2 => 1
+        C3 => 2
+        _ => 0
+    }
+}
+
+pub const HIT_C1 bool = comptime { check_match_u64(12u64) }
+pub const HIT_C2 bool = comptime { check_match_u64(13u64) }
+pub const HIT_C3 bool = comptime { check_match_u64(15u64) }
+pub const MISS_14 bool = comptime { check_match_u64(14u64) }
+pub const MISS_0 bool = comptime { check_match_u64(0u64) }
+pub const ARM_C1 int = comptime { check_match_arm(12u64) }
+pub const ARM_C3 int = comptime { check_match_arm(15u64) }
+pub const ARM_MISS int = comptime { check_match_arm(7u64) }
+pub const INT_HIT bool = comptime { 99.match(NEG_TAG) }
+pub const INT_MISS bool = comptime { 98.match(NEG_TAG) }
+"""
+    let out = match expand_program_to_source_with_opts(src, ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "dot_match const pattern comptime eval failed: " ++ e.format("match_const.taut"))
+            ""
+        }
+    }
+    testing.assert_true(out.contains("HIT_C1 bool = true"), "check_match_u64(12u64) MUST evaluate to true")
+    testing.assert_true(out.contains("HIT_C2 bool = true"), "check_match_u64(13u64) MUST evaluate to true")
+    testing.assert_true(out.contains("HIT_C3 bool = true"), "check_match_u64(15u64) MUST evaluate to true")
+    testing.assert_true(out.contains("MISS_14 bool = false"), "check_match_u64(14u64) MUST evaluate to false")
+    testing.assert_true(out.contains("MISS_0 bool = false"), "check_match_u64(0u64) MUST evaluate to false")
+    testing.assert_true(out.contains("ARM_C1 int = 1"), "match arm C1|C2 MUST evaluate to 1")
+    testing.assert_true(out.contains("ARM_C3 int = 2"), "match arm C3 MUST evaluate to 2")
+    testing.assert_true(out.contains("ARM_MISS int = 0"), "match arm wildcard MUST evaluate to 0")
+    testing.assert_true(out.contains("INT_HIT bool = true"), "99.match(NEG_TAG) MUST evaluate to true")
+    testing.assert_true(out.contains("INT_MISS bool = false"), "98.match(NEG_TAG) MUST evaluate to false")
+}

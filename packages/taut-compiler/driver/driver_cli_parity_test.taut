@@ -541,3 +541,110 @@ pub fn test_ecosystem_cli_flags_tests_trust_report_profile_proofs_workspace() {
     assert p_ws.exit_code == 0
     assert p_ws.target == "."
 }
+
+@test
+fn test_v090_next4_modelcheck_sibling_enum_dir_and_verify_proofs_report_json() {
+    let work = match make_unique_temp_dir("tautc_v090_next4_cli") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+
+    // 1. `tautc modelcheck` sibling-file enum (`ModelReject.Disabled`), const `.match(C1 | C2)`,
+    //    AND directory target (`tautc modelcheck <dir>`)!
+    let mc_dir = loader.PathUtil.join(work, "verify_pkg")
+    let mc_a = loader.PathUtil.join(mc_dir, "model_a.taut")
+    let mc_b = loader.PathUtil.join(mc_dir, "model_b.taut")
+    let mc_empty = loader.PathUtil.join(work, "verify_empty")
+    assert fs.mkdir_all(mc_empty)
+    assert parity_write_file(
+        mc_a,
+        "pub enum ModelReject { Disabled }\n"
+            ++ "pub const CODE_A u64 = 12u64\n"
+            ++ "pub const CODE_B u64 = 15u64\n"
+            ++ "pub record StateA { pub v int }\n"
+            ++ "pub enum EvA { Step }\n"
+            ++ "pub pure fn a_init() StateA { StateA { v = 0 } }\n"
+            ++ "pub pure fn a_evs(_s StateA) List[EvA] { [EvA.Step] }\n"
+            ++ "pub pure fn a_step(s StateA, ev EvA) Result[StateA, ModelReject] {\n"
+            ++ "    match ev {\n"
+            ++ "        Step => if s.v < 2 { Ok(StateA { v = s.v + 1 }) } else { Err(ModelReject.Disabled) }\n"
+            ++ "    }\n"
+            ++ "}\n"
+            ++ "pub pure fn a_inv(s StateA) bool { s.v >= 0 && s.v <= 2 }\n"
+            ++ "@verify.model_check(machine = StateA, name = \"case_a\", init = a_init, events = a_evs, step = a_step, invariants = [a_inv], max_states = 16)\n"
+            ++ "pub fn mc_a_decl() {}\n"
+    )
+    assert parity_write_file(
+        mc_b,
+        "pub record StateB { pub code u64, pub matched bool }\n"
+            ++ "pub enum EvB { Check15, Check99 }\n"
+            ++ "pub pure fn b_init() StateB { StateB { code = 0u64, matched = false } }\n"
+            ++ "pub pure fn b_evs(_s StateB) List[EvB] { [EvB.Check15, EvB.Check99] }\n"
+            ++ "pub pure fn b_step(s StateB, ev EvB) Result[StateB, ModelReject] {\n"
+            ++ "    if s.code != 0u64 { return Err(ModelReject.Disabled) }\n"
+            ++ "    match ev {\n"
+            ++ "        Check15 => Ok(StateB { code = 15u64, matched = 15u64.match(CODE_A | CODE_B) })\n"
+            ++ "        Check99 => Ok(StateB { code = 99u64, matched = 99u64.match(CODE_A | CODE_B) })\n"
+            ++ "    }\n"
+            ++ "}\n"
+            ++ "pub pure fn b_inv(s StateB) bool {\n"
+            ++ "    (s.code == 0u64 && !s.matched) || (s.code == 15u64 && s.matched) || (s.code == 99u64 && !s.matched)\n"
+            ++ "}\n"
+            ++ "@verify.model_check(machine = StateB, name = \"case_b\", init = b_init, events = b_evs, step = b_step, invariants = [b_inv], max_states = 16)\n"
+            ++ "pub fn mc_b_decl() {}\n"
+    )
+    assert TautcDriver.run_argv(["modelcheck", mc_b]) == 0
+    assert TautcDriver.run_argv(["modelcheck", mc_dir]) == 0
+    assert TautcDriver.run_argv(["modelcheck", "--json", mc_dir]) == 0
+    assert TautcDriver.run_argv(["modelcheck", mc_empty]) == 2
+
+    // 2. `tautc verify-proofs --pins ... --scan ... --scan ... --report-json <path>` positive + negative control!
+    let pin_src = loader.PathUtil.join(work, "core/pinned.taut")
+    let scan_arch = loader.PathUtil.join(work, "arch")
+    assert fs.mkdir_all(scan_arch)
+    let pin_lean = loader.PathUtil.join(work, "proofs/PinOk.lean")
+    let pins_ok = loader.PathUtil.join(work, "verify/pins.txt")
+    let pins_bad = loader.PathUtil.join(work, "verify/pins_bad.txt")
+    let rep_ok = loader.PathUtil.join(work, "build/pin_receipt_ok.json")
+    let rep_bad = loader.PathUtil.join(work, "build/pin_receipt_bad.json")
+    let sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+    assert parity_write_file(
+        pin_src,
+        "@verify.lean(\"proofs/PinOk.lean#thm_ok\")\npub pure fn f_ok(x int) int { x }\n"
+    )
+    assert parity_write_file(pin_lean, "theorem thm_ok (x : Int) : x = x := rfl\n")
+    assert parity_write_file(pins_ok, "core/pinned.taut::f_ok " ++ sha ++ " proofs/PinOk.lean#thm_ok\n")
+    assert parity_write_file(pins_bad, "core/pinned.taut::f_ok " ++ sha ++ " proofs/PinOk.lean#thm_missing\n")
+
+    assert TautcDriver.run_argv([
+            "verify-proofs", "--pins", pins_ok, "--root", work,
+            "--scan", "core", "--scan", "arch", "--strict-wired", "--report-json", rep_ok,
+    ]) == 0
+    assert fs.is_file(rep_ok)
+    let rep_ok_txt = match fs.read(rep_ok) { Ok(s) => s, Err(_) => "" }
+    assert rep_ok_txt.contains("\"ok\":true")
+    assert rep_ok_txt.contains("\"d53_non_conflating\":true")
+    assert rep_ok_txt.contains("\"pins_verified\":1")
+    assert rep_ok_txt.contains("\"files_clean\":1")
+    assert rep_ok_txt.contains("\"source_token_pins\"")
+
+    // Negative control 1: missing second `--scan` path MUST fail closed!
+    assert TautcDriver.run_argv([
+            "verify-proofs", "--pins", pins_ok, "--root", work,
+            "--scan", "core", "--scan", "no_such_dir",
+    ]) == 1
+
+    // Negative control 2: drifted pin MUST return 1 AND write fail-closed `"ok":false` JSON!
+    assert TautcDriver.run_argv([
+            "verify-proofs", "--pins", pins_bad, "--root", work, "--report-json", rep_bad,
+    ]) == 1
+    assert fs.is_file(rep_bad)
+    let rep_bad_txt = match fs.read(rep_bad) { Ok(s) => s, Err(_) => "" }
+    assert rep_bad_txt.contains("\"ok\":false") && rep_bad_txt.contains("\"pins_verified\":0")
+
+    remove_temp_dir_best_effort(work)
+}

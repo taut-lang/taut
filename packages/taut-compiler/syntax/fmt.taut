@@ -259,7 +259,7 @@ impl SyntaxFmt {
             }
             ExByteStr => {
                 b.push("b")
-                SyntaxFmt.push_json_str(b, e.text)
+                b.push(format_escaped_byte_str(e.text))
             }
             ExFStr => {
                 b.push("f")

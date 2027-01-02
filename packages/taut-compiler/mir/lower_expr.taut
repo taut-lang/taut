@@ -576,8 +576,7 @@ impl AstLowerer {
         let else_end_bb = self.cur_bb
 
         let produces_val = then_live && else_live && then_val.is_some() && else_val.is_some()
-            && self.val_type(then_val).kind.tag() != MirTypeKind.MtUnit.tag()
-            && self.val_type(else_val).kind.tag() != MirTypeKind.MtUnit.tag()
+            && AstLowerer.if_branches_produce_val(self.val_type(then_val), self.val_type(else_val))
         if produces_val {
             let rty = AstLowerer.merge_mir_types(self.val_type(then_val), self.val_type(else_val))
             self.cur_bb = then_end_bb
@@ -896,6 +895,11 @@ impl AstLowerer {
                 let cv = self.lower_ident_expr(cname, depth)?
                 return self.lower_closure_call(cv, e.args, depth)
             }
+            let mono_ti = self.find_mono_template(cname)
+            if mono_ti >= 0 {
+                let exp_targs = if e.type_args.len() > 0 { e.type_args } else { callee_node.type_args }
+                return self.lower_mono_template_call(eid, mono_ti, exp_targs, e.args, e.arg_names, 0, None, depth)
+            }
             let call_args = self.lower_bound_call_args_for_func(eid, cname, e.args, e.arg_names, 0, None, depth)?
             return self.emit_direct_call(cname, call_args)
         }
@@ -912,39 +916,7 @@ impl AstLowerer {
             match self.try_lower_embed_len_expr(e.lhs) { Some(v) => { return Ok(v) }, None => {} }
         }
         match self.try_lower_embed_dir_method(e, depth)? { Some(edv) => { return Ok(edv) }, None => {} }
-        // Fast compile-time fold for constant unit-enum `.tag()` (`DeclKind.DkFn.tag()`, `syntax.ExprKind.ExInt.tag()`)
-        if e.text == "tag" && e.args.len() == 0 && e.lhs.is_some() {
-            let lidx_t = e.lhs.raw() - 1
-            if lidx_t >= 0 && lidx_t < self.arena.exprs.len() {
-                let ln_t = self.arena.exprs[lidx_t]
-                if ln_t.kind.tag() == syntax.ExprKind.ExField.tag() && ln_t.lhs.is_some() {
-                    let bidx = ln_t.lhs.raw() - 1
-                    if bidx >= 0 && bidx < self.arena.exprs.len() {
-                        let bn = self.arena.exprs[bidx]
-                        let can_fold = if bn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
-                            self.find_local(bn.text) < 0
-                        } else if bn.kind.tag() == syntax.ExprKind.ExField.tag() && bn.lhs.is_some() {
-                            let ridx = bn.lhs.raw() - 1
-                            ridx >= 0 && ridx < self.arena.exprs.len()
-                                && self.arena.exprs[ridx].kind.tag() == syntax.ExprKind.ExIdent.tag()
-                                && self.find_local(self.arena.exprs[ridx].text) < 0
-                        } else {
-                            false
-                        }
-                        if can_fold {
-                            let (ei, vi) = self.find_enum_variant(bn.text, ln_t.text)
-                            if ei >= 0 && ei < self.module.enums.len() && vi >= 0 {
-                                let ed = self.module.enums[ei]
-                                if vi < ed.variant_tags.len() && vi < ed.has_payload.len() && !ed.has_payload[vi]
-                                    && self.find_method_func(ed.name, "tag", 0)?.is_empty() {
-                                    return Ok(self.emit_const_int(ed.variant_tags[vi]))
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        match self.try_fold_const_unit_enum_tag(e)? { Some(tv) => { return Ok(tv) }, None => {} }
         // Consume `VerifiedHir` resolved static method call directly when available
         let (rc_kind, rc_target, rc_owner) = self.hint_resolved_call(eid)
         if rc_kind == MirCallHintKind.MchStatic.code() && !rc_owner.is_empty() && !rc_target.is_empty() {
@@ -1025,7 +997,11 @@ impl AstLowerer {
                             }
                         }
                     }
-                    let static_name0 = self.find_method_func(ln.text, e.text, 0)?
+                    let eff_owner = match self.lookup_type_param_default(ln.text) {
+                        Some(tp_ty) => if !tp_ty.name.is_empty() { tp_ty.name } else { ln.text }
+                        None => ln.text
+                    }
+                    let static_name0 = self.find_method_func(eff_owner, e.text, 0)?
                     let static_name = if !static_name0.is_empty() {
                         static_name0
                     } else if !canon_mod.is_empty() && canon_mod != ln.text {
@@ -1048,7 +1024,15 @@ impl AstLowerer {
                         let sv_res = self.emit_direct_call(static_name, sargs)?
                         return Ok(self.refine_map_new_val(static_name, ln.type_args, sv_res))
                     }
+                    let static_mono_ti = self.find_mono_template(eff_owner ++ "__" ++ e.text)
+                    if static_mono_ti >= 0 {
+                        return self.lower_mono_template_call(eid, static_mono_ti, e.type_args, e.args, e.arg_names, 0, None, depth)
+                    }
                     let is_mod_qual = self.is_import_alias(ln.text) || mir_is_builtin_std_qual(ln.text)
+                    let mod_mono_ti = if is_mod_qual { self.find_mono_template(e.text) } else { -1 }
+                    if mod_mono_ti >= 0 {
+                        return self.lower_mono_template_call(eid, mod_mono_ti, e.type_args, e.args, e.arg_names, 0, None, depth)
+                    }
                     if is_mod_qual && self.module.find_func(e.text) >= 0 {
                         let target_fn = if e.text == "sort" && e.args.len() == 1
                             && self.module.find_func("sort_text") >= 0
@@ -1069,7 +1053,9 @@ impl AstLowerer {
                         return self.emit_direct_call(target_fn, fargs)
                     }
                     if !is_mod_qual && !self.is_known_type_or_static_target(ln.text)
-                        && self.find_const(ln.text) < 0 && self.module.find_func(e.text) >= 0 {
+                        && self.lookup_type_param_default(ln.text).is_none()
+                        && self.find_const(ln.text) < 0
+                        && (self.module.find_func(e.text) >= 0 || self.find_mono_template(e.text) >= 0) {
                         return Err(
                             "MIR lower fail-closed: unbound module qualifier `" ++ ln.text
                                 ++ "` in call `" ++ ln.text ++ "." ++ e.text ++ "`"
@@ -1148,6 +1134,10 @@ impl AstLowerer {
                             let sv_q = self.emit_direct_call(static_name_q, sargs_q)?
                             return Ok(self.refine_map_new_val(static_name_q, ln.type_args, sv_q))
                         }
+                        let q_mono_ti = self.find_mono_template(ln.text ++ "__" ++ e.text)
+                        if q_mono_ti >= 0 {
+                            return self.lower_mono_template_call(eid, q_mono_ti, e.type_args, e.args, e.arg_names, 0, None, depth)
+                        }
                         let arg_vals_q = self.lower_expr_list(e.args, depth)?
                         let bv_q = self.try_lower_builtin_static(ln.text, e.text, arg_vals_q, depth)?
                         if bv_q.is_some() {
@@ -1173,7 +1163,7 @@ impl AstLowerer {
         }
         // Instance method on a place or rvalue: enforce MVS CoW uniqueness on mutating containers & `inout self`!
         let place_ty = self.infer_place_type(e.lhs, 0)
-        if self.is_ghost_record_name(place_ty.name) {
+        if self.is_ghost_record_name(place_ty.name) && self.resolve_place_or_map_method(place_ty, e.text)?.is_empty() {
             return Ok(self.emit_ghost_erased_val())
         }
         let is_cow_container_place = (place_ty.kind.tag() == MirTypeKind.MtList.tag()
@@ -1221,6 +1211,7 @@ impl AstLowerer {
                 self.refine_map_call_result_ty(rcall, place_ty, resolved_p)
                 return Ok(rcall)
             }
+            match self.try_lower_mono_place_method(eid, place_ty, e, depth)? { Some(mv) => { return Ok(mv) }, None => {} }
         }
         let recv = self.lower_expr(e.lhs, mir_inc(depth))?
         self.lower_instance_method_on_val(eid, recv, e, depth)
@@ -1234,7 +1225,7 @@ impl AstLowerer {
         depth int
     ) Result[MirValId, Text] {
         let rty = self.val_type(recv)
-        if self.is_ghost_record_name(rty.name) {
+        if self.is_ghost_record_name(rty.name) && self.resolve_place_or_map_method(rty, e.text)?.is_empty() {
             return Ok(self.emit_ghost_erased_val())
         }
         if rty.kind.tag() == MirTypeKind.MtDyn.tag() {
@@ -1266,6 +1257,10 @@ impl AstLowerer {
         }
         let resolved_m = self.resolve_place_or_map_method(rty, e.text)?
         if resolved_m.is_empty() {
+            let m_mono_ti = self.find_mono_template(rty.name ++ "__" ++ e.text)
+            if m_mono_ti >= 0 {
+                return self.lower_mono_template_call(eid, m_mono_ti, e.type_args, e.args, e.arg_names, 1, Some(recv), depth)
+            }
             let arg_vals = self.lower_expr_list(e.args, depth)?
             let bv = self.try_lower_builtin_method(eid, recv, e.text, arg_vals, MirCowGuard.CgUnique)?
             if bv.is_some() {

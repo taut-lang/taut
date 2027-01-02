@@ -388,10 +388,7 @@ impl PinManifestAuditor {
         None
     }
 
-    /// Audits a `pins.txt` manifest fail-closed:
-    ///   - Returns `Err((2, msg))` when `--pins` file is missing
-    ///   - Returns `Err((1, msg))` on vacuous (0-entry), malformed, path-traversal, missing source,
-    ///     drifted `@verify.lean` attribute, missing/tainted Lean file, or missing theorem!
+    /// Audits a `pins.txt` manifest fail-closed (detailed implementation in `lean_bridge_verify.taut`).
     pub fn audit_pins_file(
         pins_path Text,
         root_override Text,
@@ -402,159 +399,9 @@ impl PinManifestAuditor {
         if pins_path.len() == 0 {
             return Err((2, "error: `--pins` file path is empty"))
         }
-        let pp = pins_path
-        if !fs.is_file(pp) {
-            return Err((2, "error: `--pins` file not found: `" ++ pp ++ "`"))
-        }
-        let raw = match fs.read(pp) {
-            Ok(s) => s
-            Err(e) => { return Err((1, "error: failed to read `--pins` `" ++ pp ++ "`: " ++ e.message())) }
-        }
-        let root = PinManifestAuditor.resolve_pin_root(pp, root_override)
-        var entries List[ParsedPinEntry] = []
-        let lines = raw.lines()
-        var li = 0
-        while li < lines.len() {
-            let tr = lines[li].trim()
-            if !tr.is_empty() && !tr.starts_with("#") {
-                let cols = PinManifestAuditor.split_ws_fields(tr)
-                if cols.len() != 3 {
-                    return Err((
-                            1,
-                            "FAIL-CLOSED `--pins` malformed line " ++ text.from_int(d_inc(li))
-                                ++ " in `" ++ pins_path ++ "` (expected `<file>::<fn> <sha256> <lean>#<thm>`)"
-                    ))
-                }
-                let lhs = cols[0]
-                let sha = cols[1]
-                let pref = cols[2]
-                let sep_i = match lhs.find("::") {
-                    Some(p) => p
-                    None => { return Err((1, "FAIL-CLOSED `--pins` missing `::` on line " ++ text.from_int(d_inc(li)))) }
-                }
-                let rel_file = lhs[0..sep_i]
-                let fn_name = if d_add(sep_i, 2) < lhs.len() { lhs[d_add(sep_i, 2)..lhs.len()] } else { "" }
-                if PinManifestAuditor.has_path_traversal(rel_file) || fn_name.is_empty() {
-                    return Err((1, "FAIL-CLOSED `--pins` invalid source target `" ++ lhs ++ "`"))
-                }
-                if !PinManifestAuditor.is_lower_hex_64(sha) {
-                    return Err((1, "FAIL-CLOSED `--pins` invalid 64-hex sha256 `" ++ sha ++ "` for `" ++ lhs ++ "`"))
-                }
-                let hash_i = match pref.find("#") {
-                    Some(p) => p
-                    None => { return Err((1, "FAIL-CLOSED `--pins` missing `#theorem` in `" ++ pref ++ "`")) }
-                }
-                let lean_file = pref[0..hash_i]
-                let thm_name = if d_inc(hash_i) < pref.len() { pref[d_inc(hash_i)..pref.len()] } else { "" }
-                if PinManifestAuditor.has_path_traversal(lean_file) || thm_name.is_empty() {
-                    return Err((1, "FAIL-CLOSED `--pins` invalid Lean proof ref `" ++ pref ++ "`"))
-                }
-                entries.push(ParsedPinEntry { rel_file, fn_name, sha_hex = sha, proof_ref = pref, lean_file, thm_name })
-            }
-            li = d_inc(li)
-        }
-        if entries.len() == 0 {
-            return Err((1, "FAIL-CLOSED `--pins`: vacuous 0-entry pin manifest `" ++ pins_path ++ "`"))
-        }
-
-        // Verify every pin binds to a real `.taut` `@verify.lean` decl AND a clean Lean 4 theorem!
-        var checked_lean_paths List[Text] = []
-        var checked_lean_toks List[List[LeanLexTok]] = []
-        var ei = 0
-        while ei < entries.len() {
-            let ent = entries[ei]
-            let src_full = loader.PathUtil.join(root, ent.rel_file)
-            if !fs.is_file(src_full) {
-                return Err((1, "FAIL-CLOSED `--pins`: missing source file `" ++ src_full ++ "`"))
-            }
-            let src_txt = match fs.read(src_full) {
-                Ok(s) => s
-                Err(e) => { return Err((1, "FAIL-CLOSED `--pins`: cannot read `" ++ src_full ++ "`: " ++ e.message())) }
-            }
-            let parsed = match syntax.Parser.parse_source(src_txt) {
-                Ok(p) => p
-                Err(pe) => { return Err((1, "FAIL-CLOSED `--pins`: parse error in `" ++ src_full ++ "`: " ++ pe.message)) }
-            }
-            match PinManifestAuditor.find_fn_verify_lean_attr(parsed.arena, parsed.program, ent.fn_name) {
-                None => {
-                    return Err((
-                            1,
-                            "FAIL-CLOSED `--pins`: `" ++ ent.rel_file ++ "::" ++ ent.fn_name
-                                ++ "` missing `@verify.lean` declaration"
-                    ))
-                }
-                Some(got_ref) => {
-                    if got_ref != ent.proof_ref {
-                        return Err((
-                                1,
-                                "FAIL-CLOSED `--pins`: pin drift on `" ++ ent.rel_file ++ "::" ++ ent.fn_name
-                                    ++ "` (manifest=`" ++ ent.proof_ref ++ "`, source=`" ++ got_ref ++ "`)"
-                        ))
-                    }
-                }
-            }
-            let lean_full = loader.PathUtil.join(root, ent.lean_file)
-            var found_idx = -1
-            var ci = 0
-            while ci < checked_lean_paths.len() {
-                if checked_lean_paths[ci] == lean_full {
-                    found_idx = ci
-                    break
-                }
-                ci = d_inc(ci)
-            }
-            var ltoks List[LeanLexTok] = []
-            if found_idx >= 0 && found_idx < checked_lean_toks.len() {
-                ltoks = checked_lean_toks[found_idx]
-            } else {
-                if !fs.is_file(lean_full) {
-                    return Err((1, "FAIL-CLOSED `--pins`: missing Lean 4 proof file `" ++ lean_full ++ "`"))
-                }
-                let lsrc = match fs.read(lean_full) {
-                    Ok(s) => s
-                    Err(e) => { return Err((1, "FAIL-CLOSED `--pins`: cannot read `" ++ lean_full ++ "`: " ++ e.message())) }
-                }
-                ltoks = match LeanStaticAuditor.tokenize(lsrc) {
-                    Ok(ts) => ts
-                    Err(e) => { return Err((1, "FAIL-CLOSED `--pins`: Lean tokenize error in `" ++ lean_full ++ "`: " ++ e)) }
-                }
-                match LeanStaticAuditor.scan_forbidden_tokens(ltoks) {
-                    Some(bad) => {
-                        return Err((1, "FAIL-CLOSED `--pins`: Lean file `" ++ ent.lean_file ++ "` rejected: " ++ bad))
-                    }
-                    None => {}
-                }
-                checked_lean_paths.push(lean_full)
-                checked_lean_toks.push(ltoks)
-            }
-            match LeanStaticAuditor.extract_theorem_prop_from_tokens(ltoks, ent.thm_name) {
-                Ok(_) => {}
-                Err(e) => {
-                    return Err((
-                            1,
-                            "FAIL-CLOSED `--pins`: theorem `" ++ ent.thm_name
-                                ++ "` missing/invalid in `" ++ ent.lean_file ++ "`: " ++ e
-                    ))
-                }
-            }
-            ei = d_inc(ei)
-        }
-
-        // Optional `--scan <path>` check: fail closed if scan path is missing.
-        if !scan_override.is_empty() {
-            let scan_full = if scan_override.starts_with("/") {
-                scan_override
-            } else {
-                loader.PathUtil.join(root, scan_override)
-            }
-            if !fs.is_file(scan_full) && !fs.is_dir(scan_full) {
-                return Err((1, "FAIL-CLOSED `--pins`: `--scan` path not found: `" ++ scan_full ++ "`"))
-            }
-        }
-
-        let msg = "VERIFY-PINS PASS (" ++ text.from_int(entries.len()) ++ "/" ++ text.from_int(entries.len())
-            ++ " pins verified, " ++ text.from_int(checked_lean_paths.len()) ++ " Lean 4 file(s) clean)"
-        Ok((entries.len(), msg))
+        let scans = if scan_override.is_empty() { [] } else { [scan_override] }
+        let (cnt, _, msg) = PinManifestAuditor.audit_pins_file_detailed(pins_path, root_override, scans)?
+        Ok((cnt, msg))
     }
 }
 
@@ -1256,44 +1103,14 @@ impl CliMultiPathRunner {
         rc
     }
 
-    /// Executes `tautc verify-proofs [<dir>] [--pins <file>] [--solver ...] [--json]`.
+    /// Executes `tautc verify-proofs [<dir>] [--pins <file>] [--report-json <path>] [--solver ...] [--json]`.
     pub fn run_verify_proofs(target Text, opts CompileOptions) int
         ensures result >= 0 && result <= 2
     {
         if !opts.pins_path.is_empty() {
-            match PinManifestAuditor.audit_pins_file(opts.pins_path, opts.pins_root, opts.pins_scan) {
-                Err((rc, msg)) => {
-                    if opts.json_output {
-                        io.println(
-                            json.JsonValue.object()
-                            .set("ok", json.JBool(false))
-                            .set("pins", json.JStr(opts.pins_path))
-                            .set("detail", json.JStr(msg))
-                            .stringify()
-                        )
-                    } else {
-                        io.eprintln(msg)
-                    }
-                    let safe_rc = if rc == 2 { 2 } else { 1 }
-                    return safe_rc
-                }
-                Ok((cnt, msg)) => {
-                    if opts.json_output && target.is_empty() {
-                        io.println(
-                            json.JsonValue.object()
-                            .set("ok", json.JBool(true))
-                            .set("pins", json.JStr(opts.pins_path))
-                            .set("pins_verified", json.JInt(cnt))
-                            .set("detail", json.JStr(msg))
-                            .stringify()
-                        )
-                    } else if !opts.json_output {
-                        io.println(msg)
-                    }
-                    if target.is_empty() {
-                        return 0
-                    }
-                }
+            let step = PinManifestAuditor.run_verify_proofs_pins(target, opts)
+            if step.done {
+                return if step.exit_code >= 0 && step.exit_code <= 2 { step.exit_code } else { 1 }
             }
         }
         if target.is_empty() {

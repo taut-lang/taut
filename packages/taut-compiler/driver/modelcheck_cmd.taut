@@ -73,35 +73,122 @@ impl ModelCheckCliRunner {
         None
     }
 
-    /// Discovers directly and transitively imported pure `std.*` and local workspace sibling
-    /// dependency modules for `entry_src`.
-    fn collect_modelcheck_deps(
-        entry_path Text,
-        entry_src Text,
-        std_override Text
-    ) List[ct.ModuleSource]
-        ensures entry_src.len() == 0 => result.len() == 0
+    pure fn parsed_has_main_fn(arena syntax.AstArena, prog syntax.ProgramNode) bool {
+        var i = 0
+        while i < prog.decls.len() {
+            let did = prog.decls[i].raw()
+            if did > 0 && did <= arena.decls.len() {
+                let d = arena.decls[did - 1]
+                if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == "main" {
+                    return true
+                }
+            }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    pure fn parsed_has_model_check_attr(arena syntax.AstArena, prog syntax.ProgramNode) bool {
+        var i = 0
+        while i < prog.decls.len() {
+            let did = prog.decls[i].raw()
+            if did > 0 && did <= arena.decls.len() {
+                let d = arena.decls[did - 1]
+                var ai = 0
+                while ai < d.attrs.len() {
+                    if d.attrs[ai].path == "verify.model_check" {
+                        return true
+                    }
+                    ai = d_inc(ai)
+                }
+            }
+            i = d_inc(i)
+        }
+        false
+    }
+
+    /// Collects sibling `.taut` files in `pkg_dir` (D-26 directory package) as same-package
+    /// `pkg_name = "main"` sources, skipping `exclude_norm_path`, `*_test.taut`, standalone
+    /// `fn main` scripts, and the OS temp root itself.
+    fn collect_sibling_pkg_sources(pkg_dir Text, exclude_norm_path Text) List[ct.ModuleSource]
+        ensures pkg_dir.len() == 0 => result.len() == 0
     {
-        if entry_src.len() == 0 {
+        if pkg_dir.len() == 0 {
             return []
         }
-        let norm_entry = loader.PathUtil.normalize(entry_path)
-        let entry_dir = loader.PathUtil.parent_dir(norm_entry)
+        if !fs.is_dir(pkg_dir) {
+            return []
+        }
+        let norm_dir = loader.PathUtil.normalize(pkg_dir)
+        let tmp_root = loader.PathUtil.normalize(driver_temp_base_dir())
+        if norm_dir == tmp_root || norm_dir == "/" || norm_dir == "." {
+            if !fs.is_file(loader.PathUtil.join(norm_dir, "taut.toml")) {
+                return []
+            }
+        }
+        let entries = loader.PathUtil.sort_texts(fs.read_dir(pkg_dir))
+        if entries.len() > 128 {
+            return []
+        }
+        var out List[ct.ModuleSource] = []
+        var ei = 0
+        while ei < entries.len()
+            invariant ei >= 0
+        {
+            let nm = entries[ei]
+            if nm.ends_with(".taut") && !nm.ends_with("_test.taut") {
+                let fpath = loader.PathUtil.join(pkg_dir, nm)
+                let norm_f = loader.PathUtil.normalize(fpath)
+                if norm_f != exclude_norm_path && fs.is_file(fpath) {
+                    match fs.read(fpath) {
+                        Ok(fsrc) => {
+                            let fp = syntax.Parser.parse_source_with_recovery(fsrc)
+                            if fp.errors.len() == 0 && !ModelCheckCliRunner.parsed_has_main_fn(fp.arena, fp.program) {
+                                out.push(ct.ModuleSource.new("main", norm_f, fsrc))
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                }
+            }
+            ei = d_inc(ei)
+        }
+        out
+    }
+
+    /// Discovers directly and transitively imported pure `std.*` and local workspace sibling
+    /// dependency modules for `seed_sources` rooted at `entry_dir`.
+    fn collect_external_deps_for_sources(
+        entry_dir Text,
+        seed_sources List[Text],
+        std_override Text
+    ) List[ct.ModuleSource]
+        ensures seed_sources.len() == 0 => result.len() == 0
+    {
+        if seed_sources.len() == 0 {
+            return []
+        }
         let std_root = loader.StdDiscovery.find_std_root(entry_dir, std_override) ?? ""
         var queue List[Text] = []
         var visited List[Text] = []
         var out List[ct.ModuleSource] = []
 
-        let entry_parsed = syntax.Parser.parse_source_with_recovery(entry_src)
-        let entry_imps = loader.ImportNormalizer.extract_imports(entry_parsed.arena, entry_parsed.program)
-        var ii = 0
-        while ii < entry_imps.len() {
-            let mk = entry_imps[ii].module_key
-            let skip = if mk.starts_with("std.") { ModelCheckCliRunner.should_skip_std_pkg(mk) } else { false }
-            if !mk.is_empty() && !skip && !ModelCheckCliRunner.has_text(queue, mk) {
-                queue.push(mk)
+        var si = 0
+        while si < seed_sources.len()
+            invariant si >= 0
+        {
+            let sp = syntax.Parser.parse_source_with_recovery(seed_sources[si])
+            let simps = loader.ImportNormalizer.extract_imports(sp.arena, sp.program)
+            var ii = 0
+            while ii < simps.len() {
+                let mk = simps[ii].module_key
+                let skip = if mk.starts_with("std.") { ModelCheckCliRunner.should_skip_std_pkg(mk) } else { false }
+                if !mk.is_empty() && !skip && !ModelCheckCliRunner.has_text(queue, mk) {
+                    queue.push(mk)
+                }
+                ii = d_inc(ii)
             }
-            ii = d_inc(ii)
+            si = d_inc(si)
         }
 
         var head = 0
@@ -167,13 +254,158 @@ impl ModelCheckCliRunner {
         out
     }
 
-    /// Runs `tautc modelcheck [--json] [--std <dir>] <file.taut>` directly via `taut_modelcheck_pure`.
+    /// Discovers directly and transitively imported pure `std.*`, local workspace sibling
+    /// dependency modules, and D-26 same-package sibling files for `entry_path`.
+    fn collect_modelcheck_deps(
+        entry_path Text,
+        entry_src Text,
+        std_override Text
+    ) List[ct.ModuleSource]
+        ensures entry_src.len() == 0 => result.len() == 0
+    {
+        if entry_src.len() == 0 {
+            return []
+        }
+        let norm_entry = loader.PathUtil.normalize(entry_path)
+        let entry_dir = loader.PathUtil.parent_dir(norm_entry)
+        let siblings = ModelCheckCliRunner.collect_sibling_pkg_sources(entry_dir, norm_entry)
+        var seeds List[Text] = [entry_src]
+        var si = 0
+        while si < siblings.len()
+            invariant si >= 0
+        {
+            seeds.push(siblings[si].src)
+            si = d_inc(si)
+        }
+        let ext_deps = ModelCheckCliRunner.collect_external_deps_for_sources(entry_dir, seeds, std_override)
+        var out List[ct.ModuleSource] = []
+        var ei = 0
+        while ei < ext_deps.len()
+            invariant ei >= 0
+        {
+            out.push(ext_deps[ei])
+            ei = d_inc(ei)
+        }
+        var sj = 0
+        while sj < siblings.len()
+            invariant sj >= 0
+        {
+            out.push(siblings[sj])
+            sj = d_inc(sj)
+        }
+        out
+    }
+
+    /// Runs `tautc modelcheck [--json] [--std <dir>] <dir>` across every `.taut` file in a D-26 package directory.
+    fn run_dir(dir_target Text, opts CompileOptions) int
+        ensures result >= 0 && result <= 2
+    {
+        let entries = loader.PathUtil.sort_texts(fs.read_dir(dir_target))
+        var file_paths List[Text] = []
+        var file_norms List[Text] = []
+        var file_srcs List[Text] = []
+        var file_has_mc List[bool] = []
+        var ei = 0
+        while ei < entries.len()
+            invariant ei >= 0
+        {
+            let nm = entries[ei]
+            if nm.ends_with(".taut") && !nm.ends_with("_test.taut") {
+                let fpath = loader.PathUtil.join(dir_target, nm)
+                if fs.is_file(fpath) {
+                    let bundled = match CompilerPipeline.bundle_source_with_local_imports(fpath) {
+                        Ok(s) => s
+                        Err(e) => {
+                            io.eprintln(e)
+                            return 1
+                        }
+                    }
+                    let fp = syntax.Parser.parse_source_with_recovery(bundled)
+                    file_paths.push(fpath)
+                    file_norms.push(loader.PathUtil.normalize(fpath))
+                    file_srcs.push(bundled)
+                    file_has_mc.push(ModelCheckCliRunner.parsed_has_model_check_attr(fp.arena, fp.program))
+                }
+            }
+            ei = d_inc(ei)
+        }
+        if file_paths.len() == 0 {
+            io.eprintln("error: no `.taut` files found in modelcheck directory `" ++ dir_target ++ "`")
+            return 2
+        }
+        let ext_deps = ModelCheckCliRunner.collect_external_deps_for_sources(dir_target, file_srcs, opts.std_override)
+        let jit_opts = mc.McJitOptions {
+            mc_jit = opts.mc_jit
+            explain_deopt = opts.mc_explain_deopt
+            explain_slow = opts.mc_explain_slow
+            slow_hint_threshold = 500
+            opt_level = 2
+            libkova_path = ""
+        }
+        var all_cases List[mc.McCaseResult] = []
+        var all_errors List[Text] = []
+        var fi = 0
+        while fi < file_paths.len() && fi < file_srcs.len() && fi < file_has_mc.len()
+            invariant fi >= 0
+        {
+            if file_has_mc[fi] {
+                var deps List[ct.ModuleSource] = []
+                var di = 0
+                while di < ext_deps.len()
+                    invariant di >= 0
+                {
+                    deps.push(ext_deps[di])
+                    di = d_inc(di)
+                }
+                var si = 0
+                while si < file_norms.len() && si < file_srcs.len()
+                    invariant si >= 0
+                {
+                    if si != fi {
+                        deps.push(ct.ModuleSource.new("main", file_norms[si], file_srcs[si]))
+                    }
+                    si = d_inc(si)
+                }
+                let rep = mc.ModelChecker.check_source_with_deps_jit(file_paths[fi], file_srcs[fi], deps, jit_opts)
+                var ci = 0
+                while ci < rep.cases.len()
+                    invariant ci >= 0
+                {
+                    all_cases.push(rep.cases[ci])
+                    ci = d_inc(ci)
+                }
+                var ri = 0
+                while ri < rep.errors.len()
+                    invariant ri >= 0
+                {
+                    all_errors.push(rep.errors[ri])
+                    ri = d_inc(ri)
+                }
+            }
+            fi = d_inc(fi)
+        }
+        if all_cases.len() == 0 && all_errors.len() == 0 {
+            all_errors.push("no `@verify.model_check` specifications found in `" ++ dir_target ++ "`")
+        }
+        let combined = mc.McReport.new(dir_target, all_cases, all_errors)
+        if opts.json_output {
+            io.println(combined.format_json())
+        } else {
+            io.println(combined.format_human_with_opts(jit_opts))
+        }
+        if combined.ok { 0 } else { 1 }
+    }
+
+    /// Runs `tautc modelcheck [--json] [--std <dir>] <file.taut | dir>` directly via `taut_modelcheck_pure`.
     pub fn run_file(target Text, opts CompileOptions) int
         ensures result >= 0 && result <= 2
     {
         if target.is_empty() {
-            io.eprintln("error: `modelcheck` requires <file.taut>")
+            io.eprintln("error: `modelcheck` requires <file.taut | dir>")
             return 2
+        }
+        if fs.is_dir(target) {
+            return ModelCheckCliRunner.run_dir(target, opts)
         }
         if !fs.is_file(target) {
             io.eprintln("error: modelcheck target not found: `" ++ target ++ "`")

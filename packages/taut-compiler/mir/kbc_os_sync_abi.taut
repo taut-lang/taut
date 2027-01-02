@@ -716,3 +716,233 @@ pure fn build_os_vmem_unmap(os_rt KbcOsSyms, is_wasi bool) KbcFnBuf {
     fb.emit_ret([rc64])
     fb
 }
+
+pure fn kbc_alloc_rc_text_raw(
+    inout fb KbcFnBuf,
+    malloc_idx int,
+    rc_stat_alloc_idx int,
+    init_tot int
+) int {
+    let raw = fb.emit_call(malloc_idx, K_TY_PTR, [init_tot])
+    if rc_stat_alloc_idx >= 0 {
+        discard fb.emit_call(rc_stat_alloc_idx, K_TY_VOID, [])
+    }
+    let one = fb.const_int(K_TY_I64, 1)
+    let off8 = fb.const_int(K_TY_I64, 8)
+    let meta = fb.const_int(K_TY_I64, KBC_OBJ_META_TEXT)
+    let p_meta = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, raw, off8, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, raw, one, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_meta, meta, MK_A0_A1_VID)
+    raw
+}
+
+pure fn kbc_emit_poll_drain_one_pipe(
+    inout fb KbcFnBuf,
+    realloc_idx int,
+    read_idx int,
+    close_idx int,
+    s_fd int,
+    s_raw int,
+    s_len int,
+    s_cap int,
+    p_ev_word int,
+    bb_chk int,
+    bb_next int
+) {
+    let bb_grow_chk = fb.alloc_bb()
+    let bb_grow = fb.alloc_bb()
+    let bb_read = fb.alloc_bb()
+    let bb_adv = fb.alloc_bb()
+    let bb_eof = fb.alloc_bb()
+
+    fb.switch_to(bb_chk)
+    let z32 = fb.const_int(K_TY_I32, 0)
+    let sh16 = fb.const_int(K_TY_I32, 16)
+    let neg1_32 = fb.const_int(K_TY_I32, -1)
+    let zero = fb.const_int(K_TY_I64, 0)
+    let two = fb.const_int(K_TY_I64, 2)
+    let c16 = fb.const_int(K_TY_I64, 16)
+    let chunk = fb.const_int(K_TY_I64, 4096)
+    let need_extra = fb.const_int(K_TY_I64, 4097)
+
+    let cur_fd = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, s_fd, 0, MK_A0_VID)
+    let w_ev = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, p_ev_word, 0, MK_A0_VID)
+    let rev = fb.emit(K_OP_LSHR, K_FLAG_NONE, K_TY_I32, 0, w_ev, sh16, MK_A0_A1_VID)
+    let live = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGE, cur_fd, z32, MK_A0_A1_VID)
+    let rdy = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_NE, rev, z32, MK_A0_A1_VID)
+    let do_rd = fb.emit(K_OP_AND, K_FLAG_NONE, K_TY_I1, 0, live, rdy, MK_A0_A1_VID)
+    fb.emit_br(do_rd, bb_grow_chk, [], bb_next, [])
+
+    fb.switch_to(bb_grow_chk)
+    let raw1 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, s_raw, 0, MK_A0_VID)
+    let len1 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, s_len, 0, MK_A0_VID)
+    let cap1 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, s_cap, 0, MK_A0_VID)
+    let req = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, len1, need_extra, MK_A0_A1_VID)
+    let need_g = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, req, cap1, MK_A0_A1_VID)
+    fb.emit_br(need_g, bb_grow, [], bb_read, [])
+
+    fb.switch_to(bb_grow)
+    let ncap = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, cap1, two, MK_A0_A1_VID)
+    let ntot = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, ncap, c16, MK_A0_A1_VID)
+    let nraw = fb.emit_call(realloc_idx, K_TY_PTR, [raw1, ntot])
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, s_raw, nraw, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, s_cap, ncap, MK_A0_A1_VID)
+    fb.emit_jmp(bb_read, [])
+
+    fb.switch_to(bb_read)
+    let raw2 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, s_raw, 0, MK_A0_VID)
+    let len2 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, s_len, 0, MK_A0_VID)
+    let fd_r = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, s_fd, 0, MK_A0_VID)
+    let pay = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, raw2, c16, MK_A0_A1_VID)
+    let dst = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, pay, len2, MK_A0_A1_VID)
+    let got = fb.emit_call(read_idx, K_TY_I64, [fd_r, dst, chunk])
+    let pos = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, got, zero, MK_A0_A1_VID)
+    fb.emit_br(pos, bb_adv, [], bb_eof, [])
+
+    fb.switch_to(bb_adv)
+    let nlen = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, len2, got, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, s_len, nlen, MK_A0_A1_VID)
+    fb.emit_jmp(bb_next, [])
+
+    fb.switch_to(bb_eof)
+    discard fb.emit_call(close_idx, K_TY_I32, [fd_r])
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, s_fd, neg1_32, MK_A0_A1_VID)
+    fb.emit_jmp(bb_next, [])
+}
+
+/// Simultaneously drains POSIX `stdout` and `stderr` pipes via `poll(2)` until BOTH reach EOF,
+/// eliminating Unix pipe-buffer deadlocks when a child writes >64 KiB to `stderr` before closing `stdout`.
+pure fn build_os_drain_two_fds_helper(
+    malloc_idx int,
+    realloc_idx int,
+    read_idx int,
+    close_idx int,
+    poll_idx int,
+    rc_stat_alloc_idx int,
+    is_linux bool
+) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_os_drain_two_fds", [K_TY_I32, K_TY_I32, K_TY_PTR, K_TY_PTR], [])
+    let bb_loop = fb.alloc_bb()
+    let bb_poll = fb.alloc_bb()
+    let bb_poll_err = fb.alloc_bb()
+    let bb_cleanup = fb.alloc_bb()
+    let bb_cl_o = fb.alloc_bb()
+    let bb_cl_e_chk = fb.alloc_bb()
+    let bb_cl_e = fb.alloc_bb()
+    let bb_chk_out_pre = fb.alloc_bb()
+    let bb_chk_out = fb.alloc_bb()
+    let bb_chk_err = fb.alloc_bb()
+    let bb_done = fb.alloc_bb()
+
+    let zero = fb.const_int(K_TY_I64, 0)
+    let one = fb.const_int(K_TY_I64, 1)
+    let four = fb.const_int(K_TY_I64, 4)
+    let eight = fb.const_int(K_TY_I64, 8)
+    let c12 = fb.const_int(K_TY_I64, 12)
+    let c16 = fb.const_int(K_TY_I64, 16)
+    let init_cap = fb.const_int(K_TY_I64, 4096)
+    let init_tot = fb.const_int(K_TY_I64, 4112)
+    let z32 = fb.const_int(K_TY_I32, 0)
+    let pollin32 = fb.const_int(K_TY_I32, 1)
+    let neg1_32 = fb.const_int(K_TY_I32, -1)
+    let max_err = fb.const_int(K_TY_I64, 1024)
+
+    let out_raw0 = kbc_alloc_rc_text_raw(fb, malloc_idx, rc_stat_alloc_idx, init_tot)
+    let err_raw0 = kbc_alloc_rc_text_raw(fb, malloc_idx, rc_stat_alloc_idx, init_tot)
+
+    let s_pfds = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 16, 8, MK_RAW)
+    let s_ofd = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
+    let s_efd = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
+    let s_oraw = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
+    let s_olen = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
+    let s_ocap = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
+    let s_eraw = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
+    let s_elen = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
+    let s_ecap = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
+    let s_ecnt = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
+
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, s_ofd, 0, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, s_efd, 1, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, s_oraw, out_raw0, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, s_olen, zero, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, s_ocap, init_cap, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, s_eraw, err_raw0, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, s_elen, zero, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, s_ecap, init_cap, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, s_ecnt, zero, MK_A0_A1_VID)
+
+    let p_ev0 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, s_pfds, four, MK_A0_A1_VID)
+    let p_fd1 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, s_pfds, eight, MK_A0_A1_VID)
+    let p_ev1 = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, s_pfds, c12, MK_A0_A1_VID)
+    fb.emit_jmp(bb_loop, [])
+
+    fb.switch_to(bb_loop)
+    let ofd = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, s_ofd, 0, MK_A0_VID)
+    let efd = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, s_efd, 0, MK_A0_VID)
+    let o_open = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGE, ofd, z32, MK_A0_A1_VID)
+    let e_open = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGE, efd, z32, MK_A0_A1_VID)
+    let any_open = fb.emit(K_OP_OR, K_FLAG_NONE, K_TY_I1, 0, o_open, e_open, MK_A0_A1_VID)
+    fb.emit_br(any_open, bb_poll, [], bb_done, [])
+
+    fb.switch_to(bb_poll)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, s_pfds, ofd, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, p_ev0, pollin32, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, p_fd1, efd, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, p_ev1, pollin32, MK_A0_A1_VID)
+    let nfds = fb.const_int(if is_linux { K_TY_I64 } else { K_TY_I32 }, 2)
+    let prc = fb.emit_call(poll_idx, K_TY_I32, [s_pfds, nfds, neg1_32])
+    let p_ok = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGE, prc, z32, MK_A0_A1_VID)
+    fb.emit_br(p_ok, bb_chk_out_pre, [], bb_poll_err, [])
+
+    fb.switch_to(bb_poll_err)
+    let ec = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, s_ecnt, 0, MK_A0_VID)
+    let nec = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, ec, one, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, s_ecnt, nec, MK_A0_A1_VID)
+    let retry_ok = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, nec, max_err, MK_A0_A1_VID)
+    fb.emit_br(retry_ok, bb_loop, [], bb_cleanup, [])
+
+    fb.switch_to(bb_cleanup)
+    let ofd2 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, s_ofd, 0, MK_A0_VID)
+    let o_live2 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGE, ofd2, z32, MK_A0_A1_VID)
+    fb.emit_br(o_live2, bb_cl_o, [], bb_cl_e_chk, [])
+
+    fb.switch_to(bb_cl_o)
+    discard fb.emit_call(close_idx, K_TY_I32, [ofd2])
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, s_ofd, neg1_32, MK_A0_A1_VID)
+    fb.emit_jmp(bb_cl_e_chk, [])
+
+    fb.switch_to(bb_cl_e_chk)
+    let efd2 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I32, 4, s_efd, 0, MK_A0_VID)
+    let e_live2 = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGE, efd2, z32, MK_A0_A1_VID)
+    fb.emit_br(e_live2, bb_cl_e, [], bb_done, [])
+
+    fb.switch_to(bb_cl_e)
+    discard fb.emit_call(close_idx, K_TY_I32, [efd2])
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, s_efd, neg1_32, MK_A0_A1_VID)
+    fb.emit_jmp(bb_done, [])
+
+    fb.switch_to(bb_chk_out_pre)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, s_ecnt, zero, MK_A0_A1_VID)
+    fb.emit_jmp(bb_chk_out, [])
+
+    kbc_emit_poll_drain_one_pipe(fb, realloc_idx, read_idx, close_idx, s_ofd, s_oraw, s_olen, s_ocap, p_ev0, bb_chk_out, bb_chk_err)
+    kbc_emit_poll_drain_one_pipe(fb, realloc_idx, read_idx, close_idx, s_efd, s_eraw, s_elen, s_ecap, p_ev1, bb_chk_err, bb_loop)
+
+    fb.switch_to(bb_done)
+    let nul8 = fb.const_int(K_TY_I8, 0)
+    let oraw_f = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, s_oraw, 0, MK_A0_VID)
+    let olen_f = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, s_olen, 0, MK_A0_VID)
+    let opay_f = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, oraw_f, c16, MK_A0_A1_VID)
+    let onul_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, opay_f, olen_f, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, onul_p, nul8, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, 2, opay_f, MK_A0_A1_VID)
+
+    let eraw_f = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, s_eraw, 0, MK_A0_VID)
+    let elen_f = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, s_elen, 0, MK_A0_VID)
+    let epay_f = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, eraw_f, c16, MK_A0_A1_VID)
+    let enul_p = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, epay_f, elen_f, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, enul_p, nul8, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, 3, epay_f, MK_A0_A1_VID)
+    fb.emit_ret([])
+    fb
+}

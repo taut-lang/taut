@@ -229,12 +229,20 @@ impl AstLowerer {
         MirType { kind = MirTypeKind.MtInt, name = "__GhostErased", word_len = 1, elem_name = "", err_name = "" }
     }
 
+    pure fn ghost_erased_mir_ty_named(orig Text) MirType {
+        MirType { kind = MirTypeKind.MtInt, name = "__GhostErased", word_len = 1, elem_name = orig, err_name = "" }
+    }
+
     pure fn cstr_mir_ty() MirType {
         MirType { kind = MirTypeKind.MtPtr, name = "CStr", word_len = 1, elem_name = "UInt8", err_name = "" }
     }
 
     pure fn emit_ghost_erased_val(inout self) MirValId {
-        let gty = AstLowerer.ghost_erased_mir_ty()
+        self.emit_ghost_erased_val_named("")
+    }
+
+    pure fn emit_ghost_erased_val_named(inout self, orig Text) MirValId {
+        let gty = AstLowerer.ghost_erased_mir_ty_named(orig)
         let dst = self.fresh_val(gty)
         var ins = MirInst.make(dst, MirOpKind.OpConstInt, gty)
         ins.imm_int = 0
@@ -268,6 +276,13 @@ impl AstLowerer {
 
     /// Dispatches `Frozen` and `Channel` instance methods to `_i`/`_p`/`_t` RC-safe buckets.
     pure fn try_resolve_sync_method(self, recv_ty MirType, method Text) Option[Text] {
+        if recv_ty.name == "__GhostErased" && !recv_ty.elem_name.is_empty() {
+            let gm = recv_ty.elem_name ++ "__" ++ method
+            if self.module.find_func(gm) >= 0 {
+                return Some(gm)
+            }
+            return None
+        }
         if recv_ty.name == "Frozen" && self.module.find_func("Frozen__get_i") >= 0 {
             let vty = if !recv_ty.elem_name.is_empty() {
                 self.resolve_type_name(recv_ty.elem_name, 0)

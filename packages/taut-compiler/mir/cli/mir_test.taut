@@ -742,6 +742,8 @@ pub fn use_both() int {
         fn_decl_ids = []
         import_aliases = []
         type_param_defaults = []
+        mono_templates = []
+        mono_queue = []
         coro_xor_lhs = ""
         coro_xor_rhs = ""
         coro_xor_local = mir.MirLocalId.zero()

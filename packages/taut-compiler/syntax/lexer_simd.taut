@@ -857,6 +857,7 @@ impl Lexer {
         scol int
     ) Result[Token, SyntaxError] {
         discard self.bump_byte()
+        let is_bstr = kind.tag() == TokKind.ByteStrLit.tag()
         let b = text.TextBuilder.new()
         var closed = false
         let slen0 = self.src_len
@@ -890,9 +891,9 @@ impl Lexer {
                         discard b.finish()
                         return Err(SyntaxError.new("E0003", "c-string literal cannot contain an interior NUL escape", self.make_span(start, sline, scol)))
                     }
-                    b.push_byte(0)
+                    push_lex_str_byte(b, 0, is_bstr)
                 } else if esc == b'\\' {
-                    b.push_byte(b'\\')
+                    push_lex_str_byte(b, b'\\', is_bstr)
                 } else if esc == b'"' {
                     b.push_byte(b'"')
                 } else if esc == b'\'' {
@@ -908,22 +909,18 @@ impl Lexer {
                             discard b.finish()
                             return Err(SyntaxError.new("E0003", "c-string literal cannot contain \\x00", self.make_span(start, sline, scol)))
                         }
-                        b.push_byte(v)
+                        push_lex_str_byte(b, v, is_bstr)
                     } else {
-                        b.push_byte(b'\\')
+                        push_lex_str_byte(b, b'\\', is_bstr)
                         b.push_byte(b'x')
                     }
                 } else {
-                    b.push_byte(b'\\')
-                    if esc >= 0 && esc <= 255 {
-                        b.push_byte(esc)
-                    }
+                    push_lex_str_byte(b, b'\\', is_bstr)
+                    push_lex_str_byte(b, esc, is_bstr)
                 }
             } else {
                 discard self.bump_byte()
-                if ch >= 0 && ch <= 255 {
-                    b.push_byte(ch)
-                }
+                push_lex_str_byte(b, ch, is_bstr)
             }
         }
         if !closed {
@@ -1091,4 +1088,91 @@ impl Lexer {
         tokens.push(Token.new(TokKind.Eof, "", Span.new(self.pos, self.pos, self.line, self.col)))
         Ok(tokens)
     }
+}
+
+pure fn push_lex_str_byte(b text.TextBuilder, v int, is_bstr bool) {
+    if is_bstr && v == 0 {
+        b.push_byte(b'\\')
+        b.push_byte(b'0')
+    } else if is_bstr && v == b'\\' {
+        b.push_byte(b'\\')
+        b.push_byte(b'\\')
+    } else if v >= 0 && v <= 255 {
+        b.push_byte(v)
+    }
+}
+
+/// Decodes a `TokKind.ByteStrLit` / `ExprKind.ExByteStr` token payload back to exact raw bytes.
+/// NUL (`0x00`) and backslash (`0x5C`) are escaped as `\0` and `\\` during lexing so NUL-terminated
+/// `Text` tokens preserve all 256 byte values losslessly (including `b"KEEL\x00\x01"`).
+pub pure fn decode_byte_str_lit(encoded Text) Bytes
+    ensures result.len() >= 0
+{
+    let n = encoded.len()
+    let cap = if n > 0 { n } else { 0 }
+    var out = Bytes.with_capacity(cap)
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        let ch = encoded.byte_at(i)
+        if ch == b'\\' && i + 1 < n {
+            let nxt = encoded.byte_at(i + 1)
+            if nxt == b'0' {
+                out.push(0u8)
+                i = i + 2
+                continue
+            }
+            if nxt == b'\\' {
+                out.push(92u8)
+                i = i + 2
+                continue
+            }
+        }
+        if ch >= 0 && ch <= 255 {
+            out.push(ch.as(u8))
+        }
+        i = step_inc(i)
+    }
+    out
+}
+
+/// Formats a `TokKind.ByteStrLit` / `ExprKind.ExByteStr` token payload as a quoted Taut string body.
+pub pure fn format_escaped_byte_str(encoded Text) Text
+    ensures result.len() >= 2
+{
+    let bs = decode_byte_str_lit(encoded)
+    let hex = "0123456789abcdef"
+    let b = text.TextBuilder.new()
+    b.push_byte(b'"')
+    let n = bs.len()
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        let ch = bs.get(i).as(int)
+        if ch == b'"' {
+            b.push("\\\"")
+        } else if ch == b'\\' {
+            b.push("\\\\")
+        } else if ch == 10 {
+            b.push("\\n")
+        } else if ch == 13 {
+            b.push("\\r")
+        } else if ch == 9 {
+            b.push("\\t")
+        } else if ch >= 32 && ch <= 126 {
+            b.push_byte(ch)
+        } else {
+            let hi = (ch >> 4) & 15
+            let lo = ch & 15
+            b.push("\\x")
+            if hi >= 0 && hi < hex.len() { b.push_byte(hex.byte_at(hi)) }
+            if lo >= 0 && lo < hex.len() { b.push_byte(hex.byte_at(lo)) }
+        }
+        i = step_inc(i)
+    }
+    b.push_byte(b'"')
+    let out = b.finish()
+    if out.len() >= 2 { out } else { "\"\"" }
 }
