@@ -297,3 +297,55 @@ pub fn test_wave3_deep_else_if_chain_loop_outer_break_selfhost_regression() {
     let r_brk = PureVerifier.check_source(deep_brk, false)
     testing.assert_true(!r_brk.ok, "genuine break in deep 10th else-if arm must prevent unsound i == n postcondition")
 }
+
+@test
+pub fn test_wave3_smt_wrapping_and_narrow_cast_soundness_negatives() {
+    // Adversarial fuzzer controls (f2_wrap_false_inc, f2_wrap_u8_false_pos, narrow wrapping_add,
+    // and modular .wrapping_as): SMT encoder MUST fail closed (0 queued obligations for ExWrapping /
+    // narrow wrapping_add) and NEVER approximate modular wraparound as unbounded Int arithmetic!
+    let wrap_cases = [
+        "pub pure fn f(x int) int ensures result > x { wrapping { x + 1 } }\n",
+        "pub pure fn f() u8 ensures result >= 1 { wrapping { 255u8 + 1u8 } }\n",
+        "pub pure fn f() u8 ensures result >= 1u8 { (255u8).wrapping_add(1u8) }\n"
+    ]
+    var ci = 0
+    while ci < wrap_cases.len() {
+        let src = wrap_cases[ci]
+        let parsed = match syntax.Parser.parse_source(src) {
+            Ok(p) => p
+            Err(_) => {
+                testing.assert_true(false, "wrapping negative case must parse")
+                return
+            }
+        }
+        let rep = PureVerifier.check_parsed(parsed, src, false)
+        testing.assert_true(!rep.ok, "wrapping negative control must fail L0 verification")
+        let obls = SmtEnsuresBuilder.collect_unsupported_ensures(parsed, rep)
+        testing.assert_eq_int(
+            obls.len(),
+            0,
+            "ExWrapping and narrow wrapping_add must fail closed with 0 SMT fallback obligations"
+        )
+        ci = ci + 1
+    }
+
+    // `.wrapping_as` in Bv64 must encode signed narrow truncation via sign_extend (never identity!)
+    let cast_i8 = "pub pure fn bad_wrap_i8() i8 ensures result >= 0i8 { 255.wrapping_as(i8) }\n"
+    let p_i8 = match syntax.Parser.parse_source(cast_i8) {
+        Ok(p) => p
+        Err(_) => {
+            testing.assert_true(false, "cast_i8 parse must succeed")
+            return
+        }
+    }
+    let r_i8 = PureVerifier.check_parsed(p_i8, cast_i8, false)
+    if !r_i8.ok {
+        let o_i8 = SmtEnsuresBuilder.collect_unsupported_ensures(p_i8, r_i8)
+        if o_i8.len() == 1 {
+            testing.assert_true(
+                o_i8[0].smt_query.contains("sign_extend 56") && o_i8[0].smt_query.contains("extract 7 0"),
+                ".wrapping_as(i8) in Bv64 must emit exact sign_extend+extract (never identity)"
+            )
+        }
+    }
+}

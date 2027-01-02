@@ -21,11 +21,15 @@ pub record SmtEnsuresObligation {
 pub record SmtEnsuresBuilder {}
 
 impl SmtEnsuresBuilder {
-    pure fn fn_has_overflow_diag(rep VerifyReport, start_ln int, end_ln int) bool {
+    pure fn fn_has_safety_or_overflow_diag(rep VerifyReport, fn_name Text, start_ln int, end_ln int) bool {
+        match rep.hir.find_fn_safety(fn_name) {
+            Some(fs) => if fs.has_safety_diag { return true }
+            None => {}
+        }
         var i = 0
         while i < rep.diagnostics.len() {
             let dg = rep.diagnostics[i]
-            if dg.code.tag() == DiagCode.E0412.tag() && dg.line >= start_ln && dg.line <= end_ln {
+            if dg.code.tag() != DiagCode.E0411.tag() && dg.line >= start_ln && dg.line <= end_ln {
                 return true
             }
             i = v_inc(i)
@@ -131,7 +135,7 @@ impl SmtEnsuresBuilder {
                         Some((d, owner)) => {
                             let end_ln = v_checked_add(d.span.line, 80) ?? VERIFY_I64_MAX
                             if d.is_pure && d.type_params.len() == 0 && d.body.len() > 0
-                                && !SmtEnsuresBuilder.fn_has_overflow_diag(rep, d.span.line, end_ln) {
+                                && !SmtEnsuresBuilder.fn_has_safety_or_overflow_diag(rep, co.fn_name, d.span.line, end_ln) {
                                 match SmtEnsuresBuilder.build_one_ensures_query(
                                     arena, smt_idx, d, co.fn_name, owner, ord, oi, co.line
                                 ) {
@@ -207,6 +211,9 @@ impl SmtEnsuresBuilder {
         var env = SmtEncEnv.new(mode)
         env.owner_type = owner
         env.active_helpers = active_h
+        if ret_info.sort.tag() == SmtValSort.SmtSortInt.tag() && ret_info.bit_width > 0 && ret_info.bit_width < 64 {
+            env.has_narrow_int = true
+        }
         var dom_asserts List[Text] = []
         var pi = 0
         while pi < d.params.len() {
@@ -226,6 +233,9 @@ impl SmtEnsuresBuilder {
                 || pinfo.sort.tag() == SmtValSort.SmtSortUnit.tag()
                 || pinfo.sort.tag() == SmtValSort.SmtSortIntList.tag() {
                 return None
+            }
+            if pinfo.sort.tag() == SmtValSort.SmtSortInt.tag() && pinfo.bit_width > 0 && pinfo.bit_width < 64 {
+                env.has_narrow_int = true
             }
             let psym = smt_sanitize_sym("p_", p.name)
             b.push_line("(declare-const " ++ psym ++ " " ++ pinfo.smt_sort_str(mode) ++ ")")

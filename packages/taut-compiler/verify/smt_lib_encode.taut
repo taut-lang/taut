@@ -26,6 +26,7 @@ impl SmtProgIndex {
         match en.kind {
             syntax.ExprKind.ExInt => {
                 let is_u = smt_lit_is_unsigned(en.text)
+                if smt_lit_is_narrow(en.text) { env.has_narrow_int = true }
                 match env.mode {
                     SmtMode.SmtModeInt => match parse_int_lit(en.text) {
                         Some(v) => Some((smt_int_lit_str(v), is_u))
@@ -87,7 +88,7 @@ impl SmtProgIndex {
                     }
                     syntax.UnOpKind.UnBitNot => match env.mode {
                         SmtMode.SmtModeInt => None
-                        SmtMode.SmtModeBv64 => Some(("(bvnot " ++ ls ++ ")", lu))
+                        SmtMode.SmtModeBv64 => if env.has_narrow_int { None } else { Some(("(bvnot " ++ ls ++ ")", lu)) }
                     }
                     syntax.UnOpKind.UnAwait => None
                 }
@@ -107,24 +108,25 @@ impl SmtProgIndex {
                 if tinfo.sort.tag() != SmtValSort.SmtSortInt.tag() {
                     return None
                 }
-                if en.text == ".wrapping_as" && env.mode.tag() == SmtMode.SmtModeBv64.tag() {
-                    if tinfo.is_unsigned && tinfo.bit_width == 8 {
-                        return Some(("(bvand " ++ ls ++ " #x00000000000000ff)", true))
+                if en.text == ".wrapping_as" {
+                    if env.mode.tag() != SmtMode.SmtModeBv64.tag() {
+                        // Never approximate modular `.wrapping_as` as identity in unbounded `Int` mode (fail-closed).
+                        return None
                     }
-                    if tinfo.is_unsigned && tinfo.bit_width == 16 {
-                        return Some(("(bvand " ++ ls ++ " #x000000000000ffff)", true))
+                    if tinfo.is_unsigned {
+                        if tinfo.bit_width == 8 { return Some(("(bvand " ++ ls ++ " #x00000000000000ff)", true)) }
+                        if tinfo.bit_width == 16 { return Some(("(bvand " ++ ls ++ " #x000000000000ffff)", true)) }
+                        if tinfo.bit_width == 32 { return Some(("(bvand " ++ ls ++ " #x00000000ffffffff)", true)) }
+                        if tinfo.bit_width == 64 { return Some((ls, true)) }
+                        return None
                     }
-                    if tinfo.is_unsigned && tinfo.bit_width == 32 {
-                        return Some(("(bvand " ++ ls ++ " #x00000000ffffffff)", true))
-                    }
-                }
-                if en.text == ".wrapping_as" && env.mode.tag() == SmtMode.SmtModeInt.tag() {
-                    if tinfo.is_unsigned && tinfo.bit_width == 64 {
-                        // In Int mode, wrapping_as(u64) preserves exact 64-bit bit-pattern for bitwise ops
-                        return Some((ls, true))
-                    }
+                    if tinfo.bit_width == 8 { return Some(("((_ sign_extend 56) ((_ extract 7 0) " ++ ls ++ "))", false)) }
+                    if tinfo.bit_width == 16 { return Some(("((_ sign_extend 48) ((_ extract 15 0) " ++ ls ++ "))", false)) }
+                    if tinfo.bit_width == 32 { return Some(("((_ sign_extend 32) ((_ extract 31 0) " ++ ls ++ "))", false)) }
+                    if tinfo.bit_width == 64 { return Some((ls, false)) }
                     return None
                 }
+                if tinfo.bit_width > 0 && tinfo.bit_width < 64 { env.has_narrow_int = true }
                 Some((ls, tinfo.is_unsigned))
             }
             syntax.ExprKind.ExIf => {
@@ -136,9 +138,10 @@ impl SmtProgIndex {
                 let (es, eu) = self.encode_expr(arena, en.rhs, env, nd)?
                 Some(("(ite " ++ cs ++ " " ++ ts ++ " " ++ es ++ ")", tu || eu))
             }
-            syntax.ExprKind.ExBlock | syntax.ExprKind.ExWrapping => {
+            syntax.ExprKind.ExBlock => {
                 self.encode_stmts(arena, en.stmts, env, nd)
             }
+            syntax.ExprKind.ExWrapping => None
             syntax.ExprKind.ExCall => self.encode_call(arena, en, env, nd)
             syntax.ExprKind.ExMethodCall => self.encode_method_call(arena, en, env, nd)
             syntax.ExprKind.ExPackBits => self.encode_pack_bits(arena, eid, env, nd)
@@ -349,7 +352,7 @@ impl SmtProgIndex {
                     env.uses_bitops = true
                     Some(("(taut_shl " ++ ls ++ " " ++ rs ++ ")", is_u))
                 }
-                SmtMode.SmtModeBv64 => Some(("(bvshl " ++ ls ++ " " ++ rs ++ ")", is_u))
+                SmtMode.SmtModeBv64 => if env.has_narrow_int { None } else { Some(("(bvshl " ++ ls ++ " " ++ rs ++ ")", is_u)) }
             }
             syntax.BinOpKind.BinShr => match env.mode {
                 SmtMode.SmtModeInt => {
@@ -437,12 +440,12 @@ impl SmtProgIndex {
             }
             return None
         }
-        // Pure zero-cost std/math/wrapping builtins
+        // Pure zero-cost 64-bit wrapping builtins (fail-closed in Int mode or on narrow < 64-bit types)
         if cname == "wrapping_add" && en.args.len() == 2 {
             let (a, au) = self.encode_expr(arena, en.args[0], env, depth)?
             let (b, bu) = self.encode_expr(arena, en.args[1], env, depth)?
             return match env.mode {
-                SmtMode.SmtModeBv64 => Some(("(bvadd " ++ a ++ " " ++ b ++ ")", au || bu))
+                SmtMode.SmtModeBv64 => if env.has_narrow_int { None } else { Some(("(bvadd " ++ a ++ " " ++ b ++ ")", au || bu)) }
                 SmtMode.SmtModeInt => None
             }
         }
@@ -450,7 +453,7 @@ impl SmtProgIndex {
             let (a, au) = self.encode_expr(arena, en.args[0], env, depth)?
             let (b, bu) = self.encode_expr(arena, en.args[1], env, depth)?
             return match env.mode {
-                SmtMode.SmtModeBv64 => Some(("(bvsub " ++ a ++ " " ++ b ++ ")", au || bu))
+                SmtMode.SmtModeBv64 => if env.has_narrow_int { None } else { Some(("(bvsub " ++ a ++ " " ++ b ++ ")", au || bu)) }
                 SmtMode.SmtModeInt => None
             }
         }
@@ -516,11 +519,12 @@ impl SmtProgIndex {
         if en.text.match("raw" | "tag") && en.args.len() == 0 {
             return self.encode_expr(arena, en.lhs, env, depth)
         }
-        // Pure zero-cost wrapping arithmetic methods in Bv64 mode
+        // Pure zero-cost 64-bit wrapping arithmetic methods in Bv64 mode (fail-closed on narrow < 64-bit widths)
         if en.text.match("wrapping_add" | "wrapping_sub" | "wrapping_mul") && en.args.len() == 1
             && env.mode.tag() == SmtMode.SmtModeBv64.tag() {
             let (a, au) = self.encode_expr(arena, en.lhs, env, depth)?
             let (b, bu) = self.encode_expr(arena, en.args[0], env, depth)?
+            if env.has_narrow_int { return None }
             let op = if en.text == "wrapping_add" { "(bvadd " } else if en.text == "wrapping_sub" { "(bvsub " } else { "(bvmul " }
             return Some((op ++ a ++ " " ++ b ++ ")", au || bu))
         }
@@ -597,6 +601,9 @@ impl SmtProgIndex {
                 var sub_env = env
                 let loc_u = if st.ty.is_some() {
                     let ti = self.resolve_type_info(arena, st.ty, env.owner_type, 0)
+                    if ti.sort.tag() == SmtValSort.SmtSortInt.tag() && ti.bit_width > 0 && ti.bit_width < 64 {
+                        sub_env.has_narrow_int = true
+                    }
                     if ti.sort.tag() == SmtValSort.SmtSortInt.tag() { ti.is_unsigned } else { rhs_u }
                 } else {
                     rhs_u
@@ -605,6 +612,7 @@ impl SmtProgIndex {
                 let (rest_s, rest_u) = self.encode_stmts_from(arena, stmts, v_inc(idx), sub_env, v_inc(depth))?
                 if sub_env.uses_bitops { env.uses_bitops = true }
                 if sub_env.uses_tdiv { env.uses_tdiv = true }
+                if sub_env.has_narrow_int { env.has_narrow_int = true }
                 Some(("(let ((" ++ smt_loc ++ " " ++ rhs_s ++ ")) " ++ rest_s ++ ")", rest_u))
             }
             syntax.StmtKind.StVar | syntax.StmtKind.StAssign | syntax.StmtKind.StWhile
@@ -775,6 +783,9 @@ impl SmtProgIndex {
         var henv = SmtEncEnv.new(mode)
         henv.owner_type = hf.owner_type
         henv.active_helpers = active
+        if rinfo.sort.tag() == SmtValSort.SmtSortInt.tag() && rinfo.bit_width > 0 && rinfo.bit_width < 64 {
+            henv.has_narrow_int = true
+        }
         let b = text.TextBuilder.new()
         b.push("(define-fun ")
         b.push(smt_sanitize_sym("fn_", hf.key))
@@ -789,6 +800,9 @@ impl SmtProgIndex {
             if pinfo.sort.tag() == SmtValSort.SmtSortUnsup.tag() || pinfo.sort.tag() == SmtValSort.SmtSortUnit.tag()
                 || pinfo.sort.tag() == SmtValSort.SmtSortIntList.tag() {
                 return None
+            }
+            if pinfo.sort.tag() == SmtValSort.SmtSortInt.tag() && pinfo.bit_width > 0 && pinfo.bit_width < 64 {
+                henv.has_narrow_int = true
             }
             let psym = smt_sanitize_sym("p_", p.name)
             if pi > 0 { b.push(" ") }

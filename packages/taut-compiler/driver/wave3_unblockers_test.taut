@@ -127,5 +127,35 @@ fn test_wave3_e2e_audit_specs_and_z3_bitwise_fallback() {
         "broken bitwise ensures (x & 6) & 1 == 1 must be refuted by Stage-3 Z3 fallback"
     )
 
+    // Adversarial soundness negative controls: wrapping { ... } & .wrapping_as MUST NEVER false-green!
+    let f_wrap_inc = loader.PathUtil.join(work, "wrap_false_inc.taut")
+    let f_wrap_u8 = loader.PathUtil.join(work, "wrap_u8_false_pos.taut")
+    let f_wrap_i8 = loader.PathUtil.join(work, "wrap_as_i8_bad.taut")
+    let f_wrap_u64 = loader.PathUtil.join(work, "wrap_as_u64_bad.taut")
+    assert w3_write_tmp(f_wrap_inc, "pub pure fn f(x int) int ensures result > x { wrapping { x + 1 } }\n")
+    assert w3_write_tmp(f_wrap_u8, "pub pure fn f() u8 ensures result >= 1 { wrapping { 255u8 + 1u8 } }\n")
+    assert w3_write_tmp(f_wrap_i8, "pub pure fn f() i8 ensures result >= 0i8 { 255.wrapping_as(i8) }\n")
+    assert w3_write_tmp(f_wrap_u64, "pub pure fn f(x int) u64 ensures result == 0u64 { x.wrapping_as(u64) }\n")
+    testing.assert_eq_int(
+        TautcDriver.run_argv(["check", "--no-cache", f_wrap_inc]),
+        1,
+        "f2_wrap_false_inc must NEVER false-green under Stage-3 + Z3 fallback"
+    )
+    testing.assert_eq_int(
+        TautcDriver.run_argv(["check", "--no-cache", f_wrap_u8]),
+        1,
+        "f2_wrap_u8_false_pos must NEVER false-green under Stage-3 + Z3 fallback"
+    )
+    testing.assert_eq_int(
+        TautcDriver.run_argv(["check", "--no-cache", f_wrap_i8]),
+        1,
+        "255.wrapping_as(i8) >= 0i8 must be refuted (wraps to -1i8)"
+    )
+    testing.assert_eq_int(
+        TautcDriver.run_argv(["check", "--no-cache", f_wrap_u64]),
+        1,
+        "x.wrapping_as(u64) == 0u64 must be refuted"
+    )
+
     remove_temp_dir_best_effort(work)
 }

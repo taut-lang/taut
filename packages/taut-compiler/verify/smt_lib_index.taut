@@ -146,6 +146,7 @@ pub record SmtEncEnv {
     pub active_helpers  List[Text]
     pub uses_bitops     bool
     pub uses_tdiv       bool
+    pub has_narrow_int  bool
 }
 
 impl SmtEncEnv {
@@ -164,6 +165,7 @@ impl SmtEncEnv {
             active_helpers = []
             uses_bitops = false
             uses_tdiv = false
+            has_narrow_int = false
         }
     }
 
@@ -279,6 +281,14 @@ pure fn smt_lit_is_unsigned(raw Text) bool {
     raw.ends_with("u8") || raw.ends_with("u16") || raw.ends_with("u32") || raw.ends_with("u64")
         || raw.ends_with("usize") || raw.ends_with("UInt8") || raw.ends_with("UInt16")
         || raw.ends_with("UInt32") || raw.ends_with("UInt64") || raw.ends_with("USize")
+}
+
+/// Returns `true` iff a numeric literal carries a narrow `< 64`-bit integer suffix (`u8`..`u32`, `i8`..`i32`).
+pure fn smt_lit_is_narrow(raw Text) bool {
+    raw.ends_with("u8") || raw.ends_with("u16") || raw.ends_with("u32")
+        || raw.ends_with("i8") || raw.ends_with("i16") || raw.ends_with("i32")
+        || raw.ends_with("UInt8") || raw.ends_with("UInt16") || raw.ends_with("UInt32")
+        || raw.ends_with("Int8") || raw.ends_with("Int16") || raw.ends_with("Int32")
 }
 
 /// Converts a Taut integer literal (including 64-bit unsigned hex like `0xFFFF800000000000u64`)
@@ -703,6 +713,9 @@ pure fn smt_expr_has_bitops(arena syntax.AstArena, eid syntax.ExprId, depth int)
     }
     let nd = v_inc(depth)
     if en.kind.tag() == syntax.ExprKind.ExPackBits.tag() {
+        return true
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.text == ".wrapping_as" {
         return true
     }
     if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnBitNot.tag() {

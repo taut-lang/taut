@@ -597,6 +597,10 @@ impl UniqueResultAuditor {
         var env_b = SmtEncEnv.new(mode)
         env_b.owner_type = owner_type
         env_b.active_helpers = active_h
+        if ret_info.sort.tag() == SmtValSort.SmtSortInt.tag() && ret_info.bit_width > 0 && ret_info.bit_width < 64 {
+            env_a.has_narrow_int = true
+            env_b.has_narrow_int = true
+        }
 
         var qvars List[Text] = []
         var dom_asserts List[Text] = []
@@ -628,6 +632,10 @@ impl UniqueResultAuditor {
                 if mode.tag() != SmtMode.SmtModeInt.tag() {
                     return None
                 }
+                if pinfo.sort.tag() == SmtValSort.SmtSortInt.tag() && pinfo.bit_width > 0 && pinfo.bit_width < 64 {
+                    env_a.has_narrow_int = true
+                    env_b.has_narrow_int = true
+                }
                 let psym = smt_sanitize_sym("p_", p.name)
                 let lsym = smt_sanitize_sym("p_len_", p.name)
                 b.push_line("(declare-const " ++ psym ++ " (Array Int Int))")
@@ -638,6 +646,10 @@ impl UniqueResultAuditor {
                 dom_asserts.push("(>= " ++ lsym ++ " 0)")
                 pi = v_inc(pi)
                 continue
+            }
+            if pinfo.sort.tag() == SmtValSort.SmtSortInt.tag() && pinfo.bit_width > 0 && pinfo.bit_width < 64 {
+                env_a.has_narrow_int = true
+                env_b.has_narrow_int = true
             }
             let psym = smt_sanitize_sym("p_", p.name)
             b.push_line("(declare-const " ++ psym ++ " " ++ pinfo.smt_sort_str(mode) ++ ")")
