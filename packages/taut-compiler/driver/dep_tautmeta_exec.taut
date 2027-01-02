@@ -357,11 +357,7 @@ impl DepTautMetaCache {
                                 }
                             }
                         } else if !mk.starts_with("./") && !mk.starts_with("../") && !mk.ends_with(".taut") {
-                            let imp_stmt = if !imp.alias.is_empty() {
-                                "import " ++ mk ++ " as " ++ imp.alias
-                            } else {
-                                "import " ++ mk
-                            }
+                            let imp_stmt = ws_format_hoisted_import_stmt(imp.raw_path, imp.alias, mk)
                             if !ws_text_list_has(mod_imps, imp_stmt) { mod_imps.push(imp_stmt) }
                         }
                         ii = d_inc(ii)
@@ -1274,11 +1270,16 @@ impl DepTautMetaCache {
             },
             entry_decls
         )
+        var final_policy = eff_policy
         if eff_policy == CoveragePolicy.FullRequired && !cov.full_coverage_ok {
-            return None
+            if CompilerPipeline.cov_dir_allows_unsafe_only_gap(path, opts, cov) {
+                final_policy = CoveragePolicy.PartialAllowed
+            } else {
+                return None
+            }
         }
-        let stamp = ReceiptCoverageStamp.from_report(eff_policy, cov)
-        var warn = if eff_policy == CoveragePolicy.PartialAllowed { cov.format_partial_warning() } else { "" }
+        let stamp = ReceiptCoverageStamp.from_report(final_policy, cov)
+        var warn = if final_policy == CoveragePolicy.PartialAllowed { cov.format_partial_warning() } else { "" }
         var wi = 0
         while wi < rep.warnings.len() {
             warn = if warn.is_empty() { rep.warnings[wi] } else { warn ++ "\n" ++ rep.warnings[wi] }

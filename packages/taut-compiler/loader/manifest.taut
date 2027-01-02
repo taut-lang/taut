@@ -874,4 +874,22 @@ impl StdDiscovery {
         }
         None
     }
+
+    /// Probes `<root_dir>/.taut/deps/<head>` (raw or hyphenated) for a local vendored dependency directory.
+    pub fn find_vendored_dep_dir(root_dir Text, head Text) Text
+        ensures head.len() > 0 || result.len() == 0
+    {
+        if head.len() == 0 {
+            return ""
+        }
+        let vend_raw = PathUtil.join(root_dir, ".taut/deps/" ++ head)
+        if fs.is_dir(vend_raw) {
+            return vend_raw
+        }
+        let vend_hyph = PathUtil.join(root_dir, ".taut/deps/" ++ head.replace_all("_", "-"))
+        if vend_hyph != vend_raw && fs.is_dir(vend_hyph) {
+            return vend_hyph
+        }
+        ""
+    }
 }

@@ -583,7 +583,7 @@ pure fn lb_export_parsed_impl(
                                                 let stmt = "theorem " ++ thm_name ++ " " ++ param_binders ++ req_binders
                                                     ++ " : (let result := " ++ call_expr ++ "; " ++ ens_prop ++ ")"
                                                 let sha = crypto.crypto_sha256_hex(stmt)
-                                                let tactic = lb_synth_pure_tactic(arena, ctx, ent, d, body_lean, ens_prop, eeid, base_env)
+                                                let tactic = lb_synth_pure_tactic(arena, ctx, ent, d, body_lean, ens_prop, req_binders, eeid, base_env)
                                                 body_b.push("-- Taut Obligation: ")
                                                 body_b.push(ent.key)
                                                 body_b.push("::ensures_")
@@ -613,7 +613,7 @@ pure fn lb_export_parsed_impl(
                                                 let stmt = "theorem " ++ thm_name ++ " " ++ param_binders ++ req_binders
                                                     ++ " : (let result := " ++ call_expr ++ "; " ++ rpred ++ ")"
                                                 let sha = crypto.crypto_sha256_hex(stmt)
-                                                let tactic = lb_synth_pure_tactic(arena, ctx, ent, d, body_lean, rpred, syntax.ExprId.none(), base_env)
+                                                let tactic = lb_synth_pure_tactic(arena, ctx, ent, d, body_lean, rpred, req_binders, syntax.ExprId.none(), base_env)
                                                 body_b.push("-- Taut Obligation: ")
                                                 body_b.push(ent.key)
                                                 body_b.push("::ret_refinement [ret_refinement] sha256=")

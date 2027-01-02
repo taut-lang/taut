@@ -633,6 +633,110 @@ impl MirModule {
         self.rebuild_indexes()
         Ok(true)
     }
+
+    /// Resolves in-module `@ffi.export("sym")` definitions that satisfy an `extern "C" fn sym`
+    /// declaration inside the same bundled MIR module (e.g. standalone `taut test` stub shims
+    /// providing runtime `extern "C"` hooks). Redirects all `OpCall`/`OpFnAddr`/`OpClosureNew`
+    /// references from the shadowed extern index to the defined function and removes the duplicate
+    /// extern declaration so KBC emission has unique function names.
+    pub pure fn resolve_ffi_export_shadowed_externs(inout self)
+        ensures self.records.len() == old(self.records.len())
+        ensures self.enums.len() == old(self.enums.len())
+    {
+        let nf = self.funcs.len()
+        if nf == 0 {
+            return
+        }
+        var redirect = List.filled(nf, -1)
+        var drop_ext = List.filled(nf, false)
+        var any_dropped = false
+        var ei = 0
+        while ei < nf && ei < self.funcs.len() && ei < redirect.len() && ei < drop_ext.len()
+            invariant 0 <= ei && ei <= nf
+        {
+            if self.funcs[ei].is_extern {
+                let enm = self.funcs[ei].name
+                var di = 0
+                while di < nf && di < self.funcs.len()
+                    invariant 0 <= di && di <= nf
+                {
+                    if !self.funcs[di].is_extern && self.funcs[di].name == enm {
+                        redirect[ei] = di
+                        drop_ext[ei] = true
+                        any_dropped = true
+                        break
+                    }
+                    di = di + 1
+                }
+            }
+            ei = ei + 1
+        }
+        if !any_dropped {
+            return
+        }
+        var fn_remap = List.filled(nf, -1)
+        var new_funcs List[MirFunc] = []
+        var fi = 0
+        while fi < nf && fi < self.funcs.len() && fi < drop_ext.len() && fi < fn_remap.len()
+            invariant 0 <= fi && fi <= nf && new_funcs.len() <= fi
+        {
+            if !drop_ext[fi] {
+                fn_remap[fi] = new_funcs.len()
+                var f = self.funcs[fi]
+                f.id = MirFuncId.from(new_funcs.len())
+                new_funcs.push(f)
+            }
+            fi = fi + 1
+        }
+        ei = 0
+        while ei < nf && ei < drop_ext.len() && ei < redirect.len() && ei < fn_remap.len()
+            invariant 0 <= ei && ei <= nf
+        {
+            if drop_ext[ei] {
+                let tgt = redirect[ei]
+                if tgt >= 0 && tgt < fn_remap.len() {
+                    fn_remap[ei] = fn_remap[tgt]
+                }
+            }
+            ei = ei + 1
+        }
+        fi = 0
+        while fi < new_funcs.len()
+            invariant fi >= 0
+        {
+            var f = new_funcs[fi]
+            var bi = 0
+            while bi < f.blocks.len()
+                invariant bi >= 0
+            {
+                var blk = f.blocks[bi]
+                var ii = 0
+                while ii < blk.insts.len()
+                    invariant ii >= 0
+                {
+                    var ins = blk.insts[ii]
+                    if ins.op.match(MirOpKind.OpCall | MirOpKind.OpFnAddr | MirOpKind.OpClosureNew)
+                        && ins.imm_int >= 0 && ins.imm_int < fn_remap.len() {
+                        let nidx = fn_remap[ins.imm_int]
+                        if nidx >= 0 && nidx < new_funcs.len() {
+                            ins.imm_int = nidx
+                            if ins.op.match(MirOpKind.OpCall | MirOpKind.OpFnAddr) {
+                                ins.imm_str = new_funcs[nidx].name
+                            }
+                            blk.insts[ii] = ins
+                        }
+                    }
+                    ii = mir_inc(ii)
+                }
+                f.blocks[bi] = blk
+                bi = mir_inc(bi)
+            }
+            new_funcs[fi] = f
+            fi = mir_inc(fi)
+        }
+        self.funcs = new_funcs
+        self.rebuild_indexes()
+    }
 }
 
 // ============================================================================

@@ -3051,3 +3051,102 @@ fn test_windows_pal_shim_cc_target_and_stack_flags_ftdd() {
         Err(_) => { assert false }
     }
 }
+
+@test
+fn test_wave4_gantry_unblockers_d26_subpkg_selective_regex_and_dir_ffi_cov_ftdd() {
+    let tmp = match make_unique_temp_dir("tautc_w4_unblockers") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+
+    // 1. Blocker 1: D-26 subpackage single-file bundling (`runtime/exports.taut` under enclosing `taut.toml`,
+    //    no `runtime/taut.toml`, only `std.*` imports, calling sibling `runtime/helper.taut`)
+    let pkg = loader.PathUtil.join(tmp, "proj")
+    let rt_dir = loader.PathUtil.join(pkg, "runtime")
+    assert fs.mkdir_all(rt_dir)
+    assert fs.write(loader.PathUtil.join(pkg, "taut.toml"), "[package]\nname = \"proj\"\nversion = \"0.1.0\"\n").is_ok()
+    assert fs.write(
+        loader.PathUtil.join(rt_dir, "helper.taut"),
+        "pub pure fn rt_helper_add(a int, b int) int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result == a + b\n{\n    a + b\n}\n"
+    ).is_ok()
+    let rt_exp = loader.PathUtil.join(rt_dir, "exports.taut")
+    assert fs.write(
+        rt_exp,
+        "import std.ffi\n\n@ffi.export(\"proj_add\")\npub fn proj_add(a int, b int) int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result == a + b\n{\n    rt_helper_add(a, b)\n}\n"
+    ).is_ok()
+    match CompilerPipeline.bundle_entry_path(rt_exp, "", false) {
+        Ok(bp) => {
+            assert bp.files_bundled == 2
+            assert bp.source.contains("rt_helper_add") && bp.source.contains("proj_add")
+        }
+        Err(_) => { assert false }
+    }
+
+    // 2. Blocker 3: Bundled package hoisting `import std.core.{Display}` preserves selective form!
+    let sel_pkg = loader.PathUtil.join(tmp, "sel_pkg")
+    assert fs.mkdir_all(sel_pkg)
+    assert fs.write(loader.PathUtil.join(sel_pkg, "taut.toml"), "[package]\nname = \"sel_pkg\"\nversion = \"0.1.0\"\n").is_ok()
+    assert fs.write(
+        loader.PathUtil.join(sel_pkg, "main.taut"),
+        "import std.core.{Display}\npub fn main() int { let core = 7; core - 7 }\n"
+    ).is_ok()
+    match CompilerPipeline.bundle_package_dir(sel_pkg, "", false) {
+        Ok(bp) => {
+            assert bp.source.contains("import std.core.{Display}")
+            assert !bp.source.contains("import std.core\n")
+            assert mir.AstLowerer.lower_source("sel_pkg_mir", bp.source).is_ok()
+        }
+        Err(_) => { assert false }
+    }
+
+    // 3. Blocker 4: `import std.regex` inlined & lowered cleanly through `bundle_entry_path`!
+    let rx_file = loader.PathUtil.join(tmp, "rx_demo.taut")
+    assert fs.write(
+        rx_file,
+        "import std.regex\npub fn main() int {\n    let re = match regex.regex_compile(\"^foo[0-9]+$\") {\n        Ok(r) => r\n        Err(_) => { return 1 }\n    }\n    if regex.regex_is_match(re, \"foo42\") { 0 } else { 2 }\n}\n"
+    ).is_ok()
+    match CompilerPipeline.bundle_entry_path(rx_file, "std", false) {
+        Ok(bp) => {
+            assert bp.source.contains("fn regex_compile")
+            assert mir.AstLowerer.lower_source("rx_demo", bp.source).is_ok()
+        }
+        Err(_) => { assert false }
+    }
+
+    // 4. Blocker 5: `taut check <dir>` allows `unsafe_or_extern`-only FFI gaps by default (stamping PartialCoverage),
+    //    while `--require-full-coverage`, `--strict-coverage`, AND any safe `MissingEnsures` gap STILL fail closed!
+    let ffi_dir = loader.PathUtil.join(tmp, "ffi_only_dir")
+    assert fs.mkdir_all(ffi_dir)
+    assert fs.write(
+        loader.PathUtil.join(ffi_dir, "ffi_rt.taut"),
+        "extern \"C\" fn c_noop(x int) int\npub pure fn safe_id(x int) int\n    ensures result == x\n{\n    x\n}\n"
+    ).is_ok()
+    var def_opts = CompileOptions.default()
+    def_opts.no_cache = true
+    let dir_ok = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(ffi_dir, def_opts)
+    assert dir_ok.summary.ok
+    assert dir_ok.summary.json_body.contains("\"PartialCoverage\"")
+    assert dir_ok.summary.json_body.contains("\"full_coverage_certified\":false")
+
+    var strict_opts = def_opts
+    strict_opts.strict_coverage = true
+    assert !VerifyFineCache.check_workspace_or_package_with_policy_and_profile(ffi_dir, strict_opts).summary.ok
+
+    var explicit_full = def_opts
+    explicit_full.explicit_require_full_coverage = true
+    assert !VerifyFineCache.check_workspace_or_package_with_policy_and_profile(ffi_dir, explicit_full).summary.ok
+
+    // Negative control: adding a safe `MissingEnsures` gap MUST STILL fail closed!
+    let mixed_dir = loader.PathUtil.join(tmp, "mixed_gap_dir")
+    assert fs.mkdir_all(mixed_dir)
+    assert fs.write(
+        loader.PathUtil.join(mixed_dir, "mixed.taut"),
+        "extern \"C\" fn c_noop(x int) int\npub fn unspec_safe(x int) int { x + 1 }\n"
+    ).is_ok()
+    assert !VerifyFineCache.check_workspace_or_package_with_policy_and_profile(mixed_dir, def_opts).summary.ok
+
+    remove_temp_dir_best_effort(tmp)
+}

@@ -24,6 +24,12 @@ pub record LocalScopeEntry {
     pub lid  MirLocalId
 }
 
+pub record StaticVarBinding {
+    pub name   Text
+    pub ty     MirType
+    pub is_tls bool
+}
+
 // `MirProvedFlag`, `MirCallHintKind`, `MirExprTypeHint`, `MirProvedSiteHint`,
 // `MirResolvedCallHint`, and `MirLowerConfig` live in `main_return.taut`.
 
@@ -36,6 +42,7 @@ pub record AstLowerer {
     pub scope_env       List[LocalScopeEntry]
     pub loops           List[LoopTargets]
     pub consts          List[ConstBinding]
+    pub static_vars     List[StaticVarBinding]
     pub embed_blobs        List[MirEmbedBlob]
     pub prune_roots        List[Text]
     pub extern_fn_names    List[Text]
@@ -138,6 +145,7 @@ impl AstLowerer {
             scope_env = []
             loops = []
             consts = []
+            static_vars = []
             embed_blobs = cfg.embed_blobs
             prune_roots = cfg.prune_roots
             extern_fn_names = cfg.extern_fn_names

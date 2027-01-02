@@ -321,14 +321,7 @@ impl PinManifestAuditor {
     }
 
     fn resolve_pin_root(pins_path Text, root_override Text) Text {
-        if !root_override.is_empty() {
-            return loader.PathUtil.normalize(root_override)
-        }
-        let pdir = loader.PathUtil.parent_dir(loader.PathUtil.normalize(pins_path))
-        if loader.PathUtil.file_name(pdir) == "proofs" {
-            return loader.PathUtil.parent_dir(pdir)
-        }
-        pdir
+        pin_resolve_root_dir(pins_path, root_override)
     }
 
     pure fn find_fn_verify_lean_attr(
@@ -903,9 +896,6 @@ impl CliMultiPathRunner {
             } else if fs.is_dir(p) {
                 var found List[Text] = []
                 discard CliMultiPathRunner.discover_fmt_files_rec(loader.PathUtil.normalize(p), 0, found)
-                if found.len() == 0 {
-                    return Err("error: no `.taut` files found in directory `" ++ p ++ "`")
-                }
                 var fi = 0
                 while fi < found.len() {
                     if !ws_text_list_has(out, found[fi]) {
@@ -935,6 +925,14 @@ impl CliMultiPathRunner {
                 io.eprintln(e)
                 return 1
             }
+        }
+        if files.len() == 0 {
+            if check_only {
+                io.println("FMT CHECK OK: 0 `.taut` files checked")
+            } else {
+                io.println("FORMATTED: 0 `.taut` files")
+            }
+            return 0
         }
         var diff_count = 0
         var err_count = 0

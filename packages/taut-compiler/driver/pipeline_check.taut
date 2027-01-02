@@ -71,6 +71,20 @@ impl CompilerPipeline {
         true
     }
 
+    /// Returns `true` when directory `check <dir>` may treat `unsafe_or_extern`-only FFI gaps
+    /// as an explicit `PartialAllowed` trust boundary (aligned with single-file `taut check`).
+    fn cov_dir_allows_unsafe_only_gap(path Text, opts CompileOptions, cov ProofCoverageReport) bool
+        ensures result => cov.total_fns > 0 && !opts.explicit_require_full_coverage && !opts.strict_coverage
+    {
+        if opts.explicit_require_full_coverage || opts.strict_coverage || cov.total_fns <= 0 {
+            return false
+        }
+        if !fs.is_dir(path) {
+            return false
+        }
+        CompilerPipeline.cov_gaps_are_only_unsafe_or_extern(cov)
+    }
+
     /// Bundles `path` for `--export-lean4`, including D-26 sibling package files when `path` is a
     /// `.taut` file inside a multi-file subpackage under an enclosing `taut.toml`.
     fn bundle_for_lean4_export(path Text, opts CompileOptions) Result[BundledPackage, Text]
@@ -1013,15 +1027,29 @@ fn finalize_bundled_file_policy_outcome(
         )
         Err(_) => {
             let cov0 = ProofCoverageReporter.analyze_parsed(path, src, parsed, rep, 0)
-            return PolicyFileCheckOutcome {
-                summary = ReceiptCoverageStamp.fail_summary_for_coverage(
-                    base, path, cov0, ReceiptCoverageStamp.from_report(eff_policy, cov0)
+            if fs.is_dir(path)
+                && eff_policy.tag() == CoveragePolicy.FullRequired.tag()
+                && !opts.skip_verify
+                && !opts.explicit_require_full_coverage
+                && !opts.strict_coverage
+                && cov0.total_fns > 0
+                && CompilerPipeline.cov_gaps_are_only_unsafe_or_extern(cov0) {
+                (
+                    cov0,
+                    ReceiptCoverageStamp.from_report(CoveragePolicy.PartialAllowed, cov0),
+                    cov0.format_partial_warning()
                 )
-                cov = Some(cov0)
-                warn = stats.watchdog_advisory
-                stats = stats
-                profile = prof
-                fns_verified = safe_fv
+            } else {
+                return PolicyFileCheckOutcome {
+                    summary = ReceiptCoverageStamp.fail_summary_for_coverage(
+                        base, path, cov0, ReceiptCoverageStamp.from_report(eff_policy, cov0)
+                    )
+                    cov = Some(cov0)
+                    warn = stats.watchdog_advisory
+                    stats = stats
+                    profile = prof
+                    fns_verified = safe_fv
+                }
             }
         }
     }

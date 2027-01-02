@@ -754,6 +754,7 @@ pub fn use_both() int {
         skip_std_shim_mods = []
         ghost_record_names = []
         hosted_c_main = true
+        static_vars = []
     }
 
     // Qualified `"E.V"` MUST resolve identically to unqualified `"V"` on `E` (tag 7)!
@@ -4616,4 +4617,199 @@ pub fn main() int {
     assert emitter.emit_module_for_target(m, "wasm32-wasi").is_ok()
     let (rc, out) = run_kbc_native_for_test("fs_posix_shims_e2e", kbc)
     assert rc == 0 && out.contains("FS_POSIX_SHIMS_E2E_OK")
+}
+
+@test
+fn test_wave4_thread_local_var_and_selective_import_ftdd() {
+    // 1. Blocker 3 & 4: selective `import std.core.{Display}` and single-type `import std.core.Display`
+    //    MUST NOT register `"core"` as a global module alias; `regex` is a recognized std qualifier.
+    assert mir.mir_is_builtin_std_qual("regex")
+    let sel_src = """
+import std.core.{Display}
+import std.core.{Default, TryFrom}
+import std.core.Display
+
+pub fn main() int {
+    let core = 42
+    if core != 42 { return 1 }
+    0
+}
+"""
+    let parsed_sel = match syntax.Parser.parse_source(sel_src) {
+        Ok(p) => p
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var di = 0
+    while di < parsed_sel.program.decls.len() {
+        let did = parsed_sel.program.decls[di].raw()
+        if did > 0 && did <= parsed_sel.arena.decls.len() {
+            let d = parsed_sel.arena.decls[did - 1]
+            if d.kind.tag() == syntax.DeclKind.DkImport.tag() {
+                assert mir.mir_import_decl_alias(d).is_empty()
+            }
+        }
+        di += 1
+    }
+    assert mir.AstLowerer.lower_source("sel_import_ftdd", sel_src).is_ok()
+
+    // 2. Blocker 2: `@thread_local var` read & write (direct + compound assign + non-zero init + u32 + bool)
+    //    in BOTH hosted execution AND freestanding `--no-runtime` (`DkTls` KBC v1 emission!)
+    let tls_src = """
+@thread_local var g_tls_slot int = 0
+@thread_local var g_tls_seed int = 100
+@thread_local var g_tls_u32  u32 = 7u32
+@thread_local var g_tls_flag bool = false
+
+pub fn tls_op(op int, v int) int {
+    unsafe {
+        if op == 0 {
+            g_tls_slot
+        } else if op == 1 {
+            g_tls_slot = v
+            g_tls_slot
+        } else if op == 2 {
+            g_tls_seed += v
+            g_tls_seed
+        } else if op == 3 {
+            g_tls_u32 = g_tls_u32 + 5u32
+            g_tls_u32.as(int)
+        } else {
+            g_tls_flag = true
+            if g_tls_flag { 1 } else { 0 }
+        }
+    }
+}
+
+pub fn main() int {
+    if tls_op(0, 0) != 0 { return 1 }
+    if tls_op(1, 55) != 55 { return 2 }
+    if tls_op(0, 0) != 55 { return 3 }
+    if tls_op(2, 23) != 123 { return 4 }
+    if tls_op(3, 0) != 12 { return 5 }
+    if tls_op(4, 0) != 1 { return 6 }
+    println("WAVE4_TLS_VAR_OK")
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("wave4_tls_hosted", tls_src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("wave4_tls_hosted lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    var tls_blobs = 0
+    var bi = 0
+    while bi < m.data_blobs.len() {
+        if m.data_blobs[bi].kind.tag() == mir.MirDataKind.DkTls.tag() {
+            assert m.data_blobs[bi].bss_size == 0 && m.data_blobs[bi].bytes.len() > 0
+            tls_blobs += 1
+        }
+        bi += 1
+    }
+    assert tls_blobs == 4
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let kbc_hosted = match mir.KbcEmitter.new().emit_module_for_target(m, detect_kova_target_for_mir_test()) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("wave4_tls_hosted kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("wave4_tls_hosted", kbc_hosted)
+    assert rc == 0 && out.contains("WAVE4_TLS_VAR_OK")
+
+    // Freestanding `--lib static --no-runtime` parity for `@thread_local var` AND `b"..."` POD `Span`!
+    let tls_fs_src = """
+@thread_local var g_rt_tls_stw_slot int = 0
+
+@ffi.export("rt_tls_get_set")
+pub fn rt_tls_get_set(v int) int {
+    let msg = b"panic\n"
+    unsafe {
+        let old = g_rt_tls_stw_slot
+        g_rt_tls_stw_slot = v + msg.len()
+        old
+    }
+}
+"""
+    var m_fs = match mir.AstLowerer.lower_source("wave4_tls_fs", tls_fs_src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("wave4_tls_fs lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m_fs.validate_ssa().is_ok()
+    assert planner.run_module(m_fs).is_ok()
+    let kbc_fs = match mir.KbcEmitter.emit_mir_to_kbc_with_options(
+        m_fs, mir.KbcEmitOptions.freestanding_lib("aarch64-macos")
+    ) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("wave4_tls_fs kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert kbc_fs.len() > 64
+
+    // In-module `@ffi.export("sym")` resolving an `extern "C" fn sym` stub (no duplicate KBC fn!)
+    let ext_stub_src = """
+extern "C" fn wave4_hw_hook(x int) int
+
+@ffi.export("wave4_hw_hook")
+pub fn test_stub_wave4_hw_hook(x int) int {
+    x + 7
+}
+
+fn main() {
+    let v = unsafe { wave4_hw_hook(35) }
+    if v == 42 {
+        println("WAVE4_FFI_SHADOW_OK")
+    }
+}
+"""
+    var m_sh = match mir.AstLowerer.lower_source("wave4_ffi_shadow", ext_stub_src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("wave4_ffi_shadow lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let stub_idx = m_sh.find_func("test_stub_wave4_hw_hook")
+    assert stub_idx >= 0 && stub_idx < m_sh.funcs.len()
+    m_sh.funcs[stub_idx].name = "wave4_hw_hook"
+    m_sh.resolve_ffi_export_shadowed_externs()
+    var hook_cnt = 0
+    var hfi = 0
+    while hfi < m_sh.funcs.len() {
+        if m_sh.funcs[hfi].name == "wave4_hw_hook" {
+            hook_cnt += 1
+            assert !m_sh.funcs[hfi].is_extern
+        }
+        hfi += 1
+    }
+    assert hook_cnt == 1
+    assert m_sh.validate_ssa().is_ok()
+    assert planner.run_module(m_sh).is_ok()
+    let kbc_sh = match mir.KbcEmitter.emit_mir_to_kbc(m_sh) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("wave4_ffi_shadow kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc_sh, out_sh) = run_kbc_native_for_test("wave4_ffi_shadow", kbc_sh)
+    assert rc_sh == 0 && out_sh.contains("WAVE4_FFI_SHADOW_OK")
 }

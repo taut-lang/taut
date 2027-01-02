@@ -154,20 +154,22 @@ impl ProjectLoader {
             None => {}
         }
 
+        // 4b. Local vendored `.taut/deps/<head>` inside `manifest.root_dir` before sibling fallback
+        let vend_dir = StdDiscovery.find_vendored_dep_dir(manifest.root_dir, head)
+        if !vend_dir.is_empty() {
+            let r = ProjectLoader.probe_module_path(vend_dir, tail_rel, DepOrigin.OriginPathDep)
+            if r.found { return r }
+        }
         // 5. Monorepo sibling package (`../<head-with-hyphens>` or `../<head>`)
         let sibling_hyph = PathUtil.join(PathUtil.parent_dir(manifest.root_dir), head.replace_all("_", "-"))
         if fs.is_dir(sibling_hyph) {
             let r = ProjectLoader.probe_module_path(sibling_hyph, tail_rel, DepOrigin.OriginWorkspace)
-            if r.found {
-                return r
-            }
+            if r.found { return r }
         }
         let sibling_raw = PathUtil.join(PathUtil.parent_dir(manifest.root_dir), head)
         if sibling_raw != sibling_hyph && fs.is_dir(sibling_raw) {
             let r = ProjectLoader.probe_module_path(sibling_raw, tail_rel, DepOrigin.OriginWorkspace)
-            if r.found {
-                return r
-            }
+            if r.found { return r }
         }
 
         // 6. Local submodule relative to current dir (subdir first) or package root (`<root>/<mod>`),
@@ -564,24 +566,18 @@ impl ProjectLoader {
             return ResolvedTarget.missing()
         }
         let r_mod = ProjectLoader.resolve_module(mod_manifest, std_root, current_dir, module_key)
-        if r_mod.found && r_mod.origin.tag() != DepOrigin.OriginPathDep.tag() {
+        if r_mod.found && (r_mod.origin.tag() == DepOrigin.OriginStd.tag()
+                || r_mod.origin.tag() == DepOrigin.OriginLocal.tag()) {
             return r_mod
         }
         if mod_manifest.root_dir != manifest.root_dir {
             let r_root = ProjectLoader.resolve_module(manifest, std_root, current_dir, module_key)
-            if r_root.found && r_root.origin.tag() != DepOrigin.OriginLocal.tag() {
-                return r_root
-            }
+            // Prefer root-declared path deps for shared diamonds, never undeclared root siblings over `mod_manifest`.
+            if r_root.found && r_root.origin.tag() == DepOrigin.OriginPathDep.tag() { return r_root }
+            if r_mod.found { return r_mod }
+            if r_root.found { return r_root }
         }
-        if r_mod.found {
-            return r_mod
-        }
-        if mod_manifest.root_dir != manifest.root_dir {
-            let r_root_any = ProjectLoader.resolve_module(manifest, std_root, current_dir, module_key)
-            if r_root_any.found {
-                return r_root_any
-            }
-        }
+        if r_mod.found { return r_mod }
         let dot_pos = module_key.find(".") ?? module_key.len()
         let head_norm = safe_slice(module_key, 0, dot_pos).replace_all("-", "_")
         let tail_rel = if dot_pos < module_key.len() {

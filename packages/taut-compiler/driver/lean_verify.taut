@@ -1011,3 +1011,44 @@ impl CompilerPipeline {
         }
     }
 }
+
+/// Resolves the project root for `--pins <path>` (stripping trailing `proofs` or `verify` dirs).
+pure fn pin_resolve_root_dir(pins_path Text, root_override Text) Text {
+    if !root_override.is_empty() {
+        return loader.PathUtil.normalize(root_override)
+    }
+    let pdir = loader.PathUtil.parent_dir(loader.PathUtil.normalize(pins_path))
+    let pname = loader.PathUtil.file_name(pdir)
+    if pname == "proofs" || pname == "verify" {
+        let par = loader.PathUtil.parent_dir(pdir)
+        return if par.is_empty() { "." } else { par }
+    }
+    if pdir.is_empty() { "." } else { pdir }
+}
+
+/// Validates newline-separated `--scan` overrides fail-closed against `root`.
+fn pin_validate_scan_overrides(root Text, scan_override Text) Option[Text]
+    ensures match result {
+    None => true
+    Some(_) => scan_override.len() > 0
+}
+{
+    if scan_override.len() == 0 {
+        return None
+    }
+    let scan_lines = scan_override.lines()
+    var sci = 0
+    while sci < scan_lines.len()
+        invariant sci >= 0 && scan_override.len() > 0
+    {
+        let sp = scan_lines[sci].trim()
+        if !sp.is_empty() {
+            let scan_full = if sp.starts_with("/") { sp } else { loader.PathUtil.join(root, sp) }
+            if !fs.is_file(scan_full) && !fs.is_dir(scan_full) {
+                return Some("FAIL-CLOSED `--pins`: `--scan` path not found: `" ++ scan_full ++ "`")
+            }
+        }
+        sci = d_inc(sci)
+    }
+    None
+}

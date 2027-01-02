@@ -110,7 +110,7 @@ pure fn ws_add_priv_rename(inout renames List[PrivRename], mod_key Text, sym_nam
 }
 
 pure fn should_inline_std_module(mod_key Text) bool {
-    mod_key == "std.math.bigint"
+    mod_key == "std.math.bigint" || mod_key == "std.regex"
 }
 
 pure fn module_key_default_alias(mod_key Text) Text {
@@ -919,6 +919,26 @@ impl CompilerPipeline {
             if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
             return Ok(bp)
         }
+        if !fname.ends_with("_test.taut")
+            && !loader.ProjectLoader.is_excluded_submodule_dir(loader.PathUtil.file_name(pdir))
+            && ws_dir_has_d26_non_main_siblings(pdir, fname) {
+            let has_enclosing = match loader.ManifestParser.find_enclosing_package_manifest(pdir) {
+                Ok(Some(_)) => true
+                Ok(None) => match loader.ManifestParser.find_enclosing_workspace_manifest(pdir) {
+                    Ok(Some(_)) => true
+                    Ok(None) => false
+                    // @allow(silent_err_swallow: fallback to standalone bundling when workspace manifest probe fails)
+                    Err(_) => false
+                }
+                // @allow(silent_err_swallow: fallback to standalone bundling when package manifest probe fails)
+                Err(_) => false
+            }
+            if has_enclosing {
+                let bp = CompilerPipeline.bundle_package_dir_with_entry_opts(pdir, norm_p, opts, include_tests)?
+                if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
+                return Ok(bp)
+            }
+        }
         if (fname == "main.taut" || (include_tests && fname.ends_with("_test.taut")))
             && ws_dir_has_d26_non_main_siblings(pdir, fname) {
             if ws_dir_uses_enclosing_manifest(pdir, fname) {
@@ -958,6 +978,22 @@ impl CompilerPipeline {
         var solo_link_libs List[Text] = []
         var solo_link_fws List[Text] = []
         let solo_parsed = syntax.Parser.parse_source_with_recovery(src)
+        let solo_imps = loader.ImportNormalizer.extract_imports(solo_parsed.arena, solo_parsed.program)
+        var needs_inlined_std = false
+        var si_std = 0
+        while si_std < solo_imps.len() {
+            if should_inline_std_module(solo_imps[si_std].module_key) {
+                needs_inlined_std = true
+                break
+            }
+            si_std = d_inc(si_std)
+        }
+        if needs_inlined_std {
+            let proj = loader.ProjectLoader.load_single_file_project(norm_p, opts.std_override)
+            let bp = CompilerPipeline.bundle_from_loaded_project(proj, pdir, norm_p)?
+            if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
+            return Ok(bp)
+        }
         ws_collect_ffi_build_attrs(
             norm_p,
             solo_parsed.arena,
@@ -1139,11 +1175,7 @@ impl CompilerPipeline {
                             }
                         }
                     } else if !mk.starts_with("./") && !mk.starts_with("../") && !mk.ends_with(".taut") {
-                        let imp_stmt = if !imp.alias.is_empty() {
-                            "import " ++ mk ++ " as " ++ imp.alias
-                        } else {
-                            "import " ++ mk
-                        }
+                        let imp_stmt = ws_format_hoisted_import_stmt(imp.raw_path, imp.alias, mk)
                         if !ws_text_list_has(seen_imports, imp_stmt) {
                             seen_imports.push(imp_stmt)
                         }
@@ -1223,5 +1255,16 @@ impl CompilerPipeline {
                 link_libs = all_link_libs
                 link_frameworks = all_link_fws
         })
+    }
+}
+
+/// Formats a hoisted non-inlined external/std import preserving selective `{...}` / glob `.*` syntax.
+pure fn ws_format_hoisted_import_stmt(raw_path Text, alias Text, mk Text) Text {
+    if !raw_path.is_empty() && (raw_path.contains("{") || raw_path.contains(".*")) {
+        "import " ++ raw_path
+    } else if !alias.is_empty() {
+        "import " ++ mk ++ " as " ++ alias
+    } else {
+        "import " ++ mk
     }
 }

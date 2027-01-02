@@ -81,6 +81,7 @@ impl LibArtifactLinker {
             }
             ri = d_inc(ri)
         }
+        m.resolve_ffi_export_shadowed_externs()
         m.rebuild_indexes()
     }
 

@@ -8,10 +8,11 @@ import std.text
 import taut_compiler.syntax
 
 record LbPackFieldInfo {
-    lo      int
-    hi      int
-    width   int
-    val_var Text
+    lo        int
+    hi        int
+    width     int
+    val_var   Text
+    is_masked bool
 }
 
 /// Checks if `eid` is an equality disjunction `v == c1 || v == c2 || ...` and returns
@@ -87,7 +88,7 @@ pure fn lb_emit_bool_prop_repeat(
     self_key Text
 ) {
     b.push(prefix)
-    b.push("repeat' (first | rfl | omega | decide | split | (rename_i _heq; split at _heq) | contradiction | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [")
+    b.push("repeat' (first | rfl | omega | (apply Int.mul_nonneg <;> omega) | decide | split | (rename_i _heq; split at _heq) | contradiction | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [")
     b.push(LB_BOOL_PROP_SIMP)
     b.push("]) | simp only [")
     b.push(LB_BOOL_PROP_SIMP)
@@ -157,7 +158,7 @@ pure fn lb_extract_body_pack_fields(arena syntax.AstArena, body List[syntax.Stmt
                 }
                 let w = f.hi - f.lo + 1
                 if !is_zero_lit && !vname.is_empty() && w >= 1 && w <= 62 {
-                    out.push(LbPackFieldInfo { lo = f.lo, hi = f.hi, width = w, val_var = vname })
+                    out.push(LbPackFieldInfo { lo = f.lo, hi = f.hi, width = w, val_var = vname, is_masked = true })
                 }
                 i = v_inc(i)
             }
@@ -227,6 +228,7 @@ pure fn lb_collect_bitor_pack_terms(
             }
             var width = 0
             var vname = ""
+            var is_masked = false
             match arena_get_expr(arena, cur_eid) {
                 Some(ce) => {
                     if ce.kind.tag() == syntax.ExprKind.ExBinary.tag()
@@ -236,6 +238,7 @@ pure fn lb_collect_bitor_pack_terms(
                                 Some(w) => {
                                     width = w
                                     vname = lb_unwrap_cast_ident(arena, ce.lhs)
+                                    is_masked = true
                                 }
                                 None => { return false }
                             }
@@ -243,11 +246,8 @@ pure fn lb_collect_bitor_pack_terms(
                         }
                     } else {
                         vname = lb_unwrap_cast_ident(arena, cur_eid)
-                        if shift > 0 {
-                            width = 63 - shift
-                        } else {
-                            width = 0
-                        }
+                        width = 0
+                        is_masked = false
                     }
                 }
                 None => { return false }
@@ -256,7 +256,7 @@ pure fn lb_collect_bitor_pack_terms(
                 return false
             }
             let hi = if width > 0 { shift + width - 1 } else { shift }
-            out.push(LbPackFieldInfo { lo = shift, hi = hi, width = width, val_var = vname })
+            out.push(LbPackFieldInfo { lo = shift, hi = hi, width = width, val_var = vname, is_masked = is_masked })
             true
         }
     }
@@ -360,10 +360,12 @@ pure fn lb_synth_pack_extract_proof(
     while i < fields.len() {
         let f = fields[i]
         if target_var == "0" {
-            if f.lo < ext_s + ext_w && f.lo + f.width > ext_s {
+            if f.is_masked && f.lo < ext_s + ext_w && f.lo + f.width > ext_s {
+                found_target = false
+            } else if !f.is_masked && f.lo < ext_s + ext_w {
                 found_target = false
             }
-        } else if f.val_var == target_var && f.lo == ext_s && (f.width == ext_w || f.width == 0) {
+        } else if f.val_var == target_var && f.lo == ext_s && (!f.is_masked || f.width == ext_w || f.width == 0) {
             found_target = true
         }
         i = v_inc(i)
@@ -371,7 +373,7 @@ pure fn lb_synth_pack_extract_proof(
     if !found_target {
         return None
     }
-    // Collect unique shift amounts and mask widths for `rw [...]`
+    // Collect unique shift amounts and ONLY explicitly masked field widths for `rw [...]`
     var shifts List[int] = []
     var widths List[int] = []
     if ext_s > 0 {
@@ -390,7 +392,7 @@ pure fn lb_synth_pack_extract_proof(
             }
             if !dup_s { shifts.push(f.lo) }
         }
-        if f.width > 0 {
+        if f.is_masked && f.width > 0 {
             var dup_w = false
             var j = 0
             while j < widths.len() {
@@ -433,7 +435,7 @@ pure fn lb_synth_pack_extract_proof(
         if f.val_var == target_var && f.lo == ext_s {
             if ext_s == 0 {
                 rws.push("taut_bv_extract_self0 " ++ t_san ++ " " ++ text.from_int(ext_w) ++ " (by omega) (by omega)")
-            } else if f.width > 0 {
+            } else if f.is_masked && f.width > 0 {
                 rws.push("taut_bv_extract_masked_self " ++ t_san ++ " " ++ text.from_int(ext_s) ++ " " ++ text.from_int(ext_w) ++ " (by omega) (by omega)")
             } else {
                 rws.push("taut_bv_extract_self " ++ t_san ++ " " ++ text.from_int(ext_s) ++ " " ++ text.from_int(ext_w) ++ " (by omega) (by omega)")
@@ -445,11 +447,20 @@ pure fn lb_synth_pack_extract_proof(
         } else {
             if f.lo >= ext_s + ext_w {
                 rws.push("taut_bv_disjoint_hi _ " ++ text.from_int(f.lo) ++ " " ++ text.from_int(ext_s) ++ " " ++ text.from_int(ext_w) ++ " (by omega) (by omega)")
-            } else if f.width > 0 && f.lo + f.width <= ext_s {
+            } else if f.is_masked && f.width > 0 && f.lo + f.width <= ext_s {
                 if f.lo == 0 {
                     rws.push("taut_bv_disjoint_lo_masked0 _ " ++ text.from_int(f.width) ++ " " ++ text.from_int(ext_s) ++ " " ++ text.from_int(ext_w) ++ " (by omega) (by omega) (by omega)")
                 } else {
                     rws.push("taut_bv_disjoint_lo_masked _ " ++ text.from_int(f.width) ++ " " ++ text.from_int(f.lo) ++ " " ++ text.from_int(ext_s) ++ " " ++ text.from_int(ext_w) ++ " (by omega) (by omega) (by omega)")
+                }
+            } else if !f.is_masked && f.lo < ext_s {
+                let lo_k = ext_s - f.lo
+                if lo_k >= 1 && lo_k <= 63 {
+                    if f.lo == 0 {
+                        rws.push("taut_bv_disjoint_lo0 " ++ t_san ++ " " ++ text.from_int(lo_k) ++ " " ++ text.from_int(ext_s) ++ " " ++ text.from_int(ext_w) ++ " (by omega) (by omega) (by omega) (by omega)")
+                    } else {
+                        rws.push("taut_bv_disjoint_lo " ++ t_san ++ " " ++ text.from_int(lo_k) ++ " " ++ text.from_int(f.lo) ++ " " ++ text.from_int(ext_s) ++ " " ++ text.from_int(ext_w) ++ " (by omega) (by omega) (by omega) (by omega)")
+                    }
                 }
             }
         }
@@ -688,14 +699,20 @@ pure fn lb_collect_transitive_callees(
     all
 }
 
-/// Collects `const` identifiers referenced in `body_lean` or `ens_lean` so `dsimp only` can unfold
-/// arithmetic constants like `QSBR_SLOTS` for `omega`.
-pure fn lb_collect_used_consts(ctx LeanBridgeCtx, body_lean Text, ens_lean Text) List[Text] {
+/// Collects `const` identifiers referenced in `body_lean`, `ens_lean`, or `req_binders`
+/// (including imported `M__*` constants in parameter `where` refinements) so `dsimp only` can unfold
+/// arithmetic constants like `QSBR_SLOTS` and `M__kernels_coro__CORO_MAX_FRAME_BYTES` for `omega`.
+pure fn lb_collect_used_consts(
+    ctx LeanBridgeCtx,
+    body_lean Text,
+    ens_lean Text,
+    req_binders Text
+) List[Text] {
     var out List[Text] = []
     var i = 0
-    while i < ctx.const_names.len() && out.len() < 12 {
+    while i < ctx.const_names.len() && out.len() < 24 {
         let cn = lb_sanitize_ident(ctx.const_names[i])
-        if body_lean.contains(cn) || ens_lean.contains(cn) {
+        if body_lean.contains(cn) || ens_lean.contains(cn) || req_binders.contains(cn) {
             lb_list_push_unique(out, cn)
         }
         i = v_inc(i)
@@ -712,6 +729,7 @@ pure fn lb_synth_pure_tactic(
     d syntax.DeclNode,
     body_lean Text,
     ens_lean Text,
+    req_binders Text,
     ens_eid syntax.ExprId,
     base_env LbRenderEnv
 ) Text {
@@ -786,7 +804,7 @@ pure fn lb_synth_pure_tactic(
         pi = v_inc(pi)
     }
 
-    let used_consts = lb_collect_used_consts(ctx, body_lean, ens_lean)
+    let used_consts = lb_collect_used_consts(ctx, body_lean, ens_lean, req_binders)
 
     // Pattern 2: Finite equality-disjunction `requires` & param `where` refinements (`rcases h_req_k / h_ref_p`)
     // Splits ALL distinct-variable disjunctive hypotheses up to a clean 64-branch product cap,

@@ -144,7 +144,7 @@ impl AstLowerer {
             let cb = self.consts[cidx]
             return self.lower_const_binding(cb, mir_inc(depth))
         }
-        self.lower_unqualified_unit_enum_or_err(name)
+        self.lower_static_var_or_unit_enum(name)
     }
 
     pure fn is_unsuffixed_int_lit_expr(self, eid syntax.ExprId, depth int) bool {
