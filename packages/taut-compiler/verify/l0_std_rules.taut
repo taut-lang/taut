@@ -694,7 +694,7 @@ pure fn apply_pop_with_pre_lrel(arr_key Text, cur Interval, pre_lrel List[RelDif
 /// does not falsely invalidate loop-exit invariants.
 pure fn expr_has_outer_break_ast(arena syntax.AstArena, eid syntax.ExprId, loop_depth int, depth int) bool {
     if !eid.is_some() { return false }
-    if depth > 24 { return true }
+    if depth > 64 { return true }
     let nd = v_inc(depth)
     let en = match arena_get_expr(arena, eid) { Some(v) => v, None => { return true } }
     match en.kind {
@@ -709,9 +709,27 @@ pure fn expr_has_outer_break_ast(arena syntax.AstArena, eid syntax.ExprId, loop_
                 || stmts_have_outer_break_ast(arena, en.stmts, loop_depth, nd)
         }
         syntax.ExprKind.ExIf => {
-            expr_has_outer_break_ast(arena, en.cond, loop_depth, nd)
-                || stmts_have_outer_break_ast(arena, en.stmts, loop_depth, nd)
-                || expr_has_outer_break_ast(arena, en.rhs, loop_depth, nd)
+            if expr_has_outer_break_ast(arena, en.cond, loop_depth, nd)
+                || stmts_have_outer_break_ast(arena, en.stmts, loop_depth, nd) {
+                return true
+            }
+            // Flatten `else if` chains iteratively so long dispatch ladders use O(1) recursion depth.
+            var cur_rhs = en.rhs
+            var steps = 0
+            while cur_rhs.is_some() && steps < 256 {
+                let rn = match arena_get_expr(arena, cur_rhs) { Some(v) => v, None => { return true } }
+                if rn.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                    if expr_has_outer_break_ast(arena, rn.cond, loop_depth, nd)
+                        || stmts_have_outer_break_ast(arena, rn.stmts, loop_depth, nd) {
+                        return true
+                    }
+                    cur_rhs = rn.rhs
+                } else {
+                    return expr_has_outer_break_ast(arena, cur_rhs, loop_depth, nd)
+                }
+                steps = steps + 1
+            }
+            cur_rhs.is_some()
         }
         syntax.ExprKind.ExMatch => {
             if expr_has_outer_break_ast(arena, en.lhs, loop_depth, nd) { return true }
@@ -749,7 +767,7 @@ pure fn expr_has_outer_break_ast(arena syntax.AstArena, eid syntax.ExprId, loop_
 }
 
 pure fn stmts_have_outer_break_ast(arena syntax.AstArena, stmts List[syntax.StmtId], loop_depth int, depth int) bool {
-    if depth > 24 { return true }
+    if depth > 64 { return true }
     let nd = v_inc(depth)
     var i = 0
     while i < stmts.len() {

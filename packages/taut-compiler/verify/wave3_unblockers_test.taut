@@ -235,3 +235,65 @@ pub fn test_wave3_keel_l0_nominal_unsafe_loop_and_guarded_sum() {
     let r_bad = PureVerifier.check_source(bad_acc, false)
     testing.assert_true(!r_bad.ok && r_bad.has_code(DiagCode.E0412), "unguarded u64 accumulator must still fail with E0412")
 }
+
+@test
+pub fn test_wave3_deep_else_if_chain_loop_outer_break_selfhost_regression() {
+    // Positive: deep 10-arm `else if` dispatch ladder with nested `++` concat inside a `while` loop
+    // (mirroring `Resolver.check_stmt_list`) MUST NOT falsely trip outer-break depth cutoff (`E0411`).
+    let deep_ok = "pub type SemId = int where self >= 0\n"
+        ++ "pub pure fn check_deep_dispatch(xs List[int], a Text) SemId {\n"
+        ++ "    var last_ty = SemId.from(0)\n"
+        ++ "    var i = 0\n"
+        ++ "    while i < xs.len() {\n"
+        ++ "        let k = xs[i]\n"
+        ++ "        if k == 1 { last_ty = SemId.from(1) }\n"
+        ++ "        else if k == 2 { last_ty = SemId.from(2) }\n"
+        ++ "        else if k == 3 { last_ty = SemId.from(3) }\n"
+        ++ "        else if k == 4 { last_ty = SemId.from(4) }\n"
+        ++ "        else if k == 5 { last_ty = SemId.from(5) }\n"
+        ++ "        else if k == 6 {\n"
+        ++ "            if k > 0 {\n"
+        ++ "                if a.len() > 0 {\n"
+        ++ "                    let s = \"a\" ++ a ++ \"b\" ++ a ++ \"c\" ++ a ++ \"d\" ++ a ++ \"e\" ++ a ++ \"f\" ++ a ++ \"g\" ++ a ++ \"h\" ++ a\n"
+        ++ "                    discard s\n"
+        ++ "                }\n"
+        ++ "            }\n"
+        ++ "            last_ty = SemId.from(6)\n"
+        ++ "        }\n"
+        ++ "        else if k == 7 { last_ty = SemId.from(7) }\n"
+        ++ "        else if k == 8 { last_ty = SemId.from(8) }\n"
+        ++ "        else if k == 9 { last_ty = SemId.from(9) }\n"
+        ++ "        else if k == 10 { last_ty = SemId.from(10) }\n"
+        ++ "        i = i + 1\n"
+        ++ "    }\n"
+        ++ "    last_ty\n"
+        ++ "}\n"
+    let r_ok = PureVerifier.check_source(deep_ok, false)
+    testing.assert_true(r_ok.ok, "deep else-if loop without break must preserve refined SemId without E0411")
+
+    // Negative control: genuine `break` inside a deep 10th `else if` arm MUST still be caught (preventing unsound post-loop `!cond` assumption)!
+    let deep_brk = "pub pure fn bad_deep_break(n int) int\n"
+        ++ "    requires n >= 1 && n <= 20\n"
+        ++ "    ensures result == n\n"
+        ++ "{\n"
+        ++ "    var i = 0\n"
+        ++ "    while i < n\n"
+        ++ "        invariant i >= 0 && i <= n\n"
+        ++ "    {\n"
+        ++ "        if i == 11 { discard i }\n"
+        ++ "        else if i == 12 { discard i }\n"
+        ++ "        else if i == 13 { discard i }\n"
+        ++ "        else if i == 14 { discard i }\n"
+        ++ "        else if i == 15 { discard i }\n"
+        ++ "        else if i == 16 { discard i }\n"
+        ++ "        else if i == 17 { discard i }\n"
+        ++ "        else if i == 18 { discard i }\n"
+        ++ "        else if i == 19 { discard i }\n"
+        ++ "        else if i == 0 { break }\n"
+        ++ "        i = i + 1\n"
+        ++ "    }\n"
+        ++ "    i\n"
+        ++ "}\n"
+    let r_brk = PureVerifier.check_source(deep_brk, false)
+    testing.assert_true(!r_brk.ok, "genuine break in deep 10th else-if arm must prevent unsound i == n postcondition")
+}
