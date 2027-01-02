@@ -1,0 +1,172 @@
+// packages/taut-audit/receipt_canon_serde.taut
+// Canonical JSON Serializer (`serde_*`) & Strict Field Validators (`canon_*`).
+
+import std.encoding.json
+import std.text
+import taut_kernel as tk
+
+// =========================================================================
+// 1. `serde_json`-Exact String & Primitive Emitters
+// =========================================================================
+
+pure fn serde_hex_nibble(n int) int
+    requires n >= 0 && n <= 15
+    ensures result >= 0 && result <= 255
+{
+    if n < 10 { 48 + n } else { 87 + n }
+}
+
+/// Appends a JSON string literal with exact Rust `serde_json` escaping (`\b`, `\f`,
+/// `\n`, `\r`, `\t`, `\"`, `\\`, `\u00xx`, and verbatim UTF-8 for bytes >= 0x20).
+pure fn serde_push_str(b text.TextBuilder, s Text) {
+    b.push_byte(34)
+    let n = s.len()
+    var i = 0
+    while i < n {
+        let ch = s.byte_at(i)
+        if ch == 34 {
+            b.push("\\\"")
+        } else if ch == 92 {
+            b.push("\\\\")
+        } else if ch == 8 {
+            b.push("\\b")
+        } else if ch == 12 {
+            b.push("\\f")
+        } else if ch == 10 {
+            b.push("\\n")
+        } else if ch == 13 {
+            b.push("\\r")
+        } else if ch == 9 {
+            b.push("\\t")
+        } else if ch >= 0 && ch < 32 {
+            let hi = ch / 16
+            let lo = ch % 16
+            b.push("\\u00")
+            b.push_byte(serde_hex_nibble(hi))
+            b.push_byte(serde_hex_nibble(lo))
+        } else if ch >= 0 && ch <= 255 {
+            b.push_byte(ch)
+        }
+        i = tk.step_inc(i)
+    }
+    b.push_byte(34)
+}
+
+pure fn serde_push_key(b text.TextBuilder, key Text, first bool) {
+    if !first {
+        b.push_byte(44)
+    }
+    serde_push_str(b, key)
+    b.push_byte(58)
+}
+
+pure fn serde_push_bool(b text.TextBuilder, v bool) {
+    if v {
+        b.push("true")
+    } else {
+        b.push("false")
+    }
+}
+
+pure fn serde_push_str_list(b text.TextBuilder, xs List[Text]) {
+    b.push_byte(91)
+    var i = 0
+    while i < xs.len() {
+        if i > 0 {
+            b.push_byte(44)
+        }
+        serde_push_str(b, xs[i])
+        i = tk.step_inc(i)
+    }
+    b.push_byte(93)
+}
+
+pure fn serde_rewrite_fallback_str(raw Text) Text {
+    raw.replace_all("\\u0008", "\\b").replace_all("\\u000c", "\\f")
+}
+
+@deny(wildcard_match)
+pure fn serde_push_json_val_depth(b text.TextBuilder, v json.JsonValue, depth int) {
+    if depth > 64 {
+        b.push("null")
+        return
+    }
+    match v {
+        json.JNull => { b.push("null") }
+        json.JBool(flag) => { serde_push_bool(b, flag) }
+        json.JInt(n) => { b.push_int(n) }
+        json.JFloat(_) => { b.push(v.stringify()) }
+        json.JStr(s) => { serde_push_str(b, s) }
+        json.JArr(items) => {
+            b.push_byte(91)
+            var i = 0
+            while i < items.len() {
+                if i > 0 {
+                    b.push_byte(44)
+                }
+                serde_push_json_val_depth(b, items[i], tk.step_inc(depth))
+                i = tk.step_inc(i)
+            }
+            b.push_byte(93)
+        }
+        json.JObj(_) => {
+            b.push(serde_rewrite_fallback_str(v.stringify()))
+        }
+    }
+}
+
+pure fn serde_push_json_val(b text.TextBuilder, v json.JsonValue) {
+    serde_push_json_val_depth(b, v, 0)
+}
+
+// =========================================================================
+// 2. Typed Field Extraction Helpers for Canonicalization
+// =========================================================================
+
+pure fn canon_req_str(obj json.JsonValue, key Text) Result[Text, tk.KernelErr] {
+    let v = obj.get(key) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "missing required string field `" ++ key ++ "`"))
+    let s = v.as_str() ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "expected string field `" ++ key ++ "`"))
+    Ok(s)
+}
+
+@deny(wildcard_match)
+pure fn canon_opt_str(obj json.JsonValue, key Text) Result[Option[Text], tk.KernelErr] {
+    match obj.get(key) {
+        None => Ok(None)
+        Some(v) => {
+            match v {
+                json.JNull => Ok(None)
+                json.JStr(s) => Ok(Some(s))
+                json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JArr(_) | json.JObj(_) => {
+                    Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "expected string or null field `" ++ key ++ "`"))
+                }
+            }
+        }
+    }
+}
+
+pure fn canon_req_bool(obj json.JsonValue, key Text) Result[bool, tk.KernelErr] {
+    let v = obj.get(key) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "missing required bool field `" ++ key ++ "`"))
+    let flag = v.as_bool() ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "expected bool field `" ++ key ++ "`"))
+    Ok(flag)
+}
+
+pure fn canon_req_str_list(obj json.JsonValue, key Text) Result[List[Text], tk.KernelErr] {
+    let v = obj.get(key) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "missing required array field `" ++ key ++ "`"))
+    let arr = json_as_array_strict(v) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "expected array field `" ++ key ++ "`"))
+    var out List[Text] = []
+    var i = 0
+    while i < arr.len() {
+        let s = arr[i].as_str() ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "expected string element in `" ++ key ++ "`"))
+        out.push(s)
+        i = tk.step_inc(i)
+    }
+    Ok(out)
+}
+
+pure fn canon_opt_str_list(obj json.JsonValue, key Text) Result[List[Text], tk.KernelErr] {
+    match obj.get(key) {
+        None => Ok([])
+        Some(_) => canon_req_str_list(obj, key)
+    }
+}

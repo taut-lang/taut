@@ -22,7 +22,7 @@ import taut_compiler.loader
 import taut_compiler.lsp
 import taut_compiler.syntax
 import taut_compiler_driver.spec
-import taut_kernel as tk
+import taut_audit as ta
 import taut_verify_pure as tv
 
 fn p2_find_line_col(src Text, needle Text) (int, int) {
@@ -136,8 +136,8 @@ fn test_p2_theorem1_real_adt_list_reversal_calc_offline_kernel_replay_and_failin
 
     // Sealed verification receipt MUST audit `Verified` and `ProvedClean` with live counts!
     let rec = ReceiptEmitter.emit_parsed_receipt("thm1_calc.taut", thm1_src, parsed, rep, false, false, false)
-    testing.assert_true(rec.verdict == tk.ReceiptVerdict.ProvedClean, "Thm1 receipt not ProvedClean")
-    testing.assert_true(tk.ReceiptAuditor.new().audit_json(rec.receipt_json).status() == tk.AuditStatus.Verified, "Thm1 receipt audit failed")
+    testing.assert_true(rec.verdict == ta.ReceiptVerdict.ProvedClean, "Thm1 receipt not ProvedClean")
+    testing.assert_true(ta.ReceiptAuditor.new().audit_json(rec.receipt_json).status() == ta.AuditStatus.Verified, "Thm1 receipt audit failed")
     testing.assert_true(rec.receipt_json.contains("\"dep_kernel_certs\":4"), "Thm1 receipt dep_kernel_certs!=4")
 
     // NEGATIVE CONTROL: Break edge #2 in `ICons(h, t)` arm (replace `rw(theorem_irev_involutive_calc(t))` with `rfl()`)
@@ -223,7 +223,7 @@ fn test_p2_theorem2_algebraic_calc_opaque_reveal_omega_bv_offline_replay() {
         let c = rep.proof_step_certs[i]
         testing.assert_true(c.replayed_ok && c.bundle_sha256.len() == 64, "Thm2 cert not replayed")
         testing.assert_true(
-            tk.ReceiptAuditor.new().audit_json_strict(c.bundle_json).result.is_verified(),
+            ta.ReceiptAuditor.new().audit_json_strict(c.bundle_json).result.is_verified(),
             "Thm2 strict offline taut-kernel replay failed for " ++ c.kind
         )
         i = i + 1
@@ -232,9 +232,9 @@ fn test_p2_theorem2_algebraic_calc_opaque_reveal_omega_bv_offline_replay() {
     // Live receipt records exact `proof_step_certs: 4`, surfaces `@verify.opaque` transparently in
     // `assumptions` (`ProvedWithAssumptions`), and audits `Verified` in `taut-kernel`!
     let rec = ReceiptEmitter.emit_parsed_receipt("thm2.taut", thm2_src, parsed, rep, false, false, false)
-    testing.assert_true(rec.verdict == tk.ReceiptVerdict.ProvedWithAssumptions, "Thm2 receipt expected ProvedWithAssumptions for @verify.opaque")
+    testing.assert_true(rec.verdict == ta.ReceiptVerdict.ProvedWithAssumptions, "Thm2 receipt expected ProvedWithAssumptions for @verify.opaque")
     testing.assert_true(rec.receipt_json.contains("\"proof_step_certs\":4"), "Thm2 receipt missing proof_step_certs:4")
-    testing.assert_true(tk.ReceiptAuditor.new().audit_json(rec.receipt_json).status() == tk.AuditStatus.Verified, "Thm2 receipt audit failed")
+    testing.assert_true(ta.ReceiptAuditor.new().audit_json(rec.receipt_json).status() == ta.AuditStatus.Verified, "Thm2 receipt audit failed")
 
     // Also verify a transparent (zero `@verify.opaque`) multi-step `calc` + `omega` + `bv` theorem obtains `ProvedClean`!
     let clean_thm = "import std.proof\n"
@@ -269,9 +269,9 @@ fn test_p2_theorem2_algebraic_calc_opaque_reveal_omega_bv_offline_replay() {
         false,
         false
     )
-    testing.assert_true(clean_rec.verdict == tk.ReceiptVerdict.ProvedClean, "Thm2 clean receipt not ProvedClean")
+    testing.assert_true(clean_rec.verdict == ta.ReceiptVerdict.ProvedClean, "Thm2 clean receipt not ProvedClean")
     testing.assert_true(clean_rec.receipt_json.contains("\"proof_step_certs\":2"), "Thm2 clean receipt missing proof_step_certs:2")
-    testing.assert_true(tk.ReceiptAuditor.new().audit_json(clean_rec.receipt_json).status() == tk.AuditStatus.Verified, "Thm2 clean receipt audit failed")
+    testing.assert_true(ta.ReceiptAuditor.new().audit_json(clean_rec.receipt_json).status() == ta.AuditStatus.Verified, "Thm2 clean receipt audit failed")
 
     // Tampering with a replayed P2 bundle (and even re-signing a mathematically false Farkas step) MUST fail offline!
     let bad_farkas_step = json.JsonValue.object().set(
@@ -286,10 +286,10 @@ fn test_p2_theorem2_algebraic_calc_opaque_reveal_omega_bv_offline_replay() {
         )
         .set("multipliers", json.JArr([json.JInt(1), json.JInt(1)]))
     )
-    let fake_signed = tk.ReceiptAuditor.build_signed_cert(0, "fake_farkas", "Layer3P2", json.JArr([bad_farkas_step]))
-    let fake_bundle = tk.ReceiptAuditor.build_kernel_bundle_json([fake_signed])
+    let fake_signed = ta.ReceiptAuditor.build_signed_cert(0, "fake_farkas", "Layer3P2", json.JArr([bad_farkas_step]))
+    let fake_bundle = ta.ReceiptAuditor.build_kernel_bundle_json([fake_signed])
     testing.assert_true(
-        !tk.ReceiptAuditor.new().audit_json_strict(fake_bundle).result.is_verified(),
+        !ta.ReceiptAuditor.new().audit_json_strict(fake_bundle).result.is_verified(),
         "Thm2 NEG: mathematically invalid Farkas cert MUST be rejected even with valid SHA-256"
     )
 
@@ -530,7 +530,7 @@ fn test_p2_zero_byte_runtime_erasure_and_ordinary_calc_ident_compilation() {
     remove_temp_dir_best_effort(tmp_dir)
     testing.assert_true(!rep_cold.ok && !rep_warm.ok, "sorry() in calc MUST fail on BOTH cold & warm cache")
     testing.assert_true(rep_cold.sorry_taint.is_tainted("top_caller") && rep_warm.sorry_taint.is_tainted("top_caller"), "top_caller MUST be transitively tainted on cold & warm cache")
-    testing.assert_true(rec_cold.verdict != tk.ReceiptVerdict.ProvedClean && rec_warm.verdict != tk.ReceiptVerdict.ProvedClean, "sorry() in calc MUST block PROVED_CLEAN receipt")
+    testing.assert_true(rec_cold.verdict != ta.ReceiptVerdict.ProvedClean && rec_warm.verdict != ta.ReceiptVerdict.ProvedClean, "sorry() in calc MUST block PROVED_CLEAN receipt")
     testing.assert_true(rec_cold.receipt_json.contains("\"proof_step_certs\":0") && rec_warm.receipt_json.contains("\"proof_step_certs\":0"), "sorry-tainted receipt MUST stamp proof_step_certs=0")
 }
 
@@ -664,7 +664,7 @@ fn test_p2_ieee754_nan_soundness_lemma_soundness_lean_calc_and_cli_cert_export()
                 Ok(cert_json) => {
                     testing.assert_true(cert_json.contains("taut-kernel-proof-cert-v1"), "exported P2 cert schema mismatch")
                     testing.assert_true(
-                        tk.ReceiptAuditor.new().audit_json_strict(cert_json).result.is_verified(),
+                        ta.ReceiptAuditor.new().audit_json_strict(cert_json).result.is_verified(),
                         "exported P2 cert MUST verify strictly offline in taut-kernel"
                     )
                 }

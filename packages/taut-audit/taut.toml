@@ -1,0 +1,8 @@
+[package]
+name = "taut_audit"
+version = "0.6.1"
+edition = "2026"
+description = "Non-TCB Pure-Taut proof receipt auditor, dependent-bundle JSON codecs & preludes, CIC fragment runner, offline Lean package auditor, spec-mutation engine, and 3D trust-report aggregator built on top of `taut-kernel`."
+
+[dependencies]
+taut_kernel = { path = "../taut-kernel" }

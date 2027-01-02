@@ -15,6 +15,7 @@ import std.crypto
 import std.encoding.json
 import std.ffi
 import std.text
+import taut_kernel as tk
 
 pub const SPEC_MUTATE_FUNNEL_VERSION Text = "spec-mutate-funnel-v2"
 
@@ -37,7 +38,7 @@ pure fn is_len_like_field(name Text) bool {
 /// Finds the final tail expression span `(start, end, line)` inside a function body if the
 /// last non-empty, non-comment statement is a plain expression.
 pure fn find_tail_expr_span(src Text, span FnBodySpan) Option[(int, int, int)] {
-    let body_lo = step_inc(span.body_start)
+    let body_lo = tk.step_inc(span.body_start)
     let body_hi = span.body_end
     if body_lo >= body_hi {
         return None
@@ -46,7 +47,7 @@ pure fn find_tail_expr_span(src Text, span FnBodySpan) Option[(int, int, int)] {
     while end > body_lo
         invariant end >= body_lo && end <= body_hi
     {
-        let prev = step_dec(end)
+        let prev = tk.step_dec(end)
         if is_ws(src.byte_at(prev)) {
             end = prev
         } else {
@@ -60,7 +61,7 @@ pure fn find_tail_expr_span(src Text, span FnBodySpan) Option[(int, int, int)] {
     while line_start > body_lo
         invariant line_start >= body_lo && line_start <= end
     {
-        let prev = step_dec(line_start)
+        let prev = tk.step_dec(line_start)
         if src.byte_at(prev) == 10 {
             break
         }
@@ -94,29 +95,29 @@ pure fn find_tail_expr_span(src Text, span FnBodySpan) Option[(int, int, int)] {
         }
         let c = src.byte_at(k)
         if c == 40 {
-            pdepth = step_inc(pdepth)
+            pdepth = tk.step_inc(pdepth)
         } else if c == 41 {
             if pdepth <= 0 {
                 return None
             }
-            pdepth = step_dec(pdepth)
+            pdepth = tk.step_dec(pdepth)
         } else if c == 91 {
-            bdepth = step_inc(bdepth)
+            bdepth = tk.step_inc(bdepth)
         } else if c == 93 {
             if bdepth <= 0 {
                 return None
             }
-            bdepth = step_dec(bdepth)
+            bdepth = tk.step_dec(bdepth)
         } else if c == 123 || c == 125 {
             return None
         } else if c == 61 && pdepth == 0 && bdepth == 0 {
-            let prev_c = safe_byte(src, if k > 0 { step_dec(k) } else { -1 })
-            let next_c = safe_byte(src, step_inc(k))
+            let prev_c = safe_byte(src, if k > 0 { tk.step_dec(k) } else { -1 })
+            let next_c = safe_byte(src, tk.step_inc(k))
             if next_c != 61 && !prev_c.match(61 | 33 | 60 | 62) {
                 return None
             }
         }
-        k = step_inc(k)
+        k = tk.step_inc(k)
     }
     if pdepth != 0 || bdepth != 0 {
         return None
@@ -143,25 +144,25 @@ pure fn find_assign_eq_range(src Text, lo int, hi int) Option[int] {
         }
         let c = src.byte_at(p)
         if c == 40 {
-            pdepth = step_inc(pdepth)
+            pdepth = tk.step_inc(pdepth)
         } else if c == 41 {
             if pdepth > 0 {
-                pdepth = step_dec(pdepth)
+                pdepth = tk.step_dec(pdepth)
             }
         } else if c == 91 {
-            bdepth = step_inc(bdepth)
+            bdepth = tk.step_inc(bdepth)
         } else if c == 93 {
             if bdepth > 0 {
-                bdepth = step_dec(bdepth)
+                bdepth = tk.step_dec(bdepth)
             }
         } else if c == 61 && pdepth == 0 && bdepth == 0 {
-            let prev_c = safe_byte(src, if p > 0 { step_dec(p) } else { -1 })
-            let next_c = safe_byte(src, step_inc(p))
+            let prev_c = safe_byte(src, if p > 0 { tk.step_dec(p) } else { -1 })
+            let next_c = safe_byte(src, tk.step_inc(p))
             if !prev_c.match(61 | 33 | 60 | 62) && next_c != 61 && next_c != 62 {
                 return Some(p)
             }
         }
-        p = step_inc(p)
+        p = tk.step_inc(p)
     }
     None
 }
@@ -182,7 +183,7 @@ pure fn range_has_braces(src Text, lo int, hi int) bool {
         if c == 123 || c == 125 {
             return true
         }
-        p = step_inc(p)
+        p = tk.step_inc(p)
     }
     false
 }
@@ -204,7 +205,7 @@ pure fn find_dot_set_rhs_span(src Text, lo int, hi int) Option[(int, int)] {
             let arg_lo = p + 5
             let (after_call, _) = skip_balanced(src, p + 4, 40, 41)
             if after_call > arg_lo && after_call <= lim {
-                let close_p = step_dec(after_call)
+                let close_p = tk.step_dec(after_call)
                 var q = arg_lo
                 var depth = 0
                 while q < close_p
@@ -217,24 +218,24 @@ pure fn find_dot_set_rhs_span(src Text, lo int, hi int) Option[(int, int)] {
                     }
                     let cc = src.byte_at(q)
                     if cc == 40 || cc == 91 {
-                        depth = step_inc(depth)
+                        depth = tk.step_inc(depth)
                     } else if cc == 41 || cc == 93 {
                         if depth > 0 {
-                            depth = step_dec(depth)
+                            depth = tk.step_dec(depth)
                         }
                     } else if cc == 44 && depth == 0 {
-                        let (rs, re) = trim_ascii_slice(src, step_inc(q), close_p)
+                        let (rs, re) = trim_ascii_slice(src, tk.step_inc(q), close_p)
                         if rs < re && safe_slice(src, rs, re) != "0" {
                             return Some((rs, re))
                         }
                         return None
                     }
-                    q = step_inc(q)
+                    q = tk.step_inc(q)
                 }
             }
             return None
         }
-        p = step_inc(p)
+        p = tk.step_inc(p)
     }
     None
 }
@@ -255,7 +256,7 @@ pure fn is_elem_write_lhs(lhs Text) bool {
     }
     match lhs.rfind(".") {
         Some(dp) => {
-            let fld = safe_slice(lhs, step_inc(dp), n)
+            let fld = safe_slice(lhs, tk.step_inc(dp), n)
             fld.len() > 0 && !is_len_like_field(fld)
         }
         None => false
@@ -282,7 +283,7 @@ pure fn emit_stmt_delete_and_elem_overwrite(
     var ow_cnt = 0
     var del_cnt = 0
     let body_hi = span.body_end
-    var p = step_inc(span.body_start)
+    var p = tk.step_inc(span.body_start)
     var line = span.body_start_line
     var ghost_depth = 0
 
@@ -293,7 +294,7 @@ pure fn emit_stmt_delete_and_elem_overwrite(
         while line_end < body_hi && src.byte_at(line_end) != 10
             invariant line_end >= 0
         {
-            line_end = step_inc(line_end)
+            line_end = tk.step_inc(line_end)
         }
         let code_end = find_line_end(src, p, line_end)
         let (ts, te) = trim_ascii_slice(src, p, code_end)
@@ -307,7 +308,7 @@ pure fn emit_stmt_delete_and_elem_overwrite(
                 let fw = safe_slice(src, ts, read_word_end(src, ts))
                 if fw.match("ghost" | "proof" | "by") {
                     if line_txt.contains("{") {
-                        ghost_depth = step_inc(ghost_depth)
+                        ghost_depth = tk.step_inc(ghost_depth)
                     }
                     skip_line = true
                 } else if is_structured_stmt_word(fw) {
@@ -316,10 +317,10 @@ pure fn emit_stmt_delete_and_elem_overwrite(
             }
             if ghost_depth > 0 {
                 if !skip_line && line_txt.contains("{") {
-                    ghost_depth = step_inc(ghost_depth)
+                    ghost_depth = tk.step_inc(ghost_depth)
                 }
                 if line_txt.contains("}") {
-                    ghost_depth = step_dec(ghost_depth)
+                    ghost_depth = tk.step_dec(ghost_depth)
                 }
                 skip_line = true
             }
@@ -342,13 +343,13 @@ pure fn emit_stmt_delete_and_elem_overwrite(
                                     mutated_source = msrc,
                             })
                             next_id = next_pos_id(next_id)
-                            emitted = step_inc(emitted)
-                            ow_cnt = step_inc(ow_cnt)
+                            emitted = tk.step_inc(emitted)
+                            ow_cnt = tk.step_inc(ow_cnt)
                         }
                         None => match find_assign_eq_range(src, ts, te) {
                             Some(eq_pos) => {
                                 let (ls, le) = trim_ascii_slice(src, ts, eq_pos)
-                                let (rs, re) = trim_ascii_slice(src, step_inc(eq_pos), te)
+                                let (rs, re) = trim_ascii_slice(src, tk.step_inc(eq_pos), te)
                                 let lhs_s = safe_slice(src, ls, le)
                                 let rhs_s = safe_slice(src, rs, re)
                                 if is_elem_write_lhs(lhs_s) && rhs_s.len() > 0 && rhs_s != "0" {
@@ -365,8 +366,8 @@ pure fn emit_stmt_delete_and_elem_overwrite(
                                             mutated_source = msrc,
                                     })
                                     next_id = next_pos_id(next_id)
-                                    emitted = step_inc(emitted)
-                                    ow_cnt = step_inc(ow_cnt)
+                                    emitted = tk.step_inc(emitted)
+                                    ow_cnt = tk.step_inc(ow_cnt)
                                 }
                             }
                             None => {}
@@ -389,15 +390,15 @@ pure fn emit_stmt_delete_and_elem_overwrite(
                                 mutated_source = msrc,
                         })
                         next_id = next_pos_id(next_id)
-                        emitted = step_inc(emitted)
-                        del_cnt = step_inc(del_cnt)
+                        emitted = tk.step_inc(emitted)
+                        del_cnt = tk.step_inc(del_cnt)
                     }
                 }
             }
         }
         if line_end < body_hi && src.byte_at(line_end) == 10 {
-            line = step_inc(line)
-            p = step_inc(line_end)
+            line = tk.step_inc(line)
+            p = tk.step_inc(line_end)
         } else {
             p = line_end
         }
@@ -456,7 +457,7 @@ impl FunnelScoper {
         {
             let sp = spans[i]
             if sp.fn_name == fn_name {
-                let end_incl = step_inc(sp.body_end)
+                let end_incl = tk.step_inc(sp.body_end)
                 let contract_src = safe_slice(src, sp.contract_start, sp.body_start)
                 let body_src = safe_slice(src, sp.body_start, end_incl)
                 let scoped_src = safe_slice(src, sp.decl_start, end_incl)
@@ -469,7 +470,7 @@ impl FunnelScoper {
                         ret_is_bool = sp.ret_is_bool,
                 })
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         None
     }
@@ -583,7 +584,7 @@ impl ConcreteBoundaryBank {
                 tb.push(", ")
             }
             tb.push(text.from_int(xs[i]))
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         tb.push("]")
         tb.finish()
@@ -600,7 +601,7 @@ impl ConcreteBoundaryBank {
             if a[i] != b[i] {
                 return false
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         true
     }
@@ -636,9 +637,9 @@ impl ConcreteBoundaryBank {
             invariant i >= 0 && cnt >= 0
         {
             if xs[i] == v {
-                cnt = step_inc(cnt)
+                cnt = tk.step_inc(cnt)
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         cnt
     }
@@ -655,7 +656,7 @@ impl ConcreteBoundaryBank {
             if ConcreteBoundaryBank.count_elem(a, v) != ConcreteBoundaryBank.count_elem(b, v) {
                 return false
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         true
     }
@@ -689,14 +690,14 @@ impl ConcreteBoundaryBank {
             invariant i >= 0 && i <= xs.len() && out.len() == i
         {
             out.push(xs[i])
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         let n = out.len()
         var a = 0
         while a < n
             invariant a >= 0 && out.len() == n && n == xs.len()
         {
-            var b = step_inc(a)
+            var b = tk.step_inc(a)
             while b < n
                 invariant b >= 0 && out.len() == n && n == xs.len()
             {
@@ -705,9 +706,9 @@ impl ConcreteBoundaryBank {
                     out[a] = out[b]
                     out[b] = tmp
                 }
-                b = step_inc(b)
+                b = tk.step_inc(b)
             }
-            a = step_inc(a)
+            a = tk.step_inc(a)
         }
         out
     }
@@ -715,7 +716,7 @@ impl ConcreteBoundaryBank {
     pub pure fn zero_overwrite_ints(xs List[int]) List[int]
         ensures result.len() == xs.len()
     {
-        make_int_list(xs.len(), 0)
+        tk.make_int_list(xs.len(), 0)
     }
 
     /// Stage-2 concrete boundary probe over deterministic scalar bank `orig_outs` vs `mut_outs`.
@@ -737,7 +738,7 @@ impl ConcreteBoundaryBank {
             invariant i >= 0 && probes >= 0
         {
             if pre_ok[i] {
-                probes = step_inc(probes)
+                probes = tk.step_inc(probes)
                 if !post_ok[i] {
                     return ConcreteProbeResult.killed(
                         ConcreteWitness {
@@ -759,7 +760,7 @@ impl ConcreteBoundaryBank {
                     )
                 }
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         ConcreteProbeResult.indistinguishable(probes)
     }
@@ -784,7 +785,7 @@ impl ConcreteBoundaryBank {
             let inp = bank[i]
             let oo = orig_outs[i]
             let mo = mut_outs[i]
-            probes = step_inc(probes)
+            probes = tk.step_inc(probes)
             let post_holds = if require_multiset {
                 ConcreteBoundaryBank.strong_sort_spec_holds(inp, mo)
             } else {
@@ -810,7 +811,7 @@ impl ConcreteBoundaryBank {
                     probes
                 )
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         ConcreteProbeResult.indistinguishable(probes)
     }
@@ -871,7 +872,7 @@ impl Stage3BatchPlan {
             } else {
                 out.push(MutantVerdict.Survived)
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         out
     }
@@ -1007,7 +1008,7 @@ impl FunnelFnVerdict {
         self.seal_sha256 == expected_seal
     }
 
-    pub pure fn require_strong_specs(self) Result[bool, KernelErr]
+    pub pure fn require_strong_specs(self) Result[bool, tk.KernelErr]
         ensures match result {
         Ok(_) => self.total_mutants > 0 && self.survived_weak == 0 && self.unknown_fail_closed == 0
         Err(_) => true
@@ -1019,8 +1020,8 @@ impl FunnelFnVerdict {
             Ok(true)
         } else {
             Err(
-                KernelErr.new(
-                    InvalidInput,
+                tk.KernelErr.new(
+                    tk.KernelErrCode.InvalidInput,
                     "require-strong-specs failed for `" ++ self.fn_name ++ "`: strength="
                         ++ self.strength.label()
                 )
@@ -1107,17 +1108,17 @@ impl FunnelMemoCache {
                 }
                 break
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         match found {
             Some(_) => {
-                self.hit_cnt = step_inc(self.hit_cnt)
+                self.hit_cnt = tk.step_inc(self.hit_cnt)
             }
             None => {
                 if saw_corrupt {
-                    self.corrupt_cnt = step_inc(self.corrupt_cnt)
+                    self.corrupt_cnt = tk.step_inc(self.corrupt_cnt)
                 }
-                self.miss_cnt = step_inc(self.miss_cnt)
+                self.miss_cnt = tk.step_inc(self.miss_cnt)
             }
         }
         found
@@ -1132,7 +1133,7 @@ impl FunnelMemoCache {
                 self.verdicts[i] = verdict
                 return
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         self.keys.push(key.digest)
         self.verdicts.push(verdict)
@@ -1196,16 +1197,16 @@ impl SpecMutateFunnel {
         {
             match stage2_probes[i].kind {
                 ConcreteContractKilled => {
-                    killed = step_inc(killed)
-                    s2_kills = step_inc(s2_kills)
+                    killed = tk.step_inc(killed)
+                    s2_kills = tk.step_inc(s2_kills)
                 }
                 ConcreteNonEquivWitness => {
-                    weak = step_inc(weak)
-                    s2_wits = step_inc(s2_wits)
+                    weak = tk.step_inc(weak)
+                    s2_wits = tk.step_inc(s2_wits)
                 }
                 ConcreteIndistinguishable | ConcreteUnsupported => {}
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
 
         let s3_verdicts = stage3_plan.resolve_batch(stage3_batch_ok, stage3_equiv_flags)
@@ -1214,12 +1215,12 @@ impl SpecMutateFunnel {
             invariant j >= 0 && killed >= 0 && equiv >= 0 && weak >= 0 && unknown >= 0
         {
             match s3_verdicts[j] {
-                Killed => { killed = step_inc(killed) }
-                Equivalent => { equiv = step_inc(equiv) }
-                Survived => { weak = step_inc(weak) }
-                SkippedParseErr | UnknownFailClosed => { unknown = step_inc(unknown) }
+                Killed => { killed = tk.step_inc(killed) }
+                Equivalent => { equiv = tk.step_inc(equiv) }
+                Survived => { weak = tk.step_inc(weak) }
+                SkippedParseErr | UnknownFailClosed => { unknown = tk.step_inc(unknown) }
             }
-            j = step_inc(j)
+            j = tk.step_inc(j)
         }
 
         let total = sum2_capped(sum2_capped(killed, equiv), sum2_capped(weak, unknown))

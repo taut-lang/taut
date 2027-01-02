@@ -11,6 +11,7 @@
 
 import std.encoding.json
 import std.text
+import taut_kernel
 
 // =========================================================================
 // 1. Universe Constraint Graph Cycle Detector (`u + delta <= v`)
@@ -58,7 +59,7 @@ impl DepUniverseGraph {
             if self.vars[i] == name {
                 return i
             }
-            i = step_inc(i)
+            i = taut_kernel.step_inc(i)
         }
         -1
     }
@@ -87,7 +88,7 @@ impl DepUniverseGraph {
     }
 
     /// Verifies there is NO positive-weight cycle (Bellman-Ford relaxation on longest path).
-    pub pure fn check_acyclic(self) Result[bool, KernelErr]
+    pub pure fn check_acyclic(self) Result[bool, taut_kernel.KernelErr]
         ensures match result {
         Ok(_) => true
         Err(_) => self.vars.len() > 0 && self.edges.len() > 0
@@ -98,7 +99,7 @@ impl DepUniverseGraph {
         if n == 0 || m == 0 {
             return Ok(true)
         }
-        var dist = make_int_list(n, 0)
+        var dist = taut_kernel.make_int_list(n, 0)
         var round = 0
         while round < n {
             var updated = false
@@ -108,10 +109,10 @@ impl DepUniverseGraph {
                 let u = self.find_var(e.from_var)
                 let v = self.find_var(e.to_var)
                 if u >= 0 && u < n && v >= 0 && v < n && u < dist.len() && v < dist.len() {
-                    let cand = match I64Math.checked_add(dist[u], e.min_diff) {
+                    let cand = match taut_kernel.I64Math.checked_add(dist[u], e.min_diff) {
                         Some(val) => val
                         None => {
-                            return Err(KernelErr.new(UniverseMismatch, "universe level constraint overflow"))
+                            return Err(taut_kernel.KernelErr.new(taut_kernel.KernelErrCode.UniverseMismatch, "universe level constraint overflow"))
                         }
                     }
                     if cand > dist[v] {
@@ -119,12 +120,12 @@ impl DepUniverseGraph {
                         updated = true
                     }
                 }
-                ei = step_inc(ei)
+                ei = taut_kernel.step_inc(ei)
             }
             if !updated {
                 return Ok(true)
             }
-            round = step_inc(round)
+            round = taut_kernel.step_inc(round)
         }
         var ei2 = 0
         while ei2 < m {
@@ -132,20 +133,20 @@ impl DepUniverseGraph {
             let u = self.find_var(e.from_var)
             let v = self.find_var(e.to_var)
             if u >= 0 && u < n && v >= 0 && v < n && u < dist.len() && v < dist.len() {
-                let cand = match I64Math.checked_add(dist[u], e.min_diff) {
+                let cand = match taut_kernel.I64Math.checked_add(dist[u], e.min_diff) {
                     Some(val) => val
                     None => {
-                        return Err(KernelErr.new(UniverseMismatch, "universe level cycle detected"))
+                        return Err(taut_kernel.KernelErr.new(taut_kernel.KernelErrCode.UniverseMismatch, "universe level cycle detected"))
                     }
                 }
                 if cand > dist[v] {
-                    return Err(KernelErr.new(
-                            UniverseMismatch,
+                    return Err(taut_kernel.KernelErr.new(
+                            taut_kernel.KernelErrCode.UniverseMismatch,
                             "universe level cycle detected involving `" ++ e.from_var ++ "` and `" ++ e.to_var ++ "`"
                     ))
                 }
             }
-            ei2 = step_inc(ei2)
+            ei2 = taut_kernel.step_inc(ei2)
         }
         Ok(true)
     }
@@ -161,73 +162,73 @@ pub record DepP3Prelude {
 
 impl DepP3Prelude {
     pure fn mk_pi_fv(
-        inout kernel DepKernel,
-        fv FVarId,
+        inout kernel taut_kernel.DepKernel,
+        fv taut_kernel.FVarId,
         name Text,
-        dom TermId,
-        body TermId
-    ) TermId {
+        dom taut_kernel.TermId,
+        body taut_kernel.TermId
+    ) taut_kernel.TermId {
         let abs = kernel.terms.abstract_fvar(body, fv, 0, 0)
         kernel.terms.mk_pi(name, dom, abs)
     }
 
     pure fn mk_lam_fv(
-        inout kernel DepKernel,
-        fv FVarId,
+        inout kernel taut_kernel.DepKernel,
+        fv taut_kernel.FVarId,
         name Text,
-        dom TermId,
-        body TermId
-    ) TermId {
+        dom taut_kernel.TermId,
+        body taut_kernel.TermId
+    ) taut_kernel.TermId {
         let abs = kernel.terms.abstract_fvar(body, fv, 0, 0)
         kernel.terms.mk_lam(name, dom, abs)
     }
 
     /// Const lambda `λ _ : dom. body` with fresh ignored binder.
-    pure fn mk_const_lam(inout kernel DepKernel, dom TermId, body TermId) TermId {
+    pure fn mk_const_lam(inout kernel taut_kernel.DepKernel, dom taut_kernel.TermId, body taut_kernel.TermId) taut_kernel.TermId {
         let fv = kernel.fresh_fvar()
         DepP3Prelude.mk_lam_fv(kernel, fv, "_", dom, body)
     }
 
     /// Const pi `Π _ : dom, body` with fresh ignored binder.
-    pure fn mk_const_pi(inout kernel DepKernel, dom TermId, body TermId) TermId {
+    pure fn mk_const_pi(inout kernel taut_kernel.DepKernel, dom taut_kernel.TermId, body taut_kernel.TermId) taut_kernel.TermId {
         let fv = kernel.fresh_fvar()
         DepP3Prelude.mk_pi_fv(kernel, fv, "_", dom, body)
     }
 
     pure fn reg_ind(
-        inout kernel DepKernel,
+        inout kernel taut_kernel.DepKernel,
         inout decls List[json.JsonValue],
-        decl DepIndInput
-    ) Result[bool, KernelErr] {
-        discard DepIndVerifier.add_inductive(kernel, decl)?
+        decl taut_kernel.DepIndInput
+    ) Result[bool, taut_kernel.KernelErr] {
+        discard taut_kernel.DepIndVerifier.add_inductive(kernel, decl)?
         decls.push(DepBundleCodec.encode_inductive(kernel.levels, kernel.terms, decl))
         Ok(true)
     }
 
     pure fn reg_def(
-        inout kernel DepKernel,
+        inout kernel taut_kernel.DepKernel,
         inout decls List[json.JsonValue],
-        decl DepDefInput
-    ) Result[bool, KernelErr] {
+        decl taut_kernel.DepDefInput
+    ) Result[bool, taut_kernel.KernelErr] {
         discard kernel.add_def(decl)?
         decls.push(DepBundleCodec.encode_def(kernel.levels, kernel.terms, decl))
         Ok(true)
     }
 
     pure fn reg_axiom(
-        inout kernel DepKernel,
+        inout kernel taut_kernel.DepKernel,
         inout decls List[json.JsonValue],
         name Text,
         level_params List[Text],
-        ty TermId
-    ) Result[bool, KernelErr] {
+        ty taut_kernel.TermId
+    ) Result[bool, taut_kernel.KernelErr] {
         discard kernel.add_axiom(name, level_params, ty)?
         decls.push(DepBundleCodec.encode_axiom(kernel.levels, kernel.terms, name, level_params, ty))
         Ok(true)
     }
 
     /// Encodes a non-negative integer literal `k` as `Nat.succ^k(Nat.zero)`.
-    pub pure fn mk_nat_lit(inout kernel DepKernel, k int) TermId
+    pub pure fn mk_nat_lit(inout kernel taut_kernel.DepKernel, k int) taut_kernel.TermId
         requires k >= 0
         ensures result.raw() >= 0
     {
@@ -236,7 +237,7 @@ impl DepP3Prelude {
         var i = 0
         while i < k && i < 1024 {
             cur = kernel.terms.mk_app(succ_c, cur)
-            i = step_inc(i)
+            i = taut_kernel.step_inc(i)
         }
         cur
     }
@@ -244,9 +245,9 @@ impl DepP3Prelude {
     /// Registers the complete zero-axiom P3 dependent prelude into `kernel` and appends every
     /// canonical `taut-dep-kernel-cert-v1` JSON declaration into `decls` for offline replay.
     pub pure fn init(
-        inout kernel DepKernel,
+        inout kernel taut_kernel.DepKernel,
         inout decls List[json.JsonValue]
-    ) Result[bool, KernelErr]
+    ) Result[bool, taut_kernel.KernelErr]
         ensures match result {
         Ok(_) => decls.len() >= 1
         Err(_) => true
@@ -257,15 +258,15 @@ impl DepP3Prelude {
         discard DepP3Prelude.init_nat_order_and_fin(kernel, decls)?
         discard DepP3Prelude.init_acc_wf(kernel, decls)?
         if decls.len() == 0 {
-            return Err(KernelErr.new(InvalidFormat, "empty P3 prelude"))
+            return Err(taut_kernel.KernelErr.new(taut_kernel.KernelErrCode.InvalidFormat, "empty P3 prelude"))
         }
         Ok(true)
     }
 
     pure fn init_core_types(
-        inout kernel DepKernel,
+        inout kernel taut_kernel.DepKernel,
         inout decls List[json.JsonValue]
-    ) Result[bool, KernelErr] {
+    ) Result[bool, taut_kernel.KernelErr] {
         let no_lp List[Text] = []
         let prop = kernel.terms.mk_prop()
         let type0 = kernel.mk_type0()
@@ -276,12 +277,12 @@ impl DepP3Prelude {
         discard DepP3Prelude.reg_ind(
             kernel,
             decls,
-            DepIndInput.new(
+            taut_kernel.DepIndInput.new(
                 "Nat",
                 no_lp,
                 0,
                 type0,
-                [DepCtorInput.new("Nat.zero", nat_c), DepCtorInput.new("Nat.succ", nat_succ_ty)]
+                [taut_kernel.DepCtorInput.new("Nat.zero", nat_c), taut_kernel.DepCtorInput.new("Nat.succ", nat_succ_ty)]
             )
         )?
 
@@ -300,19 +301,19 @@ impl DepP3Prelude {
         discard DepP3Prelude.reg_ind(
             kernel,
             decls,
-            DepIndInput.new("Eq", ["u"], 2, eq_ty, [DepCtorInput.new("Eq.refl", eq_refl_ty)])
+            taut_kernel.DepIndInput.new("Eq", ["u"], 2, eq_ty, [taut_kernel.DepCtorInput.new("Eq.refl", eq_refl_ty)])
         )?
 
         // 3. `False : Prop` (0 ctors -> subsingleton, large elimination into any `Sort u`!)
-        let no_ctors List[DepCtorInput] = []
-        discard DepP3Prelude.reg_ind(kernel, decls, DepIndInput.new("False", no_lp, 0, prop, no_ctors))?
+        let no_ctors List[taut_kernel.DepCtorInput] = []
+        discard DepP3Prelude.reg_ind(kernel, decls, taut_kernel.DepIndInput.new("False", no_lp, 0, prop, no_ctors))?
 
         // 4. `True : Prop` (`True.intro : True`)
         let true_c = kernel.terms.mk_c("True")
         discard DepP3Prelude.reg_ind(
             kernel,
             decls,
-            DepIndInput.new("True", no_lp, 0, prop, [DepCtorInput.new("True.intro", true_c)])
+            taut_kernel.DepIndInput.new("True", no_lp, 0, prop, [taut_kernel.DepCtorInput.new("True.intro", true_c)])
         )?
 
         // 5. `Bool : Type 0` (`Bool.true`, `Bool.false`)
@@ -320,12 +321,12 @@ impl DepP3Prelude {
         discard DepP3Prelude.reg_ind(
             kernel,
             decls,
-            DepIndInput.new(
+            taut_kernel.DepIndInput.new(
                 "Bool",
                 no_lp,
                 0,
                 type0,
-                [DepCtorInput.new("Bool.true", bool_c), DepCtorInput.new("Bool.false", bool_c)]
+                [taut_kernel.DepCtorInput.new("Bool.true", bool_c), taut_kernel.DepCtorInput.new("Bool.false", bool_c)]
             )
         )?
 
@@ -361,7 +362,7 @@ impl DepP3Prelude {
         symm_val = DepP3Prelude.mk_lam_fv(kernel, fv_b, "b", tA, symm_val)
         symm_val = DepP3Prelude.mk_lam_fv(kernel, fv_a, "a", tA, symm_val)
         symm_val = DepP3Prelude.mk_lam_fv(kernel, fv_A, "A", type_u, symm_val)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Eq.symm", ["u"], symm_ty, symm_val, true))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Eq.symm", ["u"], symm_ty, symm_val, true))?
 
         let fv_c = kernel.fresh_fvar()
         let fv_h2 = kernel.fresh_fvar()
@@ -389,7 +390,7 @@ impl DepP3Prelude {
         trans_val = DepP3Prelude.mk_lam_fv(kernel, fv_b, "b", tA, trans_val)
         trans_val = DepP3Prelude.mk_lam_fv(kernel, fv_a, "a", tA, trans_val)
         trans_val = DepP3Prelude.mk_lam_fv(kernel, fv_A, "A", type_u, trans_val)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Eq.trans", ["u"], trans_ty, trans_val, true))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Eq.trans", ["u"], trans_ty, trans_val, true))?
 
         let v_lv = kernel.levels.param("v")
         let type_v = kernel.mk_type_u(v_lv)
@@ -428,15 +429,15 @@ impl DepP3Prelude {
         discard DepP3Prelude.reg_def(
             kernel,
             decls,
-            DepDefInput.new("Eq.congrArg", ["u", "v"], cong_ty, cong_val, true)
+            taut_kernel.DepDefInput.new("Eq.congrArg", ["u", "v"], cong_ty, cong_val, true)
         )?
         Ok(true)
     }
 
     pure fn init_nat_arith_and_eq_lemmas(
-        inout kernel DepKernel,
+        inout kernel taut_kernel.DepKernel,
         inout decls List[json.JsonValue]
-    ) Result[bool, KernelErr] {
+    ) Result[bool, taut_kernel.KernelErr] {
         let no_lp List[Text] = []
         let lv0 = kernel.levels.zero()
         let lv1 = kernel.levels.one()
@@ -466,7 +467,7 @@ impl DepP3Prelude {
         let pred_step = DepP3Prelude.mk_lam_fv(kernel, fv_k, "k", nat_c, pred_step_inner)
         let pred_app = kernel.terms.mk_apps(nat_rec1, [mot_nat, nat_z, pred_step, tn])
         let pred_val = DepP3Prelude.mk_lam_fv(kernel, fv_n, "n", nat_c, pred_app)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Nat.pred", no_lp, nat_to_nat, pred_val, false))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Nat.pred", no_lp, nat_to_nat, pred_val, false))?
 
         // 2. `Nat.add : Nat -> Nat -> Nat`
         let nat2_ty = kernel.terms.mk_arrow(nat_c, nat_to_nat)
@@ -476,7 +477,7 @@ impl DepP3Prelude {
         let add_app = kernel.terms.mk_apps(nat_rec1, [mot_nat, tn, add_step, tm])
         let add_inner = DepP3Prelude.mk_lam_fv(kernel, fv_n, "n", nat_c, add_app)
         let add_val = DepP3Prelude.mk_lam_fv(kernel, fv_m, "m", nat_c, add_inner)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Nat.add", no_lp, nat2_ty, add_val, false))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Nat.add", no_lp, nat2_ty, add_val, false))?
 
         // 3. `Nat.sub : Nat -> Nat -> Nat` (`0 - n ≡ 0`, `succ m - 0 ≡ succ m`, `succ m - succ n ≡ m - n`)
         let mot_fn = DepP3Prelude.mk_const_lam(kernel, nat_c, nat_to_nat)
@@ -499,7 +500,7 @@ impl DepP3Prelude {
         sub_outer_step = DepP3Prelude.mk_lam_fv(kernel, fv_sm, "m'", nat_c, sub_outer_step)
         let sub_app = kernel.terms.mk_apps(nat_rec1, [mot_fn, sub_z, sub_outer_step, tm])
         let sub_val = DepP3Prelude.mk_lam_fv(kernel, fv_m, "m", nat_c, sub_app)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Nat.sub", no_lp, nat2_ty, sub_val, false))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Nat.sub", no_lp, nat2_ty, sub_val, false))?
 
         // 4. `Nat.mul : Nat -> Nat -> Nat`
         let add_c = kernel.terms.mk_c("Nat.add")
@@ -509,7 +510,7 @@ impl DepP3Prelude {
         let mul_app = kernel.terms.mk_apps(nat_rec1, [mot_nat, nat_z, mul_step, tm])
         let mul_inner = DepP3Prelude.mk_lam_fv(kernel, fv_n, "n", nat_c, mul_app)
         let mul_val = DepP3Prelude.mk_lam_fv(kernel, fv_m, "m", nat_c, mul_inner)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Nat.mul", no_lp, nat2_ty, mul_val, false))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Nat.mul", no_lp, nat2_ty, mul_val, false))?
 
         // 5. `Nat.zero_ne_succ : Π (n : Nat), Eq.{0} Nat Nat.zero (Nat.succ n) -> False`
         let fv_h = kernel.fresh_fvar()
@@ -530,7 +531,7 @@ impl DepP3Prelude {
         let zns_app = kernel.terms.mk_apps(eq_rec_00, [nat_c, nat_z, zns_mot, true_intro, sn, th])
         let zns_v1 = DepP3Prelude.mk_lam_fv(kernel, fv_h, "h", eq_z_sn, zns_app)
         let zns_val = DepP3Prelude.mk_lam_fv(kernel, fv_n, "n", nat_c, zns_v1)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Nat.zero_ne_succ", no_lp, zns_ty, zns_val, true))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Nat.zero_ne_succ", no_lp, zns_ty, zns_val, true))?
 
         // 6. `Nat.succ_ne_zero : Π (n : Nat), Eq.{0} Nat (Nat.succ n) Nat.zero -> False`
         let eq_sn_z = kernel.terms.mk_apps(eq0, [nat_c, sn, nat_z])
@@ -542,7 +543,7 @@ impl DepP3Prelude {
         let snz_app = kernel.terms.mk_apps(zns_c, [tn, symm_h])
         let snz_v1 = DepP3Prelude.mk_lam_fv(kernel, fv_h, "h", eq_sn_z, snz_app)
         let snz_val = DepP3Prelude.mk_lam_fv(kernel, fv_n, "n", nat_c, snz_v1)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Nat.succ_ne_zero", no_lp, snz_ty, snz_val, true))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Nat.succ_ne_zero", no_lp, snz_ty, snz_val, true))?
 
         // 7. `Nat.succ_inj : Π (m n : Nat), Eq.{0} Nat (Nat.succ m) (Nat.succ n) -> Eq.{0} Nat m n`
         let sm = kernel.terms.mk_app(nat_s, tm)
@@ -557,14 +558,14 @@ impl DepP3Prelude {
         sinj_val = DepP3Prelude.mk_lam_fv(kernel, fv_h, "h", eq_sm_sn, sinj_val)
         sinj_val = DepP3Prelude.mk_lam_fv(kernel, fv_n, "n", nat_c, sinj_val)
         sinj_val = DepP3Prelude.mk_lam_fv(kernel, fv_m, "m", nat_c, sinj_val)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Nat.succ_inj", no_lp, sinj_ty, sinj_val, true))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Nat.succ_inj", no_lp, sinj_ty, sinj_val, true))?
         Ok(true)
     }
 
     pure fn init_nat_order_and_fin(
-        inout kernel DepKernel,
+        inout kernel taut_kernel.DepKernel,
         inout decls List[json.JsonValue]
-    ) Result[bool, KernelErr] {
+    ) Result[bool, taut_kernel.KernelErr] {
         let no_lp List[Text] = []
         let lv0 = kernel.levels.zero()
         let lv1 = kernel.levels.one()
@@ -601,12 +602,12 @@ impl DepP3Prelude {
         discard DepP3Prelude.reg_ind(
             kernel,
             decls,
-            DepIndInput.new(
+            taut_kernel.DepIndInput.new(
                 "Nat.le",
                 no_lp,
                 1,
                 le_ty,
-                [DepCtorInput.new("Nat.le.refl", le_refl_ty), DepCtorInput.new("Nat.le.step", le_step_ty)]
+                [taut_kernel.DepCtorInput.new("Nat.le.refl", le_refl_ty), taut_kernel.DepCtorInput.new("Nat.le.step", le_step_ty)]
             )
         )?
 
@@ -619,12 +620,12 @@ impl DepP3Prelude {
         let le_sa_b = kernel.terms.mk_apps(le_c, [sa, tb])
         let lt_v1 = DepP3Prelude.mk_lam_fv(kernel, fv_b, "b", nat_c, le_sa_b)
         let lt_val = DepP3Prelude.mk_lam_fv(kernel, fv_a, "a", nat_c, lt_v1)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Nat.lt", no_lp, le_ty, lt_val, false))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Nat.lt", no_lp, le_ty, lt_val, false))?
 
         let lt_c = kernel.terms.mk_c("Nat.lt")
         let le_refl_c = kernel.terms.mk_c("Nat.le.refl")
         let le_step_c = kernel.terms.mk_c("Nat.le.step")
-        let no_lv List[LevelId] = []
+        let no_lv List[taut_kernel.LevelId] = []
         let le_rec = kernel.terms.mk_rec("Nat.le.rec", no_lv)
 
         // 3. `Nat.not_lt_zero : Π (a : Nat), Nat.lt a Nat.zero -> False`
@@ -648,7 +649,7 @@ impl DepP3Prelude {
         var nlz_val = kernel.terms.mk_apps(le_rec, [sa, nlz_mot, true_intro, nlz_step, nat_z, th])
         nlz_val = DepP3Prelude.mk_lam_fv(kernel, fv_h, "h", lt_a_0, nlz_val)
         nlz_val = DepP3Prelude.mk_lam_fv(kernel, fv_a, "a", nat_c, nlz_val)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Nat.not_lt_zero", no_lp, nlz_ty, nlz_val, true))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Nat.not_lt_zero", no_lp, nlz_ty, nlz_val, true))?
 
         // 4. `Nat.le_trans : Π (a b c : Nat), Nat.le a b -> Nat.le b c -> Nat.le a c`
         let fv_c = kernel.fresh_fvar()
@@ -687,7 +688,7 @@ impl DepP3Prelude {
         discard DepP3Prelude.reg_def(
             kernel,
             decls,
-            DepDefInput.new("Nat.le_trans", no_lp, le_trans_ty, le_trans_val, true)
+            taut_kernel.DepDefInput.new("Nat.le_trans", no_lp, le_trans_ty, le_trans_val, true)
         )?
 
         // 5. `Nat.le_of_succ_le : Π (a b : Nat), Nat.le (Nat.succ a) b -> Nat.le a b`
@@ -704,7 +705,7 @@ impl DepP3Prelude {
         discard DepP3Prelude.reg_def(
             kernel,
             decls,
-            DepDefInput.new("Nat.le_of_succ_le", no_lp, losl_ty, losl_val, true)
+            taut_kernel.DepDefInput.new("Nat.le_of_succ_le", no_lp, losl_ty, losl_val, true)
         )?
 
         // 6. `Nat.le_of_succ_le_succ : Π (a b : Nat), Nat.le (Nat.succ a) (Nat.succ b) -> Nat.le a b`
@@ -731,7 +732,7 @@ impl DepP3Prelude {
         losls_val = DepP3Prelude.mk_lam_fv(kernel, fv_b, "b", nat_c, losls_val)
         losls_val = DepP3Prelude.mk_lam_fv(kernel, fv_a, "a", nat_c, losls_val)
         discard DepP3Prelude.reg_def(
-            kernel, decls, DepDefInput.new("Nat.le_of_succ_le_succ", no_lp, losls_ty, losls_val, true)
+            kernel, decls, taut_kernel.DepDefInput.new("Nat.le_of_succ_le_succ", no_lp, losls_ty, losls_val, true)
         )?
 
         // 7. `Nat.zero_lt_succ : Π (n : Nat), Nat.lt Nat.zero (Nat.succ n)`
@@ -749,7 +750,7 @@ impl DepP3Prelude {
         let refl_1_le = kernel.terms.mk_app(le_refl_c, one_n)
         let zls_app = kernel.terms.mk_apps(nat_rec0, [zls_mot, refl_1_le, zls_step, tn])
         let zls_val = DepP3Prelude.mk_lam_fv(kernel, fv_n, "n", nat_c, zls_app)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Nat.zero_lt_succ", no_lp, zls_ty, zls_val, true))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Nat.zero_lt_succ", no_lp, zls_ty, zls_val, true))?
 
         // 8. `Nat.succ_le_succ : Π (a b : Nat), Nat.le a b -> Nat.le (Nat.succ a) (Nat.succ b)`
         var sls_ty = DepP3Prelude.mk_pi_fv(kernel, fv_h, "h", le_ab, le_sa_sb)
@@ -769,7 +770,7 @@ impl DepP3Prelude {
         sls_val = DepP3Prelude.mk_lam_fv(kernel, fv_h, "h", le_ab, sls_val)
         sls_val = DepP3Prelude.mk_lam_fv(kernel, fv_b, "b", nat_c, sls_val)
         sls_val = DepP3Prelude.mk_lam_fv(kernel, fv_a, "a", nat_c, sls_val)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Nat.succ_le_succ", no_lp, sls_ty, sls_val, true))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Nat.succ_le_succ", no_lp, sls_ty, sls_val, true))?
 
         // 9. `Fin (n : Nat) : Type 0` (`Fin.mk (n val : Nat) (is_lt : Nat.lt val n) : Fin n`)
         let fin_c = kernel.terms.mk_c("Fin")
@@ -786,7 +787,7 @@ impl DepP3Prelude {
         discard DepP3Prelude.reg_ind(
             kernel,
             decls,
-            DepIndInput.new("Fin", no_lp, 1, fin_ty, [DepCtorInput.new("Fin.mk", fin_mk_ty)])
+            taut_kernel.DepIndInput.new("Fin", no_lp, 1, fin_ty, [taut_kernel.DepCtorInput.new("Fin.mk", fin_mk_ty)])
         )?
 
         // 10. `Fin.val : Π (n : Nat), Fin n -> Nat`
@@ -801,7 +802,7 @@ impl DepP3Prelude {
         let fval_app = kernel.terms.mk_apps(fin_rec1, [tn, fval_mot, fval_minor, tf])
         let fval_v1 = DepP3Prelude.mk_lam_fv(kernel, fv_f, "f", fin_n, fval_app)
         let fval_val = DepP3Prelude.mk_lam_fv(kernel, fv_n, "n", nat_c, fval_v1)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Fin.val", no_lp, fval_ty, fval_val, false))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Fin.val", no_lp, fval_ty, fval_val, false))?
 
         // 11. `Fin.elim0.{u} : Π (A : Sort u), Fin Nat.zero -> A` (ZERO AXIOMS!)
         let u_lv = kernel.levels.param("u")
@@ -824,7 +825,7 @@ impl DepP3Prelude {
         let elim0_app = kernel.terms.mk_apps(fin_rec_u, [nat_z, elim0_mot, elim0_minor, tf])
         let elim0_v1 = DepP3Prelude.mk_lam_fv(kernel, fv_f, "f", fin0, elim0_app)
         let elim0_val = DepP3Prelude.mk_lam_fv(kernel, fv_A, "A", sort_u, elim0_v1)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Fin.elim0", ["u"], elim0_ty, elim0_val, false))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Fin.elim0", ["u"], elim0_ty, elim0_val, false))?
 
         // 12. `Fin.zero : Π (n : Nat), Fin (Nat.succ n)` & `Fin.succ : Π (n : Nat), Fin n -> Fin (Nat.succ n)`
         let fin_mk_c = kernel.terms.mk_c("Fin.mk")
@@ -835,7 +836,7 @@ impl DepP3Prelude {
         let zls_n = kernel.terms.mk_app(zls_c, tn)
         let fzero_app = kernel.terms.mk_apps(fin_mk_c, [sn, nat_z, zls_n])
         let fzero_val = DepP3Prelude.mk_lam_fv(kernel, fv_n, "n", nat_c, fzero_app)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Fin.zero", no_lp, fzero_ty, fzero_val, false))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Fin.zero", no_lp, fzero_ty, fzero_val, false))?
 
         let fsucc_ty_1 = DepP3Prelude.mk_pi_fv(kernel, fv_f, "f", fin_n, fin_sn)
         let fsucc_ty = DepP3Prelude.mk_pi_fv(kernel, fv_n, "n", nat_c, fsucc_ty_1)
@@ -848,14 +849,14 @@ impl DepP3Prelude {
         let fsucc_app = kernel.terms.mk_apps(fin_rec1, [tn, fsucc_mot, fsucc_minor, tf])
         let fsucc_v1 = DepP3Prelude.mk_lam_fv(kernel, fv_f, "f", fin_n, fsucc_app)
         let fsucc_val = DepP3Prelude.mk_lam_fv(kernel, fv_n, "n", nat_c, fsucc_v1)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Fin.succ", no_lp, fsucc_ty, fsucc_val, false))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Fin.succ", no_lp, fsucc_ty, fsucc_val, false))?
         Ok(true)
     }
 
     pure fn init_acc_wf(
-        inout kernel DepKernel,
+        inout kernel taut_kernel.DepKernel,
         inout decls List[json.JsonValue]
-    ) Result[bool, KernelErr] {
+    ) Result[bool, taut_kernel.KernelErr] {
         let no_lp List[Text] = []
         let lv0 = kernel.levels.zero()
         let prop = kernel.terms.mk_prop()
@@ -890,7 +891,7 @@ impl DepP3Prelude {
         discard DepP3Prelude.reg_ind(
             kernel,
             decls,
-            DepIndInput.new("AccNat", no_lp, 0, acc_ty, [DepCtorInput.new("AccNat.intro", acc_intro_ty)])
+            taut_kernel.DepIndInput.new("AccNat", no_lp, 0, acc_ty, [taut_kernel.DepCtorInput.new("AccNat.intro", acc_intro_ty)])
         )?
 
         let acc_intro_c = kernel.terms.mk_c("AccNat.intro")
@@ -947,7 +948,7 @@ impl DepP3Prelude {
         wfle_ty = DepP3Prelude.mk_pi_fv(kernel, fv_n, "n", nat_c, wfle_ty)
         let wfle_app = kernel.terms.mk_apps(nat_rec0, [wf_mot, wf_base, wf_step, tn])
         let wfle_val = DepP3Prelude.mk_lam_fv(kernel, fv_n, "n", nat_c, wfle_app)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Nat.lt_wf_le", no_lp, wfle_ty, wfle_val, true))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Nat.lt_wf_le", no_lp, wfle_ty, wfle_val, true))?
 
         // 3. `Nat.lt_wf : Π (n : Nat), AccNat n`
         let wfle_c = kernel.terms.mk_c("Nat.lt_wf_le")
@@ -956,7 +957,7 @@ impl DepP3Prelude {
         let refl_n_le = kernel.terms.mk_app(le_refl_c, tn)
         let ltwf_app = kernel.terms.mk_apps(wfle_c, [tn, tn, refl_n_le])
         let ltwf_val = DepP3Prelude.mk_lam_fv(kernel, fv_n, "n", nat_c, ltwf_app)
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new("Nat.lt_wf", no_lp, ltwf_ty, ltwf_val, true))?
+        discard DepP3Prelude.reg_def(kernel, decls, taut_kernel.DepDefInput.new("Nat.lt_wf", no_lp, ltwf_ty, ltwf_val, true))?
 
         // 4. `AccNat.wf_rec.{u}`
         let u_lv = kernel.levels.param("u")
@@ -995,7 +996,7 @@ impl DepP3Prelude {
         discard DepP3Prelude.reg_def(
             kernel,
             decls,
-            DepDefInput.new("AccNat.wf_rec", ["u"], wfrec_ty, wfrec_val, false)
+            taut_kernel.DepDefInput.new("AccNat.wf_rec", ["u"], wfrec_ty, wfrec_val, false)
         )?
         Ok(true)
     }

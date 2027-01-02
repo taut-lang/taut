@@ -6,15 +6,16 @@
 import std.crypto
 import std.encoding.json
 import std.text
+import taut_kernel as tk
 
 pub record LeanPkgReceiptAuditor {}
 
 impl LeanPkgReceiptAuditor {
     /// Canonicalizes `lean_pkg_bindings` in deterministic `serde_json` field order,
     /// rejecting empty fields, malformed 64-hex digests, or invalid arrays.
-    pure fn canon_lean_pkg_bindings(val json.JsonValue) Result[Text, KernelErr] {
+    pure fn canon_lean_pkg_bindings(val json.JsonValue) Result[Text, tk.KernelErr] {
         let arr = json_as_array_strict(val) ?? return Err(
-            KernelErr.new(InvalidFormat, "`lean_pkg_bindings` must be an array")
+            tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`lean_pkg_bindings` must be an array")
         )
         var b = text.TextBuilder.new()
         b.push_byte(91)
@@ -25,7 +26,7 @@ impl LeanPkgReceiptAuditor {
             if i > 0 { b.push_byte(44) }
             let e = arr[i]
             if !json_is_object(e) {
-                return Err(KernelErr.new(InvalidFormat, "`lean_pkg_bindings` entry must be an object"))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`lean_pkg_bindings` entry must be an object"))
             }
             let pkg_nm = canon_req_str(e, "pkg_name")?
             let mod_p = canon_req_str(e, "module_path")?
@@ -40,11 +41,11 @@ impl LeanPkgReceiptAuditor {
             let used_by = canon_req_str_list(e, "used_by")?
             if is_blank_text(pkg_nm) || is_blank_text(mod_p) || is_blank_text(lean_nm)
                 || is_blank_text(taut_nm) || is_blank_text(taut_sig) {
-                return Err(KernelErr.new(DigestMismatch, "`lean_pkg_bindings` entry has empty required string"))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.DigestMismatch, "`lean_pkg_bindings` entry has empty required string"))
             }
             if !is_lower_hex_digest(dsha) || !is_lower_hex_digest(bsha)
                 || !is_lower_hex_digest(esha) || !is_lower_hex_digest(ssha) {
-                return Err(KernelErr.new(DigestMismatch, "`lean_pkg_bindings` entry has malformed SHA-256 digest"))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.DigestMismatch, "`lean_pkg_bindings` entry has malformed SHA-256 digest"))
             }
             b.push_byte(123)
             serde_push_key(b, "pkg_name", true)
@@ -70,12 +71,12 @@ impl LeanPkgReceiptAuditor {
             serde_push_key(b, "used_by", false)
             serde_push_str_list(b, used_by)
             b.push_byte(125)
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         b.push_byte(93)
         let out = b.finish()
         if out.len() < 2 {
-            return Err(KernelErr.new(InvalidFormat, "malformed canonical `lean_pkg_bindings`"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "malformed canonical `lean_pkg_bindings`"))
         }
         Ok(out)
     }
@@ -100,16 +101,16 @@ impl LeanPkgReceiptAuditor {
         cur
     }
 
-    pub pure fn verify_lean_pkg_bindings_seal(root json.JsonValue) CheckResult
+    pub pure fn verify_lean_pkg_bindings_seal(root json.JsonValue) tk.CheckResult
         ensures result.checks >= 0
     {
         var sha_opt Option[Text] = None
         match root.get("lean_pkg_bindings_sha256") {
             Some(v) => {
-                let s = v.as_str() ?? return CheckResult.rejected(InvalidFormat, "`lean_pkg_bindings_sha256` must be string")
+                let s = v.as_str() ?? return tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "`lean_pkg_bindings_sha256` must be string")
                 if s.len() > 0 {
                     if !is_lower_hex_digest(s) {
-                        return CheckResult.tampered("malformed `lean_pkg_bindings_sha256` digest")
+                        return tk.CheckResult.tampered("malformed `lean_pkg_bindings_sha256` digest")
                     }
                     sha_opt = Some(s)
                 }
@@ -119,34 +120,34 @@ impl LeanPkgReceiptAuditor {
         match root.get("lean_pkg_bindings") {
             None => {
                 if sha_opt.is_some() {
-                    return CheckResult.tampered("`lean_pkg_bindings_sha256` present without `lean_pkg_bindings`")
+                    return tk.CheckResult.tampered("`lean_pkg_bindings_sha256` present without `lean_pkg_bindings`")
                 }
-                CheckResult.verified(0)
+                tk.CheckResult.verified(0)
             }
             Some(lv) => {
-                let arr = json_as_array_strict(lv) ?? return CheckResult.rejected(
-                    InvalidFormat,
+                let arr = json_as_array_strict(lv) ?? return tk.CheckResult.rejected(
+                    tk.KernelErrCode.InvalidFormat,
                     "`lean_pkg_bindings` must be an array"
                 )
                 if arr.len() == 0 {
                     if sha_opt.is_some() {
-                        return CheckResult.tampered("`lean_pkg_bindings_sha256` present with empty `lean_pkg_bindings`")
+                        return tk.CheckResult.tampered("`lean_pkg_bindings_sha256` present with empty `lean_pkg_bindings`")
                     }
-                    return CheckResult.verified(0)
+                    return tk.CheckResult.verified(0)
                 }
-                let sha = sha_opt ?? return CheckResult.tampered(
+                let sha = sha_opt ?? return tk.CheckResult.tampered(
                     "`lean_pkg_bindings` missing `lean_pkg_bindings_sha256` seal"
                 )
                 let canon = match LeanPkgReceiptAuditor.canon_lean_pkg_bindings(lv) {
                     Ok(c) => c
-                    Err(e) => return if e.code == DigestMismatch {
-                        CheckResult.tampered(e.detail)
+                    Err(e) => return if e.code == tk.KernelErrCode.DigestMismatch {
+                        tk.CheckResult.tampered(e.detail)
                     } else {
-                        CheckResult.rejected(e.code, e.detail)
+                        tk.CheckResult.rejected(e.code, e.detail)
                     }
                 }
                 if !crypto.ct_eq(sha, crypto.crypto_sha256_hex(canon)) {
-                    return CheckResult.tampered("`lean_pkg_bindings_sha256` mismatch (tampered)")
+                    return tk.CheckResult.tampered("`lean_pkg_bindings_sha256` mismatch (tampered)")
                 }
                 // Audit every imported Lean theorem's axioms fail-closed (standard Lean axioms ONLY!)
                 var i = 0
@@ -154,30 +155,30 @@ impl LeanPkgReceiptAuditor {
                     let axs = match arr[i].get("axioms") {
                         Some(av) => match lpkg_parse_str_arr(av, "lean_pkg_bindings.axioms") {
                             Ok(xs) => xs
-                            Err(e) => return CheckResult.rejected(e.code, e.detail)
+                            Err(e) => return tk.CheckResult.rejected(e.code, e.detail)
                         }
                         None => []
                     }
                     var ai = 0
                     while ai < axs.len() {
                         if !is_standard_lean_axiom(axs[ai]) {
-                            return CheckResult.tampered(
+                            return tk.CheckResult.tampered(
                                 "forbidden non-standard Lean axiom `" ++ axs[ai] ++ "` in `lean_pkg_bindings`"
                             )
                         }
-                        ai = step_inc(ai)
+                        ai = tk.step_inc(ai)
                     }
-                    i = step_inc(i)
+                    i = tk.step_inc(i)
                 }
-                CheckResult.verified(arr.len())
+                tk.CheckResult.verified(arr.len())
             }
         }
     }
 
-    pure fn push_outer_lean_pkg_fields(b text.TextBuilder, root json.JsonValue) Result[bool, KernelErr] {
+    pure fn push_outer_lean_pkg_fields(b text.TextBuilder, root json.JsonValue) Result[bool, tk.KernelErr] {
         match root.get("lean_pkg_bindings_sha256") {
             Some(sv) => {
-                let s = sv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`lean_pkg_bindings_sha256` must be string"))
+                let s = sv.as_str() ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`lean_pkg_bindings_sha256` must be string"))
                 if s.len() > 0 {
                     serde_push_key(b, "lean_pkg_bindings_sha256", false)
                     serde_push_str(b, s)
@@ -187,7 +188,7 @@ impl LeanPkgReceiptAuditor {
         }
         match root.get("lean_pkg_bindings") {
             Some(lv) => {
-                let arr = json_as_array_strict(lv) ?? return Err(KernelErr.new(InvalidFormat, "`lean_pkg_bindings` must be array"))
+                let arr = json_as_array_strict(lv) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`lean_pkg_bindings` must be array"))
                 if arr.len() > 0 {
                     serde_push_key(b, "lean_pkg_bindings", false)
                     b.push(LeanPkgReceiptAuditor.canon_lean_pkg_bindings(lv)?)

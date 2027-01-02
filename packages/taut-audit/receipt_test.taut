@@ -1,4 +1,4 @@
-// packages/taut-kernel/receipt_test.taut
+// packages/taut-audit/receipt_test.taut
 // Comprehensive FTDD Regression Tests for `taut-receipt-v1` Covering All 7 Audit Classes:
 //   1. Real SHA-256 outer & inner seal verification (`receipt_sha256`, `layer_coverage_sha256`,
 //      `spec_surface_sha256`, `assumptions_sha256`), empty/missing layers under `PROVED_CLEAN`,
@@ -13,6 +13,48 @@
 
 import std.encoding.json
 import std.testing
+import taut_kernel as tk
+
+pure fn rt_mk_test_layer_rec(
+    layer Text,
+    endpoint ProofEndpoint,
+    expected int,
+    generated int,
+    verified int,
+    unspec List[Text],
+    verdict CoverageVerdict
+) LayerCoverageRecord
+    requires expected >= 0 && generated >= 0 && verified >= 0
+{
+    LayerCoverageRecord {
+        layer,
+        endpoint,
+        expected_obligations = ObligationCount.from(expected),
+        generated_obligations = ObligationCount.from(generated),
+        verified_obligations = ObligationCount.from(verified),
+        budget_exhausted = ObligationCount.from(0),
+        failed_obligations = ObligationCount.from(0),
+        skipped_count = SkippedCount.from(0),
+        unspec_pub_fns = unspec,
+        verdict,
+        axiom_policy_status = AxiomPolicyStatus.Unchecked,
+        transitive_axioms = [],
+        approved_axiom_policy = [],
+        lean_replayed_roots = ObligationCount.from(0),
+        lean_total_roots = ObligationCount.from(0),
+        lean_axiom_compliance = None,
+    }
+}
+
+pure fn rt_mk_sealed_receipt_obj(layers List[json.JsonValue]) json.JsonValue {
+    ReceiptSealVerifier.seal_verification_receipt(
+        json.JsonValue.object()
+        .set("schema_version", json.JInt(1))
+        .set("format", json.JStr(VERIFICATION_RECEIPT_FORMAT))
+        .set("verdict", json.JStr("PROVED_CLEAN"))
+        .set("layer_coverage", json.JArr(layers))
+    )
+}
 
 pure fn mk_full_receipt_base(layers List[json.JsonValue]) json.JsonValue {
     let ps = json.JsonValue.object()
@@ -176,32 +218,32 @@ fn test_receipt_canonical_layers_endpoints_and_clean_verdict_guards() {
     // 1. Endpoint fabrication (`frontend_smt@process`, `kova_mir_kir_tv@process`), unknown/uppercase/padded layers,
     //    whitespace duplicate, and incompatible `role` MUST fail closed!
     testing.assert_true(
-        aud.audit_json(mk_sealed_receipt_obj([front.set("endpoint", json.JStr("process"))]).stringify()).status()
+        aud.audit_json(rt_mk_sealed_receipt_obj([front.set("endpoint", json.JStr("process"))]).stringify()).status()
             == AuditStatus.Tampered,
         "frontend_smt cannot claim process endpoint"
     )
     let kova_proc = front.set("layer", json.JStr("kova_mir_kir_tv")).set("endpoint", json.JStr("process"))
     testing.assert_true(
-        aud.audit_json(mk_sealed_receipt_obj([kova_proc]).stringify()).status() == AuditStatus.Tampered,
+        aud.audit_json(rt_mk_sealed_receipt_obj([kova_proc]).stringify()).status() == AuditStatus.Tampered,
         "kova_mir_kir_tv cannot claim process endpoint"
     )
     testing.assert_true(
-        aud.audit_json(mk_sealed_receipt_obj([front.set("layer", json.JStr("unknown"))]).stringify()).status()
+        aud.audit_json(rt_mk_sealed_receipt_obj([front.set("layer", json.JStr("unknown"))]).stringify()).status()
             == AuditStatus.Rejected,
         "unknown layer name must fail closed"
     )
     testing.assert_true(
-        aud.audit_json(mk_sealed_receipt_obj([front.set("layer", json.JStr("FRONTEND_SMT"))]).stringify()).status()
+        aud.audit_json(rt_mk_sealed_receipt_obj([front.set("layer", json.JStr("FRONTEND_SMT"))]).stringify()).status()
             == AuditStatus.Rejected,
         "non-canonical uppercase layer name must fail closed"
     )
     testing.assert_true(
-        aud.audit_json(mk_sealed_receipt_obj([front, front.set("layer", json.JStr("frontend_smt "))]).stringify()).status()
+        aud.audit_json(rt_mk_sealed_receipt_obj([front, front.set("layer", json.JStr("frontend_smt "))]).stringify()).status()
             == AuditStatus.Tampered,
         "whitespace-padded duplicate layer must fail closed"
     )
     testing.assert_true(
-        aud.audit_json(mk_sealed_receipt_obj([front.set("role", json.JStr("lowering_tv"))]).stringify()).status()
+        aud.audit_json(rt_mk_sealed_receipt_obj([front.set("role", json.JStr("lowering_tv"))]).stringify()).status()
             == AuditStatus.Tampered,
         "incompatible explicit layer role must fail closed"
     )
@@ -246,13 +288,13 @@ fn test_receipt_canonical_layers_endpoints_and_clean_verdict_guards() {
     .set("budget_exhausted", json.JInt(1))
     .set("verdict", json.JStr("BUDGET_EXHAUSTED"))
     testing.assert_true(
-        aud.audit_json(mk_sealed_receipt_obj([front, lean_budget]).stringify()).status() == AuditStatus.Tampered,
+        aud.audit_json(rt_mk_sealed_receipt_obj([front, lean_budget]).stringify()).status() == AuditStatus.Tampered,
         "non-frontend BUDGET_EXHAUSTED rejected under PROVED_CLEAN"
     )
 
     let uncov_front = front.set("verified_obligations", json.JInt(0)).set("verdict", json.JStr("UNCOVERED"))
     testing.assert_true(
-        aud.audit_json(mk_sealed_receipt_obj([uncov_front]).stringify()).status() == AuditStatus.Tampered,
+        aud.audit_json(rt_mk_sealed_receipt_obj([uncov_front]).stringify()).status() == AuditStatus.Tampered,
         "UNCOVERED rejected under PROVED_CLEAN"
     )
 }
@@ -261,7 +303,7 @@ fn test_receipt_canonical_layers_endpoints_and_clean_verdict_guards() {
 fn test_receipt_strict_json_lean_metrics_and_unified_endpoints() {
     let aud = ReceiptAuditor.new()
     let front = mk_front_layer()
-    let sealed_front_str = mk_sealed_receipt_obj([front]).stringify()
+    let sealed_front_str = rt_mk_sealed_receipt_obj([front]).stringify()
 
     // 1. Duplicate JSON keys & leading-zero JSON integers MUST be rejected!
     let dup_key = sealed_front_str.replace_all(
@@ -280,13 +322,13 @@ fn test_receipt_strict_json_lean_metrics_and_unified_endpoints() {
     .set("generated_obligations", json.JInt(0))
     .set("verdict", json.JStr("NO_OBLIGATIONS"))
     testing.assert_true(
-        aud.audit_json(mk_sealed_receipt_obj([no_ver]).stringify()).status() == AuditStatus.Rejected,
+        aud.audit_json(rt_mk_sealed_receipt_obj([no_ver]).stringify()).status() == AuditStatus.Rejected,
         "missing mandatory verified_obligations must fail closed"
     )
 
     // 3. Lean replay: `0/1` roots replayed, negative tactic count, missing `lean_metrics` fields, & `DISALLOWED_AXIOM` rejected!
     let lean_ok = mk_lean_layer()
-    testing.assert_true(aud.audit_json(mk_sealed_receipt_obj([lean_ok]).stringify()).status() == AuditStatus.Verified, "valid lean4_replay passes")
+    testing.assert_true(aud.audit_json(rt_mk_sealed_receipt_obj([lean_ok]).stringify()).status() == AuditStatus.Verified, "valid lean4_replay passes")
     let lm_zero = json.JsonValue.object()
     .set("source_tactic_auto_proved", json.JInt(1))
     .set("source_tactic_open_goals", json.JInt(0))
@@ -294,18 +336,18 @@ fn test_receipt_strict_json_lean_metrics_and_unified_endpoints() {
     .set("proof_term_total_roots", json.JInt(1))
     .set("axiom_policy_compliance", json.JStr("COMPLIANT"))
     testing.assert_true(
-        aud.audit_json(mk_sealed_receipt_obj([lean_ok.set("lean_metrics", lm_zero)]).stringify()).status()
+        aud.audit_json(rt_mk_sealed_receipt_obj([lean_ok.set("lean_metrics", lm_zero)]).stringify()).status()
             == AuditStatus.Tampered,
         "0/1 replayed proof roots claiming COVERED must fail closed"
     )
     testing.assert_true(
-        aud.audit_json(mk_sealed_receipt_obj([lean_ok.set("lean_metrics", json.JsonValue.object())]).stringify()).status()
+        aud.audit_json(rt_mk_sealed_receipt_obj([lean_ok.set("lean_metrics", json.JsonValue.object())]).stringify()).status()
             == AuditStatus.Rejected,
         "empty lean_metrics object must fail closed"
     )
     let lm_neg = lm_zero.set("proof_term_replayed_roots", json.JInt(1)).set("source_tactic_open_goals", json.JInt(-1))
     testing.assert_true(
-        aud.audit_json(mk_sealed_receipt_obj([lean_ok.set("lean_metrics", lm_neg)]).stringify()).status()
+        aud.audit_json(rt_mk_sealed_receipt_obj([lean_ok.set("lean_metrics", lm_neg)]).stringify()).status()
             == AuditStatus.Rejected,
         "negative lean_metrics count must fail closed"
     )
@@ -315,7 +357,7 @@ fn test_receipt_strict_json_lean_metrics_and_unified_endpoints() {
     .set("approved_axiom_policy", json.JArr([json.JStr("propext")]))
     .set("lean_metrics", json.JNull)
     testing.assert_true(
-        aud.audit_json(mk_sealed_receipt_obj([dis_ax]).stringify()).status() == AuditStatus.Tampered,
+        aud.audit_json(rt_mk_sealed_receipt_obj([dis_ax]).stringify()).status() == AuditStatus.Tampered,
         "DISALLOWED_AXIOM must fail closed"
     )
 
@@ -355,8 +397,8 @@ fn test_receipt_strict_json_lean_metrics_and_unified_endpoints() {
     )
 
     // 6. Unified `compute_functional_spec_endpoint` == `summarize_endpoints` & tampered-record guards!
-    let f_rec = mk_test_layer_rec("frontend_smt", ProofEndpoint.Hir, 1, 1, 1, [], CoverageVerdict.Covered)
-    var skip_lean = mk_test_layer_rec("lean4_replay", ProofEndpoint.Hir, 0, 0, 0, [], CoverageVerdict.Uncovered)
+    let f_rec = rt_mk_test_layer_rec("frontend_smt", ProofEndpoint.Hir, 1, 1, 1, [], CoverageVerdict.Covered)
+    var skip_lean = rt_mk_test_layer_rec("lean4_replay", ProofEndpoint.Hir, 0, 0, 0, [], CoverageVerdict.Uncovered)
     skip_lean.skipped_count = SkippedCount.from(1)
     let sum_skip = ReceiptCoverageAuditor.summarize_endpoints([f_rec, skip_lean], false, [])
     testing.assert_true(sum_skip.functional_spec_endpoint().is_none(), "skipped 0-expected lean replay clears endpoint")
@@ -364,7 +406,7 @@ fn test_receipt_strict_json_lean_metrics_and_unified_endpoints() {
         LayerCoverageRecord.compute_functional_spec_endpoint([f_rec, skip_lean], false, 0).is_none(),
         "compute_functional_spec_endpoint agrees with summarize_endpoints"
     )
-    let over_ver = mk_test_layer_rec("frontend_smt", ProofEndpoint.Hir, 2, 1, 2, [], CoverageVerdict.Covered)
+    let over_ver = rt_mk_test_layer_rec("frontend_smt", ProofEndpoint.Hir, 2, 1, 2, [], CoverageVerdict.Covered)
     testing.assert_true(
         !ReceiptCoverageAuditor.summarize_endpoints([over_ver], false, []).is_functional_spec_covered(),
         "tampered layer record must never yield covered summary"
@@ -470,20 +512,20 @@ fn test_receipt_canonical_seals_metadata_surrogates_and_lean_export_parity() {
 
     // 5. Incomplete Lean replay on 0-expected frontend, duplicate records in `summarize_endpoints`,
     //    and `1/2/1` partial safety/lowering contradiction MUST all fail closed!
-    var inc_front = mk_test_layer_rec("frontend_smt", ProofEndpoint.Hir, 0, 1, 1, [], CoverageVerdict.NoObligations)
+    var inc_front = rt_mk_test_layer_rec("frontend_smt", ProofEndpoint.Hir, 0, 1, 1, [], CoverageVerdict.NoObligations)
     inc_front.lean_axiom_compliance = Some(AxiomPolicyStatus.Unchecked)
     inc_front.lean_total_roots = ObligationCount.from(1)
     testing.assert_true(inc_front.has_incomplete_lean_replay(), "0/1 roots incomplete on frontend")
     testing.assert_true(LayerCoverageRecord.compute_safety_lowering_endpoint([inc_front], false).is_none(), "incomplete replay clears safety endpoint")
 
-    let ok_rec = mk_test_layer_rec("frontend_smt", ProofEndpoint.Hir, 1, 1, 1, [], CoverageVerdict.Covered)
+    let ok_rec = rt_mk_test_layer_rec("frontend_smt", ProofEndpoint.Hir, 1, 1, 1, [], CoverageVerdict.Covered)
     let dup_sum = ReceiptCoverageAuditor.summarize_endpoints([ok_rec, ok_rec], false, [])
     testing.assert_true(
         dup_sum.functional_spec_endpoint().is_none() && dup_sum.safety_lowering_endpoint().is_none(),
         "duplicate layer cleared in summary"
     )
 
-    let partial_rec = mk_test_layer_rec("frontend_smt", ProofEndpoint.Hir, 1, 2, 1, [], CoverageVerdict.Covered)
+    let partial_rec = rt_mk_test_layer_rec("frontend_smt", ProofEndpoint.Hir, 1, 2, 1, [], CoverageVerdict.Covered)
     let part_sum = ReceiptCoverageAuditor.summarize_endpoints([partial_rec], false, [])
     testing.assert_true(part_sum.safety_lowering_endpoint().is_none(), "1/2/1 has no safety endpoint")
     testing.assert_true(part_sum.safety_lowering_verdict() == CoverageVerdict.Uncovered, "1/2/1 safety verdict is UNCOVERED")
@@ -604,7 +646,7 @@ pure fn s3b_seal(ls List[json.JsonValue], eps List[PropertyEndpoint]) Text {
     var i = 0
     while i < eps.len() {
         arr.push(eps[i].to_json_value())
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
     ReceiptSealVerifier.seal_verification_receipt(mk_full_receipt_base(ls).set("property_endpoints", json.JArr(arr))).stringify()
 }

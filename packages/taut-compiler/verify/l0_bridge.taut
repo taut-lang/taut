@@ -9,6 +9,7 @@ import std.text
 import taut_compiler.syntax
 import taut_kernel as tk
 
+import taut_audit as ta
 // ============================================================================
 // 1. Direct `packages/taut-kernel/` Proof Certificate Bridge
 // ============================================================================
@@ -178,7 +179,7 @@ impl DepElabState {
             Err(e) => Err(e)
             Ok(_) => {
                 self.decls_json.push(
-                    tk.DepBundleCodec.encode_inductive(self.kernel.levels, self.kernel.terms, ind)
+                    ta.DepBundleCodec.encode_inductive(self.kernel.levels, self.kernel.terms, ind)
                 )
                 self.ind_names.push(ind.name)
                 Ok(true)
@@ -191,7 +192,7 @@ impl DepElabState {
             Err(e) => Err(e)
             Ok(_) => {
                 self.decls_json.push(
-                    tk.DepBundleCodec.encode_def(self.kernel.levels, self.kernel.terms, def)
+                    ta.DepBundleCodec.encode_def(self.kernel.levels, self.kernel.terms, def)
                 )
                 Ok(true)
             }
@@ -774,7 +775,7 @@ impl DepElabState {
     ) Result[tk.TermId, Text]
         requires fuel >= 0
     {
-        tk.DepEqRewriter.prove_arm_from_evidence(self.kernel, ctx, eq_ty_t, goal_lhs, goal_rhs, evidence, fuel)
+        ta.DepEqRewriter.prove_arm_from_evidence(self.kernel, ctx, eq_ty_t, goal_lhs, goal_rhs, evidence, fuel)
     }
 
     pure fn collect_arm_evidence_calls(
@@ -1245,10 +1246,10 @@ impl DepElabState {
         // Build self-contained SHA-256-sealed `taut-dep-kernel-cert-v1` bundle AND replay it
         // OFFLINE in a brand-new empty `DepKernel` via `DepBundleCodec.audit_bundle_binding` (zero Lean),
         // binding the theorem declaration and every actually-used proof dependency!
-        let bundle_val = tk.DepBundleCodec.build_sealed_bundle(self.decls_json)
+        let bundle_val = ta.DepBundleCodec.build_sealed_bundle(self.decls_json)
         let bundle_sha = bundle_val.get_str("bundle_sha256") ?? ""
         let bundle_str = bundle_val.stringify()
-        let audit_res = tk.DepBundleCodec.audit_bundle_binding(bundle_val, d.name, used_deps)
+        let audit_res = ta.DepBundleCodec.audit_bundle_binding(bundle_val, d.name, used_deps)
         if !audit_res.result.is_verified() {
             rep.certs.push(DepKernelCertRecord {
                     fn_name = d.name

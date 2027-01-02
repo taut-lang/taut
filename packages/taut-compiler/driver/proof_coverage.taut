@@ -10,7 +10,7 @@ import std.os.fs
 import std.text
 import taut_compiler.loader
 import taut_compiler.syntax as sx
-import taut_kernel as tk
+import taut_audit as ta
 import taut_verify_pure as tv
 
 @ffi.repr(u8)
@@ -191,7 +191,7 @@ record FnScan {
 record CovMeta { rid Text, qn Text, file Text, line int }
 record CovCtx {
     target Text, src Text, arena sx.AstArena, rep tv.VerifyReport
-    eps List[tk.PropertyEndpoint], vidx CovVerifyIdx, auto_loops List[int], auto_recs List[Text]
+    eps List[ta.PropertyEndpoint], vidx CovVerifyIdx, auto_loops List[int], auto_recs List[Text]
     proved_fns tv.StrIndex, extern_fns tv.StrIndex
     root Text, fdir Text, off int
 }

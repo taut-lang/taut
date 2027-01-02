@@ -6,5 +6,6 @@ description = "100% Pure-Taut Browser Playground Wasm32 Engine (syntax + verify 
 
 [dependencies]
 taut_kernel = { path = "../../taut-kernel" }
+taut_audit = { path = "../../taut-audit" }
 taut_compiler = { path = ".." }
 taut_verify_pure = { path = "../verify" }

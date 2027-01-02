@@ -10,7 +10,7 @@ import std.encoding.json
 import std.text
 import taut_compiler.mir
 import taut_compiler.syntax
-import taut_kernel
+import taut_audit
 import taut_verify_pure as tv
 
 // ============================================================================
@@ -45,7 +45,7 @@ impl ExpectedRequirement {
 pub record RequirementAuditEntry {
     pub name     Text
     pub category Text
-    pub status   taut_kernel.RequirementStatus
+    pub status   taut_audit.RequirementStatus
     pub evidence Text
     pub witness  Text
 }
@@ -122,7 +122,7 @@ impl MutantAuditRecord {
 
 pub record TargetSurfaceC {
     pub program_symbol           Text
-    pub adequacy_verdict         taut_kernel.SurfaceAdequacyVerdict
+    pub adequacy_verdict         taut_audit.SurfaceAdequacyVerdict
     pub tautology_exempt         bool
     pub tautology_reason         Text
     pub independent_requirements List[RequirementAuditEntry]
@@ -666,7 +666,7 @@ impl SurfaceCAdequacyAuditor {
         src Text,
         parsed syntax.ParseOutput,
         fn_name Text,
-        sa_verdict taut_kernel.CoverageVerdict,
+        sa_verdict taut_audit.CoverageVerdict,
         sa_all_green bool,
         sa_failed int,
         sa_unproved int,
@@ -681,7 +681,7 @@ impl SurfaceCAdequacyAuditor {
             Some(s) => s
             None => {
                 let gaps = ["function `" ++ fn_name ++ "` AST body span unavailable"]
-                let v = taut_kernel.classify_three_surface_verdict(
+                let v = taut_audit.classify_three_surface_verdict(
                     sa_all_green, sb_all_bound, opts.run_adequacy_audit, false, false, 0, 0, 0, 0, gaps.len(), 0, 0
                 )
                 return TargetSurfaceC {
@@ -717,7 +717,7 @@ impl SurfaceCAdequacyAuditor {
                 req_entries.push(RequirementAuditEntry {
                         name = req_list[ri].name
                         category = req_list[ri].category
-                        status = taut_kernel.RequirementStatus.Unknown
+                        status = taut_audit.RequirementStatus.Unknown
                         evidence = "spec adequacy audit not run (only lock / verifier acceptance checked)"
                         witness = ""
                 })
@@ -729,7 +729,7 @@ impl SurfaceCAdequacyAuditor {
                 gaps.push(opts.extra_unknown_gaps[gi])
                 gi = d_inc(gi)
             }
-            let v = taut_kernel.classify_three_surface_verdict(
+            let v = taut_audit.classify_three_surface_verdict(
                 sa_all_green, sb_all_bound, false, false, false, 0, req_entries.len(), 0, 0, gaps.len(), 0, 0
             )
             return TargetSurfaceC {
@@ -771,9 +771,9 @@ impl SurfaceCAdequacyAuditor {
         let (is_taut, is_na, taut_reason) = SurfaceCAdequacyAuditor.detect_tautology_or_unit_exemption(sl)
         if is_taut {
             let req_st = if is_na {
-                taut_kernel.RequirementStatus.NonApplicable
+                taut_audit.RequirementStatus.NonApplicable
             } else {
-                taut_kernel.RequirementStatus.TautologyExempt
+                taut_audit.RequirementStatus.TautologyExempt
             }
             let req_nm = if is_na { "unit_return_behavior" } else { "tautological_law" }
             let req_cat = if is_na { "unit_return" } else { "logical_identity" }
@@ -785,8 +785,8 @@ impl SurfaceCAdequacyAuditor {
                 witness = if pos_wits.len() > 0 { "in=(" ++ pos_wits[0].input ++ ") -> " ++ pos_wits[0].output } else { "" }
             }
             let sa_eff = sa_all_green
-                || taut_kernel.ThreeSurfaceAuditor.allow_unit_no_obligations(sa_verdict, sa_failed, sa_unproved, is_na)
-            let v = taut_kernel.classify_three_surface_verdict(
+                || taut_audit.ThreeSurfaceAuditor.allow_unit_no_obligations(sa_verdict, sa_failed, sa_unproved, is_na)
+            let v = taut_audit.classify_three_surface_verdict(
                 sa_eff, sb_all_bound, true, true, is_na, 0, 0, 0, 0, 0, 0, pos_wits.len()
             )
             return TargetSurfaceC {
@@ -949,7 +949,7 @@ impl SurfaceCAdequacyAuditor {
                         req_entries.push(RequirementAuditEntry {
                                 name = rq.name
                                 category = rq.category
-                                status = taut_kernel.RequirementStatus.CounterexampleFound
+                                status = taut_audit.RequirementStatus.CounterexampleFound
                                 evidence = "ordering-breaking mutant `" ++ nw.mutant_id ++ "` passed all `ensures` clauses"
                                 witness = "in=(" ++ nw.input ++ ") orig=" ++ nw.expected_output ++ " bypass=" ++ nw.bypass_output
                         })
@@ -961,7 +961,7 @@ impl SurfaceCAdequacyAuditor {
                             req_entries.push(RequirementAuditEntry {
                                     name = rq.name
                                     category = rq.category
-                                    status = taut_kernel.RequirementStatus.ProvenBySpec
+                                    status = taut_audit.RequirementStatus.ProvenBySpec
                                     evidence = "ordering postcondition verified and ordering-breaking mutants (`cond_negate`/`noop_body`) killed"
                                     witness = ""
                             })
@@ -971,7 +971,7 @@ impl SurfaceCAdequacyAuditor {
                             req_entries.push(RequirementAuditEntry {
                                     name = rq.name
                                     category = rq.category
-                                    status = taut_kernel.RequirementStatus.MissingFromSpec
+                                    status = taut_audit.RequirementStatus.MissingFromSpec
                                     evidence = "no ordering postcondition found in `ensures`"
                                     witness = ""
                             })
@@ -986,7 +986,7 @@ impl SurfaceCAdequacyAuditor {
                         req_entries.push(RequirementAuditEntry {
                                 name = rq.name
                                 category = rq.category
-                                status = taut_kernel.RequirementStatus.CounterexampleFound
+                                status = taut_audit.RequirementStatus.CounterexampleFound
                                 evidence = "length-corrupting bypass `" ++ nw.mutant_id ++ "` passed all `ensures` clauses"
                                 witness = "in=(" ++ nw.input ++ ") orig=" ++ nw.expected_output ++ " bypass=" ++ nw.bypass_output
                         })
@@ -997,7 +997,7 @@ impl SurfaceCAdequacyAuditor {
                             req_entries.push(RequirementAuditEntry {
                                     name = rq.name
                                     category = rq.category
-                                    status = taut_kernel.RequirementStatus.ProvenBySpec
+                                    status = taut_audit.RequirementStatus.ProvenBySpec
                                     evidence = "length preservation postcondition verified and `length_corrupt` bypass killed"
                                     witness = ""
                             })
@@ -1007,7 +1007,7 @@ impl SurfaceCAdequacyAuditor {
                             req_entries.push(RequirementAuditEntry {
                                     name = rq.name
                                     category = rq.category
-                                    status = taut_kernel.RequirementStatus.MissingFromSpec
+                                    status = taut_audit.RequirementStatus.MissingFromSpec
                                     evidence = "no length preservation postcondition found in `ensures`"
                                     witness = ""
                             })
@@ -1027,7 +1027,7 @@ impl SurfaceCAdequacyAuditor {
                         req_entries.push(RequirementAuditEntry {
                                 name = rq.name
                                 category = rq.category
-                                status = taut_kernel.RequirementStatus.CounterexampleFound
+                                status = taut_audit.RequirementStatus.CounterexampleFound
                                 evidence = "MISSING FROM SPEC: `" ++ nw.mutant_id ++ "` passes every `ensures` clause while corrupting element multiset"
                                 witness = wdesc
                         })
@@ -1040,7 +1040,7 @@ impl SurfaceCAdequacyAuditor {
                             req_entries.push(RequirementAuditEntry {
                                     name = rq.name
                                     category = rq.category
-                                    status = taut_kernel.RequirementStatus.ProvenBySpec
+                                    status = taut_audit.RequirementStatus.ProvenBySpec
                                     evidence = "element/permutation conservation enforced by `ensures`; `all_zeros_fill`, `all_same_elem_fill`, and `elem_overwrite` mutants all KILLED"
                                     witness = ""
                             })
@@ -1050,7 +1050,7 @@ impl SurfaceCAdequacyAuditor {
                             req_entries.push(RequirementAuditEntry {
                                     name = rq.name
                                     category = rq.category
-                                    status = taut_kernel.RequirementStatus.MissingFromSpec
+                                    status = taut_audit.RequirementStatus.MissingFromSpec
                                     evidence = "no multiset/permutation element-preservation postcondition found in `ensures`"
                                     witness = ""
                             })
@@ -1060,7 +1060,7 @@ impl SurfaceCAdequacyAuditor {
                             req_entries.push(RequirementAuditEntry {
                                     name = rq.name
                                     category = rq.category
-                                    status = taut_kernel.RequirementStatus.Unknown
+                                    status = taut_audit.RequirementStatus.Unknown
                                     evidence = "element-preservation bypass probes could not execute concretely"
                                     witness = ""
                             })
@@ -1074,7 +1074,7 @@ impl SurfaceCAdequacyAuditor {
                     req_entries.push(RequirementAuditEntry {
                             name = rq.name
                             category = rq.category
-                            status = taut_kernel.RequirementStatus.ProvenBySpec
+                            status = taut_audit.RequirementStatus.ProvenBySpec
                             evidence = "precondition satisfiable (concrete valid input witness found)"
                             witness = "in=(" ++ pos_wits[0].input ++ ") -> " ++ pos_wits[0].output
                     })
@@ -1083,7 +1083,7 @@ impl SurfaceCAdequacyAuditor {
                     req_entries.push(RequirementAuditEntry {
                             name = rq.name
                             category = rq.category
-                            status = taut_kernel.RequirementStatus.ProvenBySpec
+                            status = taut_audit.RequirementStatus.ProvenBySpec
                             evidence = "unconstrained precondition domain (non-vacuous)"
                             witness = ""
                     })
@@ -1093,7 +1093,7 @@ impl SurfaceCAdequacyAuditor {
                     req_entries.push(RequirementAuditEntry {
                             name = rq.name
                             category = rq.category
-                            status = taut_kernel.RequirementStatus.CounterexampleFound
+                            status = taut_audit.RequirementStatus.CounterexampleFound
                             evidence = "VACUOUS PRECONDITION: zero probe inputs satisfied `requires` clauses"
                             witness = sl.requires_texts[0]
                     })
@@ -1103,7 +1103,7 @@ impl SurfaceCAdequacyAuditor {
                     req_entries.push(RequirementAuditEntry {
                             name = rq.name
                             category = rq.category
-                            status = taut_kernel.RequirementStatus.Unknown
+                            status = taut_audit.RequirementStatus.Unknown
                             evidence = "could not concretely probe `requires` satisfiability"
                             witness = ""
                     })
@@ -1117,7 +1117,7 @@ impl SurfaceCAdequacyAuditor {
                     req_entries.push(RequirementAuditEntry {
                             name = rq.name
                             category = rq.category
-                            status = taut_kernel.RequirementStatus.CounterexampleFound
+                            status = taut_audit.RequirementStatus.CounterexampleFound
                             evidence = text.from_int(m_survived) ++ " non-equivalent mutant(s) survived `ensures` verification"
                             witness = w0
                     })
@@ -1126,7 +1126,7 @@ impl SurfaceCAdequacyAuditor {
                     req_entries.push(RequirementAuditEntry {
                             name = rq.name
                             category = rq.category
-                            status = taut_kernel.RequirementStatus.ProvenBySpec
+                            status = taut_audit.RequirementStatus.ProvenBySpec
                             evidence = "all non-equivalent body mutants killed by `ensures` specification"
                             witness = ""
                     })
@@ -1135,7 +1135,7 @@ impl SurfaceCAdequacyAuditor {
                     req_entries.push(RequirementAuditEntry {
                             name = rq.name
                             category = rq.category
-                            status = taut_kernel.RequirementStatus.Unknown
+                            status = taut_audit.RequirementStatus.Unknown
                             evidence = "no active mutants killed or missing `ensures`"
                             witness = ""
                     })
@@ -1146,7 +1146,7 @@ impl SurfaceCAdequacyAuditor {
                 req_entries.push(RequirementAuditEntry {
                         name = rq.name
                         category = rq.category
-                        status = taut_kernel.RequirementStatus.Unknown
+                        status = taut_audit.RequirementStatus.Unknown
                         evidence = "requirement `" ++ rq.name ++ "` not mechanically checked by current adequacy catalog"
                         witness = ""
                 })
@@ -1166,7 +1166,7 @@ impl SurfaceCAdequacyAuditor {
         }
 
         let tot_m = d_add(d_add(m_killed, m_survived), d_add(m_equiv, m_skipped))
-        let tgt_v = taut_kernel.classify_three_surface_verdict(
+        let tgt_v = taut_audit.classify_three_surface_verdict(
             sa_all_green,
             sb_all_bound,
             true,

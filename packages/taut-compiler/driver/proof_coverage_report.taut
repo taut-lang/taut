@@ -9,7 +9,7 @@
 
 import std.text
 import taut_compiler.syntax as sx
-import taut_kernel as tk
+import taut_audit as ta
 import taut_verify_pure as tv
 
 /// Strictly curated pure `StdIntrinsic` calls whose semantics are total/checked pure primitives (`!io`).
@@ -934,7 +934,7 @@ fn cov_collect_proved_fns_per_fn(
     a sx.AstArena,
     ds List[sx.DeclId],
     rep tv.VerifyReport,
-    eps List[tk.PropertyEndpoint],
+    eps List[ta.PropertyEndpoint],
     vidx CovVerifyIdx,
     root Text,
     fdir Text,
@@ -956,7 +956,7 @@ fn cov_collect_proved_fns_per_fn_seeded(
     a sx.AstArena,
     ds List[sx.DeclId],
     rep tv.VerifyReport,
-    eps List[tk.PropertyEndpoint],
+    eps List[ta.PropertyEndpoint],
     vidx CovVerifyIdx,
     root Text,
     fdir Text,
@@ -990,7 +990,7 @@ fn cov_collect_proved_fns_per_fn_seeded(
     }
     var ei = 0
     while ei < eps.len() {
-        if eps[ei].kind.tag() == tk.PropertyKind.FunctionalSpec.tag() && eps[ei].is_proved() {
+        if eps[ei].kind.tag() == ta.PropertyKind.FunctionalSpec.tag() && eps[ei].is_proved() {
             let fnm = eps[ei].fn_name
             if proved_idx.get(fnm) < 0 {
                 proved_idx.insert_if_absent(fnm, proved.len())

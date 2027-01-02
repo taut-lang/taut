@@ -3,6 +3,7 @@
 
 import std.encoding.json
 import std.text
+import taut_kernel as tk
 
 pub record DepP3ExecError {
     pub code       Text
@@ -66,62 +67,62 @@ impl DepP3KernelExecutor {
                 DEP_KERNEL_CERT_FORMAT,
                 0,
                 0,
-                CheckResult.rejected(InvalidFormat, "invalid dep-kernel bundle JSON")
+                tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "invalid dep-kernel bundle JSON")
             )
             Ok(root) => DepBundleCodec.audit_bundle(root)
         }
     }
 
     pure fn exec_inductive(
-        inout kernel DepKernel,
+        inout kernel tk.DepKernel,
         inout decls List[json.JsonValue],
         inout ind_metas List[P3IndMeta],
         item json.JsonValue
-    ) Result[Text, KernelErr] {
+    ) Result[Text, tk.KernelErr] {
         let name = item.get_str("name") ?? ""
         if name.len() == 0 {
-            return Err(KernelErr.new(InvalidFormat, "inductive missing `name`"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "inductive missing `name`"))
         }
         let level_params = p3_json_str_list(item, "level_params")
         let (param_names, param_tys) = p3_json_named_tys(item, "params")
         let (index_names, index_tys) = p3_json_named_tys(item, "indices")
         let sort_text = item.get_str("sort") ?? ""
 
-        var cur_lvs List[LevelId] = []
+        var cur_lvs List[tk.LevelId] = []
         var li = 0
         while li < level_params.len() {
             let lp = kernel.levels.param(level_params[li])
             cur_lvs.push(lp)
-            li = step_inc(li)
+            li = tk.step_inc(li)
         }
 
         var env = P3ParseEnv.new(ind_metas)
         env.cur_ind = name
         env.cur_lvs = cur_lvs
-        var param_fvs List[FVarId] = []
-        var param_tids List[TermId] = []
+        var param_fvs List[tk.FVarId] = []
+        var param_tids List[tk.TermId] = []
         var pi = 0
         while pi < param_names.len() && pi < param_tys.len() {
-            let pt = kernel.p3_parse_term_str(env, param_tys[pi])?
+            let pt = p3_parse_term_str(kernel, env, param_tys[pi])?
             let fv = kernel.fresh_fvar()
             env.push_local(param_names[pi], fv)
             param_fvs.push(fv)
             param_tids.push(pt)
-            pi = step_inc(pi)
+            pi = tk.step_inc(pi)
         }
-        var idx_fvs List[FVarId] = []
-        var idx_tids List[TermId] = []
+        var idx_fvs List[tk.FVarId] = []
+        var idx_tids List[tk.TermId] = []
         var ii = 0
         while ii < index_names.len() && ii < index_tys.len() {
-            let it = kernel.p3_parse_term_str(env, index_tys[ii])?
+            let it = p3_parse_term_str(kernel, env, index_tys[ii])?
             let fv = kernel.fresh_fvar()
             env.push_local(index_names[ii], fv)
             idx_fvs.push(fv)
             idx_tids.push(it)
-            ii = step_inc(ii)
+            ii = tk.step_inc(ii)
         }
 
-        var ind_ty = kernel.p3_infer_sort(sort_text, level_params)?
+        var ind_ty = p3_infer_sort(kernel, sort_text, level_params)?
         var ri = idx_fvs.len() - 1
         while ri >= 0 {
             if ri < idx_fvs.len() && ri < index_names.len() && ri < idx_tids.len() {
@@ -139,20 +140,20 @@ impl DepP3KernelExecutor {
 
         let ctors_val = match item.get("ctors") {
             Some(v) => v
-            None => { return Err(KernelErr.new(InvalidFormat, "inductive `" ++ name ++ "` missing `ctors`")) }
+            None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "inductive `" ++ name ++ "` missing `ctors`")) }
         }
         let ctors_arr = match json_as_array(ctors_val) {
             Some(a) => a
-            None => { return Err(KernelErr.new(InvalidFormat, "inductive `ctors` must be array")) }
+            None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "inductive `ctors` must be array")) }
         }
-        var ctor_inputs List[DepCtorInput] = []
+        var ctor_inputs List[tk.DepCtorInput] = []
         var ctor_metas List[P3CtorMeta] = []
         var ci = 0
         while ci < ctors_arr.len() {
             let cobj = ctors_arr[ci]
             let cname = cobj.get_str("name") ?? ""
             if cname.len() == 0 {
-                return Err(KernelErr.new(InvalidFormat, "constructor missing `name`"))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "constructor missing `name`"))
             }
             let (fnames, ftys) = p3_json_named_tys(cobj, "fields")
             let ret_indices = p3_json_str_list(cobj, "ret_indices")
@@ -160,41 +161,41 @@ impl DepP3KernelExecutor {
             var cenv = P3ParseEnv.new(ind_metas)
             cenv.cur_ind = name
             cenv.cur_lvs = cur_lvs
-            var c_pfvs List[FVarId] = []
-            var c_ptids List[TermId] = []
+            var c_pfvs List[tk.FVarId] = []
+            var c_ptids List[tk.TermId] = []
             var cpi = 0
             while cpi < param_names.len() && cpi < param_tys.len() {
-                let pt = kernel.p3_parse_term_str(cenv, param_tys[cpi])?
+                let pt = p3_parse_term_str(kernel, cenv, param_tys[cpi])?
                 let fv = kernel.fresh_fvar()
                 cenv.push_local(param_names[cpi], fv)
                 c_pfvs.push(fv)
                 c_ptids.push(pt)
-                cpi = step_inc(cpi)
+                cpi = tk.step_inc(cpi)
             }
-            var c_ffvs List[FVarId] = []
-            var c_ftids List[TermId] = []
+            var c_ffvs List[tk.FVarId] = []
+            var c_ftids List[tk.TermId] = []
             var cfi = 0
             while cfi < fnames.len() && cfi < ftys.len() {
-                let ft = kernel.p3_parse_term_str(cenv, ftys[cfi])?
+                let ft = p3_parse_term_str(kernel, cenv, ftys[cfi])?
                 let fv = kernel.fresh_fvar()
                 cenv.push_local(fnames[cfi], fv)
                 c_ffvs.push(fv)
                 c_ftids.push(ft)
-                cfi = step_inc(cfi)
+                cfi = tk.step_inc(cfi)
             }
 
-            var ret_args List[TermId] = []
+            var ret_args List[tk.TermId] = []
             var pai = 0
             while pai < c_pfvs.len() {
                 let pv = kernel.terms.mk_fvar(c_pfvs[pai])
                 ret_args.push(pv)
-                pai = step_inc(pai)
+                pai = tk.step_inc(pai)
             }
             var rii = 0
             while rii < ret_indices.len() {
-                let rt = kernel.p3_parse_term_str(cenv, ret_indices[rii])?
+                let rt = p3_parse_term_str(kernel, cenv, ret_indices[rii])?
                 ret_args.push(rt)
-                rii = step_inc(rii)
+                rii = tk.step_inc(rii)
             }
             let head = kernel.terms.mk_const(name, cur_lvs)
             var ctor_ty = kernel.terms.mk_apps(head, ret_args)
@@ -213,7 +214,7 @@ impl DepP3KernelExecutor {
                 rpi = rpi - 1
             }
             let full_cname = if cname.contains(".") { cname } else { name ++ "." ++ cname }
-            ctor_inputs.push(DepCtorInput.new(full_cname, ctor_ty))
+            ctor_inputs.push(tk.DepCtorInput.new(full_cname, ctor_ty))
             ctor_metas.push(
                 P3CtorMeta {
                     name = cname,
@@ -222,10 +223,10 @@ impl DepP3KernelExecutor {
                     ret_indices = ret_indices,
                 }
             )
-            ci = step_inc(ci)
+            ci = tk.step_inc(ci)
         }
 
-        let ind_input = DepIndInput.new(name, level_params, param_names.len(), ind_ty, ctor_inputs)
+        let ind_input = tk.DepIndInput.new(name, level_params, param_names.len(), ind_ty, ctor_inputs)
         discard DepP3Prelude.reg_ind(kernel, decls, ind_input)?
         ind_metas.push(
             P3IndMeta {
@@ -243,31 +244,31 @@ impl DepP3KernelExecutor {
     }
 
     pure fn exec_axiom(
-        inout kernel DepKernel,
+        inout kernel tk.DepKernel,
         inout decls List[json.JsonValue],
         ind_metas List[P3IndMeta],
         item json.JsonValue
-    ) Result[Text, KernelErr] {
+    ) Result[Text, tk.KernelErr] {
         let name = item.get_str("name") ?? ""
         if name.len() == 0 {
-            return Err(KernelErr.new(InvalidFormat, "axiom missing `name`"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "axiom missing `name`"))
         }
         let level_params = p3_json_str_list(item, "level_params")
         let (pnames, ptys) = p3_json_named_tys(item, "params")
         let ret_str = item.get_str("ret_ty") ?? "Prop"
         var env = P3ParseEnv.new(ind_metas)
-        var pfvs List[FVarId] = []
-        var ptids List[TermId] = []
+        var pfvs List[tk.FVarId] = []
+        var ptids List[tk.TermId] = []
         var i = 0
         while i < pnames.len() && i < ptys.len() {
-            let pt = kernel.p3_parse_term_str(env, ptys[i])?
+            let pt = p3_parse_term_str(kernel, env, ptys[i])?
             let fv = kernel.fresh_fvar()
             env.push_local(pnames[i], fv)
             pfvs.push(fv)
             ptids.push(pt)
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
-        var ax_ty = kernel.p3_parse_term_str(env, ret_str)?
+        var ax_ty = p3_parse_term_str(kernel, env, ret_str)?
         var ri = pfvs.len() - 1
         while ri >= 0 {
             if ri < pfvs.len() && ri < pnames.len() && ri < ptids.len() {
@@ -280,30 +281,30 @@ impl DepP3KernelExecutor {
     }
 
     pure fn exec_nat_theorem(
-        inout kernel DepKernel,
+        inout kernel tk.DepKernel,
         inout decls List[json.JsonValue],
         ind_metas List[P3IndMeta],
         item json.JsonValue,
         seq_idx int
-    ) Result[Text, KernelErr] {
+    ) Result[Text, tk.KernelErr] {
         let fn_name = item.get_str("fn_name") ?? "nat_thm"
         let lhs_str = item.get_str("lhs") ?? ""
         let rhs_str = item.get_str("rhs") ?? ""
         let (pnames, ptys) = p3_json_named_tys(item, "params")
         var env = P3ParseEnv.new(ind_metas)
-        var pfvs List[FVarId] = []
-        var ptids List[TermId] = []
+        var pfvs List[tk.FVarId] = []
+        var ptids List[tk.TermId] = []
         var i = 0
         while i < pnames.len() && i < ptys.len() {
-            let pt = kernel.p3_parse_term_str(env, ptys[i])?
+            let pt = p3_parse_term_str(kernel, env, ptys[i])?
             let fv = kernel.fresh_fvar()
             env.push_local(pnames[i], fv)
             pfvs.push(fv)
             ptids.push(pt)
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
-        let lhs = kernel.p3_parse_term_str(env, lhs_str)?
-        let rhs = kernel.p3_parse_term_str(env, rhs_str)?
+        let lhs = p3_parse_term_str(kernel, env, lhs_str)?
+        let rhs = p3_parse_term_str(kernel, env, rhs_str)?
         let u0 = kernel.levels.zero()
         let nat_c = kernel.terms.mk_c("Nat")
         let eq_c = kernel.terms.mk_const("Eq", [u0])
@@ -321,17 +322,17 @@ impl DepP3KernelExecutor {
         }
         let cert_name = "p3_nat_" ++ fn_name ++ "_" ++ text.from_int(seq_idx)
         let no_lp List[Text] = []
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new(cert_name, no_lp, thm_ty, thm_val, true))?
+        discard DepP3Prelude.reg_def(kernel, decls, tk.DepDefInput.new(cert_name, no_lp, thm_ty, thm_val, true))?
         Ok(cert_name)
     }
 
     pure fn exec_omitted_match(
-        inout kernel DepKernel,
+        inout kernel tk.DepKernel,
         inout decls List[json.JsonValue],
         ind_metas List[P3IndMeta],
         item json.JsonValue,
         seq_idx int
-    ) Result[Text, KernelErr] {
+    ) Result[Text, tk.KernelErr] {
         let fn_name = item.get_str("fn_name") ?? "match_fn"
         let scrut_ty = item.get_str("scrutinee_ty") ?? ""
         let covered = p3_json_str_list(item, "covered_ctors")
@@ -349,7 +350,7 @@ impl DepP3KernelExecutor {
 
         // Case A: `Fin[N]`
         if head == "Fin" && ty_args.len() == 1 {
-            if text_list_contains(covered, "Fin.mk") || text_list_contains(covered, "mk") {
+            if audit_text_list_contains(covered, "Fin.mk") || audit_text_list_contains(covered, "mk") {
                 return Ok("p3_fin_covered_" ++ fn_name ++ "_" ++ text.from_int(seq_idx))
             }
             let n_str = ty_args[0]
@@ -360,13 +361,13 @@ impl DepP3KernelExecutor {
                     let fv = kernel.fresh_fvar()
                     env.push_local(pnames[pi], fv)
                 }
-                pi = step_inc(pi)
+                pi = tk.step_inc(pi)
             }
-            let n_term = kernel.p3_parse_term_str(env, n_str)?
+            let n_term = p3_parse_term_str(kernel, env, n_str)?
             let nat_z = kernel.terms.mk_c("Nat.zero")
-            let lctx = LocalCtx.new()
+            let lctx = tk.LocalCtx.new()
             let n_whnf = kernel.whnf(lctx, n_term, 128)?
-            if kernel.p3_is_nat_zero(n_whnf) {
+            if p3_is_nat_zero(kernel, n_whnf) {
                 let fv_r = kernel.fresh_fvar()
                 let fv_f = kernel.fresh_fvar()
                 let tr = kernel.terms.mk_fvar(fv_r)
@@ -379,7 +380,7 @@ impl DepP3KernelExecutor {
                 wval = DepP3Prelude.mk_lam_fv(kernel, fv_f, "f", fin_n, wval)
                 wval = DepP3Prelude.mk_lam_fv(kernel, fv_r, "R", sort_u, wval)
                 let cname = "p3_omit_" ++ fn_name ++ "_Fin0_" ++ text.from_int(seq_idx)
-                discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new(cname, ["u"], wty, wval, false))?
+                discard DepP3Prelude.reg_def(kernel, decls, tk.DepDefInput.new(cname, ["u"], wty, wval, false))?
                 return Ok(cname)
             }
             var found_zero_hyp = false
@@ -395,7 +396,7 @@ impl DepP3KernelExecutor {
                     }
                     None => {}
                 }
-                hi = step_inc(hi)
+                hi = tk.step_inc(hi)
             }
             if found_zero_hyp {
                 let fv_r = kernel.fresh_fvar()
@@ -428,12 +429,12 @@ impl DepP3KernelExecutor {
                 wval = DepP3Prelude.mk_lam_fv(kernel, fv_n, "n", nat_c, wval)
                 wval = DepP3Prelude.mk_lam_fv(kernel, fv_r, "R", sort_u, wval)
                 let cname = "p3_omit_" ++ fn_name ++ "_FinEq0_" ++ text.from_int(seq_idx)
-                discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new(cname, ["u"], wty, wval, false))?
+                discard DepP3Prelude.reg_def(kernel, decls, tk.DepDefInput.new(cname, ["u"], wty, wval, false))?
                 return Ok(cname)
             }
             return Err(
-                KernelErr.new(
-                    TypeMismatch,
+                tk.KernelErr.new(
+                    tk.KernelErrCode.TypeMismatch,
                     "omitted match branch on `Fin[" ++ n_str
                         ++ "]` is not provably impossible (no proof that `" ++ n_str ++ " == 0`)"
                 )
@@ -446,8 +447,8 @@ impl DepP3KernelExecutor {
             Some(m) => m
             None => {
                 return Err(
-                    KernelErr.new(
-                        UnknownConst,
+                    tk.KernelErr.new(
+                        tk.KernelErrCode.UnknownConst,
                         "omitted match scrutinee type `" ++ scrut_ty ++ "` is not `Fin` or a registered `@proof.inductive`"
                     )
                 )
@@ -456,7 +457,7 @@ impl DepP3KernelExecutor {
         let n_params = meta.param_names.len()
         let n_indices = meta.index_names.len()
         if ty_args.len() < n_params + n_indices {
-            return Err(KernelErr.new(InvalidFormat, "scrutinee `" ++ scrut_ty ++ "` missing type/index arguments"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "scrutinee `" ++ scrut_ty ++ "` missing type/index arguments"))
         }
         var scrut_idx_strs List[Text] = []
         var si = 0
@@ -465,7 +466,7 @@ impl DepP3KernelExecutor {
             if tidx >= 0 && tidx < ty_args.len() {
                 scrut_idx_strs.push(ty_args[tidx])
             }
-            si = step_inc(si)
+            si = tk.step_inc(si)
         }
 
         var last_cert = ""
@@ -473,8 +474,8 @@ impl DepP3KernelExecutor {
         while ci < meta.ctors.len() {
             let ctor = meta.ctors[ci]
             let qual_cname = meta.name ++ "." ++ ctor.name
-            if text_list_contains(covered, ctor.name) || text_list_contains(covered, qual_cname) {
-                ci = step_inc(ci)
+            if audit_text_list_contains(covered, ctor.name) || audit_text_list_contains(covered, qual_cname) {
+                ci = tk.step_inc(ci)
                 continue
             }
             var proved_impossible = false
@@ -482,26 +483,26 @@ impl DepP3KernelExecutor {
             while j < n_indices && j < ctor.ret_indices.len() && j < scrut_idx_strs.len() {
                 var wenv = P3ParseEnv.new(ind_metas)
                 var w_names List[Text] = []
-                var w_fvs List[FVarId] = []
+                var w_fvs List[tk.FVarId] = []
                 var pi = 0
                 while pi < pnames.len() && pi < ptys.len() {
-                    if ptys[pi] == "Nat" && !text_list_contains(w_names, pnames[pi]) {
+                    if ptys[pi] == "Nat" && !audit_text_list_contains(w_names, pnames[pi]) {
                         let fv = kernel.fresh_fvar()
                         wenv.push_local(pnames[pi], fv)
                         w_names.push(pnames[pi])
                         w_fvs.push(fv)
                     }
-                    pi = step_inc(pi)
+                    pi = tk.step_inc(pi)
                 }
                 var fi = 0
                 while fi < ctor.field_names.len() && fi < ctor.field_tys.len() {
-                    if ctor.field_tys[fi] == "Nat" && !text_list_contains(w_names, ctor.field_names[fi]) {
+                    if ctor.field_tys[fi] == "Nat" && !audit_text_list_contains(w_names, ctor.field_names[fi]) {
                         let fv = kernel.fresh_fvar()
                         wenv.push_local(ctor.field_names[fi], fv)
                         w_names.push(ctor.field_names[fi])
                         w_fvs.push(fv)
                     }
-                    fi = step_inc(fi)
+                    fi = tk.step_inc(fi)
                 }
                 let cand_scrut = scrut_idx_strs[j]
                 var used_hyp_rhs = ""
@@ -517,13 +518,13 @@ impl DepP3KernelExecutor {
                         }
                         None => {}
                     }
-                    hi = step_inc(hi)
+                    hi = tk.step_inc(hi)
                 }
                 let eff_scrut = if used_hyp_rhs.len() > 0 { used_hyp_rhs } else { cand_scrut }
-                match kernel.p3_parse_term_str(wenv, ctor.ret_indices[j]) {
+                match p3_parse_term_str(kernel, wenv, ctor.ret_indices[j]) {
                     Err(_) => {}
                     Ok(ctor_idx_t) => {
-                        match kernel.p3_parse_term_str(wenv, eff_scrut) {
+                        match p3_parse_term_str(kernel, wenv, eff_scrut) {
                             Err(_) => {}
                             Ok(scrut_idx_t) => {
                                 let fv_r = kernel.fresh_fvar()
@@ -531,7 +532,7 @@ impl DepP3KernelExecutor {
                                 let tr = kernel.terms.mk_fvar(fv_r)
                                 let th = kernel.terms.mk_fvar(fv_h)
                                 let eq_ty = kernel.terms.mk_apps(eq_c, [nat_c, ctor_idx_t, scrut_idx_t])
-                                match kernel.p3_prove_nat_ne_false(ctor_idx_t, scrut_idx_t, th, 0) {
+                                match p3_prove_nat_ne_false(kernel, ctor_idx_t, scrut_idx_t, th, 0) {
                                     Err(_) => {}
                                     Ok(false_pf) => {
                                         let false_c = kernel.terms.mk_c("False")
@@ -561,7 +562,7 @@ impl DepP3KernelExecutor {
                                         match DepP3Prelude.reg_def(
                                             kernel,
                                             decls,
-                                            DepDefInput.new(cname, ["u"], wty, wval, false)
+                                            tk.DepDefInput.new(cname, ["u"], wty, wval, false)
                                         ) {
                                             Ok(_) => {
                                                 proved_impossible = true
@@ -576,18 +577,18 @@ impl DepP3KernelExecutor {
                         }
                     }
                 }
-                j = step_inc(j)
+                j = tk.step_inc(j)
             }
             if !proved_impossible {
                 return Err(
-                    KernelErr.new(
-                        TypeMismatch,
+                    tk.KernelErr.new(
+                        tk.KernelErrCode.TypeMismatch,
                         "omitted constructor `" ++ ctor.name ++ "` in match on `" ++ scrut_ty
                             ++ "` is reachable (no kernel impossibility witness)"
                     )
                 )
             }
-            ci = step_inc(ci)
+            ci = tk.step_inc(ci)
         }
         if last_cert.len() == 0 {
             last_cert = "p3_covered_" ++ fn_name ++ "_" ++ text.from_int(seq_idx)
@@ -596,16 +597,16 @@ impl DepP3KernelExecutor {
     }
 
     pure fn exec_wf_proof(
-        inout kernel DepKernel,
+        inout kernel tk.DepKernel,
         inout decls List[json.JsonValue],
         item json.JsonValue,
         seq_idx int
-    ) Result[Text, KernelErr] {
+    ) Result[Text, tk.KernelErr] {
         let fn_name = item.get_str("fn_name") ?? "wf_fn"
         let valid = item.get_bool("valid_decrease") ?? false
         let reason = item.get_str("reason") ?? "recursive call does not strictly decrease measure"
         if !valid {
-            return Err(KernelErr.new(TypeMismatch, "non-terminating recursion in `" ++ fn_name ++ "`: " ++ reason))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.TypeMismatch, "non-terminating recursion in `" ++ fn_name ++ "`: " ++ reason))
         }
         let nat_c = kernel.terms.mk_c("Nat")
         let acc_c = kernel.terms.mk_c("AccNat")
@@ -618,7 +619,7 @@ impl DepP3KernelExecutor {
         let wf_val = DepP3Prelude.mk_lam_fv(kernel, fv_n, "n", nat_c, wf_body)
         let cname = "p3_wf_" ++ fn_name ++ "_" ++ text.from_int(seq_idx)
         let no_lp List[Text] = []
-        discard DepP3Prelude.reg_def(kernel, decls, DepDefInput.new(cname, no_lp, wf_ty, wf_val, true))?
+        discard DepP3Prelude.reg_def(kernel, decls, tk.DepDefInput.new(cname, no_lp, wf_ty, wf_val, true))?
         Ok(cname)
     }
 
@@ -667,7 +668,7 @@ impl DepP3KernelExecutor {
                             if lhs.len() > 0 && rhs.len() > 0 {
                                 if strict { ugraph.add_lt(lhs, rhs) } else { ugraph.add_le(lhs, rhs) }
                             }
-                            ui = step_inc(ui)
+                            ui = tk.step_inc(ui)
                         }
                     }
                     None => {}
@@ -681,7 +682,7 @@ impl DepP3KernelExecutor {
         }
 
         // 2. Initialize zero-axiom P3 kernel prelude
-        var kernel = DepKernel.new()
+        var kernel = tk.DepKernel.new()
         var decls List[json.JsonValue] = []
         match DepP3Prelude.init(kernel, decls) {
             Ok(_) => {}
@@ -715,7 +716,7 @@ impl DepP3KernelExecutor {
                                 }
                                 Err(e) => { errors.push(DepP3ExecError.new("E0751", e.detail, sp_s, sp_e)) }
                             }
-                            i = step_inc(i)
+                            i = tk.step_inc(i)
                         }
                     }
                     None => {}
@@ -745,7 +746,7 @@ impl DepP3KernelExecutor {
                                 }
                                 Err(e) => { errors.push(DepP3ExecError.new("E0751", e.detail, sp_s, sp_e)) }
                             }
-                            i = step_inc(i)
+                            i = tk.step_inc(i)
                         }
                     }
                     None => {}
@@ -775,7 +776,7 @@ impl DepP3KernelExecutor {
                                 }
                                 Err(e) => { errors.push(DepP3ExecError.new("E0751", e.detail, sp_s, sp_e)) }
                             }
-                            i = step_inc(i)
+                            i = tk.step_inc(i)
                         }
                     }
                     None => {}
@@ -804,7 +805,7 @@ impl DepP3KernelExecutor {
                                 }
                                 Err(e) => { errors.push(DepP3ExecError.new("E0301", e.detail, sp_s, sp_e)) }
                             }
-                            i = step_inc(i)
+                            i = tk.step_inc(i)
                         }
                     }
                     None => {}
@@ -833,7 +834,7 @@ impl DepP3KernelExecutor {
                                 }
                                 Err(e) => { errors.push(DepP3ExecError.new("E0751", e.detail, sp_s, sp_e)) }
                             }
-                            i = step_inc(i)
+                            i = tk.step_inc(i)
                         }
                     }
                     None => {}
@@ -853,7 +854,7 @@ impl DepP3KernelExecutor {
         //    (strict no-sorry always ON; allow only explicitly declared non-forbidden `@proof.axiom` names
         //    which are simultaneously stamped into `rep.axioms` / `PROVED_WITH_AXIOMS` for downstream policy audit)
         let bundle = DepBundleCodec.build_sealed_bundle(decls)
-        let replay_policy = DepAxiomPolicy.strict().with_allow_axioms(declared_axioms)
+        let replay_policy = tk.DepAxiomPolicy.strict().with_allow_axioms(declared_axioms)
         let replay = DepBundleCodec.audit_bundle_with_policy(bundle, replay_policy)
         if replay.status() != AuditStatus.Verified {
             errors.push(

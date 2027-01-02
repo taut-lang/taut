@@ -16,7 +16,7 @@ import taut_compiler.loader
 import taut_compiler.mir
 import taut_compiler.syntax
 import taut_compiler_driver.spec
-import taut_kernel
+import taut_audit
 import taut_verify_pure as tv
 
 pub record VerifyWatchdogRunner {}
@@ -1209,7 +1209,7 @@ impl CompilerPipeline {
     }
 
     /// Independently audits a Taut JSON proof receipt using `taut_kernel.ReceiptAuditor`.
-    pub fn verify_receipt_file(path Text) Result[taut_kernel.AuditReport, Text]
+    pub fn verify_receipt_file(path Text) Result[taut_audit.AuditReport, Text]
         ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
     {
         if path.len() == 0 {
@@ -1220,7 +1220,7 @@ impl CompilerPipeline {
     }
 
     /// Independently audits a Taut JSON proof receipt with optional `--strict-coverage` enforcement.
-    pub fn verify_receipt_file_with_mode(path Text, strict_coverage bool) Result[taut_kernel.AuditReport, Text]
+    pub fn verify_receipt_file_with_mode(path Text, strict_coverage bool) Result[taut_audit.AuditReport, Text]
         ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
     {
         if path.len() == 0 {
@@ -1230,7 +1230,7 @@ impl CompilerPipeline {
             Ok(s) => s
             Err(e) => { return Err("failed to read receipt `" ++ path ++ "`: " ++ e.message()) }
         }
-        let auditor = taut_kernel.ReceiptAuditor.new()
+        let auditor = taut_audit.ReceiptAuditor.new()
         if strict_coverage {
             Ok(auditor.audit_json_strict(raw))
         } else {

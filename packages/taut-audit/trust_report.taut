@@ -11,6 +11,7 @@
 import std.encoding.json
 import std.ffi
 import std.text
+import taut_kernel as tk
 
 pub const TRUST_REPORT_FORMAT Text = "taut-trust-report-v1"
 
@@ -192,18 +193,18 @@ pub record TrustConeInput {
 }
 
 impl TrustConeInput {
-    pub pure fn from_json(raw_json Text) Result[TrustConeInput, KernelErr]
+    pub pure fn from_json(raw_json Text) Result[TrustConeInput, tk.KernelErr]
         ensures match result {
         Ok(_) => raw_json.len() > 0
         Err(_) => true
     }
     {
         if raw_json.len() == 0 {
-            return Err(KernelErr.new(InvalidFormat, "trust-report JSON input is empty"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "trust-report JSON input is empty"))
         }
         let root = match json.JsonValue.parse(raw_json) {
             Err(e) => {
-                return Err(KernelErr.new(InvalidFormat, "trust-report JSON parse error: " ++ e.message))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "trust-report JSON parse error: " ++ e.message))
             }
             Ok(v) => v
         }
@@ -348,14 +349,14 @@ impl TrustReportAggregator {
         }
     }
 
-    pub pure fn aggregate_json(self, raw_json Text) Result[TrustConeReceipt, KernelErr]
+    pub pure fn aggregate_json(self, raw_json Text) Result[TrustConeReceipt, tk.KernelErr]
         ensures match result {
         Ok(_) => raw_json.len() > 0
         Err(_) => true
     }
     {
         if raw_json.len() == 0 {
-            return Err(KernelErr.new(InvalidFormat, "trust-report JSON input is empty"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "trust-report JSON input is empty"))
         }
         match TrustConeInput.from_json(raw_json) {
             Err(e) => Err(e)

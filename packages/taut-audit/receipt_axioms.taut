@@ -4,6 +4,7 @@
 
 import std.encoding.json
 import std.text
+import taut_kernel as tk
 
 pub record ReceiptAxiomAuditor {
     pub strict bool
@@ -19,21 +20,21 @@ impl ReceiptAxiomAuditor {
         root json.JsonValue,
         key Text,
         expected Option[ProofEndpoint]
-    ) CheckResult {
+    ) tk.CheckResult {
         match root.get(key) {
-            None => CheckResult.verified(1)
+            None => tk.CheckResult.verified(1)
             Some(v) => {
                 match v {
                     json.JNull => {
                         if expected.is_none() {
-                            CheckResult.verified(1)
+                            tk.CheckResult.verified(1)
                         } else {
-                            CheckResult.tampered("`" ++ key ++ "` null contradicts `layer_coverage`")
+                            tk.CheckResult.tampered("`" ++ key ++ "` null contradicts `layer_coverage`")
                         }
                     }
                     json.JStr(raw) => {
-                        let parsed = ProofEndpoint.parse(raw) ?? return CheckResult.rejected(
-                            InvalidFormat,
+                        let parsed = ProofEndpoint.parse(raw) ?? return tk.CheckResult.rejected(
+                            tk.KernelErrCode.InvalidFormat,
                             "invalid `" ++ key ++ "` `" ++ raw ++ "`"
                         )
                         let ok = match expected {
@@ -41,13 +42,13 @@ impl ReceiptAxiomAuditor {
                             None => false
                         }
                         if ok {
-                            CheckResult.verified(1)
+                            tk.CheckResult.verified(1)
                         } else {
-                            CheckResult.tampered("`" ++ key ++ "` contradicts `layer_coverage`")
+                            tk.CheckResult.tampered("`" ++ key ++ "` contradicts `layer_coverage`")
                         }
                     }
                     json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JArr(_) | json.JObj(_) => {
-                        CheckResult.rejected(InvalidFormat, "`" ++ key ++ "` must be a string or null")
+                        tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "`" ++ key ++ "` must be a string or null")
                     }
                 }
             }
@@ -59,27 +60,27 @@ impl ReceiptAxiomAuditor {
         root json.JsonValue,
         key Text,
         expected CoverageVerdict
-    ) CheckResult {
+    ) tk.CheckResult {
         match root.get(key) {
-            None => CheckResult.verified(1)
+            None => tk.CheckResult.verified(1)
             Some(v) => {
                 match v {
                     json.JStr(raw) => {
-                        let parsed = CoverageVerdict.parse(raw) ?? return CheckResult.rejected(
-                            InvalidFormat,
+                        let parsed = CoverageVerdict.parse(raw) ?? return tk.CheckResult.rejected(
+                            tk.KernelErrCode.InvalidFormat,
                             "invalid `" ++ key ++ "` `" ++ raw ++ "`"
                         )
                         if parsed == expected {
-                            CheckResult.verified(1)
+                            tk.CheckResult.verified(1)
                         } else {
-                            CheckResult.tampered(
+                            tk.CheckResult.tampered(
                                 "`" ++ key ++ "` `" ++ parsed.label()
                                     ++ "` contradicts expected `" ++ expected.label() ++ "`"
                             )
                         }
                     }
                     json.JNull | json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JArr(_) | json.JObj(_) => {
-                        CheckResult.rejected(InvalidFormat, "`" ++ key ++ "` must be a string")
+                        tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "`" ++ key ++ "` must be a string")
                     }
                 }
             }
@@ -100,7 +101,7 @@ impl ReceiptAxiomAuditor {
         entries List[LayerCoverageRecord],
         receipt_verdict ReceiptVerdict,
         strict bool
-    ) CheckResult
+    ) tk.CheckResult
         ensures result.checks >= 0
     {
         var has_axioms_field = false
@@ -110,17 +111,17 @@ impl ReceiptAxiomAuditor {
             Some(av) => {
                 has_axioms_field = true
                 match parse_nonblank_text_list(av, "axioms", true) {
-                    Err(e) => { return CheckResult.rejected(e.code, "invalid `axioms`: " ++ e.detail) }
+                    Err(e) => { return tk.CheckResult.rejected(e.code, "invalid `axioms`: " ++ e.detail) }
                     Ok(xs) => { top_axioms = xs }
                 }
             }
         }
 
         if receipt_verdict == ReceiptVerdict.ProvedClean && top_axioms.len() > 0 {
-            return CheckResult.tampered("`PROVED_CLEAN` receipt cannot carry non-empty `axioms`")
+            return tk.CheckResult.tampered("`PROVED_CLEAN` receipt cannot carry non-empty `axioms`")
         }
         if receipt_verdict == ReceiptVerdict.ProvedWithAxioms && top_axioms.len() == 0 {
-            return CheckResult.tampered("`PROVED_WITH_AXIOMS` receipt requires non-empty `axioms`")
+            return tk.CheckResult.tampered("`PROVED_WITH_AXIOMS` receipt requires non-empty `axioms`")
         }
 
         // Check `assumptions` for `proof_axiom` / `sorry_hole` consistency against verdict and `axioms`
@@ -137,23 +138,23 @@ impl ReceiptAxiomAuditor {
                             let tgt = item.get_str("target_symbol") ?? (item.get_str("symbol") ?? "")
                             if kind == "proof_axiom" {
                                 if receipt_verdict == ReceiptVerdict.ProvedClean {
-                                    return CheckResult.tampered(
+                                    return tk.CheckResult.tampered(
                                         "`PROVED_CLEAN` receipt contradicts `proof_axiom` assumption `" ++ tgt ++ "`"
                                     )
                                 }
-                                if has_axioms_field && tgt.len() > 0 && !text_list_contains(top_axioms, tgt) {
-                                    return CheckResult.tampered(
+                                if has_axioms_field && tgt.len() > 0 && !audit_text_list_contains(top_axioms, tgt) {
+                                    return tk.CheckResult.tampered(
                                         "`proof_axiom` assumption `" ++ tgt ++ "` omitted from top-level `axioms`"
                                     )
                                 }
                             } else if kind == "sorry_hole" {
                                 if receipt_verdict.claims_proved() {
-                                    return CheckResult.tampered(
+                                    return tk.CheckResult.tampered(
                                         "proved receipt contradicts `sorry_hole` assumption `" ++ tgt ++ "`"
                                     )
                                 }
                             }
-                            ai = step_inc(ai)
+                            ai = tk.step_inc(ai)
                         }
                     }
                 }
@@ -169,30 +170,30 @@ impl ReceiptAxiomAuditor {
             var ti = 0
             while ti < e.transitive_axioms.len() {
                 let ax = e.transitive_axioms[ti]
-                if has_axioms_field && !text_list_contains(top_axioms, ax) {
-                    return CheckResult.tampered(
+                if has_axioms_field && !audit_text_list_contains(top_axioms, ax) {
+                    return tk.CheckResult.tampered(
                         "layer `" ++ e.layer ++ "` transitive axiom `" ++ ax ++ "` omitted from top-level `axioms`"
                     )
                 }
-                ti = step_inc(ti)
+                ti = tk.step_inc(ti)
             }
-            ei = step_inc(ei)
+            ei = tk.step_inc(ei)
         }
 
         if strict && top_axioms.len() > 0 {
             var axi = 0
             while axi < top_axioms.len() {
                 let ax = top_axioms[axi]
-                if !text_list_contains(approved_union, ax) {
-                    return CheckResult.rejected(
-                        InvalidFormat,
+                if !audit_text_list_contains(approved_union, ax) {
+                    return tk.CheckResult.rejected(
+                        tk.KernelErrCode.InvalidFormat,
                         "strict gate rejected unapproved proof axiom `" ++ ax ++ "`"
                     )
                 }
-                axi = step_inc(axi)
+                axi = tk.step_inc(axi)
             }
         }
-        CheckResult.verified(1)
+        tk.CheckResult.verified(1)
     }
 
     @deny(wildcard_match)
@@ -201,14 +202,14 @@ impl ReceiptAxiomAuditor {
         es List[LayerCoverageRecord],
         rv ReceiptVerdict,
         strict bool
-    ) CheckResult {
+    ) tk.CheckResult {
         let eps = match PropertyEndpoint.parse_list(pv) {
             Ok(xs) => xs
             Err(e) => {
-                return if e.code == DigestMismatch {
-                    CheckResult.tampered(e.detail)
+                return if e.code == tk.KernelErrCode.DigestMismatch {
+                    tk.CheckResult.tampered(e.detail)
                 } else {
-                    CheckResult.rejected(e.code, e.detail)
+                    tk.CheckResult.rejected(e.code, e.detail)
                 }
             }
         }
@@ -230,31 +231,31 @@ impl ReceiptAxiomAuditor {
                     LayerRole.ExportOnly | LayerRole.Unknown => {}
                 }
             }
-            ei = step_inc(ei)
+            ei = tk.step_inc(ei)
         }
         var pi = 0
         while pi < eps.len() {
             let p = eps[pi]
             if !p.is_proved() {
                 if rv == ReceiptVerdict.ProvedClean {
-                    return CheckResult.tampered("`PROVED_CLEAN` has unproved `" ++ p.root_id ++ "`")
+                    return tk.CheckResult.tampered("`PROVED_CLEAN` has unproved `" ++ p.root_id ++ "`")
                 }
                 if strict {
-                    return CheckResult.rejected(InvalidFormat, "strict gate rejected unproved `" ++ p.root_id ++ "`")
+                    return tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "strict gate rejected unproved `" ++ p.root_id ++ "`")
                 }
             } else {
-                let ep = p.endpoint_option() ?? return CheckResult.tampered("proved `" ++ p.root_id ++ "` missing endpoint")
+                let ep = p.endpoint_option() ?? return tk.CheckResult.tampered("proved `" ++ p.root_id ++ "` missing endpoint")
                 let ceil = match p.kind {
                     PropertyKind.FunctionalSpec | PropertyKind.Frame => max_fs
                     PropertyKind.Safety => max_sl
                 }
                 if ep.rank() > ceil {
-                    return CheckResult.tampered("`" ++ p.root_id ++ "` exceeds layer ceiling")
+                    return tk.CheckResult.tampered("`" ++ p.root_id ++ "` exceeds layer ceiling")
                 }
             }
-            pi = step_inc(pi)
+            pi = tk.step_inc(pi)
         }
-        CheckResult.verified(eps.len())
+        tk.CheckResult.verified(eps.len())
     }
 
     /// Validates cryptographically sealed proof-coverage stamps (`coverage_mode`,
@@ -265,84 +266,84 @@ impl ReceiptAxiomAuditor {
         root json.JsonValue,
         receipt_verdict ReceiptVerdict,
         strict bool
-    ) CheckResult {
+    ) tk.CheckResult {
         let has_mode = root.get("coverage_mode").is_some()
         let has_cert = root.get("full_coverage_certified").is_some()
         let has_auto = root.get("coverage_auto_proved").is_some()
         let has_ext = root.get("coverage_external_lean").is_some()
         let has_needs = root.get("coverage_needs_proof").is_some()
         if !has_mode && !has_cert && !has_auto && !has_ext && !has_needs {
-            return CheckResult.verified(0)
+            return tk.CheckResult.verified(0)
         }
-        let mode_val = root.get("coverage_mode") ?? return CheckResult.tampered(
+        let mode_val = root.get("coverage_mode") ?? return tk.CheckResult.tampered(
             "coverage stamp missing required `coverage_mode`"
         )
-        let mode_str = mode_val.as_str() ?? return CheckResult.rejected(
-            InvalidFormat,
+        let mode_str = mode_val.as_str() ?? return tk.CheckResult.rejected(
+            tk.KernelErrCode.InvalidFormat,
             "`coverage_mode` must be a string"
         )
-        let mode = ReceiptCoverageMode.parse(mode_str) ?? return CheckResult.rejected(
-            InvalidFormat,
+        let mode = ReceiptCoverageMode.parse(mode_str) ?? return tk.CheckResult.rejected(
+            tk.KernelErrCode.InvalidFormat,
             "invalid `coverage_mode` `" ++ mode_str ++ "`"
         )
-        let cert_val = root.get("full_coverage_certified") ?? return CheckResult.tampered(
+        let cert_val = root.get("full_coverage_certified") ?? return tk.CheckResult.tampered(
             "coverage stamp missing required `full_coverage_certified`"
         )
-        let cert = cert_val.as_bool() ?? return CheckResult.rejected(
-            InvalidFormat,
+        let cert = cert_val.as_bool() ?? return tk.CheckResult.rejected(
+            tk.KernelErrCode.InvalidFormat,
             "`full_coverage_certified` must be a boolean"
         )
         if cert != mode.is_full_certified() {
-            return CheckResult.tampered(
+            return tk.CheckResult.tampered(
                 "`full_coverage_certified` contradicts `coverage_mode` `" ++ mode.label() ++ "`"
             )
         }
         let auto_c = match get_opt_obligation_count(root, "coverage_auto_proved") {
             Ok(v) => v
-            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            Err(e) => { return tk.CheckResult.rejected(e.code, e.detail) }
         }
         let ext_c = match get_opt_obligation_count(root, "coverage_external_lean") {
             Ok(v) => v
-            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            Err(e) => { return tk.CheckResult.rejected(e.code, e.detail) }
         }
         let needs_c = match get_opt_obligation_count(root, "coverage_needs_proof") {
             Ok(v) => v
-            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+            Err(e) => { return tk.CheckResult.rejected(e.code, e.detail) }
         }
         match mode {
             ReceiptCoverageMode.FullCertified => {
                 if needs_c.raw() > 0 {
-                    return CheckResult.tampered("`FullCertified` contradicts `coverage_needs_proof` > 0")
+                    return tk.CheckResult.tampered("`FullCertified` contradicts `coverage_needs_proof` > 0")
                 }
                 if (has_auto || has_ext) && auto_c.raw() == 0 && ext_c.raw() == 0 {
-                    return CheckResult.tampered("`FullCertified` contradicts vacuous 0 covered functions")
+                    return tk.CheckResult.tampered("`FullCertified` contradicts vacuous 0 covered functions")
                 }
                 if receipt_verdict.is_failed() {
-                    return CheckResult.tampered("`FullCertified` contradicts `FAILED` verdict")
+                    return tk.CheckResult.tampered("`FullCertified` contradicts `FAILED` verdict")
                 }
             }
             ReceiptCoverageMode.PartialCoverage | ReceiptCoverageMode.Unproved => {
                 if receipt_verdict.claims_proved() {
-                    return CheckResult.tampered(
+                    return tk.CheckResult.tampered(
                         "opt-out `coverage_mode` `" ++ mode.label() ++ "` cannot claim proved verdict"
                     )
                 }
                 if strict {
-                    return CheckResult.rejected(
-                        InvalidFormat,
+                    return tk.CheckResult.rejected(
+                        tk.KernelErrCode.InvalidFormat,
                         "strict gate rejected opt-out `coverage_mode` `" ++ mode.label() ++ "` (full_coverage_certified=false)"
                     )
                 }
             }
         }
-        CheckResult.verified(1)
+        tk.CheckResult.verified(1)
     }
 }
 
 impl ReceiptCanonicalizer {
     /// Canonicalizes any `taut-receipt-v1` root (full Rust compiler schema when full
     /// telemetry fields are present; compact schema for minimal unit fixtures).
-    pure fn canon_outer_receipt(root json.JsonValue) Result[Text, KernelErr] {
+    pure fn canon_outer_receipt(root json.JsonValue) Result[Text, tk.KernelErr] {
         if ReceiptCanonicalizer.is_full_compiler_receipt(root) {
             ReceiptCanonicalizer.canon_full_outer_receipt(root)
         } else {

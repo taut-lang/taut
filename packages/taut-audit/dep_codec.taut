@@ -5,6 +5,7 @@
 import std.crypto
 import std.encoding.json
 import std.text
+import taut_kernel as tk
 
 pub record DepBundleCodec {
     pub strict bool
@@ -21,12 +22,12 @@ impl DepBundleCodec {
     pub pure fn audit_bundle(root json.JsonValue) AuditReport
         ensures result.total >= 0 && result.verified >= 0
     {
-        DepBundleCodec.audit_bundle_with_policy(root, DepAxiomPolicy.strict())
+        DepBundleCodec.audit_bundle_with_policy(root, tk.DepAxiomPolicy.strict())
     }
 
     /// Independently verifies domain-separated SHA-256 and replays every declaration
     /// under an explicit `DepAxiomPolicy` (`K5`).
-    pub pure fn audit_bundle_with_policy(root json.JsonValue, policy DepAxiomPolicy) AuditReport
+    pub pure fn audit_bundle_with_policy(root json.JsonValue, policy tk.DepAxiomPolicy) AuditReport
         ensures result.total >= 0 && result.verified >= 0
     {
         let fmt = root.get_str("format") ?? DEP_KERNEL_CERT_FORMAT
@@ -35,7 +36,7 @@ impl DepBundleCodec {
                 fmt,
                 0,
                 0,
-                CheckResult.rejected(InvalidFormat, "unsupported dep-kernel bundle format `" ++ fmt ++ "`")
+                tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "unsupported dep-kernel bundle format `" ++ fmt ++ "`")
             )
         }
         if fmt == CIC_FRAGMENT_FORMAT {
@@ -45,20 +46,20 @@ impl DepBundleCodec {
             fmt,
             0,
             0,
-            CheckResult.rejected(InvalidFormat, "dep-kernel bundle missing `decls`")
+            tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "dep-kernel bundle missing `decls`")
         )
         let bundle_sha = root.get_str("bundle_sha256") ?? return AuditReport.fail(
             fmt,
             0,
             0,
-            CheckResult.rejected(InvalidFormat, "dep-kernel bundle missing `bundle_sha256`")
+            tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "dep-kernel bundle missing `bundle_sha256`")
         )
         if !is_lower_hex_digest(bundle_sha) {
             return AuditReport.fail(
                 fmt,
                 0,
                 0,
-                CheckResult.tampered("dep-kernel `bundle_sha256` malformed")
+                tk.CheckResult.tampered("dep-kernel `bundle_sha256` malformed")
             )
         }
         let expected = ReceiptAuditor.compute_dep_bundle_sha256_for_format(fmt, decls_val)
@@ -67,14 +68,14 @@ impl DepBundleCodec {
                 fmt,
                 0,
                 0,
-                CheckResult.tampered("dep-kernel `bundle_sha256` mismatch (tampered)")
+                tk.CheckResult.tampered("dep-kernel `bundle_sha256` mismatch (tampered)")
             )
         }
         let decls = json_as_array(decls_val) ?? return AuditReport.fail(
             fmt,
             0,
             0,
-            CheckResult.rejected(InvalidFormat, "dep-kernel `decls` is not an array")
+            tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "dep-kernel `decls` is not an array")
         )
         let n = decls.len()
         if n == 0 {
@@ -82,11 +83,11 @@ impl DepBundleCodec {
                 fmt,
                 0,
                 0,
-                CheckResult.rejected(EmptyCertificate, "dep-kernel bundle has zero declarations")
+                tk.CheckResult.rejected(tk.KernelErrCode.EmptyCertificate, "dep-kernel bundle has zero declarations")
             )
         }
 
-        var kernel = DepKernel.new()
+        var kernel = tk.DepKernel.new()
         var verified = 0
         var i = 0
         while i < n {
@@ -97,43 +98,40 @@ impl DepBundleCodec {
                         fmt,
                         n,
                         v_nn,
-                        CheckResult.rejected(e.code, e.detail)
+                        tk.CheckResult.rejected(e.code, e.detail)
                     )
                 }
                 Ok(_) => {
-                    verified = step_inc(verified)
+                    verified = tk.step_inc(verified)
                 }
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         let v_fin = if verified >= 0 { verified } else { 0 }
         AuditReport.ok(fmt, n, v_fin)
     }
 
-    pub pure fn parse_level(inout kernel DepKernel, v json.JsonValue, depth int) Result[LevelId, KernelErr]
+    pub pure fn parse_level(inout kernel tk.DepKernel, v json.JsonValue, depth int) Result[tk.LevelId, tk.KernelErr]
         ensures match result {
         Ok(_) => depth <= 64
         Err(_) => true
     }
     {
         if depth > 64 {
-            return Err(KernelErr.new(InvalidFormat, "Level JSON nesting too deep"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Level JSON nesting too deep"))
         }
         match v.as_str() {
             Some(s) => {
                 if s == "Zero" {
                     return Ok(kernel.levels.zero())
                 }
-                return Err(KernelErr.new(InvalidFormat, "unknown Level string `" ++ s ++ "`"))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "unknown Level string `" ++ s ++ "`"))
             }
             None => {}
         }
         match v.get("Succ") {
             Some(inner) => {
-                let lv = match DepBundleCodec.parse_level(kernel, inner, step_inc(depth)) {
-                    Err(e) => { return Err(e) }
-                    Ok(id) => id
-                }
+                let lv = DepBundleCodec.parse_level(kernel, inner, tk.step_inc(depth))?
                 return Ok(kernel.levels.succ(lv))
             }
             None => {}
@@ -142,46 +140,46 @@ impl DepBundleCodec {
             Some(pv) => {
                 match pv.as_str() {
                     Some(name) => { return Ok(kernel.levels.param(name)) }
-                    None => { return Err(KernelErr.new(InvalidFormat, "Level.Param not string")) }
+                    None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Level.Param not string")) }
                 }
             }
             None => {}
         }
         match v.get("Max") {
             Some(mv) => {
-                let arr = match json_as_array(mv) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Level.Max not array")) } }
+                let arr = match json_as_array(mv) { Some(a) => a None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Level.Max not array")) } }
                 if arr.len() != 2 {
-                    return Err(KernelErr.new(InvalidFormat, "Level.Max length != 2"))
+                    return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Level.Max length != 2"))
                 }
-                let a = match DepBundleCodec.parse_level(kernel, arr[0], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
-                let b = match DepBundleCodec.parse_level(kernel, arr[1], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                let a = DepBundleCodec.parse_level(kernel, arr[0], tk.step_inc(depth))?
+                let b = DepBundleCodec.parse_level(kernel, arr[1], tk.step_inc(depth))?
                 return Ok(kernel.levels.mk_max(a, b))
             }
             None => {}
         }
         match v.get("IMax") {
             Some(iv) => {
-                let arr = match json_as_array(iv) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Level.IMax not array")) } }
+                let arr = match json_as_array(iv) { Some(a) => a None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Level.IMax not array")) } }
                 if arr.len() != 2 {
-                    return Err(KernelErr.new(InvalidFormat, "Level.IMax length != 2"))
+                    return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Level.IMax length != 2"))
                 }
-                let a = match DepBundleCodec.parse_level(kernel, arr[0], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
-                let b = match DepBundleCodec.parse_level(kernel, arr[1], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                let a = DepBundleCodec.parse_level(kernel, arr[0], tk.step_inc(depth))?
+                let b = DepBundleCodec.parse_level(kernel, arr[1], tk.step_inc(depth))?
                 return Ok(kernel.levels.mk_imax(a, b))
             }
             None => {}
         }
-        Err(KernelErr.new(InvalidFormat, "unrecognized Level JSON"))
+        Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "unrecognized Level JSON"))
     }
 
-    pub pure fn parse_term(inout kernel DepKernel, v json.JsonValue, depth int) Result[TermId, KernelErr]
+    pub pure fn parse_term(inout kernel tk.DepKernel, v json.JsonValue, depth int) Result[tk.TermId, tk.KernelErr]
         ensures match result {
         Ok(_) => depth <= 128
         Err(_) => true
     }
     {
         if depth > 128 {
-            return Err(KernelErr.new(InvalidFormat, "Term JSON nesting too deep"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Term JSON nesting too deep"))
         }
         match v.get("Sort") {
             Some(lv_j) => {
@@ -195,11 +193,11 @@ impl DepBundleCodec {
                 match bv.as_int() {
                     Some(idx) => {
                         if idx < 0 {
-                            return Err(KernelErr.new(InvalidFormat, "negative BVar index"))
+                            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "negative BVar index"))
                         }
                         return Ok(kernel.terms.mk_bvar(idx))
                     }
-                    None => { return Err(KernelErr.new(InvalidFormat, "BVar not int")) }
+                    None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "BVar not int")) }
                 }
             }
             None => {}
@@ -209,27 +207,27 @@ impl DepBundleCodec {
                 match fv.as_int() {
                     Some(id) => {
                         if id < 0 {
-                            return Err(KernelErr.new(InvalidFormat, "negative FVar id"))
+                            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "negative FVar id"))
                         }
-                        return Ok(kernel.terms.mk_fvar(FVarId.from(id)))
+                        return Ok(kernel.terms.mk_fvar(tk.FVarId.from(id)))
                     }
-                    None => { return Err(KernelErr.new(InvalidFormat, "FVar not int")) }
+                    None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "FVar not int")) }
                 }
             }
             None => {}
         }
         match v.get("Const") {
             Some(cv) => {
-                let arr = match json_as_array(cv) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Const not array")) } }
-                if arr.len() != 2 { return Err(KernelErr.new(InvalidFormat, "Const length != 2")) }
-                let name = match arr[0].as_str() { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Const name not str")) } }
-                let larr = match json_as_array(arr[1]) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Const levels not array")) } }
-                var lvs List[LevelId] = []
+                let arr = match json_as_array(cv) { Some(a) => a None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Const not array")) } }
+                if arr.len() != 2 { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Const length != 2")) }
+                let name = match arr[0].as_str() { Some(s) => s None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Const name not str")) } }
+                let larr = match json_as_array(arr[1]) { Some(a) => a None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Const levels not array")) } }
+                var lvs List[tk.LevelId] = []
                 var i = 0
                 while i < larr.len() {
                     let lv = match DepBundleCodec.parse_level(kernel, larr[i], 0) { Err(e) => { return Err(e) } Ok(id) => id }
                     lvs.push(lv)
-                    i = step_inc(i)
+                    i = tk.step_inc(i)
                 }
                 return Ok(kernel.terms.mk_const(name, lvs))
             }
@@ -237,141 +235,141 @@ impl DepBundleCodec {
         }
         match v.get("App") {
             Some(av) => {
-                let arr = match json_as_array(av) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "App not array")) } }
-                if arr.len() != 2 { return Err(KernelErr.new(InvalidFormat, "App length != 2")) }
-                let f = match DepBundleCodec.parse_term(kernel, arr[0], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
-                let a = match DepBundleCodec.parse_term(kernel, arr[1], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                let arr = match json_as_array(av) { Some(a) => a None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "App not array")) } }
+                if arr.len() != 2 { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "App length != 2")) }
+                let f = DepBundleCodec.parse_term(kernel, arr[0], tk.step_inc(depth))?
+                let a = DepBundleCodec.parse_term(kernel, arr[1], tk.step_inc(depth))?
                 return Ok(kernel.terms.mk_app(f, a))
             }
             None => {}
         }
         match v.get("Lam") {
             Some(lv) => {
-                let arr = match json_as_array(lv) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Lam not array")) } }
-                if arr.len() != 3 { return Err(KernelErr.new(InvalidFormat, "Lam length != 3")) }
-                let nm = match arr[0].as_str() { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Lam name not str")) } }
-                let ty = match DepBundleCodec.parse_term(kernel, arr[1], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
-                let bd = match DepBundleCodec.parse_term(kernel, arr[2], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                let arr = match json_as_array(lv) { Some(a) => a None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Lam not array")) } }
+                if arr.len() != 3 { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Lam length != 3")) }
+                let nm = match arr[0].as_str() { Some(s) => s None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Lam name not str")) } }
+                let ty = DepBundleCodec.parse_term(kernel, arr[1], tk.step_inc(depth))?
+                let bd = DepBundleCodec.parse_term(kernel, arr[2], tk.step_inc(depth))?
                 return Ok(kernel.terms.mk_lam(nm, ty, bd))
             }
             None => {}
         }
         match v.get("Pi") {
             Some(pv) => {
-                let arr = match json_as_array(pv) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Pi not array")) } }
-                if arr.len() != 3 { return Err(KernelErr.new(InvalidFormat, "Pi length != 3")) }
-                let nm = match arr[0].as_str() { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Pi name not str")) } }
-                let ty = match DepBundleCodec.parse_term(kernel, arr[1], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
-                let bd = match DepBundleCodec.parse_term(kernel, arr[2], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                let arr = match json_as_array(pv) { Some(a) => a None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Pi not array")) } }
+                if arr.len() != 3 { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Pi length != 3")) }
+                let nm = match arr[0].as_str() { Some(s) => s None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Pi name not str")) } }
+                let ty = DepBundleCodec.parse_term(kernel, arr[1], tk.step_inc(depth))?
+                let bd = DepBundleCodec.parse_term(kernel, arr[2], tk.step_inc(depth))?
                 return Ok(kernel.terms.mk_pi(nm, ty, bd))
             }
             None => {}
         }
         match v.get("Let") {
             Some(lv) => {
-                let arr = match json_as_array(lv) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "Let not array")) } }
-                if arr.len() != 4 { return Err(KernelErr.new(InvalidFormat, "Let length != 4")) }
-                let nm = match arr[0].as_str() { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Let name not str")) } }
-                let ty = match DepBundleCodec.parse_term(kernel, arr[1], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
-                let vl = match DepBundleCodec.parse_term(kernel, arr[2], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
-                let bd = match DepBundleCodec.parse_term(kernel, arr[3], step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                let arr = match json_as_array(lv) { Some(a) => a None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Let not array")) } }
+                if arr.len() != 4 { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Let length != 4")) }
+                let nm = match arr[0].as_str() { Some(s) => s None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Let name not str")) } }
+                let ty = DepBundleCodec.parse_term(kernel, arr[1], tk.step_inc(depth))?
+                let vl = DepBundleCodec.parse_term(kernel, arr[2], tk.step_inc(depth))?
+                let bd = DepBundleCodec.parse_term(kernel, arr[3], tk.step_inc(depth))?
                 return Ok(kernel.terms.mk_let(nm, ty, vl, bd))
             }
             None => {}
         }
         match v.get("Fix") {
             Some(fv) => {
-                let nm = match fv.get_str("name") { Some(s) => s None => { return Err(KernelErr.new(InvalidFormat, "Fix missing name")) } }
-                let ra = match fv.get_int("rec_arg") { Some(n) => n None => { return Err(KernelErr.new(InvalidFormat, "Fix missing rec_arg")) } }
-                if ra < 0 { return Err(KernelErr.new(InvalidFormat, "Fix negative rec_arg")) }
-                let ty_j = match fv.get("ty") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Fix missing ty")) } }
-                let bd_j = match fv.get("body") { Some(x) => x None => { return Err(KernelErr.new(InvalidFormat, "Fix missing body")) } }
-                let ty = match DepBundleCodec.parse_term(kernel, ty_j, step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
-                let bd = match DepBundleCodec.parse_term(kernel, bd_j, step_inc(depth)) { Err(e) => { return Err(e) } Ok(id) => id }
+                let nm = match fv.get_str("name") { Some(s) => s None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Fix missing name")) } }
+                let ra = match fv.get_int("rec_arg") { Some(n) => n None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Fix missing rec_arg")) } }
+                if ra < 0 { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Fix negative rec_arg")) }
+                let ty_j = match fv.get("ty") { Some(x) => x None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Fix missing ty")) } }
+                let bd_j = match fv.get("body") { Some(x) => x None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Fix missing body")) } }
+                let ty = DepBundleCodec.parse_term(kernel, ty_j, tk.step_inc(depth))?
+                let bd = DepBundleCodec.parse_term(kernel, bd_j, tk.step_inc(depth))?
                 return Ok(kernel.terms.mk_fix(nm, ra, ty, bd))
             }
             None => {}
         }
-        Err(KernelErr.new(InvalidFormat, "unrecognized Term JSON"))
+        Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "unrecognized Term JSON"))
     }
 
-    pure fn parse_str_list(obj json.JsonValue, key Text) Result[List[Text], KernelErr] {
-        let arr_v = match obj.get(key) { Some(v) => v None => { return Err(KernelErr.new(InvalidFormat, "missing `" ++ key ++ "`")) } }
-        let arr = match json_as_array(arr_v) { Some(a) => a None => { return Err(KernelErr.new(InvalidFormat, "`" ++ key ++ "` not array")) } }
+    pure fn parse_str_list(obj json.JsonValue, key Text) Result[List[Text], tk.KernelErr] {
+        let arr_v = match obj.get(key) { Some(v) => v None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "missing `" ++ key ++ "`")) } }
+        let arr = match json_as_array(arr_v) { Some(a) => a None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`" ++ key ++ "` not array")) } }
         var out List[Text] = []
         var i = 0
         while i < arr.len() {
             match arr[i].as_str() {
                 Some(s) => out.push(s)
-                None => { return Err(KernelErr.new(InvalidFormat, "`" ++ key ++ "` item not string")) }
+                None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`" ++ key ++ "` item not string")) }
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         Ok(out)
     }
 
-    pub pure fn replay_decl(inout kernel DepKernel, decl json.JsonValue) Result[bool, KernelErr]
+    pub pure fn replay_decl(inout kernel tk.DepKernel, decl json.JsonValue) Result[bool, tk.KernelErr]
         ensures match result {
         Ok(_) => kernel.entries.len() >= 1
         Err(_) => true
     }
     {
-        discard DepBundleCodec.replay_decl_with_policy(kernel, decl, DepAxiomPolicy.strict())?
+        discard DepBundleCodec.replay_decl_with_policy(kernel, decl, tk.DepAxiomPolicy.strict())?
         if kernel.entries.len() == 0 {
-            return Err(KernelErr.new(KernelErrCode.InvalidInput, "decl entry missing"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidInput, "decl entry missing"))
         }
         Ok(true)
     }
 
     pub pure fn replay_decl_with_policy(
-        inout kernel DepKernel,
+        inout kernel tk.DepKernel,
         decl json.JsonValue,
-        policy DepAxiomPolicy
-    ) Result[bool, KernelErr]
+        policy tk.DepAxiomPolicy
+    ) Result[bool, tk.KernelErr]
         ensures match result {
         Ok(_) => kernel.entries.len() >= 1
         Err(_) => true
     }
     {
         if !json_is_object(decl) {
-            return Err(KernelErr.new(InvalidFormat, "KernelDecl must be a JSON object"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "KernelDecl must be a JSON object"))
         }
         match decl.get("Inductive") {
             Some(ind) => {
-                let name = ind.get_str("name") ?? return Err(KernelErr.new(InvalidFormat, "Inductive missing name"))
+                let name = ind.get_str("name") ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Inductive missing name"))
                 let lps = DepBundleCodec.parse_str_list(ind, "level_params")?
                 let num_params = match ind.get_int("num_params") {
                     Some(n) => {
                         if n < 0 {
-                            return Err(KernelErr.new(InvalidFormat, "Inductive negative num_params"))
+                            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Inductive negative num_params"))
                         }
                         n
                     }
                     None => {
-                        return Err(KernelErr.new(InvalidFormat, "Inductive missing num_params"))
+                        return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Inductive missing num_params"))
                     }
                 }
                 if num_params < 0 {
-                    return Err(KernelErr.new(InvalidFormat, "Inductive negative num_params"))
+                    return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Inductive negative num_params"))
                 }
-                let ty_j = ind.get("ty") ?? return Err(KernelErr.new(InvalidFormat, "Inductive missing ty"))
+                let ty_j = ind.get("ty") ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Inductive missing ty"))
                 let ty = DepBundleCodec.parse_term(kernel, ty_j, 0)?
-                let ctors_v = ind.get("ctors") ?? return Err(KernelErr.new(InvalidFormat, "Inductive missing ctors"))
-                let ctors_arr = json_as_array(ctors_v) ?? return Err(KernelErr.new(InvalidFormat, "Inductive ctors not array"))
-                var ctors List[DepCtorInput] = []
+                let ctors_v = ind.get("ctors") ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Inductive missing ctors"))
+                let ctors_arr = json_as_array(ctors_v) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Inductive ctors not array"))
+                var ctors List[tk.DepCtorInput] = []
                 var i = 0
                 while i < ctors_arr.len() {
                     let cj = ctors_arr[i]
-                    let cn = cj.get_str("name") ?? return Err(KernelErr.new(InvalidFormat, "Ctor missing name"))
-                    let cty_j = cj.get("ty") ?? return Err(KernelErr.new(InvalidFormat, "Ctor missing ty"))
+                    let cn = cj.get_str("name") ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Ctor missing name"))
+                    let cty_j = cj.get("ty") ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Ctor missing ty"))
                     let cty = DepBundleCodec.parse_term(kernel, cty_j, 0)?
-                    ctors.push(DepCtorInput.new(cn, cty))
-                    i = step_inc(i)
+                    ctors.push(tk.DepCtorInput.new(cn, cty))
+                    i = tk.step_inc(i)
                 }
-                let ind_in = DepIndInput.new(name, lps, num_params, ty, ctors)
-                discard DepIndVerifier.add_inductive(kernel, ind_in)?
+                let ind_in = tk.DepIndInput.new(name, lps, num_params, ty, ctors)
+                discard tk.DepIndVerifier.add_inductive(kernel, ind_in)?
                 if kernel.entries.len() == 0 {
-                    return Err(KernelErr.new(KernelErrCode.InvalidInput, "inductive entry missing"))
+                    return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidInput, "inductive entry missing"))
                 }
                 return Ok(true)
             }
@@ -379,16 +377,16 @@ impl DepBundleCodec {
         }
         match decl.get("Def") {
             Some(def) => {
-                let name = def.get_str("name") ?? return Err(KernelErr.new(InvalidFormat, "Def missing name"))
+                let name = def.get_str("name") ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Def missing name"))
                 let lps = DepBundleCodec.parse_str_list(def, "level_params")?
-                let ty_j = def.get("ty") ?? return Err(KernelErr.new(InvalidFormat, "Def missing ty"))
-                let val_j = def.get("val") ?? return Err(KernelErr.new(InvalidFormat, "Def missing val"))
+                let ty_j = def.get("ty") ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Def missing ty"))
+                let val_j = def.get("val") ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Def missing val"))
                 let is_thm = def.get_bool("is_theorem") ?? false
                 let ty = DepBundleCodec.parse_term(kernel, ty_j, 0)?
                 let val = DepBundleCodec.parse_term(kernel, val_j, 0)?
-                discard kernel.add_def(DepDefInput.new(name, lps, ty, val, is_thm))?
+                discard kernel.add_def(tk.DepDefInput.new(name, lps, ty, val, is_thm))?
                 if kernel.entries.len() == 0 {
-                    return Err(KernelErr.new(KernelErrCode.InvalidInput, "def entry missing"))
+                    return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidInput, "def entry missing"))
                 }
                 return Ok(true)
             }
@@ -396,58 +394,58 @@ impl DepBundleCodec {
         }
         match decl.get("Axiom") {
             Some(ax) => {
-                let name = ax.get_str("name") ?? return Err(KernelErr.new(InvalidFormat, "Axiom missing name"))
+                let name = ax.get_str("name") ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Axiom missing name"))
                 let lps = DepBundleCodec.parse_str_list(ax, "level_params")?
-                let ty_j = ax.get("ty") ?? return Err(KernelErr.new(InvalidFormat, "Axiom missing ty"))
+                let ty_j = ax.get("ty") ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Axiom missing ty"))
                 let ty = DepBundleCodec.parse_term(kernel, ty_j, 0)?
                 discard kernel.add_axiom_with_policy(name, lps, ty, policy)?
                 if kernel.entries.len() == 0 {
-                    return Err(KernelErr.new(KernelErrCode.InvalidInput, "axiom entry missing"))
+                    return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidInput, "axiom entry missing"))
                 }
                 return Ok(true)
             }
             None => {}
         }
-        Err(KernelErr.new(InvalidFormat, "unrecognized KernelDecl variant"))
+        Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "unrecognized KernelDecl variant"))
     }
 
     // =========================================================================
     // Canonical `taut-dep-kernel-cert-v1` Serializers & Offline Bundle Builders
     // =========================================================================
 
-    pure fn encode_level(levels LevelArena, id LevelId, depth int) json.JsonValue {
+    pure fn encode_level(levels tk.LevelArena, id tk.LevelId, depth int) json.JsonValue {
         if depth > 64 {
             return json.JStr("Zero")
         }
         let nd = levels.node(id)
         match nd.tag {
-            Zero => json.JStr("Zero")
-            Param => json.JsonValue.object().set("Param", json.JStr(nd.name))
-            Succ => json.JsonValue.object().set("Succ", DepBundleCodec.encode_level(levels, nd.a, step_inc(depth)))
-            Max => json.JsonValue.object().set(
+            tk.LevelTag.Zero => json.JStr("Zero")
+            tk.LevelTag.Param => json.JsonValue.object().set("Param", json.JStr(nd.name))
+            tk.LevelTag.Succ => json.JsonValue.object().set("Succ", DepBundleCodec.encode_level(levels, nd.a, tk.step_inc(depth)))
+            tk.LevelTag.Max => json.JsonValue.object().set(
                 "Max",
                 json.JArr([
-                        DepBundleCodec.encode_level(levels, nd.a, step_inc(depth)),
-                        DepBundleCodec.encode_level(levels, nd.b, step_inc(depth)),
+                        DepBundleCodec.encode_level(levels, nd.a, tk.step_inc(depth)),
+                        DepBundleCodec.encode_level(levels, nd.b, tk.step_inc(depth)),
                 ])
             )
-            IMax => json.JsonValue.object().set(
+            tk.LevelTag.IMax => json.JsonValue.object().set(
                 "IMax",
                 json.JArr([
-                        DepBundleCodec.encode_level(levels, nd.a, step_inc(depth)),
-                        DepBundleCodec.encode_level(levels, nd.b, step_inc(depth)),
+                        DepBundleCodec.encode_level(levels, nd.a, tk.step_inc(depth)),
+                        DepBundleCodec.encode_level(levels, nd.b, tk.step_inc(depth)),
                 ])
             )
         }
     }
 
-    pure fn encode_level_list(levels LevelArena, lvs List[LevelId]) json.JsonValue {
+    pure fn encode_level_list(levels tk.LevelArena, lvs List[tk.LevelId]) json.JsonValue {
         var out List[json.JsonValue] = []
         let n = lvs.len()
         var i = 0
         while i < n {
             out.push(DepBundleCodec.encode_level(levels, lvs[i], 0))
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         json.JArr(out)
     }
@@ -458,68 +456,68 @@ impl DepBundleCodec {
         var i = 0
         while i < n {
             out.push(json.JStr(xs[i]))
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         json.JArr(out)
     }
 
-    pure fn encode_term(levels LevelArena, terms TermArena, id TermId, depth int) json.JsonValue {
+    pure fn encode_term(levels tk.LevelArena, terms tk.TermArena, id tk.TermId, depth int) json.JsonValue {
         if depth > 128 {
             return json.JsonValue.object().set("Sort", json.JStr("Zero"))
         }
         let nd = terms.node(id)
         match nd.tag {
-            Sort => json.JsonValue.object().set("Sort", DepBundleCodec.encode_level(levels, nd.level, 0))
-            BVar => json.JsonValue.object().set("BVar", json.JInt(nd.idx))
-            FVar => json.JsonValue.object().set("FVar", json.JInt(nd.idx))
-            Const | Ind | Ctor | Rec => json.JsonValue.object().set(
+            tk.TermTag.Sort => json.JsonValue.object().set("Sort", DepBundleCodec.encode_level(levels, nd.level, 0))
+            tk.TermTag.BVar => json.JsonValue.object().set("BVar", json.JInt(nd.idx))
+            tk.TermTag.FVar => json.JsonValue.object().set("FVar", json.JInt(nd.idx))
+            tk.TermTag.Const | tk.TermTag.Ind | tk.TermTag.Ctor | tk.TermTag.Rec => json.JsonValue.object().set(
                 "Const",
                 json.JArr([json.JStr(nd.name), DepBundleCodec.encode_level_list(levels, nd.levels)])
             )
-            App => json.JsonValue.object().set(
+            tk.TermTag.App => json.JsonValue.object().set(
                 "App",
                 json.JArr([
-                        DepBundleCodec.encode_term(levels, terms, nd.t0, step_inc(depth)),
-                        DepBundleCodec.encode_term(levels, terms, nd.t1, step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t0, tk.step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t1, tk.step_inc(depth)),
                 ])
             )
-            Lam => json.JsonValue.object().set(
+            tk.TermTag.Lam => json.JsonValue.object().set(
                 "Lam",
                 json.JArr([
                         json.JStr(nd.name),
-                        DepBundleCodec.encode_term(levels, terms, nd.t0, step_inc(depth)),
-                        DepBundleCodec.encode_term(levels, terms, nd.t1, step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t0, tk.step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t1, tk.step_inc(depth)),
                 ])
             )
-            Pi => json.JsonValue.object().set(
+            tk.TermTag.Pi => json.JsonValue.object().set(
                 "Pi",
                 json.JArr([
                         json.JStr(nd.name),
-                        DepBundleCodec.encode_term(levels, terms, nd.t0, step_inc(depth)),
-                        DepBundleCodec.encode_term(levels, terms, nd.t1, step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t0, tk.step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t1, tk.step_inc(depth)),
                 ])
             )
-            Let => json.JsonValue.object().set(
+            tk.TermTag.Let => json.JsonValue.object().set(
                 "Let",
                 json.JArr([
                         json.JStr(nd.name),
-                        DepBundleCodec.encode_term(levels, terms, nd.t0, step_inc(depth)),
-                        DepBundleCodec.encode_term(levels, terms, nd.t1, step_inc(depth)),
-                        DepBundleCodec.encode_term(levels, terms, nd.t2, step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t0, tk.step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t1, tk.step_inc(depth)),
+                        DepBundleCodec.encode_term(levels, terms, nd.t2, tk.step_inc(depth)),
                 ])
             )
-            Fix => json.JsonValue.object().set(
+            tk.TermTag.Fix => json.JsonValue.object().set(
                 "Fix",
                 json.JsonValue.object()
                 .set("name", json.JStr(nd.name))
                 .set("rec_arg", json.JInt(nd.idx))
-                .set("ty", DepBundleCodec.encode_term(levels, terms, nd.t0, step_inc(depth)))
-                .set("body", DepBundleCodec.encode_term(levels, terms, nd.t1, step_inc(depth)))
+                .set("ty", DepBundleCodec.encode_term(levels, terms, nd.t0, tk.step_inc(depth)))
+                .set("body", DepBundleCodec.encode_term(levels, terms, nd.t1, tk.step_inc(depth)))
             )
         }
     }
 
-    pure fn encode_ctors_list(levels LevelArena, terms TermArena, ctors List[DepCtorInput]) json.JsonValue {
+    pure fn encode_ctors_list(levels tk.LevelArena, terms tk.TermArena, ctors List[tk.DepCtorInput]) json.JsonValue {
         var ctors_j List[json.JsonValue] = []
         let n = ctors.len()
         var i = 0
@@ -530,12 +528,12 @@ impl DepBundleCodec {
                 .set("name", json.JStr(c.name))
                 .set("ty", DepBundleCodec.encode_term(levels, terms, c.ty, 0))
             )
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         json.JArr(ctors_j)
     }
 
-    pub pure fn encode_inductive(levels LevelArena, terms TermArena, decl DepIndInput) json.JsonValue {
+    pub pure fn encode_inductive(levels tk.LevelArena, terms tk.TermArena, decl tk.DepIndInput) json.JsonValue {
         let body = json.JsonValue.object()
         .set("name", json.JStr(decl.name))
         .set("level_params", DepBundleCodec.encode_str_list(decl.level_params))
@@ -545,7 +543,7 @@ impl DepBundleCodec {
         json.JsonValue.object().set("Inductive", body)
     }
 
-    pub pure fn encode_def(levels LevelArena, terms TermArena, decl DepDefInput) json.JsonValue {
+    pub pure fn encode_def(levels tk.LevelArena, terms tk.TermArena, decl tk.DepDefInput) json.JsonValue {
         let body = json.JsonValue.object()
         .set("name", json.JStr(decl.name))
         .set("level_params", DepBundleCodec.encode_str_list(decl.level_params))
@@ -556,11 +554,11 @@ impl DepBundleCodec {
     }
 
     pub pure fn encode_axiom(
-        levels LevelArena,
-        terms TermArena,
+        levels tk.LevelArena,
+        terms tk.TermArena,
         name Text,
         level_params List[Text],
-        ty TermId
+        ty tk.TermId
     ) json.JsonValue {
         let body = json.JsonValue.object()
         .set("name", json.JStr(name))
@@ -570,26 +568,26 @@ impl DepBundleCodec {
     }
 
     /// Extracts all declared `Axiom` names from a serialized `taut-dep-kernel-cert-v1` bundle.
-    pub pure fn collect_bundle_axioms(bundle_json Text) Result[List[Text], KernelErr]
+    pub pure fn collect_bundle_axioms(bundle_json Text) Result[List[Text], tk.KernelErr]
         ensures match result {
         Ok(_) => bundle_json.len() > 0
         Err(_) => true
     }
     {
         if bundle_json.len() == 0 {
-            return Err(KernelErr.new(InvalidFormat, "empty dep-kernel bundle JSON"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "empty dep-kernel bundle JSON"))
         }
         let root = match json.JsonValue.parse(bundle_json) {
             Ok(v) => v
-            Err(_) => { return Err(KernelErr.new(InvalidFormat, "invalid JSON in dep-kernel bundle")) }
+            Err(_) => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "invalid JSON in dep-kernel bundle")) }
         }
         let decls_val = match root.get("decls") {
             Some(v) => v
-            None => { return Err(KernelErr.new(InvalidFormat, "dep-kernel bundle missing `decls`")) }
+            None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "dep-kernel bundle missing `decls`")) }
         }
         let arr = match json_as_array(decls_val) {
             Some(a) => a
-            None => { return Err(KernelErr.new(InvalidFormat, "dep-kernel `decls` is not an array")) }
+            None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "dep-kernel `decls` is not an array")) }
         }
         var out List[Text] = []
         var i = 0
@@ -597,13 +595,13 @@ impl DepBundleCodec {
             match arr[i].get("Axiom") {
                 Some(ax) => {
                     let nm = ax.get_str("name") ?? ""
-                    if nm.len() > 0 && !text_list_contains(out, nm) {
+                    if nm.len() > 0 && !audit_text_list_contains(out, nm) {
                         out.push(nm)
                     }
                 }
                 None => {}
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         Ok(out)
     }
@@ -636,26 +634,26 @@ impl DepBundleCodec {
 
     /// Removes the named declaration from a `taut-dep-kernel-cert-v1` bundle and re-seals SHA-256
     /// so offline replay tests can verify dependency removal invalidates replay of recorded certificates.
-    pub pure fn remove_decl_and_reseal(bundle_json Text, target_name Text) Result[Text, KernelErr]
+    pub pure fn remove_decl_and_reseal(bundle_json Text, target_name Text) Result[Text, tk.KernelErr]
         ensures match result {
         Ok(_) => target_name.len() > 0 && bundle_json.len() > 0
         Err(_) => true
     }
     {
         if target_name.len() == 0 || bundle_json.len() == 0 {
-            return Err(KernelErr.new(InvalidFormat, "empty bundle_json or target_name"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "empty bundle_json or target_name"))
         }
         let root = match json.JsonValue.parse(bundle_json) {
             Ok(v) => v
-            Err(_) => { return Err(KernelErr.new(InvalidFormat, "invalid JSON in dep-kernel bundle")) }
+            Err(_) => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "invalid JSON in dep-kernel bundle")) }
         }
         let decls_val = match root.get("decls") {
             Some(v) => v
-            None => { return Err(KernelErr.new(InvalidFormat, "dep-kernel bundle missing `decls`")) }
+            None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "dep-kernel bundle missing `decls`")) }
         }
         let arr = match json_as_array(decls_val) {
             Some(a) => a
-            None => { return Err(KernelErr.new(InvalidFormat, "dep-kernel `decls` is not an array")) }
+            None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "dep-kernel `decls` is not an array")) }
         }
         var kept List[json.JsonValue] = []
         var removed = false
@@ -667,10 +665,10 @@ impl DepBundleCodec {
             } else {
                 kept.push(arr[i])
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         if !removed {
-            return Err(KernelErr.new(UnknownConst, "declaration `" ++ target_name ++ "` not found in bundle"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.UnknownConst, "declaration `" ++ target_name ++ "` not found in bundle"))
         }
         Ok(DepBundleCodec.build_sealed_bundle(kept).stringify())
     }
@@ -683,7 +681,7 @@ impl DepBundleCodec {
             Some(cv) => match json_as_array(cv) {
                 Some(arr) => if arr.len() >= 1 {
                     match arr[0].as_str() {
-                        Some(nm) => if nm.len() > 0 && !text_list_contains(out, nm) {
+                        Some(nm) => if nm.len() > 0 && !audit_text_list_contains(out, nm) {
                             out.push(nm)
                         }
                         None => {}
@@ -696,8 +694,8 @@ impl DepBundleCodec {
         match v.get("App") {
             Some(av) => match json_as_array(av) {
                 Some(arr) => if arr.len() == 2 {
-                    DepBundleCodec.collect_term_const_refs(arr[0], out, step_inc(depth))
-                    DepBundleCodec.collect_term_const_refs(arr[1], out, step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[0], out, tk.step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[1], out, tk.step_inc(depth))
                 }
                 None => {}
             }
@@ -706,8 +704,8 @@ impl DepBundleCodec {
         match v.get("Lam") {
             Some(lv) => match json_as_array(lv) {
                 Some(arr) => if arr.len() == 3 {
-                    DepBundleCodec.collect_term_const_refs(arr[1], out, step_inc(depth))
-                    DepBundleCodec.collect_term_const_refs(arr[2], out, step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[1], out, tk.step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[2], out, tk.step_inc(depth))
                 }
                 None => {}
             }
@@ -716,8 +714,8 @@ impl DepBundleCodec {
         match v.get("Pi") {
             Some(pv) => match json_as_array(pv) {
                 Some(arr) => if arr.len() == 3 {
-                    DepBundleCodec.collect_term_const_refs(arr[1], out, step_inc(depth))
-                    DepBundleCodec.collect_term_const_refs(arr[2], out, step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[1], out, tk.step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[2], out, tk.step_inc(depth))
                 }
                 None => {}
             }
@@ -726,9 +724,9 @@ impl DepBundleCodec {
         match v.get("Let") {
             Some(lv) => match json_as_array(lv) {
                 Some(arr) => if arr.len() == 4 {
-                    DepBundleCodec.collect_term_const_refs(arr[1], out, step_inc(depth))
-                    DepBundleCodec.collect_term_const_refs(arr[2], out, step_inc(depth))
-                    DepBundleCodec.collect_term_const_refs(arr[3], out, step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[1], out, tk.step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[2], out, tk.step_inc(depth))
+                    DepBundleCodec.collect_term_const_refs(arr[3], out, tk.step_inc(depth))
                 }
                 None => {}
             }
@@ -737,11 +735,11 @@ impl DepBundleCodec {
         match v.get("Fix") {
             Some(fv) => {
                 match fv.get("ty") {
-                    Some(tj) => DepBundleCodec.collect_term_const_refs(tj, out, step_inc(depth))
+                    Some(tj) => DepBundleCodec.collect_term_const_refs(tj, out, tk.step_inc(depth))
                     None => {}
                 }
                 match fv.get("body") {
-                    Some(bj) => DepBundleCodec.collect_term_const_refs(bj, out, step_inc(depth))
+                    Some(bj) => DepBundleCodec.collect_term_const_refs(bj, out, tk.step_inc(depth))
                     None => {}
                 }
             }
@@ -770,20 +768,20 @@ impl DepBundleCodec {
                 base.format,
                 base.total,
                 0,
-                CheckResult.rejected(InvalidFormat, "target declaration name cannot be empty")
+                tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "target declaration name cannot be empty")
             )
         }
         let decls_val = root.get("decls") ?? return AuditReport.fail(
             base.format,
             base.total,
             0,
-            CheckResult.rejected(InvalidFormat, "dep-kernel bundle missing `decls`")
+            tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "dep-kernel bundle missing `decls`")
         )
         let decls = json_as_array(decls_val) ?? return AuditReport.fail(
             base.format,
             base.total,
             0,
-            CheckResult.rejected(InvalidFormat, "dep-kernel `decls` is not an array")
+            tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "dep-kernel `decls` is not an array")
         )
         var prior_decls List[Text] = []
         var found_target = false
@@ -800,7 +798,7 @@ impl DepBundleCodec {
                                 base.format,
                                 base.total,
                                 0,
-                                CheckResult.rejected(InvalidFormat, "bound target `" ++ target_decl ++ "` is not a theorem Def")
+                                tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "bound target `" ++ target_decl ++ "` is not a theorem Def")
                             )
                         }
                         match df.get("val") {
@@ -815,44 +813,44 @@ impl DepBundleCodec {
                             base.format,
                             base.total,
                             0,
-                            CheckResult.rejected(InvalidFormat, "bound target `" ++ target_decl ++ "` is not a Def")
+                            tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "bound target `" ++ target_decl ++ "` is not a Def")
                         )
                     }
                 }
             }
-            if dn.len() > 0 && !text_list_contains(prior_decls, dn) {
+            if dn.len() > 0 && !audit_text_list_contains(prior_decls, dn) {
                 prior_decls.push(dn)
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         if !found_target {
             return AuditReport.fail(
                 base.format,
                 base.total,
                 0,
-                CheckResult.rejected(UnknownConst, "bound theorem `" ++ target_decl ++ "` missing from replayed bundle")
+                tk.CheckResult.rejected(tk.KernelErrCode.UnknownConst, "bound theorem `" ++ target_decl ++ "` missing from replayed bundle")
             )
         }
         var di = 0
         while di < expected_deps.len() {
             let dep = expected_deps[di]
-            if !text_list_contains(prior_decls, dep) {
+            if !audit_text_list_contains(prior_decls, dep) {
                 return AuditReport.fail(
                     base.format,
                     base.total,
                     0,
-                    CheckResult.rejected(UnknownConst, "bound dependency `" ++ dep ++ "` not declared before `" ++ target_decl ++ "`")
+                    tk.CheckResult.rejected(tk.KernelErrCode.UnknownConst, "bound dependency `" ++ dep ++ "` not declared before `" ++ target_decl ++ "`")
                 )
             }
-            if !text_list_contains(val_refs, dep) {
+            if !audit_text_list_contains(val_refs, dep) {
                 return AuditReport.fail(
                     base.format,
                     base.total,
                     0,
-                    CheckResult.rejected(UnknownConst, "bound dependency `" ++ dep ++ "` not referenced by proof term of `" ++ target_decl ++ "`")
+                    tk.CheckResult.rejected(tk.KernelErrCode.UnknownConst, "bound dependency `" ++ dep ++ "` not referenced by proof term of `" ++ target_decl ++ "`")
                 )
             }
-            di = step_inc(di)
+            di = tk.step_inc(di)
         }
         base
     }

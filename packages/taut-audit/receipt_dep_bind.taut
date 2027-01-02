@@ -6,6 +6,7 @@
 import std.crypto
 import std.encoding.json
 import std.text
+import taut_kernel as tk
 
 pub record ReceiptDepBindAuditor {
     pub strict bool
@@ -19,9 +20,9 @@ impl ReceiptDepBindAuditor {
     /// Canonicalizes `dep_kernel_bindings` in deterministic `serde_json` field order,
     /// rejecting empty `declaration`/`goal`, malformed 64-hex `bundle_sha256`, non-positive
     /// `decl_count`, or duplicate declarations.
-    pure fn canon_dep_kernel_bindings(val json.JsonValue) Result[Text, KernelErr] {
+    pure fn canon_dep_kernel_bindings(val json.JsonValue) Result[Text, tk.KernelErr] {
         let arr = json_as_array_strict(val) ?? return Err(
-            KernelErr.new(InvalidFormat, "`dep_kernel_bindings` must be an array")
+            tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`dep_kernel_bindings` must be an array")
         )
         var b = text.TextBuilder.new()
         b.push_byte(91)
@@ -33,28 +34,28 @@ impl ReceiptDepBindAuditor {
             if i > 0 { b.push_byte(44) }
             let e = arr[i]
             if !json_is_object(e) {
-                return Err(KernelErr.new(InvalidFormat, "`dep_kernel_bindings` entry must be an object"))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`dep_kernel_bindings` entry must be an object"))
             }
             let decl_nm = canon_req_str(e, "declaration")?
             if is_blank_text(decl_nm) {
-                return Err(KernelErr.new(DigestMismatch, "`dep_kernel_bindings` entry has empty `declaration`"))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.DigestMismatch, "`dep_kernel_bindings` entry has empty `declaration`"))
             }
-            if text_list_contains(seen_decls, decl_nm) {
-                return Err(KernelErr.new(DigestMismatch, "duplicate `dep_kernel_bindings` declaration `" ++ decl_nm ++ "`"))
+            if audit_text_list_contains(seen_decls, decl_nm) {
+                return Err(tk.KernelErr.new(tk.KernelErrCode.DigestMismatch, "duplicate `dep_kernel_bindings` declaration `" ++ decl_nm ++ "`"))
             }
             seen_decls.push(decl_nm)
             let goal_str = canon_req_str(e, "goal")?
             if is_blank_text(goal_str) {
-                return Err(KernelErr.new(DigestMismatch, "`dep_kernel_bindings` entry has empty `goal`"))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.DigestMismatch, "`dep_kernel_bindings` entry has empty `goal`"))
             }
             let deps = canon_req_str_list(e, "used_deps")?
             let bsha = canon_req_str(e, "bundle_sha256")?
             if !is_lower_hex_digest(bsha) {
-                return Err(KernelErr.new(DigestMismatch, "`dep_kernel_bindings` entry has malformed `bundle_sha256`"))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.DigestMismatch, "`dep_kernel_bindings` entry has malformed `bundle_sha256`"))
             }
             let dcnt = get_req_obligation_count(e, "decl_count")?
             if dcnt.raw() <= 0 {
-                return Err(KernelErr.new(DigestMismatch, "`dep_kernel_bindings` entry requires `decl_count` >= 1"))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.DigestMismatch, "`dep_kernel_bindings` entry requires `decl_count` >= 1"))
             }
             b.push_byte(123)
             serde_push_key(b, "declaration", true)
@@ -68,12 +69,12 @@ impl ReceiptDepBindAuditor {
             serde_push_key(b, "decl_count", false)
             b.push_int(dcnt.raw())
             b.push_byte(125)
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         b.push_byte(93)
         let out = b.finish()
         if out.len() < 2 {
-            return Err(KernelErr.new(InvalidFormat, "malformed canonical `dep_kernel_bindings`"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "malformed canonical `dep_kernel_bindings`"))
         }
         Ok(out)
     }
@@ -101,17 +102,17 @@ impl ReceiptDepBindAuditor {
     }
 
     /// Verifies bidirectional `dep_kernel_bindings` and `lean_pkg_bindings` seals fail-closed.
-    pub pure fn verify_dep_bindings_seal(root json.JsonValue) CheckResult
+    pub pure fn verify_dep_bindings_seal(root json.JsonValue) tk.CheckResult
         ensures result.checks >= 0
     {
         var total_checks = 0
         var db_sha_opt Option[Text] = None
         match root.get("dep_kernel_bindings_sha256") {
             Some(v) => {
-                let s = v.as_str() ?? return CheckResult.rejected(InvalidFormat, "`dep_kernel_bindings_sha256` must be string")
+                let s = v.as_str() ?? return tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "`dep_kernel_bindings_sha256` must be string")
                 if s.len() > 0 {
                     if !is_lower_hex_digest(s) {
-                        return CheckResult.tampered("malformed `dep_kernel_bindings_sha256` digest")
+                        return tk.CheckResult.tampered("malformed `dep_kernel_bindings_sha256` digest")
                     }
                     db_sha_opt = Some(s)
                 }
@@ -121,34 +122,34 @@ impl ReceiptDepBindAuditor {
         match root.get("dep_kernel_bindings") {
             None => {
                 if db_sha_opt.is_some() {
-                    return CheckResult.tampered("`dep_kernel_bindings_sha256` present without `dep_kernel_bindings`")
+                    return tk.CheckResult.tampered("`dep_kernel_bindings_sha256` present without `dep_kernel_bindings`")
                 }
             }
             Some(dv) => {
-                let arr = json_as_array_strict(dv) ?? return CheckResult.rejected(
-                    InvalidFormat,
+                let arr = json_as_array_strict(dv) ?? return tk.CheckResult.rejected(
+                    tk.KernelErrCode.InvalidFormat,
                     "`dep_kernel_bindings` must be an array"
                 )
                 if arr.len() == 0 {
                     if db_sha_opt.is_some() {
-                        return CheckResult.tampered("`dep_kernel_bindings_sha256` present with empty `dep_kernel_bindings`")
+                        return tk.CheckResult.tampered("`dep_kernel_bindings_sha256` present with empty `dep_kernel_bindings`")
                     }
                 } else {
-                    let db_sha = db_sha_opt ?? return CheckResult.tampered(
+                    let db_sha = db_sha_opt ?? return tk.CheckResult.tampered(
                         "`dep_kernel_bindings` missing `dep_kernel_bindings_sha256` seal"
                     )
                     let canon_db = match ReceiptDepBindAuditor.canon_dep_kernel_bindings(dv) {
                         Ok(c) => c
                         Err(e) => {
-                            return if e.code == DigestMismatch {
-                                CheckResult.tampered(e.detail)
+                            return if e.code == tk.KernelErrCode.DigestMismatch {
+                                tk.CheckResult.tampered(e.detail)
                             } else {
-                                CheckResult.rejected(e.code, e.detail)
+                                tk.CheckResult.rejected(e.code, e.detail)
                             }
                         }
                     }
                     if !crypto.ct_eq(db_sha, crypto.crypto_sha256_hex(canon_db)) {
-                        return CheckResult.tampered("`dep_kernel_bindings_sha256` does not match canonical `dep_kernel_bindings`")
+                        return tk.CheckResult.tampered("`dep_kernel_bindings_sha256` does not match canonical `dep_kernel_bindings`")
                     }
                     total_checks = arr.len()
                 }
@@ -159,14 +160,14 @@ impl ReceiptDepBindAuditor {
             return lp_res
         }
         let combined = wrapping { total_checks + lp_res.checks }
-        CheckResult.verified(if combined >= 0 { combined } else { 0 })
+        tk.CheckResult.verified(if combined >= 0 { combined } else { 0 })
     }
 
     /// Pushes `property_endpoints`, `surfaces`, and `dep_kernel_bindings` canonical outer fields.
-    pure fn push_outer_binding_fields(b text.TextBuilder, root json.JsonValue) Result[bool, KernelErr] {
+    pure fn push_outer_binding_fields(b text.TextBuilder, root json.JsonValue) Result[bool, tk.KernelErr] {
         match root.get("property_endpoints_sha256") {
             Some(psv) => {
-                let s = psv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`property_endpoints_sha256` must be string"))
+                let s = psv.as_str() ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`property_endpoints_sha256` must be string"))
                 if s.len() > 0 {
                     serde_push_key(b, "property_endpoints_sha256", false)
                     serde_push_str(b, s)
@@ -176,7 +177,7 @@ impl ReceiptDepBindAuditor {
         }
         match root.get("property_endpoints") {
             Some(pv) => {
-                let parr = json_as_array_strict(pv) ?? return Err(KernelErr.new(InvalidFormat, "`property_endpoints` must be array"))
+                let parr = json_as_array_strict(pv) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`property_endpoints` must be array"))
                 if parr.len() > 0 {
                     serde_push_key(b, "property_endpoints", false)
                     b.push(ReceiptCanonicalizer.canon_property_endpoints(pv)?)
@@ -186,7 +187,7 @@ impl ReceiptDepBindAuditor {
         }
         match root.get("surfaces_sha256") {
             Some(ssv) => {
-                let s = ssv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`surfaces_sha256` must be string"))
+                let s = ssv.as_str() ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`surfaces_sha256` must be string"))
                 if s.len() > 0 {
                     serde_push_key(b, "surfaces_sha256", false)
                     serde_push_str(b, s)
@@ -203,7 +204,7 @@ impl ReceiptDepBindAuditor {
         }
         match root.get("dep_kernel_bindings_sha256") {
             Some(dsv) => {
-                let s = dsv.as_str() ?? return Err(KernelErr.new(InvalidFormat, "`dep_kernel_bindings_sha256` must be string"))
+                let s = dsv.as_str() ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`dep_kernel_bindings_sha256` must be string"))
                 if s.len() > 0 {
                     serde_push_key(b, "dep_kernel_bindings_sha256", false)
                     serde_push_str(b, s)
@@ -213,7 +214,7 @@ impl ReceiptDepBindAuditor {
         }
         match root.get("dep_kernel_bindings") {
             Some(dv) => {
-                let darr = json_as_array_strict(dv) ?? return Err(KernelErr.new(InvalidFormat, "`dep_kernel_bindings` must be array"))
+                let darr = json_as_array_strict(dv) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`dep_kernel_bindings` must be array"))
                 if darr.len() > 0 {
                     serde_push_key(b, "dep_kernel_bindings", false)
                     b.push(ReceiptDepBindAuditor.canon_dep_kernel_bindings(dv)?)
@@ -255,7 +256,7 @@ impl ReceiptDepBindAuditor {
                 }
                 None => {}
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
     }
 
@@ -265,7 +266,7 @@ impl ReceiptDepBindAuditor {
         root json.JsonValue,
         receipt_verdict ReceiptVerdict,
         dep_kernel_certs int
-    ) CheckResult
+    ) tk.CheckResult
         requires dep_kernel_certs >= 0
         ensures result.checks >= 0
     {
@@ -273,7 +274,7 @@ impl ReceiptDepBindAuditor {
         match root.get("has_sorry") {
             None => {}
             Some(v) => {
-                let flag = v.as_bool() ?? return CheckResult.rejected(InvalidFormat, "`has_sorry` must be boolean")
+                let flag = v.as_bool() ?? return tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "`has_sorry` must be boolean")
                 if flag { has_sorry = true }
             }
         }
@@ -281,7 +282,7 @@ impl ReceiptDepBindAuditor {
         match root.get("tainted_by_sorry") {
             None => {}
             Some(v) => {
-                let flag = v.as_bool() ?? return CheckResult.rejected(InvalidFormat, "`tainted_by_sorry` must be boolean")
+                let flag = v.as_bool() ?? return tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "`tainted_by_sorry` must be boolean")
                 if flag { tainted_sorry = true }
             }
         }
@@ -291,21 +292,21 @@ impl ReceiptDepBindAuditor {
             Some(tv) => {
                 match parse_nonblank_text_list(tv, "taint_reasons", false) {
                     Ok(xs) => {
-                        if text_list_contains(xs, "sorry_unfinished_goal") {
+                        if audit_text_list_contains(xs, "sorry_unfinished_goal") {
                             taint_has_sorry = true
                         }
                     }
-                    Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                    Err(e) => { return tk.CheckResult.rejected(e.code, e.detail) }
                 }
             }
         }
         let any_sorry = has_sorry || tainted_sorry || taint_has_sorry
         if any_sorry {
             if receipt_verdict.claims_proved() {
-                return CheckResult.tampered("`sorry()`-tainted receipt cannot claim a proved verdict")
+                return tk.CheckResult.tampered("`sorry()`-tainted receipt cannot claim a proved verdict")
             }
             if dep_kernel_certs > 0 {
-                return CheckResult.tampered("`sorry()`-tainted receipt cannot report positive `dep_kernel_certs`")
+                return tk.CheckResult.tampered("`sorry()`-tainted receipt cannot report positive `dep_kernel_certs`")
             }
         }
         // Audit `lean_pkg_bindings` (P5a): reject under sorry-taint, reject non-standard Lean axioms,
@@ -313,12 +314,12 @@ impl ReceiptDepBindAuditor {
         match root.get("lean_pkg_bindings") {
             None => {}
             Some(lv) => {
-                let larr = json_as_array_strict(lv) ?? return CheckResult.rejected(
-                    InvalidFormat,
+                let larr = json_as_array_strict(lv) ?? return tk.CheckResult.rejected(
+                    tk.KernelErrCode.InvalidFormat,
                     "`lean_pkg_bindings` must be an array"
                 )
                 if any_sorry && larr.len() > 0 {
-                    return CheckResult.tampered("`sorry()`-tainted receipt cannot carry `lean_pkg_bindings`")
+                    return tk.CheckResult.tampered("`sorry()`-tainted receipt cannot carry `lean_pkg_bindings`")
                 }
                 var top_axioms List[Text] = []
                 var has_top_axioms = false
@@ -327,7 +328,7 @@ impl ReceiptDepBindAuditor {
                         has_top_axioms = true
                         match parse_nonblank_text_list(av, "axioms", true) {
                             Ok(xs) => { top_axioms = xs }
-                            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                            Err(e) => { return tk.CheckResult.rejected(e.code, e.detail) }
                         }
                     }
                     None => {}
@@ -337,7 +338,7 @@ impl ReceiptDepBindAuditor {
                     let axs = match larr[li].get("axioms") {
                         Some(av) => match parse_nonblank_text_list(av, "lean_pkg_bindings.axioms", true) {
                             Ok(xs) => xs
-                            Err(e) => { return CheckResult.rejected(e.code, e.detail) }
+                            Err(e) => { return tk.CheckResult.rejected(e.code, e.detail) }
                         }
                         None => []
                     }
@@ -345,46 +346,46 @@ impl ReceiptDepBindAuditor {
                     while ai < axs.len() {
                         let ax = axs[ai]
                         if !is_standard_lean_axiom(ax) {
-                            return CheckResult.tampered("forbidden non-standard Lean axiom `" ++ ax ++ "` in `lean_pkg_bindings`")
+                            return tk.CheckResult.tampered("forbidden non-standard Lean axiom `" ++ ax ++ "` in `lean_pkg_bindings`")
                         }
                         if receipt_verdict == ReceiptVerdict.ProvedClean {
-                            return CheckResult.tampered("`PROVED_CLEAN` receipt contradicts Lean axiom `" ++ ax ++ "` in `lean_pkg_bindings`")
+                            return tk.CheckResult.tampered("`PROVED_CLEAN` receipt contradicts Lean axiom `" ++ ax ++ "` in `lean_pkg_bindings`")
                         }
-                        if has_top_axioms && !text_list_contains(top_axioms, ax) {
-                            return CheckResult.tampered("Lean axiom `" ++ ax ++ "` from `lean_pkg_bindings` omitted from top-level `axioms`")
+                        if has_top_axioms && !audit_text_list_contains(top_axioms, ax) {
+                            return tk.CheckResult.tampered("Lean axiom `" ++ ax ++ "` from `lean_pkg_bindings` omitted from top-level `axioms`")
                         }
-                        ai = step_inc(ai)
+                        ai = tk.step_inc(ai)
                     }
-                    li = step_inc(li)
+                    li = tk.step_inc(li)
                 }
             }
         }
         match root.get("dep_kernel_bindings") {
-            None => CheckResult.verified(1)
+            None => tk.CheckResult.verified(1)
             Some(dv) => {
-                let arr = json_as_array_strict(dv) ?? return CheckResult.rejected(
-                    InvalidFormat,
+                let arr = json_as_array_strict(dv) ?? return tk.CheckResult.rejected(
+                    tk.KernelErrCode.InvalidFormat,
                     "`dep_kernel_bindings` must be an array"
                 )
                 if any_sorry && arr.len() > 0 {
-                    return CheckResult.tampered("`sorry()`-tainted receipt cannot carry `dep_kernel_bindings`")
+                    return tk.CheckResult.tampered("`sorry()`-tainted receipt cannot carry `dep_kernel_bindings`")
                 }
                 match ReceiptDepBindAuditor.canon_dep_kernel_bindings(dv) {
                     Err(e) => {
-                        return if e.code == DigestMismatch {
-                            CheckResult.tampered(e.detail)
+                        return if e.code == tk.KernelErrCode.DigestMismatch {
+                            tk.CheckResult.tampered(e.detail)
                         } else {
-                            CheckResult.rejected(e.code, e.detail)
+                            tk.CheckResult.rejected(e.code, e.detail)
                         }
                     }
                     Ok(_) => {}
                 }
                 if arr.len() != dep_kernel_certs {
-                    return CheckResult.tampered(
+                    return tk.CheckResult.tampered(
                         "`dep_kernel_bindings` length does not match `proof_summary.dep_kernel_certs`"
                     )
                 }
-                CheckResult.verified(arr.len())
+                tk.CheckResult.verified(arr.len())
             }
         }
     }

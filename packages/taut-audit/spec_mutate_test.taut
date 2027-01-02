@@ -4,6 +4,7 @@
 
 import std.encoding.json
 import std.testing
+import taut_kernel as tk
 
 @test
 fn test_spec_mutator_generates_all_five_operators_and_skips_specs_and_tests() {
@@ -44,7 +45,7 @@ fn test_spec_mutator_generates_all_five_operators_and_skips_specs_and_tests() {
             StmtDelete => { saw_stmt_del = true }
             ElementOverwrite => { saw_elem_ow = true }
         }
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
     testing.assert_true(saw_boundary, "expected BoundaryFlip mutant")
     testing.assert_true(saw_arith, "expected ArithOpFlip mutant")
@@ -215,7 +216,7 @@ fn test_trust_report_aggregator_gold_vs_warning_and_d53_separation() {
     // Adversarial: malformed JSON fails closed
     match agg.aggregate_json("{not valid json") {
         Ok(_) => testing.assert_true(false, "malformed JSON must fail closed")
-        Err(e) => testing.assert_true(e.code == InvalidFormat, "expected InvalidFormat")
+        Err(e) => testing.assert_true(e.code == tk.KernelErrCode.InvalidFormat, "expected InvalidFormat")
     }
 }
 
@@ -244,7 +245,7 @@ fn test_spec_mutator_skips_braces_inside_ensures_if_else_contract() {
             m.mutated_source.contains("ensures if x > 0 { result > 0 } else { result == 0 }"),
             "ensures contract must remain completely untouched"
         )
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
 }
 
@@ -309,41 +310,41 @@ fn test_p0_6_spec_mutate_enum_parse_and_score_json_fail_closed() {
     let bad_op = valid_json.replace_all("\"boundary_flip\"", "\"unknown_op\"")
     match scorer.score_json(bad_op) {
         Ok(_) => testing.assert_true(false, "unknown op must fail closed")
-        Err(e) => testing.assert_true(e.code == InvalidFormat, "expected InvalidFormat for unknown op")
+        Err(e) => testing.assert_true(e.code == tk.KernelErrCode.InvalidFormat, "expected InvalidFormat for unknown op")
     }
 
     // Negative 2: missing `op` fails closed with InvalidFormat
     let missing_op = valid_json.replace_all("\"op\":\"boundary_flip\",", "")
     match scorer.score_json(missing_op) {
         Ok(_) => testing.assert_true(false, "missing op must fail closed")
-        Err(e) => testing.assert_true(e.code == InvalidFormat, "expected InvalidFormat for missing op")
+        Err(e) => testing.assert_true(e.code == tk.KernelErrCode.InvalidFormat, "expected InvalidFormat for missing op")
     }
 
     // Negative 3: wrong JSON type for `op` fails closed with InvalidFormat
     let int_op = valid_json.replace_all("\"op\":\"boundary_flip\"", "\"op\":1")
     match scorer.score_json(int_op) {
         Ok(_) => testing.assert_true(false, "non-string op must fail closed")
-        Err(e) => testing.assert_true(e.code == InvalidFormat, "expected InvalidFormat for int op")
+        Err(e) => testing.assert_true(e.code == tk.KernelErrCode.InvalidFormat, "expected InvalidFormat for int op")
     }
 
     // Negative 4: unknown `verdict` fails closed with InvalidFormat
     let bad_verdict = valid_json.replace_all("\"killed\"", "\"unknown_verdict\"")
     match scorer.score_json(bad_verdict) {
         Ok(_) => testing.assert_true(false, "unknown verdict must fail closed")
-        Err(e) => testing.assert_true(e.code == InvalidFormat, "expected InvalidFormat for unknown verdict")
+        Err(e) => testing.assert_true(e.code == tk.KernelErrCode.InvalidFormat, "expected InvalidFormat for unknown verdict")
     }
 
     // Negative 5: missing `verdict` fails closed with InvalidFormat
     let missing_verdict = valid_json.replace_all("\"verdict\":\"killed\",", "")
     match scorer.score_json(missing_verdict) {
         Ok(_) => testing.assert_true(false, "missing verdict must fail closed")
-        Err(e) => testing.assert_true(e.code == InvalidFormat, "expected InvalidFormat for missing verdict")
+        Err(e) => testing.assert_true(e.code == tk.KernelErrCode.InvalidFormat, "expected InvalidFormat for missing verdict")
     }
 
     // Negative 6: wrong JSON type for `verdict` fails closed with InvalidFormat
     let bool_verdict = valid_json.replace_all("\"verdict\":\"killed\"", "\"verdict\":true")
     match scorer.score_json(bool_verdict) {
         Ok(_) => testing.assert_true(false, "non-string verdict must fail closed")
-        Err(e) => testing.assert_true(e.code == InvalidFormat, "expected InvalidFormat for bool verdict")
+        Err(e) => testing.assert_true(e.code == tk.KernelErrCode.InvalidFormat, "expected InvalidFormat for bool verdict")
     }
 }

@@ -1,10 +1,8 @@
-// packages/taut-compiler/verify/main.taut
-// Pure-Taut Semantic Verifier & Type/Refinement/Safety Checker Entrypoint (`D-75` Stage 2 Phase 4).
-// Pipeline: `taut_compiler.syntax.Parser` -> `Resolver` (`VerifiedHir`) ->
-//           `L0Verifier` (`taut_kernel` Farkas & BV certificates) ->
-//           `SafetyChecker` (`E0821` linear, `D-72` `E0763`/`E0823`, `E0703` ghost).
+// packages/taut-compiler/verify/main.taut — Pure-Taut Semantic Verifier & Type/Refinement/Safety Entrypoint.
+// Pipeline: `syntax.Parser` -> `Resolver` (`VerifiedHir`) -> `L0Verifier` (`taut_kernel`) -> `SafetyChecker`.
 
 import taut_kernel as tk
+import taut_audit as ta
 import std.encoding.json
 import std.os.args
 import std.os.fs
@@ -248,13 +246,13 @@ impl PureVerifier {
         var pi = 0
         while pi < lean_pkgs.len() {
             let lp = lean_pkgs[pi]
-            var stub_ents List[tk.LeanStubEntry] = []
+            var stub_ents List[ta.LeanStubEntry] = []
             var si = 0
             while si < lp.stubs.len() {
-                stub_ents.push(tk.LeanStubEntry { rel_path = lp.stubs[si].rel_path, content = lp.stubs[si].content })
+                stub_ents.push(ta.LeanStubEntry { rel_path = lp.stubs[si].rel_path, content = lp.stubs[si].content })
                 si = v_inc(si)
             }
-            let aud = tk.LeanPkgAuditor.verify_in_memory(
+            let aud = ta.LeanPkgAuditor.verify_in_memory(
                 lp.manifest_json, Bytes.from_text(lp.export_ndjson), stub_ents,
                 lp.pin_bundle_sha256, lp.pin_export_sha256, lp.pin_stubs_sha256, true
             )
@@ -399,7 +397,7 @@ impl PureVerifier {
         p3_rep.transitive_axioms = trans_ax
         p3_rep.axiom_deps = ax_deps
         if has_p3 {
-            let ex = tk.DepP3KernelExecutor.execute_plan_json(p3_json)
+            let ex = ta.DepP3KernelExecutor.execute_plan_json(p3_json)
             var ik List[Text] = []
             var ifn List[Text] = []
             var ic List[Text] = []
@@ -441,7 +439,7 @@ impl PureVerifier {
     ) (List[ProofStepCertRecord], int)
         ensures result.1 >= 0
     {
-        let auditor = tk.ReceiptAuditor.new()
+        let auditor = ta.ReceiptAuditor.new()
         var out List[ProofStepCertRecord] = []
         var replayed = 0
         var i = 0
@@ -505,10 +503,10 @@ impl PureVerifier {
                     jsteps.push(c.spec_steps[si].to_json_value())
                     si = v_inc(si)
                 }
-                let signed = tk.ReceiptAuditor.build_signed_cert(
+                let signed = ta.ReceiptAuditor.build_signed_cert(
                     i, c.fn_name ++ "::" ++ c.kind ++ "::" ++ text.from_int(c.line), "Layer3P2", json.JArr(jsteps)
                 )
-                let bjson = tk.ReceiptAuditor.build_kernel_bundle_json([signed])
+                let bjson = ta.ReceiptAuditor.build_kernel_bundle_json([signed])
                 let aud = auditor.audit_json_strict(bjson)
                 if aud.result.is_verified() {
                     c.replayed_ok = true
@@ -543,7 +541,7 @@ impl PureVerifier {
     pub pure fn replay_proof_step_bundle_offline(bundle_json Text) Result[int, Text]
         ensures match result { Ok(n) => n >= 0, Err(_) => true }
     {
-        let aud = tk.ReceiptAuditor.new().audit_json_strict(bundle_json)
+        let aud = ta.ReceiptAuditor.new().audit_json_strict(bundle_json)
         if aud.result.is_verified() && aud.verified >= 0 {
             Ok(aud.verified)
         } else {
@@ -1066,7 +1064,7 @@ impl DepElabState {
             ctors = []
             fns = []
         }
-        discard tk.DepP1Prelude.init(st.kernel, st.decls_json, st.ind_names)?
+        discard ta.DepP1Prelude.init(st.kernel, st.decls_json, st.ind_names)?
         Ok(st)
     }
 
@@ -1264,7 +1262,7 @@ impl DepKernelElabReplayer {
             Ok(v) => v
             Err(e) => { return Err("invalid dep-kernel bundle JSON: " ++ e.message) }
         }
-        let aud = tk.DepBundleCodec.audit_bundle(root)
+        let aud = ta.DepBundleCodec.audit_bundle(root)
         if aud.result.is_verified() && aud.verified >= 0 {
             Ok(aud.verified)
         } else {
@@ -1277,7 +1275,7 @@ impl DepKernelElabReplayer {
     pub pure fn remove_dep_and_replay(bundle_json Text, dep_name Text) Result[int, Text]
         ensures match result { Ok(n) => n >= 0, Err(_) => true }
     {
-        let mutated = match tk.DepBundleCodec.remove_decl_and_reseal(bundle_json, dep_name) {
+        let mutated = match ta.DepBundleCodec.remove_decl_and_reseal(bundle_json, dep_name) {
             Ok(s) => s
             Err(e) => { return Err(e.detail) }
         }

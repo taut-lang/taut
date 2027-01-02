@@ -17,6 +17,7 @@ on:
       - "benchmarks/latest_perf.json"
       - "packages/taut-compiler/**"
       - "packages/taut-kernel/**"
+      - "packages/taut-audit/**"
       - "packages/taut-gpu/**"
       - "scripts/sync_site.py"
       - "tools/sync_site/**"
@@ -58,7 +59,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v5-pages-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'examples/browser_ai/**/*.taut', 'std/**/*.taut') }}
+          key: taut-cache-v5-pages-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.stage0-cache-key }}-${{ hashFiles('packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut', 'examples/browser_ai/**/*.taut', 'std/**/*.taut') }}
           restore-keys: |
             taut-cache-v5-pages-wasm-${{ runner.os }}-${{ runner.arch }}-${{ steps.stage0.outputs.stage0-cache-key }}-
 

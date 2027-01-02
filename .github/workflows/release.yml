@@ -186,7 +186,7 @@ jobs:
             if [ -d api ]; then
               cp -R api "${PKG_DIR}/share/taut/api"
             fi
-            for tool_pkg in taut-kernel taut-pkg taut-polyglot taut-evolve taut-wasm taut-gpu taut-compiler; do
+            for tool_pkg in taut-kernel taut-audit taut-pkg taut-polyglot taut-evolve taut-wasm taut-gpu taut-compiler; do
               if [ -d "packages/${tool_pkg}" ]; then
                 cp -R "packages/${tool_pkg}" "${PKG_DIR}/share/taut/packages/${tool_pkg}"
               fi
@@ -282,7 +282,7 @@ jobs:
           if (Test-Path "api") {
             Copy-Item -Recurse "api" "$PkgDir\share\taut\api"
           }
-          foreach ($toolPkg in @("taut-kernel", "taut-pkg", "taut-polyglot", "taut-evolve", "taut-wasm", "taut-gpu", "taut-compiler")) {
+          foreach ($toolPkg in @("taut-kernel", "taut-audit", "taut-pkg", "taut-polyglot", "taut-evolve", "taut-wasm", "taut-gpu", "taut-compiler")) {
             if (Test-Path "packages\$toolPkg") {
               Copy-Item -Recurse "packages\$toolPkg" "$PkgDir\share\taut\packages\$toolPkg"
             }

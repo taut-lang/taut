@@ -204,6 +204,7 @@ def check_ratchet_hygiene(
         "packages/taut-compiler/comptime": 0,
         "packages/taut-compiler/verify": 0,
         "packages/taut-kernel": 0,
+        "packages/taut-audit": 0,
         "packages/taut-rt-core": 0,
         "packages/taut-rt/proofs": 0,
         "packages/taut-rt/alloc": 30,

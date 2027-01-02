@@ -21,7 +21,7 @@ import std.text
 import taut_compiler.loader
 import taut_compiler.lsp
 import taut_compiler.syntax
-import taut_kernel as tk
+import taut_audit as ta
 import taut_verify_pure as tv
 
 fn find_repo_root_for_p1() Text {
@@ -132,7 +132,7 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
     match json.JsonValue.parse(thm_bundle) {
         Ok(tj) => {
             testing.assert_true(
-                tk.DepBundleCodec.audit_bundle_binding(
+                ta.DepBundleCodec.audit_bundle_binding(
                     tj,
                     "theorem_irev_involutive",
                     ["lemma_irev_append"]
@@ -140,7 +140,7 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
                 "D1 audit_bundle_binding must pass on theorem_irev_involutive + lemma_irev_append"
             )
             testing.assert_true(
-                !tk.DepBundleCodec.audit_bundle_binding(
+                !ta.DepBundleCodec.audit_bundle_binding(
                     tj,
                     "theorem_irev_involutive",
                     ["lemma_iappend_nil"]
@@ -161,9 +161,9 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
         false,
         false
     )
-    testing.assert_true(rec.verdict == tk.ReceiptVerdict.ProvedClean, "D1 receipt verdict not ProvedClean: " ++ rec.receipt_json)
-    let aud = tk.ReceiptAuditor.new().audit_json(rec.receipt_json)
-    testing.assert_true(aud.status() == tk.AuditStatus.Verified, "D1 receipt audit failed: " ++ aud.result.err_message())
+    testing.assert_true(rec.verdict == ta.ReceiptVerdict.ProvedClean, "D1 receipt verdict not ProvedClean: " ++ rec.receipt_json)
+    let aud = ta.ReceiptAuditor.new().audit_json(rec.receipt_json)
+    testing.assert_true(aud.status() == ta.AuditStatus.Verified, "D1 receipt audit failed: " ++ aud.result.err_message())
     testing.assert_true(rec.receipt_json.contains("\"dep_kernel_certs\":4"), "D1 receipt missing dep_kernel_certs:4")
     testing.assert_true(rec.receipt_json.contains("\"dep_kernel_theorems\":4"), "D1 receipt missing dep_kernel_theorems:4")
     testing.assert_true(rec.receipt_json.contains("\"solver_kind\":\"dep_kernel\""), "D1 receipt missing solver_kind:dep_kernel")
@@ -175,9 +175,9 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
 
     // Adversarial Negative Control C: tampering with goal/dependency/hash binding in receipt MUST fail closed!
     let tampered_goal_rec = rec.receipt_json.replace_all("(irev(irev(xs)) == xs)", "(irev(irev(xs)) == IList.INil)")
-    testing.assert_true(tk.ReceiptAuditor.new().audit_json(tampered_goal_rec).status() == tk.AuditStatus.Tampered, "D1 NegC tampered goal in receipt MUST fail closed")
+    testing.assert_true(ta.ReceiptAuditor.new().audit_json(tampered_goal_rec).status() == ta.AuditStatus.Tampered, "D1 NegC tampered goal in receipt MUST fail closed")
     let tampered_dep_rec = rec.receipt_json.replace_all("\"used_deps\":[\"lemma_irev_append\"]", "\"used_deps\":[]")
-    testing.assert_true(tk.ReceiptAuditor.new().audit_json(tampered_dep_rec).status() == tk.AuditStatus.Tampered, "D1 NegC tampered used_deps in receipt MUST fail closed")
+    testing.assert_true(ta.ReceiptAuditor.new().audit_json(tampered_dep_rec).status() == ta.AuditStatus.Tampered, "D1 NegC tampered used_deps in receipt MUST fail closed")
 
     // Test `--dep-cert-out` CLI exporter writes standalone offline-replayable certificate verified by `taut-kernel`!
     let cert_tmp = "/tmp/taut_p1_unit_dep_cert_" ++ text.from_int(env.Env.cwd().len()) ++ ".json"
@@ -187,7 +187,7 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
             testing.assert_true(cnt == 4, "D1 write_dep_cert_out count!=4")
             let raw_cert = match fs.read(cert_tmp) { Ok(s) => s, Err(_) => "" }
             testing.assert_true(raw_cert.contains("taut-dep-kernel-cert-v1"), "D1 cert missing format")
-            testing.assert_true(tk.ReceiptAuditor.new().audit_json(raw_cert).status() == tk.AuditStatus.Verified, "D1 exported cert failed offline taut-kernel audit")
+            testing.assert_true(ta.ReceiptAuditor.new().audit_json(raw_cert).status() == ta.AuditStatus.Verified, "D1 exported cert failed offline taut-kernel audit")
         }
         Err(e) => { testing.assert_true(false, "D1 write_dep_cert_out failed: " ++ e) }
     }
@@ -204,7 +204,7 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
     let ord_rep = tv.PureVerifier.check_parsed(ord_p, ord_src, false)
     testing.assert_true(ord_rep.ok && ord_rep.dep_kernel_certs == 0, "D1 ord control failed")
     let ord_rec = ReceiptEmitter.emit_parsed_receipt("ord.taut", ord_src, ord_p, ord_rep, false, false, false)
-    testing.assert_true(ord_rec.verdict == tk.ReceiptVerdict.ProvedClean, "D1 ord receipt not ProvedClean")
+    testing.assert_true(ord_rec.verdict == ta.ReceiptVerdict.ProvedClean, "D1 ord receipt not ProvedClean")
     testing.assert_true(ord_rec.receipt_json.contains("\"dep_kernel_certs\":0"), "D1 ord dep_kernel_certs!=0")
 
     // =========================================================================
@@ -226,7 +226,7 @@ fn test_p1_deliverable1_offline_taut_kernel_replay_on_real_theorem_irev_involuti
     testing.assert_true(false_rep.dep_kernel_certs == 3, "D1 NegA certs!=3, got " ++ text.from_int(false_rep.dep_kernel_certs))
     testing.assert_true(false_rep.dep_arm_failures.len() >= 1, "D1 NegA arm_failures==0")
     let false_rec = ReceiptEmitter.emit_parsed_receipt("false.taut", false_src, false_p, false_rep, false, false, false)
-    testing.assert_true(false_rec.verdict == tk.ReceiptVerdict.Failed, "D1 NegA receipt not Failed")
+    testing.assert_true(false_rec.verdict == ta.ReceiptVerdict.Failed, "D1 NegA receipt not Failed")
 
     // =========================================================================
     // Negative Control B: Removing ANY dependency lemma actually used by the recorded proof
@@ -511,7 +511,7 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
     let rec_clean = ReceiptEmitter.emit_parsed_receipt(
         lib_b_dir ++ "/main.taut", exp_c, parsed_c, rep_clean, false, false, false
     )
-    assert rec_clean.verdict == tk.ReceiptVerdict.ProvedClean
+    assert rec_clean.verdict == ta.ReceiptVerdict.ProvedClean
 
     // 2. Inject `sorry()` into Library A -> Library B MUST FAIL on WARM CACHE (from step 1!) AND on second run!
     assert fs.write(lib_a_dir ++ "/lib.taut", lib_a_sorry).is_ok()
@@ -554,7 +554,7 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
     let rec_warm1 = ReceiptEmitter.emit_parsed_receipt(
         lib_b_dir ++ "/main.taut", exp_b, parsed_b, rep_warm1, false, false, false
     )
-    testing.assert_true(rec_warm1.verdict == tk.ReceiptVerdict.Failed, "D3 rec_warm1 verdict!=Failed")
+    testing.assert_true(rec_warm1.verdict == ta.ReceiptVerdict.Failed, "D3 rec_warm1 verdict!=Failed")
     testing.assert_true(!rec_warm1.strict_gate_passed, "D3 rec_warm1 strict_gate_passed")
     testing.assert_true(rec_warm1.receipt_json.contains("sorry_unfinished_goal"), "D3 rec_warm1 missing sorry_unfinished_goal")
     testing.assert_true(rec_warm1.receipt_json.contains("\"has_sorry\":true"), "D3 rec_warm1 missing has_sorry:true")
@@ -578,7 +578,7 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
     match CompilerPipeline.check_file_with_receipt(lib_b_dir ++ "/main.taut", opts) {
         Ok((sum_b2, rec_b2)) => {
             testing.assert_true(!sum_b2.ok, "D3 sum_b2 unexpectedly ok")
-            testing.assert_true(rec_b2.verdict == tk.ReceiptVerdict.Failed, "D3 rec_b2 verdict!=Failed")
+            testing.assert_true(rec_b2.verdict == ta.ReceiptVerdict.Failed, "D3 rec_b2 verdict!=Failed")
             testing.assert_true(rec_b2.receipt_json.contains("\"has_sorry\":true"), "D3 rec_b2 missing has_sorry")
             testing.assert_true(rec_b2.receipt_json.contains("\"tainted_by_sorry\":true"), "D3 rec_b2 missing tainted_by_sorry")
         }
@@ -601,21 +601,21 @@ fn test_p1_deliverable3_transitive_sorry_taint_across_modules_cold_warm_cache_an
     let rec_cold = ReceiptEmitter.emit_parsed_receipt(
         lib_b_dir ++ "/main.taut", exp_b, parsed_b, rep_cold, false, false, false
     )
-    testing.assert_true(rec_cold.verdict == tk.ReceiptVerdict.Failed, "D3 rec_cold verdict!=Failed")
+    testing.assert_true(rec_cold.verdict == ta.ReceiptVerdict.Failed, "D3 rec_cold verdict!=Failed")
 
     // 4. Recovery: remove `sorry()` from Library A -> BOTH Lib A and Lib B turn PROVED_CLEAN on the SAME warm cache!
     assert fs.write(lib_a_dir ++ "/lib.taut", lib_a_clean).is_ok()
     match CompilerPipeline.check_file_with_receipt(lib_a_dir ++ "/lib.taut", opts) {
         Ok((sum_a_fix, rec_a_fix)) => {
             testing.assert_true(sum_a_fix.ok, "D3 sum_a_fix not ok: " ++ sum_a_fix.json_body)
-            testing.assert_true(rec_a_fix.verdict == tk.ReceiptVerdict.ProvedClean, "D3 rec_a_fix not ProvedClean: " ++ rec_a_fix.receipt_json)
+            testing.assert_true(rec_a_fix.verdict == ta.ReceiptVerdict.ProvedClean, "D3 rec_a_fix not ProvedClean: " ++ rec_a_fix.receipt_json)
         }
         Err(e) => { testing.assert_true(false, "D3 check_file_with_receipt A fix err: " ++ e) }
     }
     match CompilerPipeline.check_file_with_receipt(lib_b_dir ++ "/main.taut", opts) {
         Ok((sum_b_fix, rec_b_fix)) => {
             testing.assert_true(sum_b_fix.ok, "D3 sum_b_fix not ok: " ++ sum_b_fix.json_body)
-            testing.assert_true(rec_b_fix.verdict == tk.ReceiptVerdict.ProvedClean, "D3 rec_b_fix not ProvedClean: " ++ rec_b_fix.receipt_json)
+            testing.assert_true(rec_b_fix.verdict == ta.ReceiptVerdict.ProvedClean, "D3 rec_b_fix not ProvedClean: " ++ rec_b_fix.receipt_json)
             testing.assert_true(!rec_b_fix.receipt_json.contains("\"has_sorry\":true"), "D3 rec_b_fix still has_sorry")
         }
         Err(e) => { testing.assert_true(false, "D3 check_file_with_receipt B fix err: " ++ e) }

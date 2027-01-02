@@ -11,7 +11,7 @@
 //   tautc --self-test
 //   tautc --help
 
-import taut_kernel
+import taut_audit
 import std.encoding.json
 import std.os.args
 import std.os.fs
@@ -186,7 +186,7 @@ impl TautcDriver {
         if init_out.len() != 1 || !init_out[0].contains("taut-lsp-pure") {
             return Err("LSP initialize failed")
         }
-        let auditor = taut_kernel.ReceiptAuditor.new()
+        let auditor = taut_audit.ReceiptAuditor.new()
         let step_rup = json.JsonValue.object()
         .set(
             "ResolutionUnsat",
@@ -194,8 +194,8 @@ impl TautcDriver {
             .set("clauses", json.JArr([json.JArr([json.JInt(1)]), json.JArr([json.JInt(-1)])]))
             .set("rup_lemmas", json.JArr([json.JArr([])]))
         )
-        let cert0 = taut_kernel.ReceiptAuditor.build_signed_cert(0, "driver_rup", "L0Fast", json.JArr([step_rup]))
-        let good_bundle = taut_kernel.ReceiptAuditor.build_kernel_bundle_json([cert0])
+        let cert0 = taut_audit.ReceiptAuditor.build_signed_cert(0, "driver_rup", "L0Fast", json.JArr([step_rup]))
+        let good_bundle = taut_audit.ReceiptAuditor.build_kernel_bundle_json([cert0])
         let aud = auditor.audit_json(good_bundle)
         if !aud.result.is_verified() {
             return Err("taut_kernel ReceiptAuditor failed")

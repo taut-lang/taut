@@ -13,6 +13,7 @@
 import std.encoding.json
 import std.ffi
 import std.text
+import taut_kernel as tk
 
 pub const SPEC_MUTATE_FORMAT Text = "taut-spec-mutate-v1"
 
@@ -201,7 +202,7 @@ impl ContractStrength {
 pure fn next_pos_id(i int) int
     ensures result >= 1
 {
-    if i < 1 { 1 } else if i < KERNEL_I64_MAX { i + 1 } else { i }
+    if i < 1 { 1 } else if i < tk.KERNEL_I64_MAX { i + 1 } else { i }
 }
 
 pure fn safe_slice(s Text, start int, end int) Text {
@@ -255,9 +256,9 @@ pure fn count_newlines_range(s Text, start int, end int) int
         invariant count >= 0
     {
         if s.byte_at(p) == 10 {
-            count = step_inc(count)
+            count = tk.step_inc(count)
         }
-        p = step_inc(p)
+        p = tk.step_inc(p)
     }
     count
 }
@@ -270,56 +271,56 @@ pure fn skip_comment_or_string(s Text, pos int) (int, int) {
         return (pos, 0)
     }
     let b = s.byte_at(pos)
-    let b1 = safe_byte(s, step_inc(pos))
+    let b1 = safe_byte(s, tk.step_inc(pos))
     // Line comment `// ...`
     if b == 47 && b1 == 47 {
-        var p = step_inc(step_inc(pos))
+        var p = tk.step_inc(tk.step_inc(pos))
         while p < n && s.byte_at(p) != 10
             invariant p >= 0
         {
-            p = step_inc(p)
+            p = tk.step_inc(p)
         }
         return (p, 0)
     }
     // Block comment `/* ... */`
     if b == 47 && b1 == 42 {
-        var p = step_inc(step_inc(pos))
+        var p = tk.step_inc(tk.step_inc(pos))
         var nls = 0
         while p < n
             invariant p >= 0 && nls >= 0
         {
             if s.byte_at(p) == 10 {
-                nls = step_inc(nls)
+                nls = tk.step_inc(nls)
             }
-            if s.byte_at(p) == 42 && safe_byte(s, step_inc(p)) == 47 {
-                return (step_inc(step_inc(p)), nls)
+            if s.byte_at(p) == 42 && safe_byte(s, tk.step_inc(p)) == 47 {
+                return (tk.step_inc(tk.step_inc(p)), nls)
             }
-            p = step_inc(p)
+            p = tk.step_inc(p)
         }
         return (n, nls)
     }
     // String or char literal `"..."` or `'...'`
     if b == 34 || b == 39 {
         let quote = b
-        var p = step_inc(pos)
+        var p = tk.step_inc(pos)
         var nls = 0
         while p < n
             invariant p >= 0 && nls >= 0
         {
             let c = s.byte_at(p)
             if c == 10 {
-                nls = step_inc(nls)
+                nls = tk.step_inc(nls)
             }
             if c == 92 {
-                let next_p = step_inc(p)
+                let next_p = tk.step_inc(p)
                 if next_p < n && s.byte_at(next_p) == 10 {
-                    nls = step_inc(nls)
+                    nls = tk.step_inc(nls)
                 }
-                p = step_inc(next_p)
+                p = tk.step_inc(next_p)
             } else if c == quote {
-                return (step_inc(p), nls)
+                return (tk.step_inc(p), nls)
             } else {
-                p = step_inc(p)
+                p = tk.step_inc(p)
             }
         }
         return (n, nls)
@@ -334,7 +335,7 @@ pure fn skip_balanced(s Text, pos int, open_b int, close_b int) (int, int) {
     if pos < 0 || pos >= n || s.byte_at(pos) != open_b {
         return (pos, 0)
     }
-    var p = step_inc(pos)
+    var p = tk.step_inc(pos)
     var depth = 1
     var nls = 0
     while p < n && depth > 0
@@ -348,13 +349,13 @@ pure fn skip_balanced(s Text, pos int, open_b int, close_b int) (int, int) {
         }
         let c = s.byte_at(p)
         if c == 10 {
-            nls = step_inc(nls)
+            nls = tk.step_inc(nls)
         } else if c == open_b {
-            depth = step_inc(depth)
+            depth = tk.step_inc(depth)
         } else if c == close_b {
-            depth = step_dec(depth)
+            depth = tk.step_dec(depth)
         }
-        p = step_inc(p)
+        p = tk.step_inc(p)
     }
     (p, nls)
 }
@@ -367,7 +368,7 @@ pure fn read_word_end(s Text, pos int) int
     while p < n && is_ident_char(s.byte_at(p))
         invariant p >= 0
     {
-        p = step_inc(p)
+        p = tk.step_inc(p)
     }
     p
 }
@@ -388,9 +389,9 @@ pure fn skip_ws_and_comments(s Text, pos int) (int, int) {
         let c = s.byte_at(p)
         if is_ws(c) {
             if c == 10 {
-                nls = step_inc(nls)
+                nls = tk.step_inc(nls)
             }
-            p = step_inc(p)
+            p = tk.step_inc(p)
         } else {
             break
         }
@@ -407,12 +408,12 @@ pure fn trim_ascii_slice(s Text, start int, end int) (int, int) {
     while a < b && is_ws(s.byte_at(a))
         invariant a >= 0
     {
-        a = step_inc(a)
+        a = tk.step_inc(a)
     }
-    while b > a && is_ws(s.byte_at(step_dec(b)))
+    while b > a && is_ws(s.byte_at(tk.step_dec(b)))
         invariant a >= 0 && b <= n
     {
-        b = step_dec(b)
+        b = tk.step_dec(b)
     }
     (a, b)
 }
@@ -443,7 +444,7 @@ pure fn parse_small_uint(s Text) Option[int] {
             return None
         }
         acc = acc * 10 + d
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
     Some(acc)
 }
@@ -510,13 +511,13 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
         }
         let b = src.byte_at(p)
         if b == 10 {
-            line = step_inc(line)
-            p = step_inc(p)
+            line = tk.step_inc(line)
+            p = tk.step_inc(p)
             continue
         }
         if b == 64 {
             // '@' attribute — detect `@test` / `@verify.trusted` / `@verify.model_check`
-            let w_start = step_inc(p)
+            let w_start = tk.step_inc(p)
             let w_end = read_word_end(src, w_start)
             let attr_w = safe_slice(src, w_start, w_end)
             if attr_w == "test" {
@@ -597,8 +598,8 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
                     }
                     let hc = src.byte_at(h)
                     if hc == 10 {
-                        cur_line = step_inc(cur_line)
-                        h = step_inc(h)
+                        cur_line = tk.step_inc(cur_line)
+                        h = tk.step_inc(h)
                     } else if hc == 123 {
                         let (after_blk, blk_nls) = skip_balanced(src, h, 123, 125)
                         if in_clause
@@ -652,12 +653,12 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
                         if !is_ws(hc) {
                             prev_hdr_word = ""
                         }
-                        h = step_inc(h)
+                        h = tk.step_inc(h)
                     }
                 }
                 if found_brace >= 0 && found_brace < n {
                     let (after_body, body_nls) = skip_balanced(src, found_brace, 123, 125)
-                    let body_end = if after_body > found_brace { step_dec(after_body) } else { found_brace }
+                    let body_end = if after_body > found_brace { tk.step_dec(after_body) } else { found_brace }
                     if has_ensures && !is_test && !is_skip && body_end > found_brace {
                         let bstart_line = if cur_line >= 1 { cur_line } else { 1 }
                         let d_start = if p >= 0 && p <= found_brace { p } else { found_brace }
@@ -688,7 +689,7 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
             p = w_end
             continue
         }
-        p = step_inc(p)
+        p = tk.step_inc(p)
     }
     out
 }
@@ -747,10 +748,10 @@ pure fn find_line_end(s Text, pos int, limit int) int
         if s.byte_at(p) == 10 {
             break
         }
-        if s.byte_at(p) == 47 && safe_byte(s, step_inc(p)) == 47 {
+        if s.byte_at(p) == 47 && safe_byte(s, tk.step_inc(p)) == 47 {
             break
         }
-        p = step_inc(p)
+        p = tk.step_inc(p)
     }
     p
 }
@@ -773,7 +774,7 @@ pure fn text_contains_word(s Text, target Text) bool {
             }
             p = e
         } else {
-            p = step_inc(p)
+            p = tk.step_inc(p)
         }
     }
     false
@@ -811,7 +812,7 @@ impl SpecMutator {
         next_id = if nid_after_cs >= 1 { nid_after_cs } else { 1 }
         emitted = if em_after_cs >= 0 { em_after_cs } else { 0 }
         let end = span.body_end
-        var p = step_inc(span.body_start)
+        var p = tk.step_inc(span.body_start)
         var line = span.body_start_line
         var prev_sig = 123
         var prev_word = ""
@@ -829,12 +830,12 @@ impl SpecMutator {
             }
             let b = src.byte_at(p)
             if b == 10 {
-                line = step_inc(line)
-                p = step_inc(p)
+                line = tk.step_inc(line)
+                p = tk.step_inc(p)
                 continue
             }
             if is_ws(b) {
-                p = step_inc(p)
+                p = tk.step_inc(p)
                 continue
             }
 
@@ -882,18 +883,18 @@ impl SpecMutator {
                         }
                         let cc = src.byte_at(c_pos)
                         if cc == 40 {
-                            pdepth = step_inc(pdepth)
+                            pdepth = tk.step_inc(pdepth)
                         } else if cc == 41 {
-                            if pdepth > 0 { pdepth = step_dec(pdepth) }
+                            if pdepth > 0 { pdepth = tk.step_dec(pdepth) }
                         } else if cc == 91 {
-                            bdepth = step_inc(bdepth)
+                            bdepth = tk.step_inc(bdepth)
                         } else if cc == 93 {
-                            if bdepth > 0 { bdepth = step_dec(bdepth) }
+                            if bdepth > 0 { bdepth = tk.step_dec(bdepth) }
                         } else if cc == 123 && pdepth == 0 && bdepth == 0 {
                             found_open = c_pos
                             break
                         }
-                        c_pos = step_inc(c_pos)
+                        c_pos = tk.step_inc(c_pos)
                     }
                     if found_open > c_start {
                         let (cs, ce) = trim_ascii_slice(src, c_start, found_open)
@@ -914,7 +915,7 @@ impl SpecMutator {
                                     mutated_source = msrc,
                             })
                             next_id = next_pos_id(next_id)
-                            emitted = step_inc(emitted)
+                            emitted = tk.step_inc(emitted)
                         }
                     }
                 }
@@ -925,8 +926,8 @@ impl SpecMutator {
                     // Strip trailing `}` on single-line `if c { return e }`
                     var raw_end = le
                     let (a0, b0) = trim_ascii_slice(src, w_end, raw_end)
-                    if b0 > a0 && b0 > 0 && src.byte_at(step_dec(b0)) == 125 {
-                        raw_end = step_dec(b0)
+                    if b0 > a0 && b0 > 0 && src.byte_at(tk.step_dec(b0)) == 125 {
+                        raw_end = tk.step_dec(b0)
                     }
                     let (es, ee) = trim_ascii_slice(src, w_end, raw_end)
                     let ret_txt = safe_slice(src, es, ee)
@@ -945,7 +946,7 @@ impl SpecMutator {
                                     mutated_source = splice_source(src, es, ee, repl),
                             })
                             next_id = next_pos_id(next_id)
-                            emitted = step_inc(emitted)
+                            emitted = tk.step_inc(emitted)
                         } else {
                             let repl_p = "(" ++ ret_txt ++ ") + 1"
                             out.push(SpecMutant {
@@ -959,7 +960,7 @@ impl SpecMutator {
                                     mutated_source = splice_source(src, es, ee, repl_p),
                             })
                             next_id = next_pos_id(next_id)
-                            emitted = step_inc(emitted)
+                            emitted = tk.step_inc(emitted)
                             if emitted < cap {
                                 let repl_m = "(" ++ ret_txt ++ ") - 1"
                                 out.push(SpecMutant {
@@ -973,13 +974,13 @@ impl SpecMutator {
                                         mutated_source = splice_source(src, es, ee, repl_m),
                                 })
                                 next_id = next_pos_id(next_id)
-                                emitted = step_inc(emitted)
+                                emitted = tk.step_inc(emitted)
                             }
                         }
                     }
                 }
 
-                prev_sig = safe_byte(src, if w_end > 0 { step_dec(w_end) } else { -1 })
+                prev_sig = safe_byte(src, if w_end > 0 { tk.step_dec(w_end) } else { -1 })
                 prev_word = word
                 p = w_end
                 continue
@@ -991,7 +992,7 @@ impl SpecMutator {
                 while d_end < end && is_digit(src.byte_at(d_end))
                     invariant d_end >= 0
                 {
-                    d_end = step_inc(d_end)
+                    d_end = tk.step_inc(d_end)
                 }
                 let next_b = safe_byte(src, d_end)
                 // Skip float literals (`1.5`), hex/bin (`0x..`), or suffixed tokens
@@ -1002,7 +1003,7 @@ impl SpecMutator {
                             let repl = if v == 0 {
                                 "(-1)"
                             } else {
-                                text.from_int(step_inc(v))
+                                text.from_int(tk.step_inc(v))
                             }
                             let safe_ln = if line >= 1 { line } else { 1 }
                             out.push(SpecMutant {
@@ -1016,7 +1017,7 @@ impl SpecMutator {
                                     mutated_source = splice_source(src, p, d_end, repl),
                             })
                             next_id = next_pos_id(next_id)
-                            emitted = step_inc(emitted)
+                            emitted = tk.step_inc(emitted)
                         }
                         None => {}
                     }
@@ -1027,7 +1028,7 @@ impl SpecMutator {
                 continue
             }
 
-            let b1 = safe_byte(src, step_inc(p))
+            let b1 = safe_byte(src, tk.step_inc(p))
             let safe_ln = if line >= 1 { line } else { 1 }
 
             // Operator 1: BoundaryFlip (`<=` <-> `<`, `>=` <-> `>`)
@@ -1043,19 +1044,19 @@ impl SpecMutator {
                             op = MutationOpKind.BoundaryFlip,
                             original = "<=",
                             mutated = "<",
-                            mutated_source = splice_source(src, p, step_inc(step_inc(p)), "<"),
+                            mutated_source = splice_source(src, p, tk.step_inc(tk.step_inc(p)), "<"),
                     })
                     next_id = next_pos_id(next_id)
-                    emitted = step_inc(emitted)
+                    emitted = tk.step_inc(emitted)
                     prev_sig = 61
                     prev_word = ""
-                    p = step_inc(step_inc(p))
+                    p = tk.step_inc(tk.step_inc(p))
                     continue
                 } else if b1 == 60 || b1 == 45 {
                     // '<<' or '<-' — skip both bytes
                     prev_sig = b1
                     prev_word = ""
-                    p = step_inc(step_inc(p))
+                    p = tk.step_inc(tk.step_inc(p))
                     continue
                 } else {
                     // '<' -> '<='
@@ -1067,13 +1068,13 @@ impl SpecMutator {
                             op = MutationOpKind.BoundaryFlip,
                             original = "<",
                             mutated = "<=",
-                            mutated_source = splice_source(src, p, step_inc(p), "<="),
+                            mutated_source = splice_source(src, p, tk.step_inc(p), "<="),
                     })
                     next_id = next_pos_id(next_id)
-                    emitted = step_inc(emitted)
+                    emitted = tk.step_inc(emitted)
                     prev_sig = 60
                     prev_word = ""
-                    p = step_inc(p)
+                    p = tk.step_inc(p)
                     continue
                 }
             }
@@ -1089,19 +1090,19 @@ impl SpecMutator {
                             op = MutationOpKind.BoundaryFlip,
                             original = ">=",
                             mutated = ">",
-                            mutated_source = splice_source(src, p, step_inc(step_inc(p)), ">"),
+                            mutated_source = splice_source(src, p, tk.step_inc(tk.step_inc(p)), ">"),
                     })
                     next_id = next_pos_id(next_id)
-                    emitted = step_inc(emitted)
+                    emitted = tk.step_inc(emitted)
                     prev_sig = 61
                     prev_word = ""
-                    p = step_inc(step_inc(p))
+                    p = tk.step_inc(tk.step_inc(p))
                     continue
                 } else if b1 == 62 {
                     // '>>' — skip both bytes
                     prev_sig = 62
                     prev_word = ""
-                    p = step_inc(step_inc(p))
+                    p = tk.step_inc(tk.step_inc(p))
                     continue
                 } else if prev_sig != 61 && prev_sig != 45 {
                     // '>' (not '=>' or '->') -> '>='
@@ -1113,13 +1114,13 @@ impl SpecMutator {
                             op = MutationOpKind.BoundaryFlip,
                             original = ">",
                             mutated = ">=",
-                            mutated_source = splice_source(src, p, step_inc(p), ">="),
+                            mutated_source = splice_source(src, p, tk.step_inc(p), ">="),
                     })
                     next_id = next_pos_id(next_id)
-                    emitted = step_inc(emitted)
+                    emitted = tk.step_inc(emitted)
                     prev_sig = 62
                     prev_word = ""
-                    p = step_inc(p)
+                    p = tk.step_inc(p)
                     continue
                 }
             }
@@ -1131,7 +1132,7 @@ impl SpecMutator {
                     // '++' or '+=' — skip both bytes
                     prev_sig = b1
                     prev_word = ""
-                    p = step_inc(step_inc(p))
+                    p = tk.step_inc(tk.step_inc(p))
                     continue
                 }
                 if expr_can_precede_binary_op(prev_sig, prev_word) {
@@ -1143,14 +1144,14 @@ impl SpecMutator {
                             op = MutationOpKind.ArithOpFlip,
                             original = "+",
                             mutated = "-",
-                            mutated_source = splice_source(src, p, step_inc(p), "-"),
+                            mutated_source = splice_source(src, p, tk.step_inc(p), "-"),
                     })
                     next_id = next_pos_id(next_id)
-                    emitted = step_inc(emitted)
+                    emitted = tk.step_inc(emitted)
                 }
                 prev_sig = 43
                 prev_word = ""
-                p = step_inc(p)
+                p = tk.step_inc(p)
                 continue
             }
             if b == 45 {
@@ -1159,7 +1160,7 @@ impl SpecMutator {
                     // '->' or '-=' — skip both bytes
                     prev_sig = b1
                     prev_word = ""
-                    p = step_inc(step_inc(p))
+                    p = tk.step_inc(tk.step_inc(p))
                     continue
                 }
                 if expr_can_precede_binary_op(prev_sig, prev_word) {
@@ -1171,14 +1172,14 @@ impl SpecMutator {
                             op = MutationOpKind.ArithOpFlip,
                             original = "-",
                             mutated = "+",
-                            mutated_source = splice_source(src, p, step_inc(p), "+"),
+                            mutated_source = splice_source(src, p, tk.step_inc(p), "+"),
                     })
                     next_id = next_pos_id(next_id)
-                    emitted = step_inc(emitted)
+                    emitted = tk.step_inc(emitted)
                 }
                 prev_sig = 45
                 prev_word = ""
-                p = step_inc(p)
+                p = tk.step_inc(p)
                 continue
             }
 
@@ -1186,13 +1187,13 @@ impl SpecMutator {
             if b == 61 && b1 == 62 {
                 prev_sig = 62
                 prev_word = ""
-                p = step_inc(step_inc(p))
+                p = tk.step_inc(tk.step_inc(p))
                 continue
             }
 
             prev_sig = b
             prev_word = ""
-            p = step_inc(p)
+            p = tk.step_inc(p)
         }
 
         // Operator 5 (tail expression): ReturnPerturb on final tail expression of int/bool functions
@@ -1227,7 +1228,7 @@ impl SpecMutator {
                                     mutated_source = splice_source(src, ts, te, repl_p),
                             })
                             next_id = next_pos_id(next_id)
-                            emitted = step_inc(emitted)
+                            emitted = tk.step_inc(emitted)
                             if emitted < cap {
                                 let repl_m = "(" ++ tail_txt ++ ") - 1"
                                 out.push(SpecMutant {
@@ -1271,26 +1272,11 @@ impl SpecMutator {
             {
                 all.push(ms[j])
                 next_id = next_pos_id(next_id)
-                j = step_inc(j)
+                j = tk.step_inc(j)
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         all
     }
 
-    pub pure fn generate_json(self, file Text, src Text) Text {
-        let mutants = self.generate(file, src)
-        var items List[json.JsonValue] = []
-        var i = 0
-        while i < mutants.len() {
-            items.push(mutants[i].to_json_value())
-            i = step_inc(i)
-        }
-        json.JsonValue.object()
-        .set("format", json.JStr("taut-spec-mutants-v1"))
-        .set("file", json.JStr(file))
-        .set("count", json.JInt(mutants.len()))
-        .set("mutants", json.JArr(items))
-        .stringify()
-    }
 }
