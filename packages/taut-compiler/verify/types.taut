@@ -569,6 +569,7 @@ impl TypeTable {
         discard tbl.intern_prim(TyKind.TyFloat32, "BFloat16")
         tbl.init_builtin_simd_types()
         discard tbl.intern_prim(TyKind.TyUInt32, "Char")
+        discard tbl.intern_prim(TyKind.TyRecord, "Region")
         tbl
     }
 
@@ -826,18 +827,10 @@ impl TypeTable {
             if self.types[si].name == cname { return self.types[si].id }
             si = v_inc(si)
         }
-        match self.find_record(cname) {
-            Some(r) => { return r.ty_id }
-            None => {}
-        }
-        match self.find_enum(cname) {
-            Some(e) => { return e.ty_id }
-            None => {}
-        }
-        match self.find_distinct(cname) {
-            Some(d) => { return d.ty_id }
-            None => {}
-        }
+        if let Some(r) = self.find_record(cname) { return r.ty_id }
+        if let Some(e) = self.find_enum(cname) { return e.ty_id }
+        if let Some(d) = self.find_distinct(cname) { return d.ty_id }
+        if cname == "Region" && self.types.len() > 32 && self.types[32].name == "Region" { return self.types[32].id }
         // Module-qualified user type path (`pkg.TypeName`) in bundled multi-module ASTs
         let n = name.len()
         var last_dot = -1

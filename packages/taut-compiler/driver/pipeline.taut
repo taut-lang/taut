@@ -862,7 +862,10 @@ impl CompilerPipeline {
             .with_ptr_width_bits(ptr_bits)
             .with_embed_lens(EmbedAssetResolver.to_verify_lens(embeds))
             .with_no_runtime(no_runtime)
-            let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(parsed, expanded_src, vopts)
+            var rep = taut_verify_pure.PureVerifier.check_parsed_with_options(parsed, expanded_src, vopts)
+            if V1DriverSupport.ast_uses_v1_surface_after_line(parsed.arena, parsed.program, 0) {
+                V1DriverSupport.apply_v1_verify_checks(parsed, rep, 0)
+            }
             hir = rep.hir
             report = rep
             has_report = true
@@ -920,26 +923,9 @@ impl CompilerPipeline {
             }
             m.prune_unreachable_from_roots(roots)
         }
-        // Validate SSA invariants before optional MIR inlining/specialization & RC planning
-        match m.validate_ssa() { Ok(_) => {}, Err(e) => { return Err("MIR SSA validation failed: " ++ e) } }
-        if enable_mir_opt && !no_runtime {
-            match m.run_inline_and_spec_pass() { Ok(_) => {}, Err(e) => { return Err("MIR inline/spec pass failed: " ++ e) } }
-        }
-        // Run formally verified Perceus RC planner (`DEF-134` proved) streaming 1 plan at a time
-        let planner = mir.PerceusPlanner.new()
-        let rc_plans = match planner.run_module_count(m) { Ok(n) => n, Err(e) => { return Err("Perceus RC planning failed: " ++ e) } }
-        // Emit Kova `.kbc` v1 wire bytes & validate header fail-closed (streaming 1 fn at a time)
-        let emitter = mir.KbcEmitter { target_c_main = !is_lib_mode }
-        let kbc = if no_runtime {
-            let kbc_opts = if mir.kbc_target_is_mcu32(target_triple) {
-                mir.KbcEmitOptions.freestanding_mcu32(target_triple)
-            } else {
-                mir.KbcEmitOptions.for_freestanding(target_triple, !is_lib_mode)
-            }
-            match emitter.emit_module_with_options_ext(m, kbc_opts, simd_ext) { Ok(bs) => bs, Err(e) => { return Err("freestanding KBC v1 emission failed: " ++ e) } }
-        } else {
-            match emitter.emit_module_prevalidated_for_target_with_simd_ext(m, target_triple, simd_ext) { Ok(bs) => bs, Err(e) => { return Err("KBC v1 emission failed: " ++ e) } }
-        }
+        let (kbc, rc_plans) = V1DriverSupport.emit_kbc_for_mir_auto(
+            m, parsed, target_triple, is_lib_mode, no_runtime, enable_mir_opt, simd_ext
+        )?
         let hdr = match mir.KbcEmitter.validate_header(kbc) { Ok(h) => h, Err(e) => { return Err("KBC header validation failed: " ++ e) } }
         Ok(KbcCompileOutput {
                 kbc = kbc, fn_count = hdr.fn_count, rc_plans = rc_plans, gate = gate, summary = summary
@@ -972,9 +958,10 @@ impl CompilerPipeline {
         var mod_name = CompilerPipeline.module_name_from_path(in_path)
         let kova_bin = CompilerPipeline.find_kova_bin()
         let simd_ext = CompilerPipeline.detect_kova_simd_ext(kova_bin)
+        let v1_path = V1DriverSupport.path_uses_v1_surface(in_path, opts)
         // Memory-bounded fast path for hosted `--skip-verify --no-cache` builds without header/receipt/size-prune:
         // strictly drops `bp.source` + `AstArena` right after lowering and drops `MirModule` before writing `.kbc`.
-        if opts.skip_verify && opts.no_cache && !opts.no_runtime
+        if !v1_path && opts.skip_verify && opts.no_cache && !opts.no_runtime
             && opts.emit_header_path.is_empty() && opts.receipt_out_path.is_empty()
             && !opts.strict_coverage && !opts.opt_level.is_size_opt() && !target.contains("wasm") {
             let st = CompilerPipeline.prepare_kbc_stage_skip_verify_lean(
@@ -982,9 +969,9 @@ impl CompilerPipeline {
             )?
             return Ok(st)
         }
-        let (inc_opt, fallback_bp) = PkgKbcCache.try_compile_incremental_kbc_or_bundle_ext(
-            in_path, target, opts, false, "", simd_ext
-        )?
+        let (inc_opt, fallback_bp) = if !v1_path {
+            PkgKbcCache.try_compile_incremental_kbc_or_bundle_ext(in_path, target, opts, false, "", simd_ext)?
+        } else { (None, None) }
         let compiled = match inc_opt {
             Some(inc) => {
                 prof.mark("pkg_kbc_incremental")
@@ -1002,12 +989,12 @@ impl CompilerPipeline {
                 stage_ffi = bp.ffi_attrs()
                 prof.mark("bundle_load")
                 if !bp.pkg_name.is_empty() { mod_name = bp.pkg_name.replace_all("-", "_") }
-                let tpkg = TautPkgStdManager.try_load_std_tautpkgs_for_build(
-                    bp.source, in_path, target, kova_bin, opts, work_dir
-                )
+                let tpkg = if v1_path { TautPkgBuildPreload.empty() } else {
+                    TautPkgStdManager.try_load_std_tautpkgs_for_build(bp.source, in_path, target, kova_bin, opts, work_dir)
+                }
                 stage_tpkg = tpkg
                 stage_tpkg_objs = tpkg.std_obj_paths
-                let out_kbc = if prof.enabled && !tpkg.active {
+                let out_kbc = if prof.enabled && !tpkg.active && !v1_path {
                     CompilerPipeline.compile_source_to_kbc_profiled(
                         mod_name, bp.source, opts.strict_overflow, opts.max_z3_per_fn,
                         opts.skip_verify, target, is_lib_mode, opts.no_runtime, bp.embeds,
@@ -1158,9 +1145,10 @@ impl CompilerPipeline {
                 }
             }
         }
+        let v1_path = V1DriverSupport.path_uses_v1_surface(in_path, opts)
         let kbc_obj_key = ObjCowCache.obj_cache_key(
             stage.kbc_sha, mod_name, target, mir.MirType.target_ptr_bits(target),
-            opts.opt_level, opts.backend.label(), is_lib_mode, false, opts.debug_info,
+            opts.opt_level, V1DriverSupport.effective_backend_label(opts, v1_path), is_lib_mode, false, opts.debug_info,
             opts.no_runtime, stage.kbc_sha, "kbc"
         )
         var obj_cache_hit = false

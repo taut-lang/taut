@@ -1223,6 +1223,7 @@ pub record MirFunc {
     pub is_ffi_export       bool
     pub is_noinline         bool
     pub unique_inout_params List[bool]
+    pub own_params          List[bool]
 }
 
 impl MirFunc {
@@ -1245,9 +1246,7 @@ impl MirFunc {
             prov = MirHighProvenance.empty()
             borrows_param_idx = -1
             section_name = ""
-            is_ffi_export = false
-            is_noinline = false
-            unique_inout_params = []
+            is_ffi_export = false, is_noinline = false, unique_inout_params = [], own_params = []
         }
         if !is_extern {
             f.blocks.push(MirBlock.new(MirBlockId.entry(), "bb0"))

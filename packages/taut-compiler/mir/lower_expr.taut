@@ -56,10 +56,7 @@ impl AstLowerer {
             syntax.ExprKind.ExCast => {
                 self.lower_cast_expr(eid, e, depth)
             }
-            syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe => {
-                let v = self.lower_block_stmts_val(e.stmts, mir_inc(depth))?
-                if v.is_some() { Ok(v) } else { Ok(self.emit_const_unit()) }
-            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe => self.lower_block_or_region_expr(e, mir_inc(depth))
             syntax.ExprKind.ExWrapping => {
                 let prev_wrap = self.in_wrapping
                 self.in_wrapping = true
@@ -1161,8 +1158,10 @@ impl AstLowerer {
                 }
             }
         }
-        // Instance method on a place or rvalue: enforce MVS CoW uniqueness on mutating containers & `inout self`!
         let place_ty = self.infer_place_type(e.lhs, 0)
+        if place_ty.name == "Region" {
+            if let Some(rv) = self.try_lower_region_method(e, depth)? { return Ok(rv) }
+        }
         if self.is_ghost_record_name(place_ty.name) && self.resolve_place_or_map_method(place_ty, e.text)?.is_empty() {
             return Ok(self.emit_ghost_erased_val())
         }

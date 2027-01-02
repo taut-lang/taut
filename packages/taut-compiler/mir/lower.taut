@@ -495,6 +495,9 @@ impl AstLowerer {
             return MirType.enum_ty(tname, 2)
         }
         if tname.match("Nat" | "MathInt" | "Rat" | "Real" | "Prop") { return MirType.unit() }
+        if tname == "Region" {
+            return MirType { kind = MirTypeKind.MtPtr, name = "Region", word_len = 1, elem_name = "", err_name = "" }
+        }
         // Strip module qualifier (e.g. `syntax.Span` -> `Span`)
         var last_dot = -1
         var di = 0
@@ -1118,6 +1121,7 @@ impl AstLowerer {
             }
             let pv = f.alloc_val()
             f.params.push(MirParam { name = p.name, ty = pty, val = pv, is_inout = p.is_inout })
+            f.own_params.push(p.is_own())
             pi = mir_inc(pi)
         }
         self.self_type = ""

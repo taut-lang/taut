@@ -1026,9 +1026,10 @@ impl CompilerPipeline {
             return Err("empty input path")
         }
         let src_path = in_path
+        let v1_path = V1DriverSupport.path_uses_v1_surface(src_path, opts)
         let noop_mode = NoopBuildSeal.resolve_mode(opts)?
         let target = CompilerPipeline.detect_kova_target(opts.target_override)
-        if noop_mode.is_enabled() && !opts.no_cache && !opts.out_path.is_empty() {
+        if !v1_path && noop_mode.is_enabled() && !opts.no_cache && !opts.out_path.is_empty() {
             match NoopBuildSeal.try_verify_build_seal(src_path, target, opts) {
                 Some(hit) => {
                     if !noop_mode.is_shadow() {
@@ -1068,7 +1069,7 @@ impl CompilerPipeline {
         }
 
         let is_lib_mode = opts.lib_kind.is_lib() || opts.no_runtime
-        let pre_eligible = !opts.no_cache
+        let pre_eligible = !v1_path && !opts.no_cache
             && opts.emit_kbc_path.is_empty()
             && opts.emit_kir_path.is_empty()
             && opts.emit_asm_path.is_empty()

@@ -162,81 +162,24 @@ pub record V1DropAction {
 }
 
 impl V1DropAction {
-    pub pure fn temp_drop(
-        val MirValId,
-        ty MirType,
-        block MirBlockId,
-        inst_pos int,
-        blk_inst_idx int
-    ) V1DropAction {
-        V1DropAction {
-            val = val
-            local_id = MirLocalId.zero()
-            kind = V1DropSiteKind.DropTemp
-            ty = ty
-            block = block
-            inst_pos = inst_pos
-            blk_inst_idx = blk_inst_idx
-        }
+    pub pure fn temp_drop(val MirValId, ty MirType, block MirBlockId, inst_pos int, blk_inst_idx int) V1DropAction {
+        V1DropAction { val = val, local_id = MirLocalId.zero(), kind = V1DropSiteKind.DropTemp, ty = ty, block = block, inst_pos = inst_pos, blk_inst_idx = blk_inst_idx }
     }
 
-    pub pure fn local_exit_drop(
-        lid MirLocalId,
-        ty MirType,
-        block MirBlockId,
-        inst_pos int
-    ) V1DropAction {
-        V1DropAction {
-            val = MirValId.none()
-            local_id = lid
-            kind = V1DropSiteKind.DropLocalExit
-            ty = ty
-            block = block
-            inst_pos = inst_pos
-            blk_inst_idx = -1
-        }
+    pub pure fn local_exit_drop(lid MirLocalId, ty MirType, block MirBlockId, inst_pos int) V1DropAction {
+        V1DropAction { val = MirValId.none(), local_id = lid, kind = V1DropSiteKind.DropLocalExit, ty = ty, block = block, inst_pos = inst_pos, blk_inst_idx = -1 }
     }
 
-    pub pure fn local_overwrite_drop(
-        lid MirLocalId,
-        ty MirType,
-        block MirBlockId,
-        inst_pos int,
-        blk_inst_idx int
-    ) V1DropAction {
-        V1DropAction {
-            val = MirValId.none()
-            local_id = lid
-            kind = V1DropSiteKind.DropLocalOverwrite
-            ty = ty
-            block = block
-            inst_pos = inst_pos
-            blk_inst_idx = blk_inst_idx
-        }
+    pub pure fn local_overwrite_drop(lid MirLocalId, ty MirType, block MirBlockId, inst_pos int, blk_inst_idx int) V1DropAction {
+        V1DropAction { val = MirValId.none(), local_id = lid, kind = V1DropSiteKind.DropLocalOverwrite, ty = ty, block = block, inst_pos = inst_pos, blk_inst_idx = blk_inst_idx }
     }
 
     pub pure fn skipped_moved(val MirValId, lid MirLocalId, ty MirType, block MirBlockId, inst_pos int) V1DropAction {
-        V1DropAction {
-            val = val
-            local_id = lid
-            kind = V1DropSiteKind.DropSkippedMoved
-            ty = ty
-            block = block
-            inst_pos = inst_pos
-            blk_inst_idx = -1
-        }
+        V1DropAction { val = val, local_id = lid, kind = V1DropSiteKind.DropSkippedMoved, ty = ty, block = block, inst_pos = inst_pos, blk_inst_idx = -1 }
     }
 
     pub pure fn skipped_trivial(val MirValId, ty MirType, block MirBlockId, inst_pos int) V1DropAction {
-        V1DropAction {
-            val = val
-            local_id = MirLocalId.zero()
-            kind = V1DropSiteKind.DropSkippedTrivial
-            ty = ty
-            block = block
-            inst_pos = inst_pos
-            blk_inst_idx = -1
-        }
+        V1DropAction { val = val, local_id = MirLocalId.zero(), kind = V1DropSiteKind.DropSkippedTrivial, ty = ty, block = block, inst_pos = inst_pos, blk_inst_idx = -1 }
     }
 }
 
@@ -442,7 +385,8 @@ pure fn v1_local_is_borrowed_param(f MirFunc, lid int) bool {
     var pi = 0
     while pi < f.params.len() {
         if f.params[pi].name == lname {
-            return true
+            let is_own_p = pi < f.own_params.len() && f.own_params[pi]
+            return !is_own_p
         }
         pi = mir_inc(pi)
     }
@@ -464,7 +408,16 @@ pure fn v1_op_produces_owned_value(m MirModule, ins MirInst) bool {
             // Unit enums with 0 payload args live in immortal .rodata -> TrivialCopy (0 drop)
             ins.args.len() > 0 && v1_type_is_owned_heap(m, ins.ty)
         }
-        MirOpKind.OpCall | MirOpKind.OpCallIndirect | MirOpKind.OpListPop => {
+        MirOpKind.OpCall => {
+            if ins.imm_str.match("__v1_region_mark_enter" | "__v1_region_mark_exit") {
+                false
+            } else if m.v1_call_returns_region_borrowed(ins) {
+                false
+            } else {
+                v1_type_is_owned_heap(m, ins.ty)
+            }
+        }
+        MirOpKind.OpCallIndirect | MirOpKind.OpListPop => {
             v1_type_is_owned_heap(m, ins.ty)
         }
         MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
@@ -577,15 +530,19 @@ impl MirV1ZeroRcPlanner {
         var direct_muts List[V1DirectMutSite] = []
         var cow_elim_cnt = 0
 
-        // Parameters: borrowed read (`let`) or mutable borrow (`ref`/`inout`), NEVER owned by callee here
+        // Parameters: borrowed read (`let`), mutable borrow (`ref`/`inout`), or owned (`own`)
         var pi = 0
         while pi < f.params.len() {
             let pv = f.params[pi].val.raw()
             if pv >= 0 && pv < cap {
                 def_blk[pv] = 0
                 def_tys[pv] = f.params[pi].ty
+                let is_own_p = pi < f.own_params.len() && f.own_params[pi]
                 if f.params[pi].is_inout {
                     ownership[pv] = V1OwnershipKind.BorrowedMutRef
+                } else if is_own_p && v1_type_is_owned_heap(m, f.params[pi].ty) && !(pv < is_view_val.len() && is_view_val[pv]) {
+                    ownership[pv] = V1OwnershipKind.OwnedUnique
+                    direct_last[pv] = 0
                 } else if v1_type_is_owned_heap(m, f.params[pi].ty) && !(pv < is_view_val.len() && is_view_val[pv]) {
                     ownership[pv] = V1OwnershipKind.BorrowedRead
                 }
@@ -595,12 +552,13 @@ impl MirV1ZeroRcPlanner {
 
         // Track local store counts & loop stores to schedule overwrite drops accurately
         // Taut 1.0 0-RC rule: by-value & `inout` parameters are BORROWED (`BorrowedRead`/`BorrowedMutRef`);
-        // callees emit 0 `OpRcInc` at call sites and MUST NEVER drop borrowed parameter locals!
+        // `own` parameters transfer ownership to callee; callees emit 0 `OpRcInc` at call sites!
         var loc_store_cnt = List.filled(loc_cap, 0)
         var loc_owned_stores = List.filled(loc_cap, 0)
         var loc_borrow_stores = List.filled(loc_cap, 0)
         var loc_stored_in_loop = List.filled(loc_cap, false)
         var loc_touched = List.filled(loc_cap, false)
+        var loc_moved_in_body = List.filled(loc_cap, false)
         var loc_last_use_pos = List.filled(loc_cap, -1)
         var loc_is_owned = List.filled(loc_cap, false)
         var li0 = 0
@@ -714,6 +672,7 @@ impl MirV1ZeroRcPlanner {
                                 drops.push(V1DropAction.local_overwrite_drop(ins.local_id, f.locals[lid].ty, blk.id, cursor, ii))
                             }
                             loc_owned_stores[lid] = mir_inc(loc_owned_stores[lid])
+                            loc_moved_in_body[lid] = false
                         } else if store_is_borrow {
                             loc_borrow_stores[lid] = mir_inc(loc_borrow_stores[lid])
                         }
@@ -744,6 +703,11 @@ impl MirV1ZeroRcPlanner {
                         moves.push(V1MoveAction.val_move(ins.a1, V1MoveKind.MoveToContainer, blk.id, cursor))
                         drops.push(V1DropAction.skipped_moved(ins.a1, MirLocalId.zero(), def_tys[sv], blk.id, cursor))
                     }
+                } else if ins.op.tag() == MirOpKind.OpCall.tag() {
+                    m.v1_record_own_call_moves(
+                        ins, blk.id, cursor, cap, ownership, def_tys, load_local_src,
+                        loc_is_owned, is_moved_val, loc_moved_in_body, moves, drops
+                    )
                 } else if ins.op.match(
                     MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew | MirOpKind.OpListSet
                 ) {
@@ -868,7 +832,7 @@ impl MirV1ZeroRcPlanner {
                 while oli < owned_locals.len() {
                     let olid = owned_locals[oli]
                     let olr = olid.raw()
-                    let is_mv = olr == moved_lid
+                    let is_mv = olr == moved_lid || (olr >= 0 && olr < loc_moved_in_body.len() && loc_moved_in_body[olr])
                     if is_mv {
                         any_local_moved_on_return = true
                         moves.push(V1MoveAction.local_return_move(rv, olid, rblk.id, cursor))
@@ -941,6 +905,16 @@ impl MirV1ZeroRcPlanner {
         }
 
         // Index definitions & compute intra-block last-use instruction index for owned temps
+        var pi_def = 0
+        while pi_def < f.params.len() {
+            let pv = f.params[pi_def].val.raw()
+            if pv >= 0 && pv < cap {
+                def_blk[pv] = 0
+                def_inst[pv] = -1
+                def_tys[pv] = f.params[pi_def].ty
+            }
+            pi_def = mir_inc(pi_def)
+        }
         var bi = 0
         while bi < f.blocks.len() {
             let blk = f.blocks[bi]
@@ -1052,6 +1026,30 @@ impl MirV1ZeroRcPlanner {
             let blk = f.blocks[bi]
             var new_insts List[MirInst] = []
             var same_blk_drops List[int] = []
+            if bi == 0 {
+                var fpi = 0
+                while fpi < f.params.len() {
+                    let fpv = f.params[fpi].val
+                    let fvr = fpv.raw()
+                    if fvr >= 0 && fvr < cap && need_temp_drop[fvr] {
+                        if used_other_blk[fvr] {
+                            let tmp_lid = f.add_local_ext("__v1_op", def_tys[fvr], false, false)
+                            spilled_lids.push(tmp_lid)
+                            var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, def_tys[fvr])
+                            st.local_id = tmp_lid
+                            st.a0 = fpv
+                            new_insts.push(st)
+                        } else if !used_in_term[fvr] && max_same_inst[fvr] < 0 {
+                            var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, def_tys[fvr])
+                            dc.a0 = fpv
+                            new_insts.push(dc)
+                        } else {
+                            same_blk_drops.push(fvr)
+                        }
+                    }
+                    fpi = mir_inc(fpi)
+                }
+            }
             var bpi = 0
             while bpi < blk.params.len() {
                 let pv = blk.params[bpi].val

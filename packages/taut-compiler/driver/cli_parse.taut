@@ -481,6 +481,13 @@ impl DriverCliParser {
             opts.pbt_on_unknown = true
         } else if a == "--zero-c-rt" {
             opts.zero_c_rt = true
+        } else if a == "--v1" {
+            opts.v1_mode = true
+            opts.v1_explicit = true
+        } else if a == "--v1-stats" {
+            opts.v1_stats = true
+            opts.v1_mode = true
+            opts.v1_explicit = true
         } else if a == "--skip-verify" {
             opts.skip_verify = true
         } else if a == "--json" {
