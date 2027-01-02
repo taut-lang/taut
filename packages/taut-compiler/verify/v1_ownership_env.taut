@@ -1,0 +1,362 @@
+// packages/taut-compiler/verify/v1_ownership_env.taut
+// Taut 1.0 Unique Ownership, Exclusive `ref` Borrow & Escape Verifier:
+//   - Models `Owned | Moved | BorrowedRead | BorrowedRef | PartiallyMoved` per local & field path
+//   - Disjoint field projection (`ref s.a` + `ref s.b` allowed; `ref s.a` + `ref s` / read `s.a` rejected)
+//   - `own` move -> `Moved`, fail-closed use-after-move (`E0830`), partial-move (`E0835`), re-init allowed
+//   - Exclusive `ref` (and legacy `inout`) non-aliasing across call arguments (`E0831`)
+//   - Copy scalars freely copyable; non-Copy owned containers require unique ownership or `.clone()`
+//   - Rejects returning views/borrows derived from a local frame or task-owned async frame (`E0833`)
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Callee Ownership Signatures & Per-Binding Ownership Flow Environment
+// ============================================================================
+
+pub record V1FnSigMeta {
+    pub fn_name       Text
+    pub owner_type    Text
+    pub param_names   List[Text]
+    pub param_tys     List[Text]
+    pub param_modes   List[ParamPassMode]
+    pub ret_ty        Text
+    pub ret_is_view   bool
+    pub borrows_param Text
+    pub is_async      bool
+}
+
+pub record V1VarSlot {
+    pub name            Text
+    pub ty_name         Text
+    pub is_var          bool
+    pub is_copy         bool
+    pub is_param        bool
+    pub is_view         bool
+    pub state           OwnershipStateKind
+    pub moved_paths     List[Text]
+    pub borrow_kind     OwnershipStateKind
+    pub borrow_target   Text
+    pub origin_root     Text
+    pub origin_is_local bool
+    pub moved_line      int
+    pub span            syntax.Span
+}
+
+pub record V1ExprVal {
+    pub ty_name         Text
+    pub is_view         bool
+    pub borrow_kind     OwnershipStateKind
+    pub borrow_target   Text
+    pub origin_root     Text
+    pub origin_is_local bool
+}
+
+impl V1ExprVal {
+    pub pure fn plain(ty_name Text) V1ExprVal
+        ensures !result.is_view
+    {
+        V1ExprVal {
+            ty_name = ty_name
+            is_view = false
+            borrow_kind = OwnershipStateKind.Owned
+            borrow_target = ""
+            origin_root = ""
+            origin_is_local = false
+        }
+    }
+
+    pub pure fn view_from(ty_name Text, origin_root Text, is_local bool) V1ExprVal
+        ensures result.is_view
+    {
+        V1ExprVal {
+            ty_name = ty_name
+            is_view = true
+            borrow_kind = OwnershipStateKind.BorrowedRead
+            borrow_target = origin_root
+            origin_root = origin_root
+            origin_is_local = is_local
+        }
+    }
+
+    pub pure fn ref_from(ty_name Text, target_path Text, origin_root Text, is_local bool) V1ExprVal
+        ensures !result.is_view && result.borrow_target == target_path
+    {
+        V1ExprVal {
+            ty_name = ty_name
+            is_view = false
+            borrow_kind = OwnershipStateKind.BorrowedRef
+            borrow_target = target_path
+            origin_root = origin_root
+            origin_is_local = is_local
+        }
+    }
+}
+
+pub record V1CallArgInfo {
+    pub eid     syntax.ExprId
+    pub path    Text
+    pub mode    ParamPassMode
+    pub is_copy bool
+    pub sp      syntax.Span
+}
+
+pub record V1OwnEnv {
+    pub vars     List[V1VarSlot]
+    pub diverged bool
+}
+
+impl V1OwnEnv {
+    pub pure fn new() V1OwnEnv
+        ensures result.vars.len() == 0 && !result.diverged
+    {
+        V1OwnEnv { vars = [], diverged = false }
+    }
+
+    pure fn clone_env(self) V1OwnEnv {
+        var out List[V1VarSlot] = []
+        var i = 0
+        while i < self.vars.len()
+            invariant i >= 0
+        {
+            let v = self.vars[i]
+            var mps List[Text] = []
+            var j = 0
+            while j < v.moved_paths.len()
+                invariant j >= 0
+            {
+                mps.push(v.moved_paths[j])
+                j = v_inc(j)
+            }
+            out.push(V1VarSlot {
+                    name = v.name
+                    ty_name = v.ty_name
+                    is_var = v.is_var
+                    is_copy = v.is_copy
+                    is_param = v.is_param
+                    is_view = v.is_view
+                    state = v.state
+                    moved_paths = mps
+                    borrow_kind = v.borrow_kind
+                    borrow_target = v.borrow_target
+                    origin_root = v.origin_root
+                    origin_is_local = v.origin_is_local
+                    moved_line = v.moved_line
+                    span = v.span
+            })
+            i = v_inc(i)
+        }
+        V1OwnEnv { vars = out, diverged = self.diverged }
+    }
+
+    pure fn find_var_idx(self, name Text) int {
+        var i = self.vars.len()
+        while i > 0
+            invariant i >= 0
+        {
+            let idx = v_dec(i)
+            if self.vars[idx].name == name {
+                return idx
+            }
+            i = idx
+        }
+        -1
+    }
+
+    pure fn set_var(inout self, slot V1VarSlot) {
+        if slot.name.is_empty() || slot.name == "_" {
+            return
+        }
+        let idx = self.find_var_idx(slot.name)
+        if idx >= 0 && idx < self.vars.len() {
+            self.vars[idx] = slot
+            return
+        }
+        self.vars.push(slot)
+    }
+
+    /// Checks whether `path` (whole var or field projection) is already moved or partially moved.
+    /// Returns `(is_moved, is_partial, moved_detail_path, moved_line)`.
+    pure fn check_path_moved(self, path Text) (bool, bool, Text, int) {
+        let root = V1PathUtil.root_of_path(path)
+        let idx = self.find_var_idx(root)
+        if idx < 0 || idx >= self.vars.len() {
+            return (false, false, "", 0)
+        }
+        let v = self.vars[idx]
+        if v.state.tag() == OwnershipStateKind.Moved.tag() {
+            return (true, false, root, v.moved_line)
+        }
+        if v.state.tag() == OwnershipStateKind.PartiallyMoved.tag() {
+            var mi = 0
+            while mi < v.moved_paths.len()
+                invariant mi >= 0
+            {
+                let mp = v.moved_paths[mi]
+                if v1_paths_overlap(mp, path) {
+                    let is_part = path == root && mp != root
+                    return (true, is_part, mp, v.moved_line)
+                }
+                mi = v_inc(mi)
+            }
+        }
+        (false, false, "", 0)
+    }
+
+    /// Marks `path` as moved (`Moved` for whole var, `PartiallyMoved` for field projection).
+    pure fn mark_path_moved(inout self, path Text, line int) {
+        let root = V1PathUtil.root_of_path(path)
+        let idx = self.find_var_idx(root)
+        if idx < 0 || idx >= self.vars.len() {
+            return
+        }
+        if path == root {
+            self.vars[idx].state = OwnershipStateKind.Moved
+            self.vars[idx].moved_line = line
+            return
+        }
+        if !list_has_text(self.vars[idx].moved_paths, path) {
+            self.vars[idx].moved_paths.push(path)
+        }
+        if self.vars[idx].state.tag() != OwnershipStateKind.Moved.tag() {
+            self.vars[idx].state = OwnershipStateKind.PartiallyMoved
+        }
+        self.vars[idx].moved_line = line
+    }
+
+    /// Re-initializes `path` (whole var or previously moved field) back to `Owned`.
+    pure fn reinit_path(inout self, path Text) {
+        let root = V1PathUtil.root_of_path(path)
+        let idx = self.find_var_idx(root)
+        if idx < 0 || idx >= self.vars.len() {
+            return
+        }
+        if path == root {
+            self.vars[idx].state = OwnershipStateKind.Owned
+            self.vars[idx].moved_paths = []
+            self.vars[idx].moved_line = 0
+            return
+        }
+        var kept List[Text] = []
+        var i = 0
+        while i < self.vars[idx].moved_paths.len()
+            invariant i >= 0
+        {
+            let mp = self.vars[idx].moved_paths[i]
+            let covered = mp == path || (mp.len() > path.len() && mp.starts_with(path) && (mp.byte_at(path.len()) == b'.' || mp.byte_at(path.len()) == b'['))
+            if !covered {
+                kept.push(mp)
+            }
+            i = v_inc(i)
+        }
+        self.vars[idx].moved_paths = kept
+        if kept.len() == 0 && self.vars[idx].state.tag() == OwnershipStateKind.PartiallyMoved.tag() {
+            self.vars[idx].state = OwnershipStateKind.Owned
+            self.vars[idx].moved_line = 0
+        }
+    }
+
+    /// Finds any currently live borrow (`BorrowedRef` or `BorrowedRead`) overlapping `target_path`.
+    /// Returns `(has_ref, has_read, borrower_name, borrowed_path)`.
+    pure fn find_active_borrow_overlap(
+        self,
+        target_path Text,
+        active_vars List[LiveUseEntry],
+        exclude_name Text
+    ) (bool, bool, Text, Text) {
+        var has_ref = false
+        var has_read = false
+        var bname = ""
+        var bpath = ""
+        var i = 0
+        while i < self.vars.len()
+            invariant i >= 0
+        {
+            let v = self.vars[i]
+            if v.name != exclude_name && !v.borrow_target.is_empty()
+                && v.borrow_kind.match(OwnershipStateKind.BorrowedRef | OwnershipStateKind.BorrowedRead)
+                && V1PathUtil.live_has(active_vars, v.name)
+                && v1_paths_overlap(v.borrow_target, target_path) {
+                if v.borrow_kind.tag() == OwnershipStateKind.BorrowedRef.tag() {
+                    return (true, has_read, v.name, v.borrow_target)
+                }
+                if !has_read {
+                    has_read = true
+                    bname = v.name
+                    bpath = v.borrow_target
+                }
+            }
+            i = v_inc(i)
+        }
+        (has_ref, has_read, bname, bpath)
+    }
+
+    /// Fail-closed join of branch environments: a variable moved on ANY live branch is treated as moved.
+    pure fn merge_branches(inout self, a V1OwnEnv, b V1OwnEnv) {
+        if a.diverged && b.diverged {
+            self.diverged = true
+            return
+        }
+        if a.diverged {
+            self.vars = b.vars
+            self.diverged = false
+            return
+        }
+        if b.diverged {
+            self.vars = a.vars
+            self.diverged = false
+            return
+        }
+        var i = 0
+        while i < self.vars.len()
+            invariant i >= 0
+        {
+            let nm = self.vars[i].name
+            let ia = a.find_var_idx(nm)
+            let ib = b.find_var_idx(nm)
+            let sa = if ia >= 0 && ia < a.vars.len() { a.vars[ia].state } else { self.vars[i].state }
+            let sb = if ib >= 0 && ib < b.vars.len() { b.vars[ib].state } else { self.vars[i].state }
+            if sa.tag() == OwnershipStateKind.Moved.tag() || sb.tag() == OwnershipStateKind.Moved.tag() {
+                self.vars[i].state = OwnershipStateKind.Moved
+                self.vars[i].moved_line = if ia >= 0 && ia < a.vars.len() && a.vars[ia].moved_line > 0 {
+                    a.vars[ia].moved_line
+                } else if ib >= 0 && ib < b.vars.len() {
+                    b.vars[ib].moved_line
+                } else {
+                    self.vars[i].moved_line
+                }
+            } else if sa.tag() == OwnershipStateKind.PartiallyMoved.tag()
+                || sb.tag() == OwnershipStateKind.PartiallyMoved.tag() {
+                self.vars[i].state = OwnershipStateKind.PartiallyMoved
+                if ia >= 0 && ia < a.vars.len() {
+                    var k = 0
+                    while k < a.vars[ia].moved_paths.len()
+                        invariant k >= 0
+                    {
+                        if !list_has_text(self.vars[i].moved_paths, a.vars[ia].moved_paths[k]) {
+                            self.vars[i].moved_paths.push(a.vars[ia].moved_paths[k])
+                        }
+                        k = v_inc(k)
+                    }
+                }
+                if ib >= 0 && ib < b.vars.len() {
+                    var k2 = 0
+                    while k2 < b.vars[ib].moved_paths.len()
+                        invariant k2 >= 0
+                    {
+                        if !list_has_text(self.vars[i].moved_paths, b.vars[ib].moved_paths[k2]) {
+                            self.vars[i].moved_paths.push(b.vars[ib].moved_paths[k2])
+                        }
+                        k2 = v_inc(k2)
+                    }
+                }
+            } else {
+                self.vars[i].state = OwnershipStateKind.Owned
+                self.vars[i].moved_paths = []
+            }
+            i = v_inc(i)
+        }
+        self.diverged = false
+    }
+}

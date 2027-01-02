@@ -1,0 +1,842 @@
+// packages/taut-compiler/verify/v1_region_state.taut
+// Taut 1.0 Scoped `region` Soundness, Cross-`.await` Rejection, `@mem.no_heap` Strictness,
+// Destructor Timing Preservation & Unified `V1OwnershipRegionChecker` Pipeline Entry:
+//   - Two-capability `region` model:
+//     * Stable-address append (`r Region`): `r.alloc(...)` / `r.try_alloc(...)` / `build_tree(r)`
+//       preserves validity & address stability of existing views derived from `r`
+//     * Destructive `r.reset()` / `r.rewind(mark)` / region exit: requires reset permission (`E0863`),
+//       exact same-region mark ownership (`E0865`), and zero live views in reclaimed range (`E0864`)
+//   - V1 cross-`.await` static rejection (`E0862`) over transitive suspension call graph
+//   - Explicit `@mem.no_heap` zero-fallback strictness (`E0866`; bounded `FixedBuf` allowed)
+//   - Observable destructor timing preservation (`V1LocalDropPlan`) & `@mem.linear` rejection (`E0867`)
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Region, Mark, Derived-View & Suspension State Records
+// ============================================================================
+
+pub record V1RegionSlot {
+    pub region_id      RegionId
+    pub name           Text
+    pub backing        RegionBackingKind
+    pub oom_policy     OomPolicyKind
+    pub has_reset_perm bool
+    pub epoch          EpochId
+    pub scope_depth    int
+    pub is_active      bool
+    pub span           syntax.Span
+}
+
+pub record V1MarkSlot {
+    pub var_name    Text
+    pub region_id   RegionId
+    pub region_name Text
+    pub mark_epoch  EpochId
+    pub span        syntax.Span
+}
+
+pub record V1RegionViewSlot {
+    pub var_name    Text
+    pub region_id   RegionId
+    pub region_name Text
+    pub alloc_epoch EpochId
+    pub span        syntax.Span
+}
+
+pub record V1RegVarMeta {
+    pub name          Text
+    pub ty_name       Text
+    pub is_ref_borrow bool
+    pub is_linear     bool
+    pub scope_depth   int
+}
+
+pub record V1RegionFnMeta {
+    pub fn_name            Text
+    pub owner_type         Text
+    pub param_names        List[Text]
+    pub param_is_region    List[bool]
+    pub param_is_ref       List[bool]
+    pub borrows_region_idx int
+    pub ret_ty             Text
+    pub is_no_heap         bool
+    pub is_async           bool
+}
+
+pub record V1RegExprRes {
+    pub ty_name          Text
+    pub is_region        bool
+    pub region_id        RegionId
+    pub backing          RegionBackingKind
+    pub oom_policy       OomPolicyKind
+    pub is_mark          bool
+    pub mark_region_id   RegionId
+    pub mark_region_name Text
+    pub mark_epoch       EpochId
+    pub is_view          bool
+    pub view_region_id   RegionId
+    pub view_region_name Text
+    pub view_alloc_epoch EpochId
+    pub is_ref_borrow    bool
+}
+
+impl V1RegExprRes {
+    pub pure fn plain(ty_name Text) V1RegExprRes
+        ensures !result.is_region && !result.is_mark && !result.is_view
+    {
+        V1RegExprRes {
+            ty_name = ty_name
+            is_region = false
+            region_id = RegionId.from(0)
+            backing = RegionBackingKind.BackingHeapChunks
+            oom_policy = OomPolicyKind.OomDefault
+            is_mark = false
+            mark_region_id = RegionId.from(0)
+            mark_region_name = ""
+            mark_epoch = EpochId.from(0)
+            is_view = false
+            view_region_id = RegionId.from(0)
+            view_region_name = ""
+            view_alloc_epoch = EpochId.from(0)
+            is_ref_borrow = false
+        }
+    }
+
+    pub pure fn view_of(ty_name Text, rid RegionId, rname Text, ep EpochId) V1RegExprRes
+        ensures result.is_view && result.view_region_id.raw() == rid.raw()
+    {
+        var r = V1RegExprRes.plain(ty_name)
+        r.is_view = true
+        r.view_region_id = rid
+        r.view_region_name = rname
+        r.view_alloc_epoch = ep
+        r
+    }
+
+    pub pure fn mark_of(rid RegionId, rname Text, ep EpochId) V1RegExprRes
+        ensures result.is_mark && result.mark_region_id.raw() == rid.raw()
+    {
+        var r = V1RegExprRes.plain("RegionMark")
+        r.is_mark = true
+        r.mark_region_id = rid
+        r.mark_region_name = rname
+        r.mark_epoch = ep
+        r
+    }
+
+    pub pure fn region_of(rid RegionId, backing RegionBackingKind, oom OomPolicyKind) V1RegExprRes
+        ensures result.is_region && result.region_id.raw() == rid.raw()
+    {
+        var r = V1RegExprRes.plain("Region")
+        r.is_region = true
+        r.region_id = rid
+        r.backing = backing
+        r.oom_policy = oom
+        r
+    }
+}
+
+pub record V1RegionEnv {
+    pub regions        List[V1RegionSlot]
+    pub marks          List[V1MarkSlot]
+    pub views          List[V1RegionViewSlot]
+    pub vars           List[V1RegVarMeta]
+    pub next_region_id int
+    pub scope_depth    int
+}
+
+impl V1RegionEnv {
+    pub pure fn new() V1RegionEnv
+        ensures result.regions.len() == 0 && result.next_region_id == 1
+    {
+        V1RegionEnv {
+            regions = []
+            marks = []
+            views = []
+            vars = []
+            next_region_id = 1
+            scope_depth = 0
+        }
+    }
+
+    pure fn clone_env(self) V1RegionEnv {
+        var rs List[V1RegionSlot] = []
+        var i = 0
+        while i < self.regions.len()
+            invariant i >= 0
+        {
+            rs.push(self.regions[i])
+            i = v_inc(i)
+        }
+        var ms List[V1MarkSlot] = []
+        var j = 0
+        while j < self.marks.len()
+            invariant j >= 0
+        {
+            ms.push(self.marks[j])
+            j = v_inc(j)
+        }
+        var vs List[V1RegionViewSlot] = []
+        var k = 0
+        while k < self.views.len()
+            invariant k >= 0
+        {
+            vs.push(self.views[k])
+            k = v_inc(k)
+        }
+        var vars List[V1RegVarMeta] = []
+        var m = 0
+        while m < self.vars.len()
+            invariant m >= 0
+        {
+            vars.push(self.vars[m])
+            m = v_inc(m)
+        }
+        V1RegionEnv {
+            regions = rs
+            marks = ms
+            views = vs
+            vars = vars
+            next_region_id = self.next_region_id
+            scope_depth = self.scope_depth
+        }
+    }
+
+    pure fn alloc_region_id(inout self) RegionId {
+        let id = if self.next_region_id <= 0 { 1 } else { self.next_region_id }
+        self.next_region_id = v_inc(id)
+        RegionId.from(id)
+    }
+
+    pure fn find_region_idx(self, name Text) int {
+        var i = self.regions.len()
+        while i > 0
+            invariant i >= 0
+        {
+            let idx = v_dec(i)
+            if self.regions[idx].name == name && self.regions[idx].is_active {
+                return idx
+            }
+            i = idx
+        }
+        -1
+    }
+
+    pure fn find_region_idx_by_id(self, rid RegionId) int {
+        var i = self.regions.len()
+        while i > 0
+            invariant i >= 0
+        {
+            let idx = v_dec(i)
+            if self.regions[idx].region_id.raw() == rid.raw() {
+                return idx
+            }
+            i = idx
+        }
+        -1
+    }
+
+    pure fn find_mark(self, var_name Text) Option[V1MarkSlot] {
+        var i = self.marks.len()
+        while i > 0
+            invariant i >= 0
+        {
+            let idx = v_dec(i)
+            if self.marks[idx].var_name == var_name {
+                return Some(self.marks[idx])
+            }
+            i = idx
+        }
+        None
+    }
+
+    pure fn set_mark(inout self, m V1MarkSlot) {
+        if m.var_name.is_empty() || m.var_name == "_" {
+            return
+        }
+        var i = 0
+        while i < self.marks.len()
+            invariant i >= 0
+        {
+            if self.marks[i].var_name == m.var_name {
+                self.marks[i] = m
+                return
+            }
+            i = v_inc(i)
+        }
+        self.marks.push(m)
+    }
+
+    pure fn find_view(self, var_name Text) Option[V1RegionViewSlot] {
+        var i = self.views.len()
+        while i > 0
+            invariant i >= 0
+        {
+            let idx = v_dec(i)
+            if self.views[idx].var_name == var_name {
+                return Some(self.views[idx])
+            }
+            i = idx
+        }
+        None
+    }
+
+    pure fn set_view(inout self, v V1RegionViewSlot) {
+        if v.var_name.is_empty() || v.var_name == "_" {
+            return
+        }
+        var i = 0
+        while i < self.views.len()
+            invariant i >= 0
+        {
+            if self.views[i].var_name == v.var_name {
+                self.views[i] = v
+                return
+            }
+            i = v_inc(i)
+        }
+        self.views.push(v)
+    }
+
+    pure fn set_var_meta(inout self, vm V1RegVarMeta) {
+        if vm.name.is_empty() || vm.name == "_" {
+            return
+        }
+        var i = 0
+        while i < self.vars.len()
+            invariant i >= 0
+        {
+            if self.vars[i].name == vm.name {
+                self.vars[i] = vm
+                return
+            }
+            i = v_inc(i)
+        }
+        self.vars.push(vm)
+    }
+
+    pure fn find_var_meta(self, name Text) Option[V1RegVarMeta] {
+        var i = self.vars.len()
+        while i > 0
+            invariant i >= 0
+        {
+            let idx = v_dec(i)
+            if self.vars[idx].name == name {
+                return Some(self.vars[idx])
+            }
+            i = idx
+        }
+        None
+    }
+
+    /// Returns `(has_active, region_name)` if any local or implicit stack-backed region is active.
+    pure fn active_local_region(self) (bool, Text) {
+        var i = self.regions.len()
+        while i > 0
+            invariant i >= 0
+        {
+            let idx = v_dec(i)
+            let r = self.regions[idx]
+            if r.is_active && r.backing.is_local_stack_backed() {
+                let nm = if r.name.is_empty() { "<implicit region>" } else { r.name }
+                return (true, nm)
+            }
+            i = idx
+        }
+        (false, "")
+    }
+
+    pure fn has_any_active_region(self) bool {
+        var i = 0
+        while i < self.regions.len()
+            invariant i >= 0
+        {
+            if self.regions[i].is_active {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    /// Finds any live view derived from `rid` whose `alloc_epoch >= min_epoch`.
+    pure fn find_live_view_in_range(
+        self,
+        rid RegionId,
+        min_epoch int,
+        live_vars List[LiveUseEntry]
+    ) Option[V1RegionViewSlot] {
+        var i = 0
+        while i < self.views.len()
+            invariant i >= 0
+        {
+            let v = self.views[i]
+            if v.region_id.raw() == rid.raw() && v.alloc_epoch.raw() >= min_epoch
+                && V1PathUtil.live_has(live_vars, v.var_name) {
+                return Some(v)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    /// Finds any live view derived from ANY region across a suspension point.
+    pure fn find_any_live_region_view(self, live_vars List[LiveUseEntry]) Option[V1RegionViewSlot] {
+        var i = 0
+        while i < self.views.len()
+            invariant i >= 0
+        {
+            let v = self.views[i]
+            if V1PathUtil.live_has(live_vars, v.var_name) {
+                return Some(v)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    /// Finds any live `ref` borrow or `@linear` local across a suspension point.
+    pure fn find_live_ref_or_linear(self, live_vars List[LiveUseEntry]) (bool, Text) {
+        var i = 0
+        while i < self.vars.len()
+            invariant i >= 0
+        {
+            let vm = self.vars[i]
+            if (vm.is_ref_borrow || vm.is_linear) && V1PathUtil.live_has(live_vars, vm.name) {
+                return (true, vm.name)
+            }
+            i = v_inc(i)
+        }
+        (false, "")
+    }
+}
+
+// ============================================================================
+// 2. `V1RegionVerifier`: Scoped Region, Cross-`.await` & `@mem.no_heap` Engine
+// ============================================================================
+
+pub record V1RegionVerifier {
+    pub diagnostics         List[V1Diag]
+    pub drop_plans          List[V1LocalDropPlan]
+    pub fn_metas            List[V1RegionFnMeta]
+    pub suspending_fns      List[Text]
+    pub classifier          V1TypeClassifier
+    pub regions_checked     int
+    pub await_sites_checked int
+    pub cur_fn_name         Text
+    pub cur_no_heap         bool
+    pub cur_borrows         Text
+}
+
+impl V1RegionVerifier {
+    pub pure fn new(classifier V1TypeClassifier) V1RegionVerifier
+        ensures result.diagnostics.len() == 0 && result.regions_checked == 0
+    {
+        V1RegionVerifier {
+            diagnostics = []
+            drop_plans = []
+            fn_metas = []
+            suspending_fns = []
+            classifier = classifier
+            regions_checked = 0
+            await_sites_checked = 0
+            cur_fn_name = ""
+            cur_no_heap = false
+            cur_borrows = ""
+        }
+    }
+
+    pure fn emit(inout self, code V1DiagCode, msg Text, hint Text, sp syntax.Span) {
+        self.diagnostics.push(V1Diag.new(code, msg, hint, sp))
+    }
+
+    /// Runs Taut 1.0 scoped `region`, cross-`.await`, `@mem.no_heap`, and drop-timing checks.
+    pub pure fn check_program(
+        inout self,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        types TypeTable,
+        effects List[FnEffectSummary]
+    )
+        ensures prog.decls.len() == 0 => self.diagnostics.len() == old(self.diagnostics.len())
+    {
+        if prog.decls.len() == 0 {
+            return
+        }
+        self.collect_fn_metas(arena, prog)
+        self.compute_suspending_fns(arena, prog)
+        var di = 0
+        while di < prog.decls.len()
+            invariant di >= 0
+        {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    match d.kind {
+                        syntax.DeclKind.DkFn => {
+                            self.reg_check_fn_decl(arena, d, "", types, effects)
+                        }
+                        syntax.DeclKind.DkImpl => {
+                            let owner = self.impl_owner(arena, d)
+                            var mi = 0
+                            while mi < d.methods.len()
+                                invariant mi >= 0
+                            {
+                                match arena_get_decl(arena, d.methods[mi]) {
+                                    Some(md) => {
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            self.reg_check_fn_decl(arena, md, owner, types, effects)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                            | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
+                            | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
+                            | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
+                            | syntax.DeclKind.DkMacroCall => {}
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+    }
+
+    pure fn impl_owner(self, arena syntax.AstArena, d syntax.DeclNode) Text {
+        if !d.name.is_empty() {
+            return bv_type_head(d.name)
+        }
+        bv_type_head(V1TypeClassifier.ast_type_name(arena, d.ret_ty, 0))
+    }
+
+    pure fn first_borrows_attr_arg(arena syntax.AstArena, attrs List[syntax.AttrNode]) Text {
+        var ai = 0
+        while ai < attrs.len()
+            invariant ai >= 0
+        {
+            let a = attrs[ai]
+            if (a.path == "mem.borrows" || a.path == "borrows") && a.args.len() > 0 {
+                match arena_get_expr(arena, a.args[0]) {
+                    Some(ae) => {
+                        if !ae.text.is_empty() {
+                            return ae.text
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ai = v_inc(ai)
+        }
+        ""
+    }
+
+    pure fn collect_fn_metas(inout self, arena syntax.AstArena, prog syntax.ProgramNode) {
+        var di = 0
+        while di < prog.decls.len()
+            invariant di >= 0
+        {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                        self.register_fn_meta(arena, d, "")
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        let owner = self.impl_owner(arena, d)
+                        var mi = 0
+                        while mi < d.methods.len()
+                            invariant mi >= 0
+                        {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                        self.register_fn_meta(arena, md, owner)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+    }
+
+    pure fn register_fn_meta(inout self, arena syntax.AstArena, d syntax.DeclNode, owner_type Text) {
+        let bp = V1RegionVerifier.first_borrows_attr_arg(arena, d.attrs)
+        var pnames List[Text] = []
+        var preg List[bool] = []
+        var pref List[bool] = []
+        var borrows_reg_idx = -1
+        var pi = 0
+        while pi < d.params.len()
+            invariant pi >= 0
+        {
+            let p = d.params[pi]
+            let pty = if p.name == "self" && !owner_type.is_empty() {
+                owner_type
+            } else {
+                V1TypeClassifier.ast_type_name(arena, p.ty, 0)
+            }
+            let is_reg = V1TypeClassifier.is_region_type(pty)
+            pnames.push(p.name)
+            preg.push(is_reg)
+            pref.push(p.is_inout)
+            if is_reg && !bp.is_empty() && p.name == bp {
+                borrows_reg_idx = pi
+            }
+            pi = v_inc(pi)
+        }
+        self.fn_metas.push(V1RegionFnMeta {
+                fn_name = d.name
+                owner_type = owner_type
+                param_names = pnames
+                param_is_region = preg
+                param_is_ref = pref
+                borrows_region_idx = borrows_reg_idx
+                ret_ty = V1TypeClassifier.ast_type_name(arena, d.ret_ty, 0)
+                is_no_heap = attrs_has(d.attrs, "mem.no_heap") || attrs_has(d.attrs, "no_heap")
+                is_async = d.is_async
+        })
+    }
+
+    pure fn find_fn_meta(self, owner_type Text, fn_name Text) Option[V1RegionFnMeta] {
+        var i = 0
+        while i < self.fn_metas.len()
+            invariant i >= 0
+        {
+            let m = self.fn_metas[i]
+            if m.fn_name == fn_name && m.owner_type == owner_type {
+                return Some(m)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    /// Computes transitive async / suspension call graph across all functions & methods in `prog`.
+    pure fn compute_suspending_fns(inout self, arena syntax.AstArena, prog syntax.ProgramNode) {
+        var fn_names List[Text] = []
+        var fn_decls List[syntax.DeclNode] = []
+        var di = 0
+        while di < prog.decls.len()
+            invariant di >= 0
+        {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && !d.is_ghost && !d.is_proof {
+                        fn_names.push(d.name)
+                        fn_decls.push(d)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        let owner = self.impl_owner(arena, d)
+                        var mi = 0
+                        while mi < d.methods.len()
+                            invariant mi >= 0
+                        {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
+                                        fn_names.push(owner ++ "." ++ md.name)
+                                        fn_decls.push(md)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        var round = 0
+        while round < 12
+            invariant round >= 0
+        {
+            var changed = false
+            var fi = 0
+            while fi < fn_names.len() && fi < fn_decls.len()
+                invariant fi >= 0
+            {
+                let nm = fn_names[fi]
+                if !list_has_text(self.suspending_fns, nm) {
+                    let d = fn_decls[fi]
+                    if d.is_async || self.stmts_may_suspend(arena, d.body, 0) {
+                        self.suspending_fns.push(nm)
+                        changed = true
+                    }
+                }
+                fi = v_inc(fi)
+            }
+            if !changed {
+                break
+            }
+            round = v_inc(round)
+        }
+    }
+
+    pure fn stmts_may_suspend(self, arena syntax.AstArena, stmts List[syntax.StmtId], depth int) bool {
+        if depth > 24 {
+            return false
+        }
+        var i = 0
+        while i < stmts.len()
+            invariant i >= 0
+        {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    if self.stmt_may_suspend(arena, st, v_inc(depth)) {
+                        return true
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn stmt_may_suspend(self, arena syntax.AstArena, st syntax.StmtNode, depth int) bool {
+        if depth > 24 {
+            return false
+        }
+        let nd = v_inc(depth)
+        match st.kind {
+            syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                self.expr_may_suspend(arena, st.expr, nd) || self.stmts_may_suspend(arena, st.else_body, nd)
+            }
+            syntax.StmtKind.StAssign => {
+                self.expr_may_suspend(arena, st.lhs, nd) || self.expr_may_suspend(arena, st.expr, nd)
+            }
+            syntax.StmtKind.StReturn | syntax.StmtKind.StExpr | syntax.StmtKind.StDiscard | syntax.StmtKind.StAssert => {
+                self.expr_may_suspend(arena, st.expr, nd)
+            }
+            syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
+                self.expr_may_suspend(arena, st.expr, nd) || self.stmts_may_suspend(arena, st.body, nd)
+            }
+            syntax.StmtKind.StDefer => {
+                self.expr_may_suspend(arena, st.expr, nd) || self.stmts_may_suspend(arena, st.body, nd)
+            }
+            syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StGhost | syntax.StmtKind.StProof
+                | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => false
+        }
+    }
+
+    pure fn expr_may_suspend(self, arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
+        if depth > 24 || !eid.is_some() {
+            return false
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return false }
+        }
+        let nd = v_inc(depth)
+        match en.kind {
+            syntax.ExprKind.ExAwait => true
+            syntax.ExprKind.ExUnary => {
+                en.un_op.tag() == syntax.UnOpKind.UnAwait.tag() || self.expr_may_suspend(arena, en.lhs, nd)
+            }
+            syntax.ExprKind.ExCall => {
+                let cname = match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { ln.text } else { "" }
+                    None => ""
+                }
+                if !cname.is_empty() && (list_has_text(self.suspending_fns, cname)
+                        || cname.match("yield_now" | "sleep_async" | "async_read" | "async_write" | "await_all")) {
+                    return true
+                }
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    if self.expr_may_suspend(arena, en.args[ai], nd) {
+                        return true
+                    }
+                    ai = v_inc(ai)
+                }
+                self.expr_may_suspend(arena, en.lhs, nd)
+            }
+            syntax.ExprKind.ExMethodCall => {
+                if en.text.match("yield_now" | "sleep_async" | "async_read" | "async_write") {
+                    return true
+                }
+                if self.expr_may_suspend(arena, en.lhs, nd) {
+                    return true
+                }
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    if self.expr_may_suspend(arena, en.args[ai], nd) {
+                        return true
+                    }
+                    ai = v_inc(ai)
+                }
+                false
+            }
+            syntax.ExprKind.ExIf => {
+                self.expr_may_suspend(arena, en.cond, nd)
+                    || self.stmts_may_suspend(arena, en.stmts, nd)
+                    || self.expr_may_suspend(arena, en.rhs, nd)
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping => {
+                self.stmts_may_suspend(arena, en.stmts, nd)
+            }
+            syntax.ExprKind.ExMatch => {
+                if self.expr_may_suspend(arena, en.lhs, nd) {
+                    return true
+                }
+                var ai = 0
+                while ai < en.arms.len()
+                    invariant ai >= 0
+                {
+                    if self.expr_may_suspend(arena, en.arms[ai].guard, nd)
+                        || self.expr_may_suspend(arena, en.arms[ai].body, nd) {
+                        return true
+                    }
+                    ai = v_inc(ai)
+                }
+                false
+            }
+            syntax.ExprKind.ExBinary | syntax.ExprKind.ExIndex | syntax.ExprKind.ExRange | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExArrayRepeat => {
+                self.expr_may_suspend(arena, en.lhs, nd) || self.expr_may_suspend(arena, en.rhs, nd)
+            }
+            syntax.ExprKind.ExSlice => {
+                self.expr_may_suspend(arena, en.lhs, nd)
+                    || self.expr_may_suspend(arena, en.rhs, nd)
+                    || self.expr_may_suspend(arena, en.cond, nd)
+            }
+            syntax.ExprKind.ExCast | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExTry
+                | syntax.ExprKind.ExOld => {
+                self.expr_may_suspend(arena, en.lhs, nd)
+            }
+            syntax.ExprKind.ExList | syntax.ExprKind.ExTuple | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExFStr => {
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    if self.expr_may_suspend(arena, en.args[ai], nd) {
+                        return true
+                    }
+                    ai = v_inc(ai)
+                }
+                false
+            }
+            syntax.ExprKind.ExLambda | syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool
+                | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExIdent
+                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExComptime | syntax.ExprKind.ExPackBits
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+                | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
+        }
+    }
+
+}

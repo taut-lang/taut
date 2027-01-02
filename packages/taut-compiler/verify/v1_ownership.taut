@@ -1,0 +1,997 @@
+// packages/taut-compiler/verify/v1_ownership.taut
+// Taut 1.0 Unique Ownership, Exclusive `ref` Borrow & Escape Verifier (`V1OwnershipChecker`).
+// Per-binding state records live in `v1_ownership_env.taut`; call/branch aliasing lives in `v1_ownership_calls.taut`.
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 2. `V1OwnershipChecker`: Unique Ownership, `ref` Non-Aliasing & Escape Engine
+// ============================================================================
+
+pub record V1OwnershipChecker {
+    pub diagnostics  List[V1Diag]
+    pub fn_sigs      List[V1FnSigMeta]
+    pub classifier   V1TypeClassifier
+    pub fns_checked  int
+    pub cur_fn_name  Text
+    pub cur_borrows  Text
+    pub cur_is_async bool
+    pub cur_deny_cl  bool
+}
+
+impl V1OwnershipChecker {
+    pub pure fn new(classifier V1TypeClassifier) V1OwnershipChecker
+        ensures result.diagnostics.len() == 0 && result.fns_checked == 0
+    {
+        V1OwnershipChecker {
+            diagnostics = []
+            fn_sigs = []
+            classifier = classifier
+            fns_checked = 0
+            cur_fn_name = ""
+            cur_borrows = ""
+            cur_is_async = false
+            cur_deny_cl = false
+        }
+    }
+
+    pure fn emit(inout self, code V1DiagCode, msg Text, hint Text, sp syntax.Span) {
+        self.diagnostics.push(V1Diag.new(code, msg, hint, sp))
+    }
+
+    /// Runs Taut 1.0 unique-ownership, exclusive `ref`, and frame-escape verification across `prog`.
+    pub pure fn check_program(
+        inout self,
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        types TypeTable
+    )
+        ensures prog.decls.len() == 0 => self.diagnostics.len() == old(self.diagnostics.len())
+    {
+        if prog.decls.len() == 0 {
+            return
+        }
+        self.collect_fn_sigs(arena, prog)
+        var di = 0
+        while di < prog.decls.len()
+            invariant di >= 0
+        {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    match d.kind {
+                        syntax.DeclKind.DkFn => {
+                            self.own_check_fn_decl(arena, d, "", types)
+                        }
+                        syntax.DeclKind.DkImpl => {
+                            let owner = self.impl_owner_name(arena, d)
+                            var mi = 0
+                            while mi < d.methods.len()
+                                invariant mi >= 0
+                            {
+                                match arena_get_decl(arena, d.methods[mi]) {
+                                    Some(md) => {
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            self.own_check_fn_decl(arena, md, owner, types)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                            | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
+                            | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
+                            | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
+                            | syntax.DeclKind.DkMacroCall => {}
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+    }
+
+    pure fn impl_owner_name(self, arena syntax.AstArena, d syntax.DeclNode) Text {
+        if !d.name.is_empty() {
+            return bv_type_head(d.name)
+        }
+        bv_type_head(V1TypeClassifier.ast_type_name(arena, d.ret_ty, 0))
+    }
+
+    pure fn extract_attr_ident_args(arena syntax.AstArena, attrs List[syntax.AttrNode], p1 Text, p2 Text) List[Text] {
+        var out List[Text] = []
+        var ai = 0
+        while ai < attrs.len()
+            invariant ai >= 0
+        {
+            let a = attrs[ai]
+            if a.path == p1 || (!p2.is_empty() && a.path == p2) {
+                var gi = 0
+                while gi < a.args.len()
+                    invariant gi >= 0
+                {
+                    match arena_get_expr(arena, a.args[gi]) {
+                        Some(ae) => {
+                            if !ae.text.is_empty() {
+                                out.push(ae.text)
+                            }
+                        }
+                        None => {}
+                    }
+                    gi = v_inc(gi)
+                }
+            }
+            ai = v_inc(ai)
+        }
+        out
+    }
+
+    pure fn collect_fn_sigs(inout self, arena syntax.AstArena, prog syntax.ProgramNode) {
+        var di = 0
+        while di < prog.decls.len()
+            invariant di >= 0
+        {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    match d.kind {
+                        syntax.DeclKind.DkFn => {
+                            self.register_fn_sig(arena, d, "")
+                        }
+                        syntax.DeclKind.DkImpl => {
+                            let owner = self.impl_owner_name(arena, d)
+                            var mi = 0
+                            while mi < d.methods.len()
+                                invariant mi >= 0
+                            {
+                                match arena_get_decl(arena, d.methods[mi]) {
+                                    Some(md) => {
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            self.register_fn_sig(arena, md, owner)
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                            | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
+                            | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
+                            | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
+                            | syntax.DeclKind.DkMacroCall => {}
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+    }
+
+    pure fn register_fn_sig(inout self, arena syntax.AstArena, d syntax.DeclNode, owner_type Text) {
+        let own_params = V1OwnershipChecker.extract_attr_ident_args(arena, d.attrs, "mem.own", "v1.own")
+        let ref_params = V1OwnershipChecker.extract_attr_ident_args(arena, d.attrs, "mem.ref", "v1.ref")
+        let is_consume_fn = attrs_has(d.attrs, "mem.consume")
+        let borrows_args = V1OwnershipChecker.extract_attr_ident_args(arena, d.attrs, "mem.borrows", "borrows")
+        let borrows_p = if borrows_args.len() > 0 { borrows_args[0] } else { "" }
+        var pnames List[Text] = []
+        var ptys List[Text] = []
+        var pmodes List[ParamPassMode] = []
+        var pi = 0
+        while pi < d.params.len()
+            invariant pi >= 0
+        {
+            let p = d.params[pi]
+            let pty = if p.name == "self" && !owner_type.is_empty() {
+                owner_type
+            } else {
+                V1TypeClassifier.ast_type_name(arena, p.ty, 0)
+            }
+            let phead = bv_type_head(pty)
+            let is_lin_p = list_has_text(self.classifier.linear_types, phead)
+            let mode = if p.is_inout || list_has_text(ref_params, p.name) {
+                ParamPassMode.PassRef
+            } else if list_has_text(own_params, p.name) || (is_consume_fn && !p.is_inout) || (is_lin_p && !p.is_inout) {
+                ParamPassMode.PassOwn
+            } else {
+                ParamPassMode.PassBorrowRead
+            }
+            pnames.push(p.name)
+            ptys.push(pty)
+            pmodes.push(mode)
+            pi = v_inc(pi)
+        }
+        let rty = V1TypeClassifier.ast_type_name(arena, d.ret_ty, 0)
+        self.fn_sigs.push(V1FnSigMeta {
+                fn_name = d.name
+                owner_type = owner_type
+                param_names = pnames
+                param_tys = ptys
+                param_modes = pmodes
+                ret_ty = rty
+                ret_is_view = self.classifier.is_view_type(rty) || !borrows_p.is_empty()
+                borrows_param = borrows_p
+                is_async = d.is_async
+        })
+    }
+
+    pure fn find_sig(self, owner_type Text, fn_name Text) Option[V1FnSigMeta] {
+        var i = 0
+        while i < self.fn_sigs.len()
+            invariant i >= 0
+        {
+            let s = self.fn_sigs[i]
+            if s.fn_name == fn_name && s.owner_type == owner_type {
+                return Some(s)
+            }
+            i = v_inc(i)
+        }
+        if !owner_type.is_empty() {
+            var j = 0
+            while j < self.fn_sigs.len()
+                invariant j >= 0
+            {
+                if self.fn_sigs[j].fn_name == fn_name && !self.fn_sigs[j].owner_type.is_empty() {
+                    return Some(self.fn_sigs[j])
+                }
+                j = v_inc(j)
+            }
+        }
+        None
+    }
+
+    pure fn own_check_fn_decl(
+        inout self,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        owner_type Text,
+        types TypeTable
+    ) {
+        if d.is_ghost || d.is_proof || d.body.len() == 0 {
+            return
+        }
+        self.fns_checked = v_inc(self.fns_checked)
+        self.cur_fn_name = if owner_type.is_empty() { d.name } else { owner_type ++ "." ++ d.name }
+        let borrows_args = V1OwnershipChecker.extract_attr_ident_args(arena, d.attrs, "mem.borrows", "borrows")
+        self.cur_borrows = if borrows_args.len() > 0 { borrows_args[0] } else { "" }
+        self.cur_is_async = d.is_async
+        let deny_args = V1OwnershipChecker.extract_attr_ident_args(arena, d.attrs, "deny", "")
+        self.cur_deny_cl = list_has_text(deny_args, "clone")
+
+        let own_params = V1OwnershipChecker.extract_attr_ident_args(arena, d.attrs, "mem.own", "v1.own")
+        let ref_params = V1OwnershipChecker.extract_attr_ident_args(arena, d.attrs, "mem.ref", "v1.ref")
+        let is_consume_fn = attrs_has(d.attrs, "mem.consume")
+
+        var env = V1OwnEnv.new()
+        var pi = 0
+        while pi < d.params.len()
+            invariant pi >= 0
+        {
+            let p = d.params[pi]
+            let pty = if p.name == "self" && !owner_type.is_empty() {
+                owner_type
+            } else {
+                V1TypeClassifier.ast_type_name(arena, p.ty, 0)
+            }
+            let is_ref_p = p.is_inout || list_has_text(ref_params, p.name)
+            let is_own_p = list_has_text(own_params, p.name) || (is_consume_fn && !is_ref_p)
+            let is_cp = self.classifier.is_copy_type(pty, types, 0)
+            let is_v = self.classifier.is_view_type(pty)
+            // In an `async fn`, task-owned params live in the coroutine frame and CANNOT be borrowed out on return!
+            let is_frame_local = d.is_async && (is_own_p || self.cur_borrows != p.name)
+            env.set_var(V1VarSlot {
+                    name = p.name
+                    ty_name = pty
+                    is_var = is_ref_p || p.is_var
+                    is_copy = is_cp
+                    is_param = true
+                    is_view = is_v
+                    state = OwnershipStateKind.Owned
+                    moved_paths = []
+                    borrow_kind = OwnershipStateKind.Owned
+                    borrow_target = ""
+                    origin_root = p.name
+                    origin_is_local = is_frame_local
+                    moved_line = 0
+                    span = p.span
+            })
+            pi = v_inc(pi)
+        }
+        discard self.own_check_stmts(arena, d.body, env, [], types, true, d.is_async, 0)
+    }
+
+    pure fn own_check_stmts(
+        inout self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        inout env V1OwnEnv,
+        live_after_block List[LiveUseEntry],
+        types TypeTable,
+        is_fn_root bool,
+        in_task_frame bool,
+        depth int
+    ) V1ExprVal {
+        if depth > 48 {
+            return V1ExprVal.plain("")
+        }
+        let n = stmts.len()
+        var tail = V1ExprVal.plain("")
+        var i = 0
+        while i < n
+            invariant i >= 0
+        {
+            var rem List[syntax.StmtId] = []
+            var r = v_inc(i)
+            while r < n
+                invariant r >= 0
+            {
+                rem.push(stmts[r])
+                r = v_inc(r)
+            }
+            let live_after = V1PathUtil.live_before_stmts(arena, rem, live_after_block, 0)
+            let is_last = v_inc(i) == n
+            tail = self.own_check_stmt(
+                arena,
+                stmts[i],
+                env,
+                live_after,
+                types,
+                is_fn_root && is_last,
+                in_task_frame,
+                v_inc(depth)
+            )
+            i = v_inc(i)
+        }
+        tail
+    }
+
+    pure fn own_check_stmt(
+        inout self,
+        arena syntax.AstArena,
+        sid syntax.StmtId,
+        inout env V1OwnEnv,
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        is_fn_tail bool,
+        in_task_frame bool,
+        depth int
+    ) V1ExprVal {
+        if depth > 48 || !sid.is_some() {
+            return V1ExprVal.plain("")
+        }
+        let st = match arena_get_stmt(arena, sid) {
+            Some(s) => s
+            None => { return V1ExprVal.plain("") }
+        }
+        let nd = v_inc(depth)
+        match st.kind {
+            syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                self.own_check_binding_stmt(arena, st, env, live_after, types, in_task_frame, nd)
+                V1ExprVal.plain("")
+            }
+            syntax.StmtKind.StAssign => {
+                self.own_check_assign_stmt(arena, st, env, live_after, types, in_task_frame, nd)
+                V1ExprVal.plain("")
+            }
+            syntax.StmtKind.StReturn => {
+                let rv = self.own_check_expr(arena, st.expr, env, [], live_after, types, in_task_frame, true, nd)
+                self.check_return_val_escape(rv, st.span, in_task_frame)
+                env.diverged = true
+                rv
+            }
+            syntax.StmtKind.StExpr => {
+                var stmt_reads List[LiveUseEntry] = []
+                V1PathUtil.collect_expr_reads(arena, st.expr, stmt_reads, 0)
+                let ev = self.own_check_expr(
+                    arena,
+                    st.expr,
+                    env,
+                    stmt_reads,
+                    live_after,
+                    types,
+                    in_task_frame,
+                    is_fn_tail,
+                    nd
+                )
+                if is_fn_tail {
+                    self.check_return_val_escape(ev, st.span, in_task_frame)
+                }
+                ev
+            }
+            syntax.StmtKind.StDiscard | syntax.StmtKind.StAssert => {
+                var sr List[LiveUseEntry] = []
+                V1PathUtil.collect_expr_reads(arena, st.expr, sr, 0)
+                discard self.own_check_expr(arena, st.expr, env, sr, live_after, types, in_task_frame, false, nd)
+                V1ExprVal.plain("")
+            }
+            syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
+                self.own_check_loop_stmt(arena, st, env, live_after, types, in_task_frame, nd)
+                V1ExprVal.plain("")
+            }
+            syntax.StmtKind.StDefer => {
+                var de = env.clone_env()
+                if st.body.len() > 0 {
+                    discard self.own_check_stmts(arena, st.body, de, live_after, types, false, in_task_frame, nd)
+                }
+                if st.expr.is_some() {
+                    discard self.own_check_expr(arena, st.expr, de, [], live_after, types, in_task_frame, false, nd)
+                }
+                V1ExprVal.plain("")
+            }
+            syntax.StmtKind.StBreak | syntax.StmtKind.StContinue => {
+                env.diverged = true
+                V1ExprVal.plain("")
+            }
+            syntax.StmtKind.StGhost | syntax.StmtKind.StProof | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => {
+                V1ExprVal.plain("")
+            }
+        }
+    }
+
+    pure fn own_check_binding_stmt(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        inout env V1OwnEnv,
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        in_task_frame bool,
+        depth int
+    ) {
+        if depth > 48 { return }
+        let is_var_decl = st.kind.tag() == syntax.StmtKind.StVar.tag()
+        let ann_ty = V1TypeClassifier.ast_type_name(arena, st.ty, 0)
+        var stmt_reads List[LiveUseEntry] = []
+        V1PathUtil.collect_expr_reads(arena, st.expr, stmt_reads, 0)
+
+        let src_path = V1PathUtil.extract_place_path(arena, st.expr, 0)
+        let ev = self.own_check_expr(arena, st.expr, env, stmt_reads, live_after, types, in_task_frame, false, v_inc(depth))
+        let eff_ty = if !ann_ty.is_empty() { ann_ty } else { ev.ty_name }
+        let is_cp = self.classifier.is_copy_type(eff_ty, types, 0)
+        let is_v = ev.is_view || self.classifier.is_view_type(eff_ty)
+
+        // Direct non-Copy place binding: `var y = x` MOVES `x`; `let b = x` READ-BORROWS `x`!
+        var bkind = ev.borrow_kind
+        var btarget = ev.borrow_target
+        var orig_root = ev.origin_root
+        var orig_local = ev.origin_is_local
+        var bind_is_var = is_var_decl || bkind.tag() == OwnershipStateKind.BorrowedRef.tag()
+
+        if !src_path.is_empty() && !is_cp && !is_v && bkind.tag() == OwnershipStateKind.Owned.tag() {
+            let src_root = V1PathUtil.root_of_path(src_path)
+            let sidx = env.find_var_idx(src_root)
+            let src_is_local = if sidx >= 0 && sidx < env.vars.len() {
+                !env.vars[sidx].is_param || env.vars[sidx].origin_is_local
+            } else {
+                true
+            }
+            if is_var_decl {
+                // `var y = x` moves unique ownership of non-Copy `x` into `y`
+                self.perform_move_on_path(src_path, env, live_after, st.name, st.span)
+                orig_root = st.name
+                orig_local = true
+            } else {
+                // `let b = x` forms a zero-copy read-only borrow of non-Copy `x`!
+                bkind = OwnershipStateKind.BorrowedRead
+                btarget = src_path
+                orig_root = src_root
+                orig_local = src_is_local
+            }
+        } else if orig_root.is_empty() && !is_v {
+            orig_root = st.name
+            orig_local = true
+        }
+
+        env.set_var(V1VarSlot {
+                name = st.name
+                ty_name = eff_ty
+                is_var = bind_is_var
+                is_copy = is_cp
+                is_param = false
+                is_view = is_v
+                state = OwnershipStateKind.Owned
+                moved_paths = []
+                borrow_kind = bkind
+                borrow_target = btarget
+                origin_root = orig_root
+                origin_is_local = orig_local
+                moved_line = 0
+                span = st.span
+        })
+
+        if st.else_body.len() > 0 {
+            var e_env = env.clone_env()
+            discard self.own_check_stmts(arena, st.else_body, e_env, live_after, types, false, in_task_frame, v_inc(depth))
+        }
+    }
+
+    pure fn own_check_assign_stmt(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        inout env V1OwnEnv,
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        in_task_frame bool,
+        depth int
+    ) {
+        if depth > 48 { return }
+        var stmt_reads List[LiveUseEntry] = []
+        V1PathUtil.collect_expr_reads(arena, st.expr, stmt_reads, 0)
+        let rhs_path = V1PathUtil.extract_place_path(arena, st.expr, 0)
+        let rhs_val = self.own_check_expr(arena, st.expr, env, stmt_reads, live_after, types, in_task_frame, false, v_inc(depth))
+
+        let lhs_path = V1PathUtil.extract_place_path(arena, st.lhs, 0)
+        if lhs_path.is_empty() {
+            return
+        }
+        let root = V1PathUtil.root_of_path(lhs_path)
+        let ridx = env.find_var_idx(root)
+        if ridx >= 0 && ridx < env.vars.len() {
+            if !env.vars[ridx].is_var {
+                self.emit(
+                    V1DiagCode.E0834,
+                    "cannot mutate immutable `let` binding `" ++ root ++ "`",
+                    "declare `" ++ root ++ "` as `var` or pass it as `ref`",
+                    st.span
+                )
+            }
+        }
+        let active = bv_live_union(stmt_reads, live_after)
+        let (has_ref, has_read, bname, bpath) = env.find_active_borrow_overlap(lhs_path, active, "")
+        if has_ref || has_read {
+            self.emit(
+                V1DiagCode.E0832,
+                "cannot assign to `" ++ lhs_path ++ "` while borrowed by `" ++ bname ++ "` (`" ++ bpath ++ "`)",
+                "finish using `" ++ bname ++ "` before mutating `" ++ lhs_path ++ "`",
+                st.span
+            )
+        }
+        let is_plain_eq = st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag()
+        if !is_plain_eq {
+            self.check_path_readable(lhs_path, env, active, st.span)
+        } else {
+            // Plain `=` re-initializes `lhs_path` (even if previously `Moved`!)
+            env.reinit_path(lhs_path)
+            if !rhs_path.is_empty() && rhs_path != lhs_path
+                && !self.classifier.is_copy_type(rhs_val.ty_name, types, 0)
+                && rhs_val.borrow_kind.tag() == OwnershipStateKind.Owned.tag() {
+                self.perform_move_on_path(rhs_path, env, live_after, "", st.span)
+            }
+        }
+    }
+
+    pure fn own_check_loop_stmt(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        inout env V1OwnEnv,
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        in_task_frame bool,
+        depth int
+    ) {
+        if depth > 48 { return }
+        var hdr_reads List[LiveUseEntry] = []
+        V1PathUtil.collect_expr_reads(arena, st.expr, hdr_reads, 0)
+        discard self.own_check_expr(arena, st.expr, env, hdr_reads, live_after, types, in_task_frame, false, v_inc(depth))
+        let body_live_after = V1PathUtil.live_before_stmts(arena, st.body, live_after, 0)
+        // Two-pass loop simulation catches outer non-Copy values moved on iteration 1 and reused on iteration 2!
+        var loop_env = env.clone_env()
+        var pass = 0
+        while pass < 2
+            invariant pass >= 0
+        {
+            if st.kind.tag() == syntax.StmtKind.StFor.tag() && !st.name.is_empty() {
+                loop_env.set_var(V1VarSlot {
+                        name = st.name
+                        ty_name = "int"
+                        is_var = false
+                        is_copy = true
+                        is_param = false
+                        is_view = false
+                        state = OwnershipStateKind.Owned
+                        moved_paths = []
+                        borrow_kind = OwnershipStateKind.Owned
+                        borrow_target = ""
+                        origin_root = st.name
+                        origin_is_local = true
+                        moved_line = 0
+                        span = st.span
+                })
+            }
+            discard self.own_check_stmts(
+                arena,
+                st.body,
+                loop_env,
+                body_live_after,
+                types,
+                false,
+                in_task_frame,
+                v_inc(depth)
+            )
+            loop_env.diverged = false
+            pass = v_inc(pass)
+        }
+        let pre_env = env.clone_env()
+        env.merge_branches(pre_env, loop_env)
+    }
+
+    pure fn perform_move_on_path(
+        inout self,
+        path Text,
+        inout env V1OwnEnv,
+        live_after List[LiveUseEntry],
+        exclude_borrower Text,
+        sp syntax.Span
+    ) {
+        let (is_m, is_part, mpath, mline) = env.check_path_moved(path)
+        if is_m {
+            let code = if is_part { V1DiagCode.E0835 } else { V1DiagCode.E0830 }
+            let msg = if is_part {
+                "cannot move partially moved value `" ++ path ++ "` (field `" ++ mpath ++ "` was moved at line "
+                    ++ text.from_int(mline) ++ ")"
+            } else {
+                "use of moved value `" ++ path ++ "` (previously moved at line " ++ text.from_int(mline) ++ ")"
+            }
+            self.emit(code, msg, "call `.clone()` before moving or re-initialize before reuse", sp)
+            return
+        }
+        let (has_ref, has_read, bname, bpath) = env.find_active_borrow_overlap(path, live_after, exclude_borrower)
+        if has_ref || has_read {
+            self.emit(
+                V1DiagCode.E0832,
+                "cannot move `" ++ path ++ "` while borrowed by `" ++ bname ++ "` (`" ++ bpath ++ "`)",
+                "finish using `" ++ bname ++ "` before moving `" ++ path ++ "`",
+                sp
+            )
+            return
+        }
+        env.mark_path_moved(path, sp.line)
+    }
+
+    pure fn check_path_readable(
+        inout self,
+        path Text,
+        env V1OwnEnv,
+        active_vars List[LiveUseEntry],
+        sp syntax.Span
+    ) {
+        if path.is_empty() {
+            return
+        }
+        let (is_m, is_part, mpath, mline) = env.check_path_moved(path)
+        if is_m {
+            let code = if is_part { V1DiagCode.E0835 } else { V1DiagCode.E0830 }
+            let msg = if is_part {
+                "cannot use partially moved value `" ++ path ++ "` (field `" ++ mpath ++ "` was moved at line "
+                    ++ text.from_int(mline) ++ ")"
+            } else {
+                "use of moved value `" ++ path ++ "` (previously moved at line " ++ text.from_int(mline) ++ ")"
+            }
+            self.emit(code, msg, "use `.clone()` if you need to retain `" ++ path ++ "`", sp)
+            return
+        }
+        let (has_ref, _, bname, bpath) = env.find_active_borrow_overlap(path, active_vars, "")
+        if has_ref {
+            self.emit(
+                V1DiagCode.E0831,
+                "cannot read `" ++ path ++ "` while exclusively `ref`-borrowed by `" ++ bname ++ "` (`" ++ bpath ++ "`)",
+                "finish using exclusive `ref` `" ++ bname ++ "` before reading `" ++ path ++ "`",
+                sp
+            )
+        }
+    }
+
+    pure fn check_return_val_escape(inout self, rv V1ExprVal, sp syntax.Span, in_task_frame bool) {
+        if rv.borrow_kind.tag() == OwnershipStateKind.BorrowedRef.tag() {
+            self.emit(
+                V1DiagCode.E0833,
+                "cannot return second-class exclusive `ref` borrow of `" ++ rv.borrow_target ++ "`",
+                "`ref` borrows are lexically scoped and cannot escape their defining function",
+                sp
+            )
+            return
+        }
+        if rv.is_view || rv.borrow_kind.tag() == OwnershipStateKind.BorrowedRead.tag() {
+            if in_task_frame && !rv.origin_root.is_empty() && rv.origin_is_local {
+                self.emit(
+                    V1DiagCode.E0833,
+                    "cannot return view/borrow derived from task-owned frame binding `" ++ rv.origin_root ++ "`",
+                    "materialize an owned value (e.g. `.clone()`) before returning from an `async`/task frame",
+                    sp
+                )
+                return
+            }
+            if rv.origin_is_local && !rv.origin_root.is_empty() {
+                self.emit(
+                    V1DiagCode.E0833,
+                    "cannot return view/borrow derived from local variable `" ++ rv.origin_root ++ "`",
+                    "return an owned value or borrow from a parameter declared with `@mem.borrows(param)`",
+                    sp
+                )
+            }
+        }
+    }
+
+    pure fn infer_path_type(self, path Text, env V1OwnEnv) Text {
+        if path.is_empty() {
+            return ""
+        }
+        let root = V1PathUtil.root_of_path(path)
+        let idx = env.find_var_idx(root)
+        if idx < 0 || idx >= env.vars.len() {
+            return ""
+        }
+        var cur_ty = env.vars[idx].ty_name
+        if path == root {
+            return cur_ty
+        }
+        let n = path.len()
+        var pos = root.len()
+        while pos < n
+            invariant pos >= 0
+        {
+            if path.byte_at(pos) == b'.' {
+                let start = v_inc(pos)
+                var end = start
+                while end < n && path.byte_at(end) != b'.' && path.byte_at(end) != b'['
+                    invariant end >= 0
+                {
+                    end = v_inc(end)
+                }
+                if end > start {
+                    let fname = path.slice(start, end)
+                    cur_ty = self.classifier.lookup_field_ty(cur_ty, fname)
+                }
+                pos = end
+            } else if path.byte_at(pos) == b'[' {
+                let args = effect_type_str_args(cur_ty)
+                cur_ty = if args.len() >= 1 { args[0].trim() } else { "" }
+                while pos < n && path.byte_at(pos) != b']'
+                    invariant pos >= 0
+                {
+                    pos = v_inc(pos)
+                }
+                pos = v_inc(pos)
+            } else {
+                pos = v_inc(pos)
+            }
+        }
+        cur_ty
+    }
+
+    pure fn own_check_expr(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        inout env V1OwnEnv,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        in_task_frame bool,
+        is_return_pos bool,
+        depth int
+    ) V1ExprVal {
+        if depth > 48 || !eid.is_some() {
+            return V1ExprVal.plain("")
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return V1ExprVal.plain("") }
+        }
+        let nd = v_inc(depth)
+        let active = bv_live_union(stmt_reads, live_after)
+        match en.kind {
+            syntax.ExprKind.ExInt => V1ExprVal.plain("int")
+            syntax.ExprKind.ExFloat => V1ExprVal.plain("float")
+            syntax.ExprKind.ExBool => V1ExprVal.plain("bool")
+            syntax.ExprKind.ExStr => V1ExprVal.plain("Text")
+            syntax.ExprKind.ExCStr => V1ExprVal.plain("CStr")
+            syntax.ExprKind.ExByteStr => V1ExprVal.plain("Span[u8]")
+            syntax.ExprKind.ExFStr => {
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    discard self.own_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                    ai = v_inc(ai)
+                }
+                V1ExprVal.plain("Text")
+            }
+            syntax.ExprKind.ExIdent => {
+                let idx = env.find_var_idx(en.text)
+                if idx < 0 || idx >= env.vars.len() {
+                    return V1ExprVal.plain("")
+                }
+                self.check_path_readable(en.text, env, active, en.span)
+                let v = env.vars[idx]
+                V1ExprVal {
+                    ty_name = v.ty_name
+                    is_view = v.is_view
+                    borrow_kind = v.borrow_kind
+                    borrow_target = v.borrow_target
+                    origin_root = v.origin_root
+                    origin_is_local = v.origin_is_local
+                }
+            }
+            syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx => {
+                let fpath = V1PathUtil.extract_place_path(arena, eid, 0)
+                if !fpath.is_empty() {
+                    self.check_path_readable(fpath, env, active, en.span)
+                    let fty = self.infer_path_type(fpath, env)
+                    let root = V1PathUtil.root_of_path(fpath)
+                    let ridx = env.find_var_idx(root)
+                    let r_local = if ridx >= 0 && ridx < env.vars.len() { env.vars[ridx].origin_is_local } else { true }
+                    if self.classifier.is_view_type(fty) {
+                        return V1ExprVal.view_from(fty, root, r_local)
+                    }
+                    return V1ExprVal.plain(fty)
+                }
+                discard self.own_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                V1ExprVal.plain("")
+            }
+            syntax.ExprKind.ExIndex => {
+                let ipath = V1PathUtil.extract_place_path(arena, eid, 0)
+                if !ipath.is_empty() {
+                    self.check_path_readable(ipath, env, active, en.span)
+                } else {
+                    discard self.own_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                }
+                discard self.own_check_expr(arena, en.rhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                V1ExprVal.plain(self.infer_path_type(ipath, env))
+            }
+            syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExTry
+                | syntax.ExprKind.ExAwait | syntax.ExprKind.ExOld => {
+                let sub = self.own_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                if en.kind.tag() == syntax.ExprKind.ExTry.tag() {
+                    let uw = BorrowViewChecker.unwrap_wrapper_view_ty_name(sub.ty_name)
+                    V1ExprVal {
+                        ty_name = uw
+                        is_view = sub.is_view || self.classifier.is_view_type(uw)
+                        borrow_kind = sub.borrow_kind
+                        borrow_target = sub.borrow_target
+                        origin_root = sub.origin_root
+                        origin_is_local = sub.origin_is_local
+                    }
+                } else {
+                    V1ExprVal.plain("")
+                }
+            }
+            syntax.ExprKind.ExBinary | syntax.ExprKind.ExRange | syntax.ExprKind.ExImplies => {
+                discard self.own_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                discard self.own_check_expr(arena, en.rhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                V1ExprVal.plain("")
+            }
+            syntax.ExprKind.ExCoalesce => {
+                let lv = self.own_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                let rv = self.own_check_expr(arena, en.rhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                if lv.is_view { lv } else { rv }
+            }
+            syntax.ExprKind.ExSlice => {
+                discard self.own_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                discard self.own_check_expr(arena, en.rhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                discard self.own_check_expr(arena, en.cond, env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                V1ExprVal.plain("")
+            }
+            syntax.ExprKind.ExList => {
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    let ap = V1PathUtil.extract_place_path(arena, en.args[ai], 0)
+                    let av = self.own_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                    if !ap.is_empty() && !self.classifier.is_copy_type(av.ty_name, types, 0) {
+                        self.perform_move_on_path(ap, env, live_after, "", en.span)
+                    }
+                    ai = v_inc(ai)
+                }
+                V1ExprVal.plain("List")
+            }
+            syntax.ExprKind.ExArrayRepeat => {
+                discard self.own_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                discard self.own_check_expr(arena, en.rhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                V1ExprVal.plain("Array")
+            }
+            syntax.ExprKind.ExTuple => {
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    discard self.own_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                    ai = v_inc(ai)
+                }
+                V1ExprVal.plain("Tuple")
+            }
+            syntax.ExprKind.ExRecordLit => {
+                let rname = bv_strip_mod_prefix(en.text)
+                var has_v = self.classifier.is_view_type(rname)
+                var orig_r = ""
+                var orig_l = false
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    let ap = V1PathUtil.extract_place_path(arena, en.args[ai], 0)
+                    let av = self.own_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                    if av.is_view {
+                        has_v = true
+                        if orig_r.is_empty() {
+                            orig_r = av.origin_root
+                            orig_l = av.origin_is_local
+                        }
+                    } else if !ap.is_empty() && !self.classifier.is_copy_type(av.ty_name, types, 0) {
+                        self.perform_move_on_path(ap, env, live_after, "", en.span)
+                    }
+                    ai = v_inc(ai)
+                }
+                if has_v {
+                    V1ExprVal.view_from(rname, orig_r, orig_l)
+                } else {
+                    V1ExprVal.plain(rname)
+                }
+            }
+            syntax.ExprKind.ExCall => {
+                self.own_check_call_expr(arena, en, env, stmt_reads, live_after, types, in_task_frame, nd)
+            }
+            syntax.ExprKind.ExMethodCall => {
+                self.own_check_method_call_expr(arena, en, env, stmt_reads, live_after, types, in_task_frame, nd)
+            }
+            syntax.ExprKind.ExIf => {
+                self.own_check_if_expr(arena, en, env, stmt_reads, live_after, types, in_task_frame, is_return_pos, nd)
+            }
+            syntax.ExprKind.ExMatch => {
+                self.own_check_match_expr(arena, en, env, stmt_reads, live_after, types, in_task_frame, is_return_pos, nd)
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping => {
+                self.own_check_stmts(arena, en.stmts, env, live_after, types, false, in_task_frame, nd)
+            }
+            syntax.ExprKind.ExLambda => {
+                var lam_env = env.clone_env()
+                var pi = 0
+                while pi < en.arg_names.len()
+                    invariant pi >= 0
+                {
+                    let pn = en.arg_names[pi]
+                    let pty = if pi < en.param_types.len() {
+                        V1TypeClassifier.ast_type_name(arena, en.param_types[pi], 0)
+                    } else {
+                        ""
+                    }
+                    lam_env.set_var(V1VarSlot {
+                            name = pn
+                            ty_name = pty
+                            is_var = V1TypeClassifier.is_region_type(pty)
+                            is_copy = self.classifier.is_copy_type(pty, types, 0)
+                            is_param = true
+                            is_view = self.classifier.is_view_type(pty)
+                            state = OwnershipStateKind.Owned
+                            moved_paths = []
+                            borrow_kind = OwnershipStateKind.Owned
+                            borrow_target = ""
+                            origin_root = pn
+                            origin_is_local = in_task_frame
+                            moved_line = 0
+                            span = en.span
+                    })
+                    pi = v_inc(pi)
+                }
+                if en.lhs.is_some() {
+                    let lv = self.own_check_expr(arena, en.lhs, lam_env, [], [], types, in_task_frame, in_task_frame, nd)
+                    if in_task_frame {
+                        self.check_return_val_escape(lv, en.span, true)
+                    }
+                }
+                V1ExprVal.plain("Fn")
+            }
+            syntax.ExprKind.ExComptime | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExPackBits
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+                | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {
+                V1ExprVal.plain("")
+            }
+        }
+    }
+
+}

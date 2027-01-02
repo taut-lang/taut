@@ -1,0 +1,678 @@
+// packages/taut-compiler/verify/v1_ownership_calls.taut
+// Taut 1.0 Call/Method Aliasing Conflict Matrix, Branch Join & Exclusive `ref` Projection
+// for `V1OwnershipChecker`. Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+impl V1OwnershipChecker {
+    pure fn own_check_if_expr(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        inout env V1OwnEnv,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        in_task_frame bool,
+        is_return_pos bool,
+        depth int
+    ) V1ExprVal {
+        if depth > 48 { return V1ExprVal.plain("") }
+        discard self.own_check_expr(arena, en.cond, env, stmt_reads, live_after, types, in_task_frame, false, v_inc(depth))
+        var then_env = env.clone_env()
+        let tv = self.own_check_stmts(arena, en.stmts, then_env, live_after, types, false, in_task_frame, v_inc(depth))
+        var else_env = env.clone_env()
+        let ev = if en.rhs.is_some() {
+            self.own_check_expr(arena, en.rhs, else_env, stmt_reads, live_after, types, in_task_frame, is_return_pos, v_inc(depth))
+        } else {
+            V1ExprVal.plain("")
+        }
+        env.merge_branches(then_env, else_env)
+        if tv.is_view || tv.borrow_kind.tag() == OwnershipStateKind.BorrowedRef.tag() { tv } else { ev }
+    }
+
+    pure fn own_check_match_expr(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        inout env V1OwnEnv,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        in_task_frame bool,
+        is_return_pos bool,
+        depth int
+    ) V1ExprVal {
+        if depth > 48 { return V1ExprVal.plain("") }
+        let sv = self.own_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, in_task_frame, false, v_inc(depth))
+        var joined_init = false
+        var joined_env = env.clone_env()
+        var out_val = V1ExprVal.plain("")
+        var ai = 0
+        while ai < en.arms.len()
+            invariant ai >= 0
+        {
+            let arm = en.arms[ai]
+            var arm_env = env.clone_env()
+            self.bind_pat_vars(arena, arm.pat, sv, arm_env, types, 0)
+            if arm.guard.is_some() {
+                discard self.own_check_expr(arena, arm.guard, arm_env, stmt_reads, live_after, types, in_task_frame, false, v_inc(depth))
+            }
+            let av = self.own_check_expr(arena, arm.body, arm_env, stmt_reads, live_after, types, in_task_frame, is_return_pos, v_inc(depth))
+            if av.is_view || av.borrow_kind.tag() == OwnershipStateKind.BorrowedRef.tag() {
+                out_val = av
+            } else if out_val.ty_name.is_empty() {
+                out_val = av
+            }
+            if !joined_init {
+                joined_env = arm_env
+                joined_init = true
+            } else {
+                let prev = joined_env.clone_env()
+                joined_env.merge_branches(prev, arm_env)
+            }
+            ai = v_inc(ai)
+        }
+        if joined_init {
+            env = joined_env
+        }
+        out_val
+    }
+
+    pure fn bind_pat_vars(
+        self,
+        arena syntax.AstArena,
+        pid syntax.PatId,
+        scrut V1ExprVal,
+        inout env V1OwnEnv,
+        types TypeTable,
+        depth int
+    ) {
+        if depth > 16 || !pid.is_some() {
+            return
+        }
+        let pn = match arena_get_pat(arena, pid) {
+            Some(p) => p
+            None => { return }
+        }
+        let nd = v_inc(depth)
+        match pn.kind {
+            syntax.PatKind.PatIdent | syntax.PatKind.PatBind => {
+                let is_cp = self.classifier.is_copy_type(scrut.ty_name, types, 0)
+                env.set_var(V1VarSlot {
+                        name = pn.name
+                        ty_name = scrut.ty_name
+                        is_var = false
+                        is_copy = is_cp
+                        is_param = false
+                        is_view = scrut.is_view
+                        state = OwnershipStateKind.Owned
+                        moved_paths = []
+                        borrow_kind = scrut.borrow_kind
+                        borrow_target = scrut.borrow_target
+                        origin_root = scrut.origin_root
+                        origin_is_local = scrut.origin_is_local
+                        moved_line = 0
+                        span = pn.span
+                })
+            }
+            syntax.PatKind.PatVariant => {
+                let inner_ty = BorrowViewChecker.unwrap_wrapper_view_ty_name(scrut.ty_name)
+                let inner_v = V1ExprVal {
+                    ty_name = inner_ty
+                    is_view = scrut.is_view || self.classifier.is_view_type(inner_ty)
+                    borrow_kind = scrut.borrow_kind
+                    borrow_target = scrut.borrow_target
+                    origin_root = scrut.origin_root
+                    origin_is_local = scrut.origin_is_local
+                }
+                var i = 0
+                while i < pn.sub_pats.len()
+                    invariant i >= 0
+                {
+                    self.bind_pat_vars(arena, pn.sub_pats[i], inner_v, env, types, nd)
+                    i = v_inc(i)
+                }
+            }
+            syntax.PatKind.PatTuple | syntax.PatKind.PatRecord => {
+                var i = 0
+                while i < pn.sub_pats.len()
+                    invariant i >= 0
+                {
+                    self.bind_pat_vars(arena, pn.sub_pats[i], scrut, env, types, nd)
+                    i = v_inc(i)
+                }
+            }
+            syntax.PatKind.PatWild | syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr
+                | syntax.PatKind.PatRange | syntax.PatKind.PatOr | syntax.PatKind.PatUnquote => {}
+        }
+    }
+
+    pure fn own_check_call_expr(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        inout env V1OwnEnv,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        in_task_frame bool,
+        depth int
+    ) V1ExprVal {
+        if depth > 48 { return V1ExprVal.plain("") }
+        let cname = match arena_get_expr(arena, en.lhs) {
+            Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { ln.text } else { "" }
+            None => ""
+        }
+        // Explicit exclusive `ref` projection helper: `ref_borrow(path)` / `borrow_ref(path)` / `v1_ref(path)`
+        if cname.match("ref_borrow" | "borrow_ref" | "v1_ref") && en.args.len() >= 1 {
+            return self.eval_ref_borrow_expr(arena, en.args[0], env, stmt_reads, live_after, en.span)
+        }
+        // `spawn(|...| ...)` runs lambda inside a task-owned coroutine frame!
+        if cname.match("spawn" | "spawn_async") && en.args.len() >= 1 {
+            discard self.own_check_expr(arena, en.args[0], env, stmt_reads, live_after, types, true, false, v_inc(depth))
+            return V1ExprVal.plain("Task")
+        }
+        let sig_opt = self.find_sig("", cname)
+        var cargs List[V1CallArgInfo] = []
+        var arg_vals List[V1ExprVal] = []
+        var ai = 0
+        while ai < en.args.len()
+            invariant ai >= 0
+        {
+            let aid = en.args[ai]
+            let ap = V1PathUtil.extract_place_path(arena, aid, 0)
+            let mode = if cname.match("own" | "move" | "drop" | "consume") && ai == 0 {
+                ParamPassMode.PassOwn
+            } else {
+                match sig_opt {
+                    Some(sig) => if ai < sig.param_modes.len() { sig.param_modes[ai] } else { ParamPassMode.PassBorrowRead }
+                    None => ParamPassMode.PassBorrowRead
+                }
+            }
+            let aty = if !ap.is_empty() {
+                self.infer_path_type(ap, env)
+            } else {
+                ""
+            }
+            let is_cp = if !aty.is_empty() { self.classifier.is_copy_type(aty, types, 0) } else { false }
+            let asp = match arena_get_expr(arena, aid) {
+                Some(an) => an.span
+                None => en.span
+            }
+            cargs.push(V1CallArgInfo { eid = aid, path = ap, mode = mode, is_copy = is_cp, sp = asp })
+            ai = v_inc(ai)
+        }
+        self.check_call_arg_matrix(cargs, cname, en.span)
+        self.apply_call_args(arena, cargs, env, stmt_reads, live_after, types, in_task_frame, arg_vals, v_inc(depth))
+        self.derive_call_return(sig_opt, cname, cargs, arg_vals, env)
+    }
+
+    pure fn own_check_method_call_expr(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        inout env V1OwnEnv,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        in_task_frame bool,
+        depth int
+    ) V1ExprVal {
+        if depth > 48 { return V1ExprVal.plain("") }
+        let mname = en.text
+        let recv_path = V1PathUtil.extract_place_path(arena, en.lhs, 0)
+        let recv_static = match arena_get_expr(arena, en.lhs) {
+            Some(ln) => {
+                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() && env.find_var_idx(ln.text) < 0 {
+                    ln.text
+                } else if ln.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+                    match arena_get_expr(arena, ln.lhs) {
+                        Some(bn) => if bn.kind.tag() == syntax.ExprKind.ExIdent.tag() && env.find_var_idx(bn.text) < 0 { bn.text } else { "" }
+                        None => ""
+                    }
+                } else {
+                    ""
+                }
+            }
+            None => ""
+        }
+        // Static `Region.scope(|r| ...)` / `Region.with_allocator(..., |r| ...)` / `AsyncScope.spawn_async(...)`
+        if recv_static == "Region" && mname.match("scope" | "implicit_scope" | "with_allocator") {
+            let is_reg_param_lam = mname.match("scope" | "with_allocator")
+            var ai = 0
+            while ai < en.args.len()
+                invariant ai >= 0
+            {
+                let is_lam_arg = match arena_get_expr(arena, en.args[ai]) {
+                    Some(an) => an.kind.tag() == syntax.ExprKind.ExLambda.tag()
+                    None => false
+                }
+                if is_reg_param_lam && is_lam_arg {
+                    discard self.own_check_region_lambda_expr(arena, en.args[ai], env, types, in_task_frame, v_inc(depth))
+                } else {
+                    discard self.own_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, in_task_frame, false, v_inc(depth))
+                }
+                ai = v_inc(ai)
+            }
+            return V1ExprVal.plain("")
+        }
+        // Region capability methods (`alloc`, `try_alloc`, `mark`, `reset`, `rewind`) are verified by `V1RegionVerifier`
+        let recv_ty_early = if !recv_path.is_empty() { bv_type_head(self.infer_path_type(recv_path, env)) } else { "" }
+        if recv_ty_early == "Region" && mname.match("alloc" | "try_alloc" | "alloc_or_heap" | "mark" | "reset" | "rewind") {
+            var ai = 0
+            while ai < en.args.len()
+                invariant ai >= 0
+            {
+                let ap = V1PathUtil.extract_place_path(arena, en.args[ai], 0)
+                let av = self.own_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, in_task_frame, false, v_inc(depth))
+                if mname.match("alloc" | "try_alloc" | "alloc_or_heap")
+                    && !ap.is_empty() && !self.classifier.is_copy_type(av.ty_name, types, 0) {
+                    self.perform_move_on_path(ap, env, live_after, "", en.span)
+                }
+                ai = v_inc(ai)
+            }
+            if mname == "mark" {
+                return V1ExprVal.plain("RegionMark")
+            }
+            if mname.match("alloc" | "try_alloc" | "alloc_or_heap") {
+                let root = V1PathUtil.root_of_path(recv_path)
+                let ridx = env.find_var_idx(root)
+                let is_loc = if ridx >= 0 && ridx < env.vars.len() {
+                    !env.vars[ridx].is_param || env.vars[ridx].origin_is_local
+                } else {
+                    true
+                }
+                return V1ExprVal.view_from("RegionAlloc", root, is_loc)
+            }
+            return V1ExprVal.plain("")
+        }
+        if mname == "spawn_async" && en.args.len() >= 1 {
+            discard self.own_check_expr(arena, en.args[0], env, stmt_reads, live_after, types, true, false, v_inc(depth))
+            return V1ExprVal.plain("Task")
+        }
+        // Explicit `.clone()` reads receiver without moving and returns fresh `Owned` copy!
+        if mname == "clone" && en.args.len() == 0 {
+            let rv = self.own_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, in_task_frame, false, v_inc(depth))
+            if self.cur_deny_cl {
+                self.emit(
+                    V1DiagCode.E0832,
+                    "`@deny(clone)` forbids `.clone()` in `" ++ self.cur_fn_name ++ "`",
+                    "borrow with `let`/`ref` or transfer ownership with `own` instead of cloning",
+                    en.span
+                )
+            }
+            return V1ExprVal.plain(rv.ty_name)
+        }
+        // Built-in `Span.from_bytes(buf)` view derivation
+        if recv_static.match("Span" | "MutSpan") && mname == "from_bytes" && en.args.len() >= 1 {
+            let bp = V1PathUtil.extract_place_path(arena, en.args[0], 0)
+            let bv = self.own_check_expr(arena, en.args[0], env, stmt_reads, live_after, types, in_task_frame, false, v_inc(depth))
+            let root = if !bp.is_empty() { V1PathUtil.root_of_path(bp) } else { bv.origin_root }
+            let ridx = env.find_var_idx(root)
+            let is_loc = if ridx >= 0 && ridx < env.vars.len() {
+                !env.vars[ridx].is_param || env.vars[ridx].origin_is_local
+            } else {
+                true
+            }
+            return V1ExprVal.view_from("Span[u8]", root, is_loc)
+        }
+        let owner_ty = if !recv_static.is_empty() {
+            recv_static
+        } else if !recv_path.is_empty() {
+            bv_type_head(self.infer_path_type(recv_path, env))
+        } else {
+            ""
+        }
+        let sig_opt = self.find_sig(owner_ty, mname)
+        var cargs List[V1CallArgInfo] = []
+        var arg_vals List[V1ExprVal] = []
+        let has_recv = recv_static.is_empty()
+        if has_recv {
+            let rty = if !recv_path.is_empty() { self.infer_path_type(recv_path, env) } else { owner_ty }
+            let r_cp = if !rty.is_empty() { self.classifier.is_copy_type(rty, types, 0) } else { false }
+            let rmode = self.resolve_method_recv_mode(sig_opt, mname, owner_ty)
+            cargs.push(V1CallArgInfo { eid = en.lhs, path = recv_path, mode = rmode, is_copy = r_cp, sp = en.span })
+        }
+        var ai = 0
+        while ai < en.args.len()
+            invariant ai >= 0
+        {
+            let aid = en.args[ai]
+            let ap = V1PathUtil.extract_place_path(arena, aid, 0)
+            let pidx = if has_recv { v_inc(ai) } else { ai }
+            let amode = self.resolve_method_arg_mode(sig_opt, mname, owner_ty, pidx, ai)
+            let aty = if !ap.is_empty() { self.infer_path_type(ap, env) } else { "" }
+            let a_cp = if !aty.is_empty() { self.classifier.is_copy_type(aty, types, 0) } else { false }
+            let asp = match arena_get_expr(arena, aid) {
+                Some(an) => an.span
+                None => en.span
+            }
+            cargs.push(V1CallArgInfo { eid = aid, path = ap, mode = amode, is_copy = a_cp, sp = asp })
+            ai = v_inc(ai)
+        }
+        self.check_call_arg_matrix(cargs, mname, en.span)
+        self.apply_call_args(arena, cargs, env, stmt_reads, live_after, types, in_task_frame, arg_vals, v_inc(depth))
+        if mname.match("subspan" | "slice" | "as_span") && arg_vals.len() >= 1 && arg_vals[0].is_view {
+            return arg_vals[0]
+        }
+        self.derive_call_return(sig_opt, mname, cargs, arg_vals, env)
+    }
+
+    pure fn own_check_region_lambda_expr(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        env V1OwnEnv,
+        types TypeTable,
+        in_task_frame bool,
+        depth int
+    ) V1ExprVal {
+        if depth > 48 { return V1ExprVal.plain("") }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return V1ExprVal.plain("") }
+        }
+        var lam_env = env.clone_env()
+        var pi = 0
+        while pi < en.arg_names.len()
+            invariant pi >= 0
+        {
+            let pn = en.arg_names[pi]
+            let pty = if pi == 0 {
+                "Region"
+            } else if pi < en.param_types.len() {
+                V1TypeClassifier.ast_type_name(arena, en.param_types[pi], 0)
+            } else {
+                ""
+            }
+            lam_env.set_var(V1VarSlot {
+                    name = pn
+                    ty_name = pty
+                    is_var = pi == 0
+                    is_copy = false
+                    is_param = false
+                    is_view = false
+                    state = OwnershipStateKind.Owned
+                    moved_paths = []
+                    borrow_kind = OwnershipStateKind.Owned
+                    borrow_target = ""
+                    origin_root = pn
+                    origin_is_local = true
+                    moved_line = 0
+                    span = en.span
+            })
+            pi = v_inc(pi)
+        }
+        if en.lhs.is_some() {
+            return self.own_check_expr(arena, en.lhs, lam_env, [], [], types, in_task_frame, false, v_inc(depth))
+        }
+        V1ExprVal.plain("")
+    }
+
+    pure fn eval_ref_borrow_expr(
+        inout self,
+        arena syntax.AstArena,
+        arg_eid syntax.ExprId,
+        env V1OwnEnv,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        sp syntax.Span
+    ) V1ExprVal {
+        let path = V1PathUtil.extract_place_path(arena, arg_eid, 0)
+        if path.is_empty() {
+            return V1ExprVal.plain("")
+        }
+        let root = V1PathUtil.root_of_path(path)
+        let ridx = env.find_var_idx(root)
+        let is_loc = if ridx >= 0 && ridx < env.vars.len() {
+            if !env.vars[ridx].is_var {
+                self.emit(
+                    V1DiagCode.E0834,
+                    "cannot take exclusive `ref` of immutable `let` binding `" ++ path ++ "`",
+                    "declare `" ++ root ++ "` as `var` or `ref`",
+                    sp
+                )
+            }
+            !env.vars[ridx].is_param || env.vars[ridx].origin_is_local
+        } else {
+            true
+        }
+        let (is_m, is_part, mpath, mline) = env.check_path_moved(path)
+        if is_m {
+            let code = if is_part { V1DiagCode.E0835 } else { V1DiagCode.E0830 }
+            self.emit(
+                code,
+                "cannot `ref`-borrow moved value `" ++ path ++ "` (`" ++ mpath ++ "` moved at line "
+                    ++ text.from_int(mline) ++ ")",
+                "re-initialize `" ++ path ++ "` before borrowing",
+                sp
+            )
+        }
+        let active = bv_live_union(stmt_reads, live_after)
+        let (has_ref, has_read, bname, bpath) = env.find_active_borrow_overlap(path, active, "")
+        if has_ref || has_read {
+            self.emit(
+                V1DiagCode.E0831,
+                "overlapping exclusive `ref` borrow of `" ++ path ++ "` conflicts with active borrow `"
+                    ++ bname ++ "` (`" ++ bpath ++ "`)",
+                "borrow disjoint fields (e.g. `ref s.a` and `ref s.b`) or finish using `" ++ bname ++ "` first",
+                sp
+            )
+        }
+        let pty = self.infer_path_type(path, env)
+        V1ExprVal.ref_from(pty, path, root, is_loc)
+    }
+
+    pure fn resolve_method_recv_mode(self, sig_opt Option[V1FnSigMeta], mname Text, owner_ty Text) ParamPassMode {
+        match sig_opt {
+            Some(sig) => {
+                if sig.param_modes.len() > 0 {
+                    return sig.param_modes[0]
+                }
+            }
+            None => {}
+        }
+        if mname == "close" && owner_ty.match("File" | "FileHandle" | "TcpStream" | "") {
+            return ParamPassMode.PassOwn
+        }
+        if mname.match(
+            "push" | "pop" | "clear" | "append" | "extend" | "insert" | "remove" | "swap_remove"
+                | "truncate" | "resize" | "drain" | "retain" | "set" | "send" | "sort" | "reverse"
+                | "push_byte" | "set_byte" | "reset" | "rewind" | "seek"
+        ) {
+            return ParamPassMode.PassRef
+        }
+        ParamPassMode.PassBorrowRead
+    }
+
+    pure fn resolve_method_arg_mode(
+        self,
+        sig_opt Option[V1FnSigMeta],
+        mname Text,
+        owner_ty Text,
+        pidx int,
+        arg_idx int
+    ) ParamPassMode {
+        match sig_opt {
+            Some(sig) => {
+                if pidx >= 0 && pidx < sig.param_modes.len() {
+                    return sig.param_modes[pidx]
+                }
+            }
+            None => {}
+        }
+        if mname.match("push" | "push_back" | "push_front" | "send") && arg_idx == 0 {
+            return ParamPassMode.PassOwn
+        }
+        if mname.match("insert" | "set") && owner_ty.match("Map" | "Set" | "") {
+            return ParamPassMode.PassOwn
+        }
+        ParamPassMode.PassBorrowRead
+    }
+
+    /// Pairwise call-argument aliasing conflict matrix (`f(ref x, ref x)`, `f(x, ref x)`, `f(ref s.a, ref s)`).
+    pure fn check_call_arg_matrix(inout self, cargs List[V1CallArgInfo], callee Text, sp syntax.Span) {
+        var i = 0
+        while i < cargs.len()
+            invariant i >= 0
+        {
+            let a = cargs[i]
+            if !a.path.is_empty() {
+                var j = v_inc(i)
+                while j < cargs.len()
+                    invariant j >= 0
+                {
+                    let b = cargs[j]
+                    if !b.path.is_empty() {
+                        let ov = v1_paths_overlap(a.path, b.path)
+                        let both_cp = a.is_copy && b.is_copy
+                        if a.mode.conflicts_with(b.mode, ov, both_cp) {
+                            let is_ref_err = a.mode.tag() == ParamPassMode.PassRef.tag()
+                                || b.mode.tag() == ParamPassMode.PassRef.tag()
+                            if is_ref_err {
+                                self.emit(
+                                    V1DiagCode.E0831,
+                                    "aliasing violation in call to `" ++ callee ++ "`: overlapping arguments `"
+                                        ++ a.path ++ "` (" ++ a.mode.label() ++ ") and `" ++ b.path ++ "` ("
+                                        ++ b.mode.label() ++ ")",
+                                    "pass disjoint paths (e.g. `s.a` and `s.b`) or `.clone()` one argument",
+                                    sp
+                                )
+                            } else {
+                                self.emit(
+                                    V1DiagCode.E0830,
+                                    "double-use/move conflict in call to `" ++ callee ++ "`: `"
+                                        ++ a.path ++ "` (" ++ a.mode.label() ++ ") overlaps `" ++ b.path ++ "` ("
+                                        ++ b.mode.label() ++ ")",
+                                    "pass `.clone()` if both arguments need access to the same owned value",
+                                    sp
+                                )
+                            }
+                        }
+                    }
+                    j = v_inc(j)
+                }
+            }
+            i = v_inc(i)
+        }
+    }
+
+    pure fn apply_call_args(
+        inout self,
+        arena syntax.AstArena,
+        cargs List[V1CallArgInfo],
+        inout env V1OwnEnv,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        in_task_frame bool,
+        inout arg_vals List[V1ExprVal],
+        depth int
+    ) {
+        if depth > 48 { return }
+        let active = bv_live_union(stmt_reads, live_after)
+        var i = 0
+        while i < cargs.len()
+            invariant i >= 0
+        {
+            let ca = cargs[i]
+            let av = if !ca.path.is_empty() {
+                let root = V1PathUtil.root_of_path(ca.path)
+                let ridx = env.find_var_idx(root)
+                let r_local = if ridx >= 0 && ridx < env.vars.len() { env.vars[ridx].origin_is_local } else { true }
+                let r_view = if ridx >= 0 && ridx < env.vars.len() { env.vars[ridx].is_view } else { false }
+                let pty = self.infer_path_type(ca.path, env)
+                match ca.mode {
+                    ParamPassMode.PassBorrowRead => {
+                        self.check_path_readable(ca.path, env, active, ca.sp)
+                    }
+                    ParamPassMode.PassRef => {
+                        if ridx >= 0 && ridx < env.vars.len() && !env.vars[ridx].is_var {
+                            self.emit(
+                                V1DiagCode.E0834,
+                                "cannot pass immutable `let` binding `" ++ ca.path ++ "` as exclusive `ref`",
+                                "declare `" ++ root ++ "` as `var` or `ref`",
+                                ca.sp
+                            )
+                        }
+                        self.check_path_readable(ca.path, env, active, ca.sp)
+                        let (has_ref, has_read, bname, bpath) = env.find_active_borrow_overlap(ca.path, active, "")
+                        if has_ref || has_read {
+                            self.emit(
+                                V1DiagCode.E0832,
+                                "cannot pass `" ++ ca.path ++ "` as exclusive `ref` while borrowed by `"
+                                    ++ bname ++ "` (`" ++ bpath ++ "`)",
+                                "finish using `" ++ bname ++ "` before mutating `" ++ ca.path ++ "`",
+                                ca.sp
+                            )
+                        }
+                    }
+                    ParamPassMode.PassOwn => {
+                        if !ca.is_copy {
+                            self.perform_move_on_path(ca.path, env, live_after, "", ca.sp)
+                        } else {
+                            self.check_path_readable(ca.path, env, active, ca.sp)
+                        }
+                    }
+                }
+                V1ExprVal {
+                    ty_name = pty
+                    is_view = r_view || self.classifier.is_view_type(pty)
+                    borrow_kind = OwnershipStateKind.Owned
+                    borrow_target = ""
+                    origin_root = root
+                    origin_is_local = r_local
+                }
+            } else {
+                self.own_check_expr(arena, ca.eid, env, stmt_reads, live_after, types, in_task_frame, false, v_inc(depth))
+            }
+            arg_vals.push(av)
+            i = v_inc(i)
+        }
+    }
+
+    pure fn derive_call_return(
+        self,
+        sig_opt Option[V1FnSigMeta],
+        callee Text,
+        cargs List[V1CallArgInfo],
+        arg_vals List[V1ExprVal],
+        env V1OwnEnv
+    ) V1ExprVal {
+        match sig_opt {
+            Some(sig) => {
+                if !sig.borrows_param.is_empty() {
+                    var pi = 0
+                    while pi < sig.param_names.len() && pi < cargs.len() && pi < arg_vals.len()
+                        invariant pi >= 0
+                    {
+                        if sig.param_names[pi] == sig.borrows_param {
+                            let root = if !cargs[pi].path.is_empty() {
+                                V1PathUtil.root_of_path(cargs[pi].path)
+                            } else {
+                                arg_vals[pi].origin_root
+                            }
+                            let ridx = env.find_var_idx(root)
+                            let is_loc = if ridx >= 0 && ridx < env.vars.len() {
+                                !env.vars[ridx].is_param || env.vars[ridx].origin_is_local
+                            } else {
+                                arg_vals[pi].origin_is_local
+                            }
+                            return V1ExprVal.view_from(sig.ret_ty, root, is_loc)
+                        }
+                        pi = v_inc(pi)
+                    }
+                }
+                V1ExprVal.plain(sig.ret_ty)
+            }
+            None => {
+                if callee == "own" || callee == "move" {
+                    if arg_vals.len() > 0 { return V1ExprVal.plain(arg_vals[0].ty_name) }
+                }
+                V1ExprVal.plain("")
+            }
+        }
+    }
+}

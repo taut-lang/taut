@@ -1,0 +1,787 @@
+// packages/taut-compiler/verify/v1_path_classifier.taut
+// Taut 1.0 Place-Path Extraction, Backward CFG Liveness (`V1PathUtil`),
+// and Type Copy/Drop/View/Region Classifier (`V1TypeClassifier`).
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 5. Place-Path Extraction & Backward Liveness Utility (`V1PathUtil`)
+// ============================================================================
+
+pub record V1PathUtil {}
+
+impl V1PathUtil {
+    /// Extracts canonical place path (`"x"`, `"s.a"`, `"s.inner.b"`, `"xs[0]"`, `"xs[*]"`).
+    /// Returns `""` for rvalues that do not name a storage place.
+    pub pure fn extract_place_path(arena syntax.AstArena, eid syntax.ExprId, depth int) Text
+        ensures !eid.is_some() => result.len() == 0
+    {
+        if depth > 16 || !eid.is_some() {
+            return ""
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return "" }
+        }
+        let nd = v_inc(depth)
+        match en.kind {
+            syntax.ExprKind.ExIdent => en.text
+            syntax.ExprKind.ExField => {
+                let base = V1PathUtil.extract_place_path(arena, en.lhs, nd)
+                if base.is_empty() { "" } else { base ++ "." ++ en.text }
+            }
+            syntax.ExprKind.ExTupleIdx => {
+                let base = V1PathUtil.extract_place_path(arena, en.lhs, nd)
+                if base.is_empty() { "" } else { base ++ "." ++ en.text }
+            }
+            syntax.ExprKind.ExIndex => {
+                let base = V1PathUtil.extract_place_path(arena, en.lhs, nd)
+                if base.is_empty() {
+                    return ""
+                }
+                let idx_str = match arena_get_expr(arena, en.rhs) {
+                    Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExInt.tag() { rn.text } else { "*" }
+                    None => "*"
+                }
+                base ++ "[" ++ idx_str ++ "]"
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr
+                | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast
+                | syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExSlice
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExIf | syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock
+                | syntax.ExprKind.ExTuple | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime
+                | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld
+                | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => ""
+        }
+    }
+
+    /// Extracts root variable name from a place path (`"s.a.b"` -> `"s"`, `"xs[0]"` -> `"xs"`).
+    pub pure fn root_of_path(path Text) Text
+        ensures path.len() == 0 => result.len() == 0
+    {
+        let n = path.len()
+        if n == 0 {
+            return ""
+        }
+        var i = 0
+        while i < n
+            invariant i >= 0
+        {
+            let ch = path.byte_at(i)
+            if ch == b'.' || ch == b'[' {
+                return path.slice(0, i)
+            }
+            i = v_inc(i)
+        }
+        path
+    }
+
+    pub pure fn is_projection(path Text) bool
+        ensures path.len() == 0 => !result
+    {
+        let n = path.len()
+        if n == 0 {
+            return false
+        }
+        var i = 0
+        while i < n
+            invariant i >= 0
+        {
+            let ch = path.byte_at(i)
+            if ch == b'.' || ch == b'[' {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    /// Collects identifier reads inside `eid` (exhaustive over `ExprKind`, 0 `_ =>`).
+    pure fn collect_expr_reads(
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        inout out List[LiveUseEntry],
+        depth int
+    ) {
+        if depth > 24 || !eid.is_some() {
+            return
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return }
+        }
+        let nd = v_inc(depth)
+        match en.kind {
+            syntax.ExprKind.ExIdent => {
+                bv_live_add(out, en.text, en.span.line)
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => {}
+            syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExOld => {
+                V1PathUtil.collect_expr_reads(arena, en.lhs, out, nd)
+            }
+            syntax.ExprKind.ExBinary | syntax.ExprKind.ExIndex | syntax.ExprKind.ExRange | syntax.ExprKind.ExImplies
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExArrayRepeat => {
+                V1PathUtil.collect_expr_reads(arena, en.lhs, out, nd)
+                V1PathUtil.collect_expr_reads(arena, en.rhs, out, nd)
+            }
+            syntax.ExprKind.ExSlice => {
+                V1PathUtil.collect_expr_reads(arena, en.lhs, out, nd)
+                V1PathUtil.collect_expr_reads(arena, en.rhs, out, nd)
+                V1PathUtil.collect_expr_reads(arena, en.cond, out, nd)
+            }
+            syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExList | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExRecordLit | syntax.ExprKind.ExFStr | syntax.ExprKind.ExPackBits
+                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {
+                V1PathUtil.collect_expr_reads(arena, en.lhs, out, nd)
+                V1PathUtil.collect_expr_reads(arena, en.rhs, out, nd)
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    V1PathUtil.collect_expr_reads(arena, en.args[ai], out, nd)
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExIf => {
+                V1PathUtil.collect_expr_reads(arena, en.cond, out, nd)
+                let tl = V1PathUtil.live_before_stmts(arena, en.stmts, [], nd)
+                var ti = 0
+                while ti < tl.len()
+                    invariant ti >= 0
+                {
+                    bv_live_add(out, tl[ti].name, tl[ti].line)
+                    ti = v_inc(ti)
+                }
+                V1PathUtil.collect_expr_reads(arena, en.rhs, out, nd)
+            }
+            syntax.ExprKind.ExMatch => {
+                V1PathUtil.collect_expr_reads(arena, en.lhs, out, nd)
+                var ai = 0
+                while ai < en.arms.len()
+                    invariant ai >= 0
+                {
+                    V1PathUtil.collect_expr_reads(arena, en.arms[ai].guard, out, nd)
+                    V1PathUtil.collect_expr_reads(arena, en.arms[ai].body, out, nd)
+                    ai = v_inc(ai)
+                }
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping
+                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExLambda => {
+                let bl = V1PathUtil.live_before_stmts(arena, en.stmts, [], nd)
+                var bi = 0
+                while bi < bl.len()
+                    invariant bi >= 0
+                {
+                    bv_live_add(out, bl[bi].name, bl[bi].line)
+                    bi = v_inc(bi)
+                }
+                V1PathUtil.collect_expr_reads(arena, en.lhs, out, nd)
+                V1PathUtil.collect_expr_reads(arena, en.rhs, out, nd)
+            }
+        }
+    }
+
+    pure fn live_before_stmt(
+        arena syntax.AstArena,
+        sid syntax.StmtId,
+        live_after List[LiveUseEntry],
+        depth int
+    ) List[LiveUseEntry] {
+        if depth > 24 || !sid.is_some() {
+            return live_after
+        }
+        let st = match arena_get_stmt(arena, sid) {
+            Some(s) => s
+            None => { return live_after }
+        }
+        let nd = v_inc(depth)
+        match st.kind {
+            syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                var cur = bv_live_remove(live_after, st.name)
+                if st.else_body.len() > 0 {
+                    let el = V1PathUtil.live_before_stmts(arena, st.else_body, live_after, nd)
+                    cur = bv_live_union(cur, el)
+                }
+                V1PathUtil.collect_expr_reads(arena, st.expr, cur, nd)
+                cur
+            }
+            syntax.StmtKind.StAssign => {
+                var cur = live_after
+                if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                    match arena_get_expr(arena, st.lhs) {
+                        Some(ln) => {
+                            if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                cur = bv_live_remove(cur, ln.text)
+                            } else {
+                                V1PathUtil.collect_expr_reads(arena, st.lhs, cur, nd)
+                            }
+                        }
+                        None => {}
+                    }
+                } else {
+                    V1PathUtil.collect_expr_reads(arena, st.lhs, cur, nd)
+                }
+                V1PathUtil.collect_expr_reads(arena, st.expr, cur, nd)
+                cur
+            }
+            syntax.StmtKind.StReturn => {
+                var cur List[LiveUseEntry] = []
+                V1PathUtil.collect_expr_reads(arena, st.expr, cur, nd)
+                cur
+            }
+            syntax.StmtKind.StExpr | syntax.StmtKind.StAssert | syntax.StmtKind.StDiscard => {
+                var cur = live_after
+                V1PathUtil.collect_expr_reads(arena, st.expr, cur, nd)
+                cur
+            }
+            syntax.StmtKind.StDefer => {
+                var cur = live_after
+                if st.body.len() > 0 {
+                    cur = V1PathUtil.live_before_stmts(arena, st.body, cur, nd)
+                }
+                V1PathUtil.collect_expr_reads(arena, st.expr, cur, nd)
+                cur
+            }
+            syntax.StmtKind.StWhile => {
+                var loop_live = live_after
+                V1PathUtil.collect_expr_reads(arena, st.expr, loop_live, nd)
+                var iter = 0
+                while iter < 8
+                    invariant iter >= 0
+                {
+                    let body_in = V1PathUtil.live_before_stmts(arena, st.body, loop_live, nd)
+                    var next = bv_live_union(loop_live, body_in)
+                    V1PathUtil.collect_expr_reads(arena, st.expr, next, nd)
+                    if bv_live_eq(next, loop_live) {
+                        break
+                    }
+                    loop_live = next
+                    iter = v_inc(iter)
+                }
+                loop_live
+            }
+            syntax.StmtKind.StFor => {
+                var loop_live = live_after
+                var iter = 0
+                while iter < 8
+                    invariant iter >= 0
+                {
+                    let body_in = bv_live_remove(V1PathUtil.live_before_stmts(arena, st.body, loop_live, nd), st.name)
+                    let next = bv_live_union(loop_live, body_in)
+                    if bv_live_eq(next, loop_live) {
+                        break
+                    }
+                    loop_live = next
+                    iter = v_inc(iter)
+                }
+                V1PathUtil.collect_expr_reads(arena, st.expr, loop_live, nd)
+                loop_live
+            }
+            syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StGhost | syntax.StmtKind.StProof
+                | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => live_after
+        }
+    }
+
+    pure fn live_before_stmts(
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        live_after List[LiveUseEntry],
+        depth int
+    ) List[LiveUseEntry] {
+        var cur = live_after
+        var i = stmts.len()
+        while i > 0
+            invariant i >= 0
+        {
+            let idx = v_dec(i)
+            cur = V1PathUtil.live_before_stmt(arena, stmts[idx], cur, depth)
+            i = idx
+        }
+        cur
+    }
+
+    pure fn live_has(xs List[LiveUseEntry], name Text) bool {
+        var i = 0
+        while i < xs.len()
+            invariant i >= 0
+        {
+            if xs[i].name == name {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn live_line_for(xs List[LiveUseEntry], name Text) int {
+        var i = 0
+        while i < xs.len()
+            invariant i >= 0
+        {
+            if xs[i].name == name {
+                return xs[i].line
+            }
+            i = v_inc(i)
+        }
+        0
+    }
+}
+
+// ============================================================================
+// 6. Taut 1.0 Type Ownership & Destructor Classifier (`V1TypeClassifier`)
+// ============================================================================
+
+pub record V1RecFieldMeta {
+    pub rec_name   Text
+    pub field_name Text
+    pub field_ty   Text
+    pub is_ghost   bool
+}
+
+pub record V1EnumPayloadMeta {
+    pub enum_name  Text
+    pub payload_ty Text
+}
+
+pub record V1TypeClassifier {
+    pub drop_types    List[Text]
+    pub linear_types  List[Text]
+    pub view_types    List[Text]
+    pub rec_fields    List[V1RecFieldMeta]
+    pub enum_payloads List[V1EnumPayloadMeta]
+}
+
+impl V1TypeClassifier {
+    pub pure fn empty() V1TypeClassifier
+        ensures result.drop_types.len() == 0 && result.linear_types.len() == 0
+    {
+        V1TypeClassifier {
+            drop_types = []
+            linear_types = []
+            view_types = []
+            rec_fields = []
+            enum_payloads = []
+        }
+    }
+
+    pub pure fn from_program(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        types TypeTable
+    ) V1TypeClassifier
+        ensures prog.decls.len() == 0 && types.records.len() == 0 => result.drop_types.len() == 0
+    {
+        var tc = V1TypeClassifier.empty()
+        var ri = 0
+        while ri < types.records.len()
+            invariant ri >= 0
+        {
+            let r = types.records[ri]
+            if r.is_linear && !list_has_text(tc.linear_types, r.name) {
+                tc.linear_types.push(r.name)
+            }
+            if r.is_view && !list_has_text(tc.view_types, r.name) {
+                tc.view_types.push(r.name)
+            }
+            ri = v_inc(ri)
+        }
+        var di = 0
+        while di < prog.decls.len()
+            invariant di >= 0
+        {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    tc.ingest_decl(arena, d)
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        tc
+    }
+
+    /// Formats an AST type preserving `[T; N]` (`Array[T]`), `dyn Trait`, and generic args.
+    pub pure fn ast_type_name(arena syntax.AstArena, tid syntax.TypeId, depth int) Text
+        ensures !tid.is_some() => result.len() == 0
+    {
+        if depth > 12 || !tid.is_some() {
+            return ""
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= arena.types.len() {
+            return ""
+        }
+        let tn = arena.types[idx]
+        let nd = v_inc(depth)
+        match tn.kind {
+            syntax.TypeKind.TyNamed => {
+                let base = bv_strip_mod_prefix(tn.name)
+                if tn.args.len() > 0 {
+                    let b = text.TextBuilder.new()
+                    b.push(base)
+                    b.push("[")
+                    var i = 0
+                    while i < tn.args.len()
+                        invariant i >= 0
+                    {
+                        if i > 0 {
+                            b.push(", ")
+                        }
+                        b.push(V1TypeClassifier.ast_type_name(arena, tn.args[i], nd))
+                        i = v_inc(i)
+                    }
+                    b.push("]")
+                    b.finish()
+                } else {
+                    base
+                }
+            }
+            syntax.TypeKind.TyArray => {
+                if tn.args.len() >= 1 {
+                    "Array[" ++ V1TypeClassifier.ast_type_name(arena, tn.args[0], nd) ++ "]"
+                } else {
+                    "Array"
+                }
+            }
+            syntax.TypeKind.TyTuple => {
+                if tn.args.len() > 0 {
+                    let b = text.TextBuilder.new()
+                    b.push("Tuple[")
+                    var i = 0
+                    while i < tn.args.len()
+                        invariant i >= 0
+                    {
+                        if i > 0 {
+                            b.push(", ")
+                        }
+                        b.push(V1TypeClassifier.ast_type_name(arena, tn.args[i], nd))
+                        i = v_inc(i)
+                    }
+                    b.push("]")
+                    b.finish()
+                } else {
+                    "Tuple"
+                }
+            }
+            syntax.TypeKind.TyDyn => "dyn " ++ tn.name
+            syntax.TypeKind.TyFn => "Fn"
+            syntax.TypeKind.TyInferred => ""
+        }
+    }
+
+    pure fn ingest_decl(inout self, arena syntax.AstArena, d syntax.DeclNode) {
+        match d.kind {
+            syntax.DeclKind.DkRecord => {
+                if (attrs_has(d.attrs, "linear") || attrs_has(d.attrs, "mem.linear"))
+                    && !list_has_text(self.linear_types, d.name) {
+                    self.linear_types.push(d.name)
+                }
+                if (attrs_has(d.attrs, "mem.view") || attrs_has(d.attrs, "view"))
+                    && !list_has_text(self.view_types, d.name) {
+                    self.view_types.push(d.name)
+                }
+                var fi = 0
+                while fi < d.fields.len()
+                    invariant fi >= 0
+                {
+                    let f = d.fields[fi]
+                    self.rec_fields.push(V1RecFieldMeta {
+                            rec_name = d.name
+                            field_name = f.name
+                            field_ty = V1TypeClassifier.ast_type_name(arena, f.ty, 0)
+                            is_ghost = f.is_ghost
+                    })
+                    fi = v_inc(fi)
+                }
+            }
+            syntax.DeclKind.DkEnum => {
+                var vi = 0
+                while vi < d.variants.len()
+                    invariant vi >= 0
+                {
+                    let v = d.variants[vi]
+                    var pi = 0
+                    while pi < v.payload.len()
+                        invariant pi >= 0
+                    {
+                        self.enum_payloads.push(V1EnumPayloadMeta {
+                                enum_name = d.name
+                                payload_ty = V1TypeClassifier.ast_type_name(arena, v.payload[pi], 0)
+                        })
+                        pi = v_inc(pi)
+                    }
+                    vi = v_inc(vi)
+                }
+            }
+            syntax.DeclKind.DkImpl => {
+                let trait_leaf = strip_mod_qual_name(d.target_name)
+                let owner = if !d.name.is_empty() { d.name } else { V1TypeClassifier.ast_type_name(arena, d.ret_ty, 0) }
+                let owner_head = bv_type_head(owner)
+                if trait_leaf == "Drop" && !owner_head.is_empty() && !list_has_text(self.drop_types, owner_head) {
+                    self.drop_types.push(owner_head)
+                }
+            }
+            syntax.DeclKind.DkImport | syntax.DeclKind.DkFn | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait
+                | syntax.DeclKind.DkTypeAlias | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar
+                | syntax.DeclKind.DkExtern | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr
+                | syntax.DeclKind.DkComptime | syntax.DeclKind.DkMacroCall => {}
+        }
+    }
+
+    pub pure fn is_region_type(ty_name Text) bool
+        ensures ty_name.len() == 0 => !result
+    {
+        if ty_name.len() == 0 {
+            return false
+        }
+        let h = bv_type_head(ty_name)
+        h == "Region"
+    }
+
+    pub pure fn is_mark_type(ty_name Text) bool
+        ensures ty_name.len() == 0 => !result
+    {
+        if ty_name.len() == 0 {
+            return false
+        }
+        let h = bv_type_head(ty_name)
+        h.match("RegionMark" | "Mark")
+    }
+
+    pub pure fn is_fixed_buf_type(ty_name Text) bool
+        ensures ty_name.len() == 0 => !result
+    {
+        if ty_name.len() == 0 {
+            return false
+        }
+        let h = bv_type_head(ty_name)
+        h == "FixedBuf"
+    }
+
+    pub pure fn is_view_type(self, ty_name Text) bool
+        ensures ty_name.len() == 0 => !result
+    {
+        if ty_name.len() == 0 {
+            return false
+        }
+        let h = bv_type_head(ty_name)
+        if h.match("Span" | "MutSpan" | "SpanCursor") {
+            return true
+        }
+        if list_has_text(self.view_types, h) {
+            return true
+        }
+        if h.match("Option" | "Result") {
+            let inner = BorrowViewChecker.unwrap_wrapper_view_ty_name(ty_name)
+            if !inner.is_empty() && inner != ty_name {
+                let ih = bv_type_head(inner)
+                return ih.match("Span" | "MutSpan" | "SpanCursor") || list_has_text(self.view_types, ih)
+            }
+        }
+        false
+    }
+
+    pub pure fn lookup_field_ty(self, rec_ty Text, field_name Text) Text
+        ensures rec_ty.len() == 0 => result.len() == 0
+    {
+        if rec_ty.len() == 0 {
+            return ""
+        }
+        let rhead = bv_type_head(rec_ty)
+        var i = 0
+        while i < self.rec_fields.len()
+            invariant i >= 0
+        {
+            let rf = self.rec_fields[i]
+            if rf.rec_name == rhead && rf.field_name == field_name {
+                return rf.field_ty
+            }
+            i = v_inc(i)
+        }
+        ""
+    }
+
+    /// True iff `ty_name` is a Copy/scalar value type in Taut 1.0 (freely copyable without move).
+    /// Non-trivial owned containers (`List`, `Map`, `Set`, `Bytes`, `Text`, `Box`, `Shared`,
+    /// `Channel`, `File`, records owning containers, `Drop`, `@linear`) return `false`.
+    pub pure fn is_copy_type(self, ty_name Text, types TypeTable, depth int) bool
+        ensures ty_name.len() == 0 => result
+    {
+        if ty_name.len() == 0 {
+            return true
+        }
+        if depth > 8 {
+            return false
+        }
+        let h = bv_type_head(ty_name)
+        let ch = canonical_prim_type_name(h)
+        if ch.match(
+            "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
+                | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
+                | "Float" | "Float16" | "BFloat16" | "Float32" | "Float64"
+                | "Bool" | "Char" | "Rune" | "Unit" | "Ptr" | "MutPtr" | "CStr" | "CVoid"
+                | "Span" | "MutSpan" | "RegionMark" | "Mark"
+                | "Float32x4" | "Float32x8" | "Float64x2" | "Float64x4"
+                | "Int32x4" | "Int64x2" | "Int64x4" | "UInt8x16" | "V128"
+        ) {
+            return true
+        }
+        if h.match(
+            "List" | "Map" | "Set" | "Bytes" | "Text" | "TextBuilder" | "Deque"
+                | "Box" | "Shared" | "Channel" | "Mutex" | "File" | "FileHandle"
+                | "Region" | "FixedBuf" | "TcpStream" | "BufWriter" | "Cursor"
+        ) || ty_name.starts_with("dyn ") {
+            return false
+        }
+        if list_has_text(self.linear_types, h) || list_has_text(self.drop_types, h) {
+            return false
+        }
+        if list_has_text(self.view_types, h) {
+            return true
+        }
+        if h.match("Option" | "Result" | "Array" | "Tuple") {
+            let args = effect_type_str_args(ty_name)
+            var ai = 0
+            while ai < args.len()
+                invariant ai >= 0
+            {
+                if !self.is_copy_type(args[ai].trim(), types, v_inc(depth)) {
+                    return false
+                }
+                ai = v_inc(ai)
+            }
+            return true
+        }
+        match types.find_distinct(h) {
+            Some(di) => {
+                let bname = types.get(di.base_ty).display_name()
+                return self.is_copy_type(bname, types, v_inc(depth))
+            }
+            None => {}
+        }
+        var found_rec = false
+        var fi = 0
+        while fi < self.rec_fields.len()
+            invariant fi >= 0
+        {
+            let rf = self.rec_fields[fi]
+            if rf.rec_name == h {
+                found_rec = true
+                if !rf.is_ghost && !self.is_copy_type(rf.field_ty, types, v_inc(depth)) {
+                    return false
+                }
+            }
+            fi = v_inc(fi)
+        }
+        if found_rec {
+            return true
+        }
+        var found_enum = false
+        var ei = 0
+        while ei < self.enum_payloads.len()
+            invariant ei >= 0
+        {
+            let ep = self.enum_payloads[ei]
+            if ep.enum_name == h {
+                found_enum = true
+                if !self.is_copy_type(ep.payload_ty, types, v_inc(depth)) {
+                    return false
+                }
+            }
+            ei = v_inc(ei)
+        }
+        if found_enum {
+            return true
+        }
+        types.find_enum(h).is_some()
+    }
+
+    /// Classifies destructor timing requirements (`DropTrivial | DropNonTrivial | DropLinear`).
+    pub pure fn classify_drop(self, ty_name Text, types TypeTable, depth int) DropKind
+        ensures ty_name.len() == 0 => result.tag() == 0u8
+    {
+        if ty_name.len() == 0 {
+            return DropKind.DropTrivial
+        }
+        if depth > 8 {
+            return DropKind.DropNonTrivial
+        }
+        let h = bv_type_head(ty_name)
+        if list_has_text(self.linear_types, h) {
+            return DropKind.DropLinear
+        }
+        if list_has_text(self.drop_types, h)
+            || h.match(
+            "List" | "Map" | "Set" | "Bytes" | "Text" | "TextBuilder" | "Deque"
+                | "Box" | "Shared" | "Channel" | "Mutex" | "File" | "FileHandle"
+                | "Region" | "TcpStream" | "BufWriter" | "Cursor"
+        )
+            || ty_name.starts_with("dyn ") {
+            return DropKind.DropNonTrivial
+        }
+        if h.match("Option" | "Result" | "Array" | "Tuple") {
+            let args = effect_type_str_args(ty_name)
+            var worst = DropKind.DropTrivial
+            var ai = 0
+            while ai < args.len()
+                invariant ai >= 0
+            {
+                let dk = self.classify_drop(args[ai].trim(), types, v_inc(depth))
+                if dk.is_linear() {
+                    return DropKind.DropLinear
+                }
+                if dk.needs_drop_glue() {
+                    worst = DropKind.DropNonTrivial
+                }
+                ai = v_inc(ai)
+            }
+            return worst
+        }
+        var worst = DropKind.DropTrivial
+        var fi = 0
+        while fi < self.rec_fields.len()
+            invariant fi >= 0
+        {
+            let rf = self.rec_fields[fi]
+            if rf.rec_name == h && !rf.is_ghost {
+                let dk = self.classify_drop(rf.field_ty, types, v_inc(depth))
+                if dk.is_linear() {
+                    return DropKind.DropLinear
+                }
+                if dk.needs_drop_glue() {
+                    worst = DropKind.DropNonTrivial
+                }
+            }
+            fi = v_inc(fi)
+        }
+        var ei = 0
+        while ei < self.enum_payloads.len()
+            invariant ei >= 0
+        {
+            let ep = self.enum_payloads[ei]
+            if ep.enum_name == h {
+                let dk = self.classify_drop(ep.payload_ty, types, v_inc(depth))
+                if dk.is_linear() {
+                    return DropKind.DropLinear
+                }
+                if dk.needs_drop_glue() {
+                    worst = DropKind.DropNonTrivial
+                }
+            }
+            ei = v_inc(ei)
+        }
+        worst
+    }
+}
