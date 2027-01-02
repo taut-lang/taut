@@ -1,0 +1,261 @@
+// packages/taut-compiler/driver/v1_driver.taut
+// End-to-End Taut 1.0 (`V1`: `let`/`var`/`ref`/`own` + `region` + 0-RC) Driver Orchestration:
+//   - Automatic V1 surface detection (distinguishing new `ref`/`own`/`region` from legacy `inout`)
+//   - Fail-closed V1 Ownership, Exclusive `ref`, `OriginSet`, and Scoped `region` verification bridge
+//   - 0-RC MIR planning (`MirV1ZeroRcPlanner`), fail-closed 0-RC verification (`V1ZeroRcVerifier`),
+//     4-tier region + on-demand `ctx(0)` lowering (`V1RegionLowering`), and `V1KbcEmitter` emission.
+
+import std.os.fs
+import std.text
+import taut_compiler.mir
+import taut_compiler.syntax
+import taut_verify_pure
+
+pub record V1DriverSupport {}
+
+impl V1DriverSupport {
+    /// Returns `true` iff any declaration, statement, or expression strictly after `min_line`
+    /// uses new Taut 1.0 V1 syntax (`ref` param/return/binding/arg, `own` param/arg, or `region` block).
+    /// Legacy `inout` parameters/arguments (`is_legacy_inout_mode() == true`) do NOT trigger auto-V1!
+    pub pure fn ast_uses_v1_surface_after_line(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        min_line int
+    ) bool
+        ensures (arena.decls.len() == 0 && arena.stmts.len() == 0 && arena.exprs.len() == 0) ==> !result
+    {
+        discard prog
+        var di = 0
+        while di < arena.decls.len() {
+            let d = arena.decls[di]
+            if min_line <= 0 || d.span.line > min_line {
+                if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                    if d.is_ref_return() {
+                        return true
+                    }
+                    var pi = 0
+                    while pi < d.params.len() {
+                        let pm = d.params[pi]
+                        if (pm.is_ref() && !pm.is_legacy_inout_mode()) || pm.is_own() {
+                            return true
+                        }
+                        pi = d_inc(pi)
+                    }
+                }
+            }
+            di = d_inc(di)
+        }
+        var si = 0
+        while si < arena.stmts.len() {
+            let s = arena.stmts[si]
+            if (min_line <= 0 || s.span.line > min_line) && s.is_ref_binding() {
+                return true
+            }
+            si = d_inc(si)
+        }
+        var ei = 0
+        while ei < arena.exprs.len() {
+            let e = arena.exprs[ei]
+            if min_line <= 0 || e.span.line > min_line {
+                if e.is_region_block() {
+                    return true
+                }
+                var ai = 0
+                while ai < e.arg_modes.len() {
+                    let am = e.call_arg_mode(ai)
+                    if (am.is_ref() && !e.call_arg_is_legacy_inout(ai)) || am.is_own() {
+                        return true
+                    }
+                    ai = d_inc(ai)
+                }
+            }
+            ei = d_inc(ei)
+        }
+        false
+    }
+
+    pub pure fn is_v1_active(
+        opts CompileOptions,
+        parsed syntax.ParseOutput,
+        min_line int
+    ) bool
+        ensures opts.v1_mode ==> result
+    {
+        if opts.v1_mode {
+            return true
+        }
+        V1DriverSupport.ast_uses_v1_surface_after_line(parsed.arena, parsed.program, min_line)
+    }
+
+    /// Lightweight source-file check for build-cache isolation (bypassing Perceus `.tautpkg` & Level-A `.o` hits).
+    pub fn path_uses_v1_surface(path Text, opts CompileOptions) bool
+        ensures opts.v1_mode ==> result
+    {
+        if opts.v1_mode {
+            return true
+        }
+        if path.is_empty() || !fs.is_file(path) {
+            return false
+        }
+        match fs.read(path) {
+            Ok(src) => {
+                if !src.contains("ref ") && !src.contains("own ") && !src.contains("region") {
+                    return false
+                }
+                let parsed = syntax.Parser.parse_source_with_recovery(src)
+                V1DriverSupport.ast_uses_v1_surface_after_line(parsed.arena, parsed.program, 0)
+            }
+            // @allow(silent_err_swallow: unreadable paths fail cleanly in main bundler)
+            Err(_) => false
+        }
+    }
+
+    pub pure fn effective_backend_label(opts CompileOptions, v1_active bool) Text {
+        if !v1_active {
+            opts.backend.label()
+        } else if opts.v1_stats {
+            "kova-v1-stats"
+        } else {
+            "kova-v1-0rc"
+        }
+    }
+
+    /// Runs `V1OwnershipRegionChecker` on `parsed` and merges any user-file (`line > min_line`)
+    /// V1 ownership / exclusive-`ref` / `OriginSet` / `region` diagnostics fail-closed into `rep`.
+    pub pure fn apply_v1_verify_checks(
+        parsed syntax.ParseOutput,
+        inout rep taut_verify_pure.VerifyReport,
+        min_line int
+    )
+        ensures rep.diagnostics.len() >= 0
+    {
+        let v1_rep = taut_verify_pure.V1OwnershipRegionChecker.check_program(
+            parsed.arena, parsed.program, rep.hir.types, rep.hir.effects
+        )
+        var i = 0
+        while i < v1_rep.diagnostics.len() {
+            let vd = v1_rep.diagnostics[i]
+            if min_line <= 0 || vd.line > min_line {
+                rep.diagnostics.push(taut_verify_pure.Diag {
+                        code = vd.code.to_legacy_diag_code()
+                        message = "[" ++ vd.code.code_str() ++ "] " ++ vd.message
+                        hint = vd.hint
+                        line = vd.line
+                        col = vd.col
+                })
+                rep.ok = false
+            }
+            i = d_inc(i)
+        }
+    }
+
+    /// Compiles a lowered `MirModule` through the full Taut 1.0 0-RC + Region KBC pipeline:
+    ///   SSA validate -> MIR inline/spec + NEON vectorization -> `MirV1ZeroRcPlanner` ->
+    ///   `V1ZeroRcVerifier` (0 `OpRcInc`, 0 `OpCowEnsureUnique`) -> `V1RegionLowering` -> `V1KbcEmitter`.
+    pub pure fn compile_mir_to_v1_kbc(
+        inout m mir.MirModule,
+        target Text,
+        is_lib_mode bool,
+        opts CompileOptions,
+        enable_mir_opt bool,
+        simd_ext int
+    ) Result[(Bytes, int), Text]
+        ensures match result {
+        Ok(p) => p.1 >= 0
+        Err(e) => e.len() > 0
+    }
+    {
+        match m.validate_ssa() {
+            Ok(_) => {}
+            Err(e) => { return Err("V1 MIR SSA validation failed: " ++ e) }
+        }
+        // Keep `Bytes__zeroed` out-of-line so `V1KbcEmitter` lowers it to single `calloc(n, 1)`.
+        let bz_idx = m.find_func("Bytes__zeroed")
+        if bz_idx >= 0 && bz_idx < m.funcs.len() {
+            var bzf = m.funcs[bz_idx]
+            bzf.is_noinline = true
+            m.funcs[bz_idx] = bzf
+        }
+        if enable_mir_opt && !opts.no_runtime {
+            match m.run_inline_and_spec_pass() {
+                Ok(_) => {}
+                Err(e) => { return Err("V1 MIR inline/spec pass failed: " ++ e) }
+            }
+        }
+        let planner = mir.MirV1ZeroRcPlanner.new()
+        let plans = match planner.run_module(m) {
+            Ok(ps) => ps
+            Err(e) => { return Err("V1 0-RC deterministic drop planning failed: " ++ e) }
+        }
+        match mir.V1ZeroRcVerifier.verify_materialized_mir(m) {
+            Ok(_) => {}
+            Err(e) => { return Err("V1 0-RC MIR verification failed: " ++ e) }
+        }
+        let rplan = match mir.V1RegionLowering.new().analyze_module(m) {
+            Ok(rp) => rp
+            Err(e) => { return Err("V1 region lowering failed: " ++ e) }
+        }
+        let emitter = mir.V1KbcEmitter { target_c_main = !is_lib_mode, instrument_stats = opts.v1_stats }
+        let kbc = match emitter.emit_module_for_target_with_simd_ext(m, rplan, target, simd_ext) {
+            Ok(bs) => bs
+            Err(e) => { return Err("V1 KBC v1 emission failed: " ++ e) }
+        }
+        Ok((kbc, plans.len()))
+    }
+
+    /// Dispatches MIR -> KBC emission automatically to V1 0-RC (`ast_uses_v1_surface`) or Perceus RC.
+    pub pure fn emit_kbc_for_mir_auto(
+        inout m mir.MirModule,
+        parsed syntax.ParseOutput,
+        target_triple Text,
+        is_lib_mode bool,
+        no_runtime bool,
+        enable_mir_opt bool,
+        simd_ext int
+    ) Result[(Bytes, int), Text]
+        ensures match result {
+        Ok(_) => true
+        Err(e) => e.len() > 0
+    }
+    {
+        if !no_runtime && V1DriverSupport.ast_uses_v1_surface_after_line(parsed.arena, parsed.program, 0) {
+            var v1_opts = CompileOptions.default()
+            v1_opts.v1_mode = true
+            return V1DriverSupport.compile_mir_to_v1_kbc(m, target_triple, is_lib_mode, v1_opts, enable_mir_opt, simd_ext)
+        }
+        match m.validate_ssa() { Ok(_) => {}, Err(e) => { return Err("MIR SSA validation failed: " ++ e) } }
+        if enable_mir_opt && !no_runtime {
+            match m.run_inline_and_spec_pass() { Ok(_) => {}, Err(e) => { return Err("MIR inline/spec pass failed: " ++ e) } }
+        }
+        let planner = mir.PerceusPlanner.new()
+        let rc_plans = match planner.run_module_count(m) { Ok(n) => n, Err(e) => { return Err("Perceus RC planning failed: " ++ e) } }
+        let emitter = mir.KbcEmitter { target_c_main = !is_lib_mode }
+        let kbc = if no_runtime {
+            let kbc_opts = if mir.kbc_target_is_mcu32(target_triple) {
+                mir.KbcEmitOptions.freestanding_mcu32(target_triple)
+            } else {
+                mir.KbcEmitOptions.for_freestanding(target_triple, !is_lib_mode)
+            }
+            match emitter.emit_module_with_options_ext(m, kbc_opts, simd_ext) { Ok(bs) => bs, Err(e) => { return Err("freestanding KBC v1 emission failed: " ++ e) } }
+        } else {
+            match emitter.emit_module_prevalidated_for_target_with_simd_ext(m, target_triple, simd_ext) { Ok(bs) => bs, Err(e) => { return Err("KBC v1 emission failed: " ++ e) } }
+        }
+        Ok((kbc, rc_plans))
+    }
+
+    pub fn maybe_apply_v1_for_bundle(
+        path Text,
+        bp BundledPackage,
+        exp_src Text,
+        parsed syntax.ParseOutput,
+        opts CompileOptions,
+        inout rep taut_verify_pure.VerifyReport
+    )
+        ensures rep.diagnostics.len() >= 0
+    {
+        let v1_dep_end = compute_bundled_dep_end_line(path, bp, exp_src, opts.target_override)
+        if V1DriverSupport.is_v1_active(opts, parsed, v1_dep_end) {
+            V1DriverSupport.apply_v1_verify_checks(parsed, rep, v1_dep_end)
+        }
+    }
+}

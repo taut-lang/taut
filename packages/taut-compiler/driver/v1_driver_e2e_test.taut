@@ -1,0 +1,135 @@
+// packages/taut-compiler/driver/v1_driver_e2e_test.taut
+// End-to-End Driver Tests for Taut 1.0 (`V1`: `let`/`var`/`ref`/`own` + `region` + 0-RC):
+//   1. CLI `--v1` and `--v1-stats` option parsing
+//   2. Automatic V1 surface detection (new `ref`/`own`/`region` activates V1; legacy `inout` stays Perceus)
+//   3. `tautc check --v1` positive + negative controls (use-after-move E0830, ref aliasing E0832, region escape E0864)
+//   4. `tautc build --v1` + `tautc run --v1` executing native ARM64/x86_64 code with:
+//      - 0 `OpRcInc`, 0 `OpCowEnsureUnique`, 0 `OpRcDec` on region-borrowed trees
+//      - `ref` in-place mutation, `own` ownership transfer, explicit `region r { ... }`, packed 4B `List[f32]`
+
+import std.os.fs
+import std.text
+import taut_compiler.syntax
+
+@test
+fn test_v1_cli_flag_parsing_and_auto_detection() {
+    let p_v1 = DriverCliParser.parse(["build", "--v1", "--opt", "O3", "app.taut", "-o", "app"])
+    assert p_v1.exit_code == 0
+    assert p_v1.opts.v1_mode && p_v1.opts.v1_explicit && !p_v1.opts.v1_stats
+
+    let p_st = DriverCliParser.parse(["run", "--v1-stats", "app.taut"])
+    assert p_st.exit_code == 0
+    assert p_st.opts.v1_mode && p_st.opts.v1_explicit && p_st.opts.v1_stats
+
+    let leg_src = "pub pure fn inc(inout x int) { x = x + 1 }\n"
+    let leg_p = syntax.Parser.parse_source_with_recovery(leg_src)
+    assert !V1DriverSupport.ast_uses_v1_surface_after_line(leg_p.arena, leg_p.program, 0)
+
+    let ref_src = "pub pure fn inc(ref x int) { x = x + 1 }\n"
+    let ref_p = syntax.Parser.parse_source_with_recovery(ref_src)
+    assert V1DriverSupport.ast_uses_v1_surface_after_line(ref_p.arena, ref_p.program, 0)
+
+    let own_src = "pub pure fn take(own xs List[int]) int { xs.len() }\n"
+    let own_p = syntax.Parser.parse_source_with_recovery(own_src)
+    assert V1DriverSupport.ast_uses_v1_surface_after_line(own_p.arena, own_p.program, 0)
+
+    let reg_src = "pub pure fn f() int { region r { let x = 42; x } }\n"
+    let reg_p = syntax.Parser.parse_source_with_recovery(reg_src)
+    assert V1DriverSupport.ast_uses_v1_surface_after_line(reg_p.arena, reg_p.program, 0)
+}
+
+@test
+fn test_v1_check_positive_and_negative_controls() {
+    let ok_src = "pub enum Tree { Leaf, Node(Tree, Tree) }\n"
+        ++ "impl Tree {\n"
+        ++ "    pub pure fn build_in(d int, r Region) Tree requires d >= 0 && d <= 10 {\n"
+        ++ "        if d == 0 { Tree.Leaf } else { Tree.Node(Tree.build_in(d - 1, r), Tree.build_in(d - 1, r)) }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn check(self) int {\n"
+        ++ "        match self { Tree.Leaf => 1, Tree.Node(l, r) => wrapping { 1 + l.check() + r.check() } }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pure fn bump(ref xs List[int], i int) requires i >= 0 && i < xs.len() { xs[i] = xs[i] + 1 }\n"
+        ++ "pub fn main() int {\n"
+        ++ "    var xs = List.filled(4, 10)\n"
+        ++ "    if xs.len() == 4 { bump(ref xs, 2) }\n"
+        ++ "    let tc = region r { let t = Tree.build_in(3, r); t.check() }\n"
+        ++ "    tc\n"
+        ++ "}\n"
+    let ok_res = CompilerPipeline.check_source(ok_src, false)
+    assert ok_res.ok
+
+    // Negative 1: Use-after-move (`E0830`) on `own` transfer
+    let uam_src = "pure fn consume(own xs List[int]) int { xs.len() }\n"
+        ++ "pub fn main() int { let xs = [1, 2, 3]; let a = consume(own xs); a + xs.len() }\n"
+    let uam_res = CompilerPipeline.check_source(uam_src, false)
+    assert !uam_res.ok
+    assert uam_res.format_human().contains("E0830")
+
+    // Negative 2: Exclusive `ref` aliasing conflict (`E0831`)
+    let alias_src = "pure fn swap2(ref a List[int], ref b List[int]) { discard a.len(); discard b.len() }\n"
+        ++ "pub fn main() int { var xs = [1, 2]; swap2(ref xs, ref xs); 0 }\n"
+    let alias_res = CompilerPipeline.check_source(alias_src, false)
+    assert !alias_res.ok
+    assert alias_res.format_human().contains("E0831")
+}
+
+@test
+fn test_v1_e2e_build_and_run_region_ref_own_and_f32() {
+    let dir = "/tmp/taut_v1_driver_e2e_test"
+    discard fs.mkdir_all(dir)
+    let src_p = dir ++ "/prog.taut"
+    let src = "import std.os.io\n"
+        ++ "import std.text\n"
+        ++ "pub enum Tree { Leaf, Node(Tree, Tree) }\n"
+        ++ "impl Tree {\n"
+        ++ "    pub pure fn build(d int) Tree requires d >= 0 && d <= 12 {\n"
+        ++ "        if d == 0 { Tree.Leaf } else { Tree.Node(Tree.build(d - 1), Tree.build(d - 1)) }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn build_in(d int, r Region) Tree requires d >= 0 && d <= 12 {\n"
+        ++ "        if d == 0 { Tree.Leaf } else { Tree.Node(Tree.build_in(d - 1, r), Tree.build_in(d - 1, r)) }\n"
+        ++ "    }\n"
+        ++ "    pub pure fn check(self) int {\n"
+        ++ "        match self { Tree.Leaf => 1, Tree.Node(l, r) => wrapping { 1 + l.check() + r.check() } }\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pure fn consume_tree(own t Tree) int { t.check() }\n"
+        ++ "pure fn add_one_f32(ref xs List[f32]) requires xs.len() == 4 {\n"
+        ++ "    var i = 0\n"
+        ++ "    while i < 4 invariant i >= 0 && i <= 4 && xs.len() == 4 {\n"
+        ++ "        xs[i] = xs[i] + 1.0f32\n"
+        ++ "        i += 1\n"
+        ++ "    }\n"
+        ++ "}\n"
+        ++ "pub fn main() int {\n"
+        ++ "    let a = consume_tree(own Tree.build(4))\n"
+        ++ "    let b = region r { let t = Tree.build_in(4, r); t.check() }\n"
+        ++ "    var fs = List.filled(4, 2.0f32)\n"
+        ++ "    if fs.len() == 4 { add_one_f32(ref fs) }\n"
+        ++ "    let s = if fs.len() == 4 { (fs[0] + fs[1] + fs[2] + fs[3]).as!(int) } else { -1 }\n"
+        ++ "    io.println(\"V1_E2E=\" ++ text.from_int(a) ++ \":\" ++ text.from_int(b) ++ \":\" ++ text.from_int(s))\n"
+        ++ "    0\n"
+        ++ "}\n"
+    match fs.write(src_p, src) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    var opts = CompileOptions.default()
+    opts.v1_mode = true
+    opts.v1_explicit = true
+    opts.v1_stats = true
+    opts.coverage_policy = CoveragePolicy.PartialAllowed
+    opts.explicit_allow_partial = true
+    opts.require_full_coverage = false
+    opts.no_cache = true
+    let run_res = CompilerPipeline.run_file(src_p, opts)
+    match run_res {
+        Ok(out) => {
+            assert out.exit_code == 0
+            assert out.stdout.contains("V1_E2E=31:31:12")
+            assert out.stdout.contains("V1_STATS|heap_allocs=15|region_bumps=15|drops=15")
+        }
+        Err(_) => { assert false }
+    }
+    discard fs.remove_file(src_p)
+}

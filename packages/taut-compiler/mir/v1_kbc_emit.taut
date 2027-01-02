@@ -36,7 +36,19 @@ impl V1KbcEmitter {
     ) Result[Bytes, Text]
         ensures match result { Ok(bs) => bs.len() >= 20, Err(_) => true }
     {
-        discard target_triple
+        let bs = self.emit_module_for_target_with_simd_ext(m, rplan, target_triple, 0)?
+        if bs.len() >= 20 { Ok(bs) } else { Err("V1 KBC emit fail-closed: truncated KBC output") }
+    }
+
+    pub pure fn emit_module_for_target_with_simd_ext(
+        self,
+        m MirModule,
+        rplan V1ModuleRegionPlan,
+        target_triple Text,
+        simd_ext_level int
+    ) Result[Bytes, Text]
+        ensures match result { Ok(bs) => bs.len() >= 20, Err(_) => true }
+    {
         discard V1ZeroRcVerifier.verify_materialized_mir(m)?
         discard V1RegionLowering.verify_region_plan(m, rplan)?
         let user_nf = m.funcs.len()
@@ -47,8 +59,10 @@ impl V1KbcEmitter {
         let db_n = m.data_blobs.len()
         let rt = V1RtSyms.allocate(user_nf, str_n + db_n, self.instrument_stats)
         var helper_fbs = rt.build_helpers()
+        let drop_tbl = V1DropHelperTable.allocate(m, user_nf + helper_fbs.len())
+        var drop_fbs = drop_tbl.build_helpers(m, rt)
 
-        let total_nf = user_nf + helper_fbs.len()
+        let total_nf = user_nf + helper_fbs.len() + drop_fbs.len()
         var kbc = Bytes.with_capacity(512)
         let magic = b"KBC"
         kbc.push(magic[0])
@@ -70,8 +84,25 @@ impl V1KbcEmitter {
                 build_os_now_ns(rt.gettime_idx)
             } else if mf.is_extern && mf.name == "__mir_os_now_ms" {
                 build_os_now_ms(rt.gettime_idx)
+            } else if mf.is_extern && mf.name == "__mir_os_write_fd" {
+                build_os_write_fd(rt.strlen_idx, rt.write_idx)
+            } else if mf.is_extern && mf.name == "__mir_os_argc" {
+                build_os_argc(rt.cli_args_blob)
+            } else if mf.is_extern && mf.name == "__mir_os_argv_at" {
+                v1_build_os_argv_at(rt.cli_args_blob, rt.empty_str_blob)
+            } else if mf.is_extern && mf.name == "__v1_region_mark_enter" {
+                var dfb = KbcFnBuf.new_defined("__v1_region_mark_enter", [], [K_TY_PTR])
+                let nilp = dfb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, dfb.const_int(K_TY_I64, 0), 0, MK_A0_VID)
+                dfb.emit_ret([nilp])
+                dfb
+            } else if mf.is_extern && mf.name == "__v1_region_mark_exit" {
+                var dfb = KbcFnBuf.new_defined("__v1_region_mark_exit", [K_TY_PTR], [])
+                dfb.emit_ret([])
+                dfb
+            } else if !mf.is_extern && mf.name == "Bytes__zeroed" {
+                v1_build_bytes_zeroed(rt)
             } else {
-                self.emit_v1_func(m, mf, fp, rplan, rt)?
+                self.emit_v1_func(m, mf, fp, rplan, rt, drop_tbl, target_triple, simd_ext_level)?
             }
             let pcnt = fbuf.param_tys.len()
             fn_sym_flags.push(if mf.is_noinline && !mf.is_extern { V1_KBC_SYM_NOINLINE } else { 0 })
@@ -91,8 +122,19 @@ impl V1KbcEmitter {
             kbc.append(hbytes)
             hi = mir_inc(hi)
         }
+        var di = 0
+        while di < drop_fbs.len() {
+            var dfb = drop_fbs[di]
+            let pcnt = dfb.param_tys.len()
+            fn_sym_flags.push(0)
+            fn_ctx_param_cnts.push(pcnt)
+            let dbytes = encode_fn_buf(dfb)?
+            drop_fbs[di] = dfb
+            kbc.append(dbytes)
+            di = mir_inc(di)
+        }
 
-        // Data blobs: NUL-terminated .rodata strings + user blobs + 5 V1 runtime blobs
+        // Data blobs: NUL-terminated .rodata strings + user blobs + 7 V1 runtime blobs
         let total_blobs = str_n + db_n + V1RtSyms.rt_blob_count()
         discard kbc_push_u32_le_checked(kbc, total_blobs, "v1 kbc blob_cnt")?
         var si = 0
@@ -140,6 +182,15 @@ impl V1KbcEmitter {
         discard kbc_push_lp_checked(kbc, "__v1_main_chunk", "v1 main_chunk")?
         discard kbc_push_u32_le_checked(kbc, bss_align128, "v1 main_chunk align")?
         discard kbc_push_u32_le_checked(kbc, V1_REG_CHUNK_BYTES, "v1 main_chunk size")?
+        // 6..7. `.bss` CLI `{ argc, argv }` (16B) & `.rodata` empty NUL string (1B)
+        let bss_align8 = (2 * 65536) + 8
+        discard kbc_push_lp_checked(kbc, "__v1_cli_args", "v1 cli_args")?
+        discard kbc_push_u32_le_checked(kbc, bss_align8, "v1 cli_args align")?
+        discard kbc_push_u32_le_checked(kbc, 16, "v1 cli_args size")?
+        discard kbc_push_lp_checked(kbc, "__v1_empty_str", "v1 empty_str")?
+        discard kbc_push_u32_le_checked(kbc, 1, "v1 empty_str align")?
+        discard kbc_push_u32_le_checked(kbc, 1, "v1 empty_str size")?
+        kbc.push(0u8)
 
         // KBC_FLAG_EXT_META trailer carrying real `SYM_NO_INLINE` & `PATTR_HAS_CTX` (`ctx(0)`)!
         discard kbc_push_u32_le_checked(kbc, 0, "v1 pinned_reg_count=0")?
@@ -179,7 +230,10 @@ impl V1KbcEmitter {
         mf MirFunc,
         fp V1FnRegionPlan,
         rplan V1ModuleRegionPlan,
-        rt V1RtSyms
+        rt V1RtSyms,
+        drop_tbl V1DropHelperTable,
+        target_triple Text,
+        simd_ext_level int
     ) Result[KbcFnBuf, Text] {
         let is_c_main = self.target_c_main && mf.name == "main"
         let has_ctx = !mf.is_extern && !is_c_main && fp.needs_ctx
@@ -192,6 +246,10 @@ impl V1KbcEmitter {
         while pi < mf.params.len() {
             ptys.push(if mf.params[pi].is_inout { K_TY_PTR } else { kbc_type_of_mir(mf.params[pi].ty) })
             pi = mir_inc(pi)
+        }
+        let is_cli_main = is_c_main && kbc_is_hosted_cli_target(target_triple) && mf.params.len() == 0
+        if is_cli_main {
+            ptys = [K_TY_I32, K_TY_PTR]
         }
         let raw_rty = kbc_type_of_mir(mf.ret_ty)
         var rtys List[int] = []
@@ -245,7 +303,14 @@ impl V1KbcEmitter {
         }
 
         fb.switch_to(0)
-        // Initialize thread-local `V1ThreadM` + `V1RegionDesc` once in `main`, or bind `ctx(0)` param 0!
+        if is_cli_main {
+            let p_cli = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, rt.cli_args_blob, 0, 0, MK_RAW)
+            let argc64 = fb.emit(K_OP_SEXT, K_FLAG_NONE, K_TY_I64, 0, 0, 0, MK_A0_VID)
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_cli, argc64, MK_A0_A1_VID)
+            let p_av = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, p_cli, fb.const_int(K_TY_I64, 8), MK_A0_A1_VID)
+            discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_av, 1, MK_A0_A1_VID)
+        }
+        // Initialize thread-local `V1ThreadM` + `V1RegionDesc` once in `main`, bind `ctx(0)`, or load `__v1_main_m`!
         var m_vid = -1
         if is_c_main {
             let mp = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, rt.main_m_blob, 0, 0, MK_RAW)
@@ -269,6 +334,8 @@ impl V1KbcEmitter {
             m_vid = mp
         } else if has_ctx {
             m_vid = 0
+        } else {
+            m_vid = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, rt.main_m_blob, 0, 0, MK_RAW)
         }
 
         // Emit implicit `region` mark once at `bb0` entry if function uses `Tier1ImplicitRegion`!
@@ -280,40 +347,29 @@ impl V1KbcEmitter {
             saved_chk = sk
         }
 
-        // Allocate stack slots for locals (zero-initialized for owned locals so overwrite drops are null-safe)
-        var loc_slots List[int] = []
-        let z_loc = fb.const_int(K_TY_I64, 0)
-        var li = 0
-        while li < mf.locals.len() {
-            let loc = mf.locals[li]
-            if loc.is_inout {
-                var p_match = -1
-                var k = 0
-                while k < mf.params.len() {
-                    if mf.params[k].name == loc.name && mf.params[k].is_inout {
-                        p_match = k + param_off
-                        break
-                    }
-                    k = mir_inc(k)
+        // Allocate stack slots for locals (`MtArray`, `V128`, `is_inout`, zero-inited owned slots)
+        var loc_used = List.filled(mf.locals.len(), false)
+        var lubi = 0
+        while lubi < mf.blocks.len() {
+            var luii = 0
+            while luii < mf.blocks[lubi].insts.len() {
+                let lu_ins = mf.blocks[lubi].insts[luii]
+                if lu_ins.op.match(
+                    MirOpKind.OpLocalLoad | MirOpKind.OpLocalStore | MirOpKind.OpLocalAddr | MirOpKind.OpRcDropLocal
+                ) {
+                    let lr = lu_ins.local_id.raw()
+                    if lr >= 0 && lr < loc_used.len() { loc_used[lr] = true }
                 }
-                if p_match >= 0 {
-                    loc_slots.push(p_match)
-                } else {
-                    loc_slots.push(fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW))
-                }
-            } else {
-                let sl = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
-                if loc.ty.is_rc_managed() {
-                    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, sl, z_loc, MK_A0_A1_VID)
-                }
-                loc_slots.push(sl)
+                luii = mir_inc(luii)
             }
-            li = mir_inc(li)
+            lubi = mir_inc(lubi)
         }
+        let loc_slots = kbc_hosted_alloc_local_slots(m, mf, loc_used, param_off, fb)?
 
         // Pre-allocate `K_OP_STACK_SLOT` in `bb0` for:
         //   - `Tier0Stack` POD records/enums (flat 0B-header layout!)
         //   - `Tier1ImplicitRegion` 24B container headers (`{ len, cap, data }` on stack, dynamic buf in region!)
+        //   - Explicit `region` mark slots (16B `{ saved_cur, saved_chk }`) & fixed `[T; N]` stack arrays
         var pre_slots = List.filled(m2k_len, -1)
         var sbi = 0
         while sbi < mf.blocks.len() {
@@ -323,26 +379,56 @@ impl V1KbcEmitter {
                 let sins = sblk.insts[sii]
                 if sins.dst.is_some() {
                     let dr = sins.dst.raw()
-                    if dr >= 0 && dr < pre_slots.len() && dr < fp.val_tiers.len() {
-                        let vt = fp.val_tiers[dr]
-                        if vt.uses_stack_slot() {
-                            if sins.op.tag() == MirOpKind.OpAllocRecord.tag() {
-                                let sz = if sins.args.len() > 0 { sins.args.len() * 8 } else { 8 }
-                                pre_slots[dr] = fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, sz, 8, MK_RAW)
-                            } else if sins.op.tag() == MirOpKind.OpEnumNew.tag() && sins.args.len() > 0 {
-                                let sz = 8 + sins.args.len() * 8
-                                pre_slots[dr] = fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, sz, 8, MK_RAW)
+                    if dr >= 0 && dr < pre_slots.len() {
+                        if sins.op.tag() == MirOpKind.OpCall.tag() && sins.imm_str == "__v1_region_mark_enter" {
+                            pre_slots[dr] = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 16, 8, MK_RAW)
+                        } else if dr < fp.val_tiers.len() {
+                            let vt = fp.val_tiers[dr]
+                            if vt.uses_stack_slot() {
+                                if sins.op.tag() == MirOpKind.OpAllocRecord.tag() {
+                                    let sz = if sins.args.len() > 0 { sins.args.len() * 8 } else { 8 }
+                                    pre_slots[dr] = fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, sz, 8, MK_RAW)
+                                } else if sins.op.tag() == MirOpKind.OpEnumNew.tag() && sins.args.len() > 0 {
+                                    let sz = 8 + sins.args.len() * 8
+                                    pre_slots[dr] = fb.emit(K_OP_STACK_SLOT, K_FLAG_NOESCAPE, K_TY_PTR, 0, sz, 8, MK_RAW)
+                                }
+                            } else if vt.uses_region() && sins.op.match(
+                                MirOpKind.OpListNew | MirOpKind.OpListFilled | MirOpKind.OpBytesNew
+                            ) {
+                                pre_slots[dr] = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, V1_BUF_HDR_BYTES, 8, MK_RAW)
                             }
-                        } else if vt.uses_region() && sins.op.match(
-                            MirOpKind.OpListNew | MirOpKind.OpListFilled | MirOpKind.OpBytesNew
-                        ) {
-                            pre_slots[dr] = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, V1_BUF_HDR_BYTES, 8, MK_RAW)
                         }
                     }
                 }
                 sii = mir_inc(sii)
             }
             sbi = mir_inc(sbi)
+        }
+        kbc_prealloc_hosted_array_slots(m, mf, self.target_c_main, fb, pre_slots)
+
+        // Preload loop-invariant `data` pointers (`*(hdr + 16)`) for non-resized params & single-store locals!
+        let (const_has, const_vals) = mir_collect_const_ints(mf)
+        let addr_hints = mir_build_list_addr_hints(mf, const_has, const_vals)
+        let dat_plan = v1_build_dat_plan(mf)
+        var list_dat_v = List.filled(m2k_len, -1)
+        var loc_dat_v = List.filled(if mf.locals.len() > 0 { mf.locals.len() } else { 1 }, -1)
+        var pdi = 0
+        while pdi < mf.params.len() && pdi < dat_plan.preload_param.len() {
+            if dat_plan.preload_param[pdi] {
+                let kp = pdi + param_off
+                let hdr_v = if pdi < dat_plan.param_is_inout.len() && dat_plan.param_is_inout[pdi] {
+                    fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, kp, 0, MK_A0_VID)
+                } else {
+                    kp
+                }
+                let p_dat = v1_emit_list_data_ptr(fb, hdr_v)
+                var dvi = 0
+                while dvi < dat_plan.param_of_val.len() && dvi < list_dat_v.len() {
+                    if dat_plan.param_of_val[dvi] == pdi { list_dat_v[dvi] = p_dat }
+                    dvi = mir_inc(dvi)
+                }
+            }
+            pdi = mir_inc(pdi)
         }
 
         // Identify blocks containing `LoopIterMarkRewind` sites so each loop iteration rewinds O(1)
@@ -373,14 +459,37 @@ impl V1KbcEmitter {
             while ii < blk.insts.len() {
                 let ins = blk.insts[ii]
                 let kvid = V1KbcEmitter.emit_v1_inst(
-                    fb, m, mf, fp, rplan, ins, m2k, m2k_ty, m2k_mty, loc_slots, pre_slots, m_vid, rt
+                    fb, m, mf, fp, rplan, ins, m2k, m2k_ty, m2k_mty, loc_slots, pre_slots,
+                    const_has, const_vals, list_dat_v, addr_hints, m_vid, rt, drop_tbl, simd_ext_level
                 )?
+                if ins.op.tag() == MirOpKind.OpLocalStore.tag() {
+                    let lid = ins.local_id.raw()
+                    if lid >= 0 && lid < dat_plan.hoist_local.len() && lid < loc_dat_v.len()
+                        && dat_plan.hoist_local[lid] && ins.a0.is_some() {
+                        let a0v = kbc_map_v(m2k, ins.a0.raw())
+                        let a0t = kbc_map_v(m2k_ty, ins.a0.raw())
+                        let a0mt = kbc_map_mty(m2k_mty, ins.a0.raw())
+                        let hdr_p = KbcEmitter.coerce_val_mir(fb, a0v, a0t, a0mt, K_TY_PTR)
+                        loc_dat_v[lid] = v1_emit_list_data_ptr(fb, hdr_p)
+                    }
+                }
                 if ins.dst.is_some() {
                     let dr = ins.dst.raw()
                     if dr >= 0 && dr < m2k.len() {
                         m2k[dr] = kvid
                         m2k_ty[dr] = KbcEmitter.inst_result_kty(m, ins, m2k_ty)
                         m2k_mty[dr] = KbcEmitter.inst_result_mty(m, ins, m2k_mty)
+                        if dr < list_dat_v.len() && list_dat_v[dr] < 0 {
+                            if ins.op.tag() == MirOpKind.OpLocalLoad.tag() {
+                                let lid = ins.local_id.raw()
+                                if lid >= 0 && lid < loc_dat_v.len() && loc_dat_v[lid] >= 0 {
+                                    list_dat_v[dr] = loc_dat_v[lid]
+                                }
+                            } else if ins.op.tag() == MirOpKind.OpCopy.tag() && ins.a0.is_some() {
+                                let sd = kbc_map_dat(list_dat_v, ins.a0.raw())
+                                if sd >= 0 { list_dat_v[dr] = sd }
+                            }
+                        }
                     }
                 }
                 ii = mir_inc(ii)
@@ -531,8 +640,14 @@ impl V1KbcEmitter {
         m2k_mty List[MirType],
         loc_slots List[int],
         pre_slots List[int],
+        const_has List[bool],
+        const_vals List[int],
+        list_dat_v List[int],
+        addr_hints KbcListAddrHints,
         m_vid int,
-        rt V1RtSyms
+        rt V1RtSyms,
+        drop_tbl V1DropHelperTable,
+        simd_ext_level int
     ) Result[int, Text] {
         let kty = kbc_type_of_mir(ins.ty)
         let a0 = kbc_map_v(m2k, ins.a0.raw())
@@ -557,7 +672,14 @@ impl V1KbcEmitter {
                 fb.const_int(cty, cv)
             }
             MirOpKind.OpConstBool => fb.const_int(K_TY_I1, if ins.imm_int != 0 { 1 } else { 0 })
-            MirOpKind.OpConstStr => fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, ins.imm_int, 0, 0, MK_RAW)
+            MirOpKind.OpConstStr => if ins.imm_int < 0 {
+                let Some(bidx) = m.find_data_blob(ins.imm_str) else {
+                    return Err("V1 KBC emit fail-closed: unresolved data blob `" ++ ins.imm_str ++ "`")
+                }
+                fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, m.strings.len() + bidx, 0, 0, MK_RAW)
+            } else {
+                fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, ins.imm_int, 0, 0, MK_RAW)
+            }
             MirOpKind.OpConstUnit => fb.const_int(K_TY_I64, 0)
             MirOpKind.OpCopy => if ins.ty.is_float() || a0_ty == K_TY_F32 || a0_ty == K_TY_F64 {
                 KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, kty)
@@ -622,7 +744,9 @@ impl V1KbcEmitter {
             MirOpKind.OpLocalLoad => {
                 let slot = kbc_map_v(loc_slots, ins.local_id.raw())
                 let ld_ty = if kty == K_TY_VOID { K_TY_I64 } else { kty }
-                if ld_ty == K_TY_F32 { fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, slot, 0, MK_A0_VID) }
+                if ins.ty.is_fixed_array() { slot }
+                else if ld_ty == K_TY_V128 { fb.emit_intrin(KbcIntrinId.V128Load, K_TY_V128, [slot]) }
+                else if ld_ty == K_TY_F32 { fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, slot, 0, MK_A0_VID) }
                 else if ld_ty == K_TY_F64 { fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F64, 8, slot, 0, MK_A0_VID) }
                 else {
                     let raw = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, slot, 0, MK_A0_VID)
@@ -631,7 +755,13 @@ impl V1KbcEmitter {
             }
             MirOpKind.OpLocalStore => {
                 let slot = kbc_map_v(loc_slots, ins.local_id.raw())
-                if ins.ty.is_float32() {
+                if ins.ty.is_fixed_array() {
+                    let src_p = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
+                    let (atot, aal, _, _) = mir_fixed_array_layout(m, ins.ty, 8)
+                    kbc_emit_copy_bytes_inline(fb, slot, src_p, atot, aal, false)
+                } else if ins.ty.is_v128() || a0_ty == K_TY_V128 {
+                    discard fb.emit_intrin(KbcIntrinId.V128Store, K_TY_VOID, [slot, a0])
+                } else if ins.ty.is_float32() {
                     let fv = kbc_coerce_to_float_kty(fb, a0, a0_ty, a0_mty, K_TY_F32)
                     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, slot, fv, MK_A0_A1_VID)
                 } else if ins.ty.is_float() {
@@ -724,43 +854,20 @@ impl V1KbcEmitter {
                 KbcEmitter.coerce_from_i64(fb, raw, if kty == K_TY_VOID { K_TY_I64 } else { kty })
             }
             MirOpKind.OpListNew => V1KbcEmitter.emit_v1_list_new(fb, fp, ins, m2k, m2k_ty, m2k_mty, pre_slots, m_vid, rt)?
-            MirOpKind.OpListFilled => {
-                let cnt = KbcEmitter.coerce_to_i64_mir(fb, a0, a0_ty, a0_mty)
-                let fill = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
-                let tier = V1KbcEmitter.val_tier_at(fp, ins.dst)
-                let dr = ins.dst.raw()
-                let use_reg = tier.uses_region() && m_vid >= 0
-                let hdr = if use_reg && dr >= 0 && dr < pre_slots.len() && pre_slots[dr] >= 0 {
-                    pre_slots[dr]
-                } else if m_vid >= 0 {
-                    fb.emit_call(rt.l1_alloc_idx, K_TY_PTR, [m_vid, fb.const_int(K_TY_I64, V1_BUF_HDR_BYTES)])
-                } else {
-                    fb.emit_call(rt.malloc_idx, K_TY_PTR, [fb.const_int(K_TY_I64, V1_BUF_HDR_BYTES)])
-                }
-                let z64 = fb.const_int(K_TY_I64, 0)
-                let nilp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, z64, 0, MK_A0_VID)
-                v1_emit_store_buf_hdr24(fb, hdr, z64, z64, nilp)
-                let bb_lp = fb.alloc_bb()
-                let bb_bd = fb.alloc_bb()
-                let bb_dn = fb.alloc_bb()
-                let vi = fb.add_bb_param(bb_lp, K_TY_I64)
-                let stride_v = fb.const_int(K_TY_I64, if ins.ty.is_packed_f32_list() { 4 } else { 8 })
-                let push_fn = if use_reg { rt.reg_push_idx } else { rt.heap_push_idx }
-                fb.emit_jmp(bb_lp, [z64])
-                fb.switch_to(bb_lp)
-                let more = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SLT, vi, cnt, MK_A0_A1_VID)
-                fb.emit_br(more, bb_bd, [], bb_dn, [])
-                fb.switch_to(bb_bd)
-                discard fb.emit_call(push_fn, K_TY_VOID, [m_vid, hdr, fill, stride_v])
-                let nvi = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, vi, fb.const_int(K_TY_I64, 1), MK_A0_A1_VID)
-                fb.emit_jmp(bb_lp, [nvi])
-                fb.switch_to(bb_dn)
-                hdr
-            }
+            MirOpKind.OpListFilled => v1_emit_fast_list_filled(
+                fb, fp, ins, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, pre_slots, m_vid, rt
+            )
             MirOpKind.OpListPush => {
                 let lp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
-                let v64 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
-                let stride_v = fb.const_int(K_TY_I64, if a0_mty.is_packed_f32_list() { 4 } else { 8 })
+                let is_f32 = a0_mty.is_packed_f32_list() || a1_ty == K_TY_F32
+                let v64 = if is_f32 {
+                    let f32_v = kbc_coerce_to_float_kty(fb, a1, a1_ty, a1_mty, K_TY_F32)
+                    let i32_v = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I32, 0, f32_v, 0, MK_A0_VID)
+                    fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, i32_v, 0, MK_A0_VID)
+                } else {
+                    KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
+                }
+                let stride_v = fb.const_int(K_TY_I64, if is_f32 { 4 } else { 8 })
                 let use_reg = V1KbcEmitter.is_region_container_val(mf, fp, ins.a0)
                 let pfn = if use_reg { rt.reg_push_idx } else { rt.heap_push_idx }
                 discard fb.emit_call(pfn, K_TY_VOID, [m_vid, lp, v64, stride_v])
@@ -778,13 +885,13 @@ impl V1KbcEmitter {
                     let oob = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, idx64, cur_l, MK_A0_A1_VID)
                     kbc_emit_trap_if(fb, oob)
                 }
-                let p_dat = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, lp, fb.const_int(K_TY_I64, V1_BUF_OFF_DAT), MK_A0_A1_VID)
-                let dat = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
                 let is_f32 = a0_mty.is_packed_f32_list() || kty == K_TY_F32
-                let sh = fb.const_int(K_TY_I64, if is_f32 { 2 } else { 3 })
-                let boff = fb.emit(K_OP_SHL, K_FLAG_NONE, K_TY_I64, 0, idx64, sh, MK_A0_A1_VID)
-                let ep = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, boff, MK_A0_A1_VID)
+                let ep = v1_emit_elem_addr_hinted(
+                    fb, lp, ins.a1.raw(), idx64, if is_f32 { 2 } else { 3 },
+                    kbc_map_dat(list_dat_v, ins.a0.raw()), addr_hints, m2k
+                )
                 if is_f32 { fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, ep, 0, MK_A0_VID) }
+                else if kty == K_TY_F64 { fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F64, 8, ep, 0, MK_A0_VID) }
                 else {
                     let raw = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, ep, 0, MK_A0_VID)
                     KbcEmitter.coerce_from_i64(fb, raw, if kty == K_TY_VOID { K_TY_I64 } else { kty })
@@ -798,18 +905,19 @@ impl V1KbcEmitter {
                     let oob = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, idx64, cur_l, MK_A0_A1_VID)
                     kbc_emit_trap_if(fb, oob)
                 }
-                let p_dat = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, lp, fb.const_int(K_TY_I64, V1_BUF_OFF_DAT), MK_A0_A1_VID)
-                let dat = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
                 let rv = if ins.args.len() > 0 { kbc_map_v(m2k, ins.args[0].raw()) } else { fb.const_int(K_TY_I64, 0) }
                 let rt_v = if ins.args.len() > 0 { kbc_map_v(m2k_ty, ins.args[0].raw()) } else { K_TY_I64 }
                 let rmt = if ins.args.len() > 0 { kbc_map_mty(m2k_mty, ins.args[0].raw()) } else { MirType.int64() }
                 let is_f32 = a0_mty.is_packed_f32_list() || rt_v == K_TY_F32
-                let sh = fb.const_int(K_TY_I64, if is_f32 { 2 } else { 3 })
-                let boff = fb.emit(K_OP_SHL, K_FLAG_NONE, K_TY_I64, 0, idx64, sh, MK_A0_A1_VID)
-                let ep = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, boff, MK_A0_A1_VID)
+                let ep = v1_emit_elem_addr_hinted(
+                    fb, lp, ins.a1.raw(), idx64, if is_f32 { 2 } else { 3 },
+                    kbc_map_dat(list_dat_v, ins.a0.raw()), addr_hints, m2k
+                )
                 if is_f32 {
                     let fv = kbc_coerce_to_float_kty(fb, rv, rt_v, rmt, K_TY_F32)
                     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 4, ep, fv, MK_A0_A1_VID)
+                } else if rt_v == K_TY_F64 {
+                    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, ep, rv, MK_A0_A1_VID)
                 } else {
                     let v64 = KbcEmitter.coerce_to_i64_mir(fb, rv, rt_v, rmt)
                     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, ep, v64, MK_A0_A1_VID)
@@ -821,20 +929,23 @@ impl V1KbcEmitter {
                 let cur_l = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, lp, 0, MK_A0_VID)
                 let nl = fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, cur_l, fb.const_int(K_TY_I64, 1), MK_A0_A1_VID)
                 discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, lp, nl, MK_A0_A1_VID)
-                let p_dat = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, lp, fb.const_int(K_TY_I64, V1_BUF_OFF_DAT), MK_A0_A1_VID)
-                let dat = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
-                let boff = fb.emit(K_OP_SHL, K_FLAG_NONE, K_TY_I64, 0, nl, fb.const_int(K_TY_I64, 3), MK_A0_A1_VID)
+                let dat = v1_emit_list_data_ptr(fb, lp)
+                let is_f32 = a0_mty.is_packed_f32_list() || kty == K_TY_F32
+                let boff = fb.emit(K_OP_SHL, K_FLAG_NONE, K_TY_I64, 0, nl, fb.const_int(K_TY_I64, if is_f32 { 2 } else { 3 }), MK_A0_A1_VID)
                 let ep = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, boff, MK_A0_A1_VID)
-                let raw = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, ep, 0, MK_A0_VID)
-                KbcEmitter.coerce_from_i64(fb, raw, if kty == K_TY_VOID { K_TY_I64 } else { kty })
+                if is_f32 { fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_F32, 4, ep, 0, MK_A0_VID) }
+                else {
+                    let raw = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, ep, 0, MK_A0_VID)
+                    KbcEmitter.coerce_from_i64(fb, raw, if kty == K_TY_VOID { K_TY_I64 } else { kty })
+                }
             }
             MirOpKind.OpListElemAddr => {
                 let lp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
                 let idx64 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
-                let p_dat = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, lp, fb.const_int(K_TY_I64, V1_BUF_OFF_DAT), MK_A0_A1_VID)
-                let dat = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
-                let boff = fb.emit(K_OP_SHL, K_FLAG_NONE, K_TY_I64, 0, idx64, fb.const_int(K_TY_I64, 3), MK_A0_A1_VID)
-                fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, boff, MK_A0_A1_VID)
+                let sh = if a0_mty.is_packed_f32_list() { 2 } else { 3 }
+                v1_emit_elem_addr_hinted(
+                    fb, lp, ins.a1.raw(), idx64, sh, kbc_map_dat(list_dat_v, ins.a0.raw()), addr_hints, m2k
+                )
             }
             MirOpKind.OpBytesNew => {
                 let tier = V1KbcEmitter.val_tier_at(fp, ins.dst)
@@ -869,18 +980,22 @@ impl V1KbcEmitter {
                     let cur_l = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, bp, 0, MK_A0_VID)
                     kbc_emit_trap_if(fb, fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, idx64, cur_l, MK_A0_A1_VID))
                 }
-                let p_dat = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, bp, fb.const_int(K_TY_I64, V1_BUF_OFF_DAT), MK_A0_A1_VID)
-                let dat = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
-                let ep = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, idx64, MK_A0_A1_VID)
+                let ep = v1_emit_elem_addr_hinted(
+                    fb, bp, ins.a1.raw(), idx64, 0, kbc_map_dat(list_dat_v, ins.a0.raw()), addr_hints, m2k
+                )
                 let b8 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, ep, 0, MK_A0_VID)
                 if kty == K_TY_I8 { b8 } else { KbcEmitter.coerce_from_i64(fb, fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, b8, 0, MK_A0_VID), kty) }
             }
             MirOpKind.OpBytesSet => {
                 let bp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
                 let idx64 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
-                let p_dat = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, bp, fb.const_int(K_TY_I64, V1_BUF_OFF_DAT), MK_A0_A1_VID)
-                let dat = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
-                let ep = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, idx64, MK_A0_A1_VID)
+                if !ins.proved_safe {
+                    let cur_l = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, bp, 0, MK_A0_VID)
+                    kbc_emit_trap_if(fb, fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, idx64, cur_l, MK_A0_A1_VID))
+                }
+                let ep = v1_emit_elem_addr_hinted(
+                    fb, bp, ins.a1.raw(), idx64, 0, kbc_map_dat(list_dat_v, ins.a0.raw()), addr_hints, m2k
+                )
                 let rv = if ins.args.len() > 0 { KbcEmitter.coerce_to_i64_mir(fb, kbc_map_v(m2k, ins.args[0].raw()), kbc_map_v(m2k_ty, ins.args[0].raw()), kbc_map_mty(m2k_mty, ins.args[0].raw())) } else { fb.const_int(K_TY_I64, 0) }
                 discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, ep, fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I8, 0, rv, 0, MK_A0_VID), MK_A0_A1_VID)
                 0
@@ -909,7 +1024,31 @@ impl V1KbcEmitter {
             }
             MirOpKind.OpFloatFromF32Bits => fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_F32, 0, fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I32, 0, KbcEmitter.coerce_to_i64_mir(fb, a0, a0_ty, a0_mty), 0, MK_A0_VID), 0, MK_A0_VID)
             MirOpKind.OpFloatToF32Bits => fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I32, 0, kbc_coerce_to_float_kty(fb, a0, a0_ty, a0_mty, K_TY_F32), 0, MK_A0_VID), 0, MK_A0_VID)
-            MirOpKind.OpCall => {
+            MirOpKind.OpCall => if ins.imm_str == "__v1_region_mark_enter" {
+                let dr = ins.dst.raw()
+                let mslot = if dr >= 0 && dr < pre_slots.len() && pre_slots[dr] >= 0 {
+                    pre_slots[dr]
+                } else {
+                    fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 16, 8, MK_RAW)
+                }
+                let (sc, sk) = v1_emit_region_mark(fb, m_vid)
+                discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, mslot, sc, MK_A0_A1_VID)
+                let p_sk = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, mslot, fb.const_int(K_TY_I64, 8), MK_A0_A1_VID)
+                discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_sk, sk, MK_A0_A1_VID)
+                mslot
+            } else if ins.imm_str == "__v1_region_mark_exit" {
+                if ins.args.len() > 0 {
+                    let av = kbc_map_v(m2k, ins.args[0].raw())
+                    let aty = kbc_map_v(m2k_ty, ins.args[0].raw())
+                    let amty = kbc_map_mty(m2k_mty, ins.args[0].raw())
+                    let mslot = KbcEmitter.coerce_val_mir(fb, av, aty, amty, K_TY_PTR)
+                    let sc = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, mslot, 0, MK_A0_VID)
+                    let p_sk = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, mslot, fb.const_int(K_TY_I64, 8), MK_A0_A1_VID)
+                    let sk = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_sk, 0, MK_A0_VID)
+                    v1_emit_region_rewind(fb, m_vid, sc, sk, rt)
+                }
+                0
+            } else {
                 let cidx = if ins.imm_int >= 0 && ins.imm_int < m.funcs.len() { ins.imm_int } else { m.find_func(ins.imm_str) }
                 if cidx < 0 || cidx >= m.funcs.len() {
                     return Err("V1 KBC emit fail-closed: unknown callee `" ++ ins.imm_str ++ "`")
@@ -946,7 +1085,7 @@ impl V1KbcEmitter {
                 let dt = if vr >= 0 && vr < fp.val_drop_timing.len() { fp.val_drop_timing[vr] } else { V1DropTimingKind.DeterministicHeapDrop }
                 if !dt.skips_per_elem_free() {
                     let vp = KbcEmitter.coerce_val_mir(fb, a0, a0_ty, a0_mty, K_TY_PTR)
-                    V1KbcEmitter.emit_v1_deterministic_drop(fb, m, ins.ty, dt, vp, m_vid, rt)
+                    V1KbcEmitter.emit_v1_deterministic_drop(fb, m, ins.ty, dt, vp, m_vid, rt, drop_tbl)
                 }
                 0
             }
@@ -957,7 +1096,7 @@ impl V1KbcEmitter {
                     let slot = kbc_map_v(loc_slots, lr)
                     let v64 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I64, 8, slot, 0, MK_A0_VID)
                     let vp = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_PTR, 0, v64, 0, MK_A0_VID)
-                    V1KbcEmitter.emit_v1_deterministic_drop(fb, m, ins.ty, dt, vp, m_vid, rt)
+                    V1KbcEmitter.emit_v1_deterministic_drop(fb, m, ins.ty, dt, vp, m_vid, rt, drop_tbl)
                 }
                 0
             }
@@ -989,10 +1128,20 @@ impl V1KbcEmitter {
                 let f64_v = kbc_coerce_to_float_kty(fb, a0, a0_ty, a0_mty, K_TY_F64)
                 fb.emit_call(rt.text_fflt_idx, K_TY_PTR, [f64_v])
             }
-            MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
-                | MirOpKind.OpClosureNew | MirOpKind.OpIntrin | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat
-                | MirOpKind.OpArrayGet | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => {
-                return Err("V1 KBC emit fail-closed: unsupported MIR op `" ++ ins.op.name() ++ "` in V1 prototype emitter")
+            MirOpKind.OpIntrin => v1_emit_mir_intrin(
+                fb, ins, m2k, m2k_ty, m2k_mty, const_has, const_vals, list_dat_v, addr_hints, rt, simd_ext_level
+            )?
+            MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat | MirOpKind.OpArrayGet
+                | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => {
+                let dr = ins.dst.raw()
+                let sp = if ins.dst.is_some() && dr >= 0 && dr < pre_slots.len() { pre_slots[dr] } else { -1 }
+                kbc_emit_array_op_64(fb, m, ins, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, m2k, m2k_ty, m2k_mty, sp)?
+            }
+            MirOpKind.OpFnAddr | MirOpKind.OpCallIndirect => v1_emit_fn_addr_or_indirect(
+                fb, m, ins, a0, a0_ty, a0_mty, m2k, m2k_ty, m2k_mty
+            )?
+            MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew => {
+                return Err("V1 KBC emit fail-closed: unsupported MIR op `" ++ ins.op.name() ++ "` in V1 emitter")
             }
         }
         Ok(res)
@@ -1026,7 +1175,8 @@ impl V1KbcEmitter {
         dt V1DropTimingKind,
         vp int,
         m_vid int,
-        rt V1RtSyms
+        rt V1RtSyms,
+        drop_tbl V1DropHelperTable
     ) {
         if dt.tag() == V1DropTimingKind.InnerScopeDropThenRewind.tag() {
             if ty.kind.tag() == MirTypeKind.MtList.tag() && m_vid >= 0 {
@@ -1044,41 +1194,51 @@ impl V1KbcEmitter {
                 discard fb.emit_call(rt.heap_drop_idx, K_TY_VOID, [m_vid, vp, fb.const_int(K_TY_I64, 1)])
             }
             MirTypeKind.MtRecord => {
-                let ridx = m.find_record(ty.name)
-                let nf = if ridx >= 0 && ridx < m.records.len() { m.records[ridx].field_tys.len() } else { 1 }
-                let bytes = if nf > 0 { nf * 8 } else { 8 }
-                if m_vid >= 0 {
-                    discard fb.emit_call(rt.l1_free_idx, K_TY_VOID, [m_vid, vp, fb.const_int(K_TY_I64, bytes)])
+                let rfn = drop_tbl.find_rec_drop(ty.name)
+                if rfn >= 0 && m_vid >= 0 {
+                    discard fb.emit_call(rfn, K_TY_VOID, [m_vid, vp])
                 } else {
-                    discard fb.emit_call(rt.free_idx, K_TY_VOID, [vp])
+                    let ridx = m.find_record(ty.name)
+                    let nf = if ridx >= 0 && ridx < m.records.len() { m.records[ridx].field_tys.len() } else { 1 }
+                    let bytes = if nf > 0 { nf * 8 } else { 8 }
+                    if m_vid >= 0 {
+                        discard fb.emit_call(rt.l1_free_idx, K_TY_VOID, [m_vid, vp, fb.const_int(K_TY_I64, bytes)])
+                    } else {
+                        discard fb.emit_call(rt.free_idx, K_TY_VOID, [vp])
+                    }
                 }
             }
             MirTypeKind.MtEnum => {
-                let bytes = if ty.word_len > 1 { ty.word_len * 8 } else { 16 }
-                let tbl = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, rt.unit_enum_blob, 0, 0, MK_RAW)
-                let tbl_end = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, tbl, fb.const_int(K_TY_I64, 2048), MK_A0_A1_VID)
-                let vi = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, vp, 0, MK_A0_VID)
-                let ti = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, tbl, 0, MK_A0_VID)
-                let tei = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, tbl_end, 0, MK_A0_VID)
-                let lo = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, vi, ti, MK_A0_A1_VID)
-                let hi = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_ULT, vi, tei, MK_A0_A1_VID)
-                let in_ro = fb.emit(K_OP_AND, K_FLAG_NONE, K_TY_I1, 0, lo, hi, MK_A0_A1_VID)
-                let bb_fr = fb.alloc_bb()
-                let bb_dn = fb.alloc_bb()
-                fb.emit_br(in_ro, bb_dn, [], bb_fr, [])
-                fb.switch_to(bb_fr)
-                if m_vid >= 0 {
-                    discard fb.emit_call(rt.l1_free_idx, K_TY_VOID, [m_vid, vp, fb.const_int(K_TY_I64, bytes)])
+                let efn = drop_tbl.find_enum_drop(ty.name)
+                if efn >= 0 && m_vid >= 0 {
+                    discard fb.emit_call(efn, K_TY_VOID, [m_vid, vp])
                 } else {
-                    discard fb.emit_call(rt.free_idx, K_TY_VOID, [vp])
+                    let bytes = if ty.word_len > 1 { ty.word_len * 8 } else { 16 }
+                    let tbl = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, rt.unit_enum_blob, 0, 0, MK_RAW)
+                    let tbl_end = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, tbl, fb.const_int(K_TY_I64, 2048), MK_A0_A1_VID)
+                    let vi = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, vp, 0, MK_A0_VID)
+                    let ti = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, tbl, 0, MK_A0_VID)
+                    let tei = fb.emit(K_OP_BITCAST, K_FLAG_NONE, K_TY_I64, 0, tbl_end, 0, MK_A0_VID)
+                    let lo = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_UGE, vi, ti, MK_A0_A1_VID)
+                    let hi = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_ULT, vi, tei, MK_A0_A1_VID)
+                    let in_ro = fb.emit(K_OP_AND, K_FLAG_NONE, K_TY_I1, 0, lo, hi, MK_A0_A1_VID)
+                    let bb_fr = fb.alloc_bb()
+                    let bb_dn = fb.alloc_bb()
+                    fb.emit_br(in_ro, bb_dn, [], bb_fr, [])
+                    fb.switch_to(bb_fr)
+                    if m_vid >= 0 {
+                        discard fb.emit_call(rt.l1_free_idx, K_TY_VOID, [m_vid, vp, fb.const_int(K_TY_I64, bytes)])
+                    } else {
+                        discard fb.emit_call(rt.free_idx, K_TY_VOID, [vp])
+                    }
+                    fb.emit_jmp(bb_dn, [])
+                    fb.switch_to(bb_dn)
                 }
-                fb.emit_jmp(bb_dn, [])
-                fb.switch_to(bb_dn)
             }
-            MirTypeKind.MtText | MirTypeKind.MtTuple | MirTypeKind.MtDyn | MirTypeKind.MtClosure => {
+            MirTypeKind.MtTuple | MirTypeKind.MtDyn | MirTypeKind.MtClosure => {
                 discard fb.emit_call(rt.free_idx, K_TY_VOID, [vp])
             }
-            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+            MirTypeKind.MtText | MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
                 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
                 | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr | MirTypeKind.MtArray => {}
         }

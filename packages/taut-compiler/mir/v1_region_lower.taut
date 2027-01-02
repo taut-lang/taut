@@ -225,24 +225,10 @@ pub record V1FnRegionPlan {
 impl V1FnRegionPlan {
     pub pure fn empty_for(name Text, fidx int) V1FnRegionPlan {
         V1FnRegionPlan {
-            func_name = name
-            func_idx = fidx
-            is_suspending = false
-            is_no_heap = false
-            uses_fixed_buf_region = false
-            needs_region_mark = false
-            needs_loop_mark = false
-            needs_heap_alloc = false
-            needs_ctx = false
-            sites = []
-            val_tiers = []
-            val_drop_timing = []
-            local_tiers = []
-            local_drop_timing = []
-            stack_count = 0
-            region_count = 0
-            empty_zero_count = 0
-            heap_count = 0
+            func_name = name, func_idx = fidx, is_suspending = false, is_no_heap = false, uses_fixed_buf_region = false
+            needs_region_mark = false, needs_loop_mark = false, needs_heap_alloc = false, needs_ctx = false
+            sites = [], val_tiers = [], val_drop_timing = [], local_tiers = [], local_drop_timing = []
+            stack_count = 0, region_count = 0, empty_zero_count = 0, heap_count = 0
         }
     }
 
@@ -611,6 +597,17 @@ pure fn v1_analyze_fn_escapes(
                     | MirOpKind.OpBytesPush | MirOpKind.OpBytesSet | MirOpKind.OpTbPushStr
                     | MirOpKind.OpFieldSet => {
                     mir_mark_val_flag(val_mut, ins.a0)
+                    if ins.op.match(MirOpKind.OpListPush | MirOpKind.OpFieldSet) {
+                        mir_mark_val_flag(val_mut, ins.a1)
+                        mir_mark_val_flag(val_esc, ins.a1)
+                    } else if ins.op.tag() == MirOpKind.OpListSet.tag() {
+                        mir_mark_val_list_flags(val_mut, ins.args)
+                        mir_mark_val_list_flags(val_esc, ins.args)
+                    }
+                }
+                MirOpKind.OpAllocRecord => {
+                    mir_mark_val_list_flags(val_mut, ins.args)
+                    mir_mark_val_list_flags(val_esc, ins.args)
                 }
                 MirOpKind.OpLocalAddr => {
                     let lid = ins.local_id.raw()
@@ -624,7 +621,7 @@ pure fn v1_analyze_fn_escapes(
                     | MirOpKind.OpBitOr | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg
                     | MirOpKind.OpNot | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt
                     | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc
-                    | MirOpKind.OpLocalLoad | MirOpKind.OpAllocRecord | MirOpKind.OpFieldGet | MirOpKind.OpEnumNew
+                    | MirOpKind.OpLocalLoad | MirOpKind.OpFieldGet | MirOpKind.OpEnumNew
                     | MirOpKind.OpEnumTag | MirOpKind.OpEnumPayload | MirOpKind.OpRcInc | MirOpKind.OpRcDec
                     | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf
                     | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpListNew
@@ -826,32 +823,6 @@ pure fn v1_update_local_tier(
     MirLocalId.zero()
 }
 
-/// Checks if a non-escaping value `vr` (and its local if any) is strictly confined to a single
-/// loop block `def_bi` so per-iteration `mark`/`rewind` can reclaim it before the backedge.
-pure fn v1_val_is_loop_local_temp(mf MirFunc, vr int, lid int, def_bi int) bool {
-    var bi = 0
-    while bi < mf.blocks.len() {
-        if bi != def_bi {
-            let blk = mf.blocks[bi]
-            var ii = 0
-            while ii < blk.insts.len() {
-                let ins = blk.insts[ii]
-                if ins.a0.is_some() && ins.a0.raw() == vr { return false }
-                if ins.a1.is_some() && ins.a1.raw() == vr { return false }
-                if lid >= 0 && ins.op.uses_local_slot() && ins.local_id.raw() == lid { return false }
-                var ai = 0
-                while ai < ins.args.len() {
-                    if ins.args[ai].is_some() && ins.args[ai].raw() == vr { return false }
-                    ai = mir_inc(ai)
-                }
-                ii = mir_inc(ii)
-            }
-        }
-        bi = mir_inc(bi)
-    }
-    true
-}
-
 // ============================================================================
 // V1RegionLowering — 4-Tier Allocation Lowering & On-Demand `ctx(0)` Pass
 // ============================================================================
@@ -899,6 +870,7 @@ impl V1RegionLowering {
         let is_susp = v1_fn_is_suspending(m, mf.name)
         let is_nh = v1_text_list_contains(self.no_heap_fns, mf.name)
         let uses_fb = v1_text_list_contains(self.fixed_buf_region_fns, mf.name)
+        let has_reg_param = mf.v1_has_region_param()
         let (const_has, const_vals) = mir_collect_const_ints(mf)
         let loop_blks = v1_compute_loop_blocks(mf)
 
@@ -944,7 +916,8 @@ impl V1RegionLowering {
         var heap_cnt = 0
         var needs_reg_mark = uses_fb
         var needs_lp_mark = false
-        var needs_heap = false
+        var needs_heap = mf.name == "Bytes__zeroed"
+        var has_explicit_region = has_reg_param
 
         // Also check whether this function drops any owned heap value obtained from a callee (`OpCall`)
         // so `needs_ctx` propagates to functions that free Tier-3 values returned by callees!
@@ -955,13 +928,9 @@ impl V1RegionLowering {
             var ii = 0
             while ii < blk.insts.len() {
                 let ins = blk.insts[ii]
-                if ins.op.match(MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal) && v1_type_is_owned_heap(m, ins.ty) {
-                    if ins.op.tag() == MirOpKind.OpRcDec.tag() && ins.a0.is_some() {
-                        let vr = ins.a0.raw()
-                        if vr >= 0 && vr < val_tiers.len() && val_tiers[vr].tag() == V1AllocTier.TierNone.tag() {
-                            drops_external_heap = true
-                        }
-                    }
+                if ins.op.tag() == MirOpKind.OpCall.tag()
+                    && ins.imm_str.match("__v1_region_mark_enter" | "__v1_region_mark_exit") {
+                    has_explicit_region = true
                 }
                 if V1ZeroRcVerifier.inst_pushes_non_region_container(mf, val_tiers, loc_tiers, uses_fb, ins) {
                     drops_external_heap = true
@@ -1020,6 +989,12 @@ impl V1RegionLowering {
                             dt = V1DropTimingKind.NoDropNeeded
                             sk = V1RegionScopeKind.NoRegion
                             empty0_cnt = mir_inc(empty0_cnt)
+                        } else if has_reg_param && !is_susp {
+                            // Explicit `Region` parameter: allocate in caller's active `M.active_region` (O(1) rewind in caller!)
+                            tier = V1AllocTier.Tier1ImplicitRegion
+                            dt = V1DropTimingKind.RegionRewindOnly
+                            sk = V1RegionScopeKind.NoRegion
+                            region_cnt = mir_inc(region_cnt)
                         } else if self.enable_implicit_region && !escapes && !is_susp {
                             // Tier 1: Dynamically-sized non-escaping container inside non-suspending fn -> implicit region!
                             tier = V1AllocTier.Tier1ImplicitRegion
@@ -1029,7 +1004,7 @@ impl V1RegionLowering {
                                 V1DropTimingKind.InnerScopeDropThenRewind
                             }
                             let in_lp = bi < loop_blks.len() && loop_blks[bi]
-                            let lp_local = in_lp && v1_val_is_loop_local_temp(mf, dr, lid, bi)
+                            let lp_local = in_lp && mf.v1_val_is_loop_local_temp(dr, lid, bi)
                             sk = if uses_fb {
                                 V1RegionScopeKind.FixedBufNoHeapRegion
                             } else if lp_local {
@@ -1075,6 +1050,27 @@ impl V1RegionLowering {
             bi = mir_inc(bi)
         }
 
+        // Any `OpRcDec` on an external owned value (`OpCall` return, `own` param, or block-param phi)
+        // has `val_tiers[vr] == TierNone` -> MUST run `DeterministicHeapDrop` and keep `ctx(0)`!
+        var dbi = 0
+        while dbi < mf.blocks.len() {
+            var dii = 0
+            while dii < mf.blocks[dbi].insts.len() {
+                let dins = mf.blocks[dbi].insts[dii]
+                if dins.op.tag() == MirOpKind.OpRcDec.tag() && dins.a0.is_some() && v1_type_is_owned_heap(m, dins.ty) {
+                    let vr = dins.a0.raw()
+                    if vr >= 0 && vr < val_tiers.len() && vr < val_dt.len()
+                        && val_tiers[vr].tag() == V1AllocTier.TierNone.tag() {
+                        val_tiers[vr] = V1AllocTier.Tier3OwnedHeap
+                        val_dt[vr] = V1DropTimingKind.DeterministicHeapDrop
+                        drops_external_heap = true
+                    }
+                }
+                dii = mir_inc(dii)
+            }
+            dbi = mir_inc(dbi)
+        }
+
         // Check if any owned non-param local holds a returned Tier-3 owned container from an `OpCall` and drops it
         var li_ext = 0
         while li_ext < mf.locals.len() && li_ext < loc_tiers.len() && li_ext < loc_dt.len() {
@@ -1092,7 +1088,7 @@ impl V1RegionLowering {
             needs_heap = true
         }
 
-        let direct_ctx = v1_fn_needs_ctx_rule(needs_reg_mark, needs_heap, uses_fb, false)
+        let direct_ctx = v1_fn_needs_ctx_rule(needs_reg_mark || has_explicit_region, needs_heap, uses_fb, false)
 
         V1FnRegionPlan {
             func_name = mf.name
@@ -1182,6 +1178,8 @@ impl V1RegionLowering {
             }
         }
 
+        // Functions whose address is taken (`OpFnAddr`) use 0-ctx C-ABI (loading `__v1_main_m` inside bb0)
+        let fn_addr_taken = m.v1_collect_addr_taken_fns()
         var ctx_cnt = 0
         var leaf_cnt = 0
         fi = 0
@@ -1189,7 +1187,8 @@ impl V1RegionLowering {
             invariant ctx_cnt >= 0 && leaf_cnt >= 0
         {
             var fp = fn_plans[fi]
-            if m.funcs[fi].name == "main" || m.funcs[fi].is_extern || m.funcs[fi].is_ffi_export {
+            let is_at = fi < fn_addr_taken.len() && fn_addr_taken[fi]
+            if m.funcs[fi].name == "main" || m.funcs[fi].is_extern || m.funcs[fi].is_ffi_export || is_at {
                 fp.needs_ctx = false
                 needs_ctx[fi] = false
             } else {
@@ -1229,10 +1228,12 @@ impl V1RegionLowering {
         if plan.fn_plans.len() != nf || plan.fn_needs_ctx.len() != nf {
             return Err("V1_REGION FAIL: function plan count mismatch")
         }
+        let fn_addr_taken = m.v1_collect_addr_taken_fns()
         var fi = 0
         while fi < nf {
             let mf = m.funcs[fi]
             let fp = plan.fn_plans[fi]
+            let is_at = fi < fn_addr_taken.len() && fn_addr_taken[fi]
             if fp.needs_ctx != plan.fn_needs_ctx[fi] {
                 return Err("V1_REGION FAIL [V1_CTX_CLOSURE_BROKEN] in `" ++ mf.name ++ "`: fn_plans.needs_ctx out of sync with fn_needs_ctx")
             }
@@ -1245,13 +1246,13 @@ impl V1RegionLowering {
                 if v1_pod_must_stay_on_stack(s.is_fixed_pod, s.escapes) && !s.tier.uses_stack_slot() {
                     return Err("V1_REGION FAIL [V1_POD_IN_REGION] in `" ++ mf.name ++ "`: non-escaping fixed POD must stay on stack, not region")
                 }
-                if s.escapes && s.tier.is_zero_heap() {
+                if s.escapes && !mf.v1_has_region_param() && s.tier.is_zero_heap() {
                     return Err("V1_REGION FAIL [V1_ESCAPED_IN_REGION] in `" ++ mf.name ++ "`: escaping value cannot use stack or implicit region")
                 }
                 if fp.is_suspending && s.tier.uses_region() {
                     return Err("V1_REGION FAIL [V1_SUSPENDING_REGION] in `" ++ mf.name ++ "`: suspending coroutine cannot use implicit region across await")
                 }
-                if s.tier.uses_region() && !s.is_trivial_payload
+                if s.tier.uses_region() && !s.is_trivial_payload && !mf.v1_has_region_param()
                     && s.drop_timing.tag() != V1DropTimingKind.InnerScopeDropThenRewind.tag() {
                     return Err("V1_REGION FAIL [V1_DTOR_TIMING_VIOLATION] in `" ++ mf.name ++ "`: non-trivial payload must run inner-scope drop before rewind")
                 }
@@ -1262,7 +1263,7 @@ impl V1RegionLowering {
             }
             discard V1ZeroRcVerifier.verify_ref_arg_tier_isolation(m, mf, fp)?
             // Check transitive `ctx(0)` call-graph closure
-            if !mf.is_extern && !mf.is_ffi_export && mf.name != "main" {
+            if !mf.is_extern && !mf.is_ffi_export && mf.name != "main" && !is_at {
                 var bi = 0
                 while bi < mf.blocks.len() {
                     let blk = mf.blocks[bi]

@@ -53,12 +53,7 @@ impl AstLowerer {
                     Err(e) => Err(e)
                 }
             }
-            syntax.StmtKind.StAssign => {
-                match self.lower_assign_stmt(s, depth) {
-                    Ok(_) => Ok(MirValId.none())
-                    Err(e) => Err(e)
-                }
-            }
+            syntax.StmtKind.StAssign => match self.lower_assign_stmt(s, depth) { Ok(_) => Ok(MirValId.none()), Err(e) => Err(e) }
             syntax.StmtKind.StReturn => {
                 if s.expr.is_some() {
                     let fn_ret_ty = self.cur_fn.ret_ty
@@ -73,24 +68,16 @@ impl AstLowerer {
                     }
                     self.record_inst_origin(v, s.id, s.span)
                     self.record_var_binding(v, "result", SrcVarRole.SvResult, s.span.line)
+                    self.emit_active_region_exits(0)
                     self.emit_term(MirTerm.ret(v))
                 } else {
+                    self.emit_active_region_exits(0)
                     self.emit_term(MirTerm.ret(MirValId.none()))
                 }
                 Ok(MirValId.none())
             }
-            syntax.StmtKind.StWhile => {
-                match self.lower_while_stmt(s, depth) {
-                    Ok(_) => Ok(MirValId.none())
-                    Err(e) => Err(e)
-                }
-            }
-            syntax.StmtKind.StFor => {
-                match self.lower_for_stmt(s, depth) {
-                    Ok(_) => Ok(MirValId.none())
-                    Err(e) => Err(e)
-                }
-            }
+            syntax.StmtKind.StWhile => match self.lower_while_stmt(s, depth) { Ok(_) => Ok(MirValId.none()), Err(e) => Err(e) }
+            syntax.StmtKind.StFor => match self.lower_for_stmt(s, depth) { Ok(_) => Ok(MirValId.none()), Err(e) => Err(e) }
             syntax.StmtKind.StBreak => {
                 if self.loops.len() == 0 {
                     return Err("`break` outside loop")

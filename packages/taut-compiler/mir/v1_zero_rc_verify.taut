@@ -106,6 +106,131 @@ pure fn v1_exit_pair_seen(blks List[int], lids List[int], br int, lr int) bool {
     false
 }
 
+impl MirFunc {
+    /// Returns `true` iff `self` takes an explicit `Region` parameter (`Tree.build_in(d, r Region)`).
+    pub pure fn v1_has_region_param(self) bool {
+        var pi = 0
+        while pi < self.params.len() {
+            if self.params[pi].ty.name == "Region" { return true }
+            pi = mir_inc(pi)
+        }
+        false
+    }
+
+    /// Checks if a non-escaping value `vr` (and its local if any) is strictly confined to block `def_bi`.
+    pub pure fn v1_val_is_loop_local_temp(self, vr int, lid int, def_bi int) bool
+        ensures self.blocks.len() == 0 ==> result
+    {
+        var bi = 0
+        while bi < self.blocks.len() {
+            if bi != def_bi {
+                let blk = self.blocks[bi]
+                var ii = 0
+                while ii < blk.insts.len() {
+                    let ins = blk.insts[ii]
+                    if ins.a0.is_some() && ins.a0.raw() == vr { return false }
+                    if ins.a1.is_some() && ins.a1.raw() == vr { return false }
+                    if lid >= 0 && ins.op.uses_local_slot() && ins.local_id.raw() == lid { return false }
+                    var ai = 0
+                    while ai < ins.args.len() {
+                        if ins.args[ai].is_some() && ins.args[ai].raw() == vr { return false }
+                        ai = mir_inc(ai)
+                    }
+                    ii = mir_inc(ii)
+                }
+            }
+            bi = mir_inc(bi)
+        }
+        true
+    }
+}
+
+impl MirModule {
+    /// Returns `true` iff `OpCall` invokes a callee with an explicit `Region` parameter.
+    pub pure fn v1_call_returns_region_borrowed(self, ins MirInst) bool
+        ensures self.funcs.len() == 0 ==> !result
+    {
+        if self.funcs.len() == 0 { return false }
+        let cidx = if ins.imm_int >= 0 && ins.imm_int < self.funcs.len() { ins.imm_int } else { self.find_func(ins.imm_str) }
+        cidx >= 0 && cidx < self.funcs.len() && self.funcs[cidx].v1_has_region_param()
+    }
+
+    /// Returns `true` iff `OpCall` argument `cai` transfers ownership to a callee `own` parameter.
+    pub pure fn v1_call_arg_is_own(self, ins MirInst, cai int) bool
+        ensures cai < 0 => !result
+    {
+        if cai < 0 { return false }
+        let cidx = if ins.imm_int >= 0 && ins.imm_int < self.funcs.len() { ins.imm_int } else { self.find_func(ins.imm_str) }
+        if cidx < 0 || cidx >= self.funcs.len() { return false }
+        let callee = self.funcs[cidx]
+        cai < callee.own_params.len() && callee.own_params[cai]
+    }
+
+    /// Collects functions whose address is taken via `OpFnAddr` (0-ctx C-ABI for indirect calls).
+    pub pure fn v1_collect_addr_taken_fns(self) List[bool]
+        ensures result.len() >= 0
+    {
+        let nf = self.funcs.len()
+        var out = List.filled(if nf > 0 { nf } else { 1 }, false)
+        var afi = 0
+        while afi < nf {
+            var abi = 0
+            while abi < self.funcs[afi].blocks.len() {
+                var aii = 0
+                while aii < self.funcs[afi].blocks[abi].insts.len() {
+                    let ains = self.funcs[afi].blocks[abi].insts[aii]
+                    if ains.op.tag() == MirOpKind.OpFnAddr.tag()
+                        && ains.imm_int >= 0 && ains.imm_int < nf && ains.imm_int < out.len() {
+                        out[ains.imm_int] = true
+                    }
+                    aii = mir_inc(aii)
+                }
+                abi = mir_inc(abi)
+            }
+            afi = mir_inc(afi)
+        }
+        out
+    }
+
+    /// Records `V1MoveKind.MoveToCallOwn` moves at an `OpCall` passing owned temps/locals into `own` params.
+    pub pure fn v1_record_own_call_moves(
+        self,
+        ins MirInst,
+        blk_id MirBlockId,
+        cursor int,
+        cap int,
+        ownership List[V1OwnershipKind],
+        def_tys List[MirType],
+        load_local_src List[int],
+        loc_is_owned List[bool],
+        inout is_moved_val List[bool],
+        inout loc_moved_in_body List[bool],
+        inout moves List[V1MoveAction],
+        inout drops List[V1DropAction]
+    )
+        ensures moves.len() >= 0 && drops.len() >= 0
+    {
+        var oi = 0
+        while oi < ins.args.len() {
+            if self.v1_call_arg_is_own(ins, oi) {
+                let sv = ins.args[oi].raw()
+                if sv >= 0 && sv < cap && sv < ownership.len() && sv < is_moved_val.len()
+                    && sv < def_tys.len() && ownership[sv].requires_disposition() && !is_moved_val[sv] {
+                    is_moved_val[sv] = true
+                    moves.push(V1MoveAction.val_move(ins.args[oi], V1MoveKind.MoveToCallOwn, blk_id, cursor))
+                    drops.push(V1DropAction.skipped_moved(ins.args[oi], MirLocalId.zero(), def_tys[sv], blk_id, cursor))
+                } else if sv >= 0 && sv < load_local_src.len() {
+                    let sl = load_local_src[sv]
+                    if sl >= 0 && sl < loc_is_owned.len() && sl < loc_moved_in_body.len() && loc_is_owned[sl] {
+                        loc_moved_in_body[sl] = true
+                    }
+                }
+            }
+            oi = mir_inc(oi)
+        }
+    }
+}
+
 pub record V1ZeroRcVerifier {
     pub strict bool
 }

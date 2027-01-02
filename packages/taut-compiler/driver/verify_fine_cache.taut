@@ -724,6 +724,7 @@ impl VerifyFineCache {
         let has_std_proof = is_def_std_proof
             || syntax.CursorContextExtractor.program_imports_std_proof(parsed.arena, parsed.program)
         let has_lean_import = VerifyFineCache.program_imports_lean(parsed.arena, parsed.program)
+        let is_v1_active = V1DriverSupport.is_v1_active(opts, parsed, 0)
         let tdep = tv.TargetDepAnalyzer.analyze_source(raw_src)
         let resolved_tgt = if !tdep.is_target_dependent {
             ""
@@ -769,11 +770,9 @@ impl VerifyFineCache {
         // Tier 1: Package-level `.tautmeta` cache fast-path (reuses cross-target verification with 0 re-verify!)
         // Fail-closed: NEVER hit or write `.tautmeta` when `sorry()` taint is present, `import std.proof`
         // requires live `DepKernel` offline certificate replay, or `import lean.*` verifies pinned Lean bundles!
-        let tautmeta_dir = if !cache_dir.is_empty() && !has_sorry_taint && !has_std_proof && !has_lean_import {
+        let tautmeta_dir = if !cache_dir.is_empty() && !has_sorry_taint && !has_std_proof && !has_lean_import && !is_v1_active {
             loader.PathUtil.join(cache_dir, "tautmeta")
-        } else {
-            ""
-        }
+        } else { "" }
         let lp_sha = if !tautmeta_dir.is_empty() { compute_lean_pins_digest(target_path, parsed) } else { "" }
         let pkg_emb_base = if lp_sha.is_empty() { embed_sha } else { embed_sha ++ "|lp=" ++ lp_sha }
         let pkg_emb_sha = if SmtFallbackVerifier.is_no_runtime_target(opts) { pkg_emb_base ++ "|nrt=1" } else { pkg_emb_base }
@@ -1243,12 +1242,11 @@ impl VerifyFineCache {
     ) PolicyFileCheckOutcome
         ensures result.fns_verified >= 0
     {
-        match DepTautMetaCache.try_check_file_with_dep_stubs(path, opts) {
-            Some(fo) => {
+        if !V1DriverSupport.path_uses_v1_surface(path, opts) {
+            if let Some(fo) = DepTautMetaCache.try_check_file_with_dep_stubs(path, opts) {
                 let sfv = if fo.fns_verified < 0 { 0 } else { fo.fns_verified }
                 return PolicyFileCheckOutcome { summary = fo.summary, cov = fo.cov, warn = fo.warn, stats = fo.stats, profile = fo.profile, fns_verified = sfv }
             }
-            None => {}
         }
         let empty_stats = VerifyFineCacheStats.empty(false, "target=any")
         let empty_prof = VerifyProfileReport.empty(path, "target=any", false)
@@ -1287,7 +1285,8 @@ impl VerifyFineCache {
         let vres = VerifyFineCache.check_parsed_cached_and_profiled(
             path, bp.pkg_name, raw_src, src, parsed, bp.embeds, fn_mods, opts
         )
-        let rep = vres.report
+        var rep = vres.report
+        V1DriverSupport.maybe_apply_v1_for_bundle(path, bp, src, parsed, opts, rep)
         var stats = vres.stats
         let fv = if stats.fns_verified < 0 { 0 } else { stats.fns_verified }
         stats.fns_verified = fv

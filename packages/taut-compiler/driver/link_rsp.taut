@@ -827,7 +827,7 @@ impl CompilerPipeline {
             return Err("empty build path or module name")
         }
         let enable_mir_opt = opts.opt_level.tag() != spec.OptLevel.OptO0.tag()
-        if opts.skip_verify && !tpkg.active {
+        if opts.skip_verify && !tpkg.active && !opts.v1_mode {
             let out = CompilerPipeline.compile_source_to_kbc_full_with_embeds_opt_ext(
                 mod_name, bp.source, opts.strict_overflow, opts.max_z3_per_fn,
                 opts.skip_verify, target, is_lib_mode, opts.no_runtime, bp.embeds, enable_mir_opt, simd_ext
@@ -840,6 +840,8 @@ impl CompilerPipeline {
             Ok(v) => v
             Err(e) => { return Err("FAIL-CLOSED comptime expansion rejected `" ++ mod_name ++ "`:\n" ++ e) }
         }
+        let v1_dep_end = compute_bundled_dep_end_line(in_path, bp, expanded_src, opts.target_override)
+        let v1_active = V1DriverSupport.is_v1_active(opts, parsed, v1_dep_end)
         let ptr_bits = mir.MirType.target_ptr_bits(target)
         var summary = CheckSummary.ok_empty()
         var gate = spec.GateVerdict.GateSkipped
@@ -860,6 +862,9 @@ impl CompilerPipeline {
                 in_path, mod_name, bp.source, expanded_src, parsed, bp.embeds, [], opts
             )
             rep = vres.report
+            if v1_active {
+                V1DriverSupport.apply_v1_verify_checks(parsed, rep, v1_dep_end)
+            }
             let vstats = vres.stats
             if !vstats.watchdog_advisory.is_empty() { io.eprintln(vstats.watchdog_advisory) }
             summary = CompilerPipeline.summary_from_report(rep)
@@ -916,36 +921,46 @@ impl CompilerPipeline {
             if !is_lib_mode { roots.push("main") }
             m.prune_unreachable_from_roots(roots)
         }
-        match m.validate_ssa() {
-            Ok(_) => {}
-            Err(e) => { return Err("MIR SSA validation failed: " ++ e) }
-        }
-        if enable_mir_opt && !opts.no_runtime {
-            match m.run_inline_and_spec_pass() {
-                Ok(_) => {}
-                Err(e) => { return Err("MIR inline/spec pass failed: " ++ e) }
-            }
-        }
-        let planner = mir.PerceusPlanner.new()
-        let rc_plans = match planner.run_module_count(m) {
-            Ok(n) => n
-            Err(e) => { return Err("Perceus RC planning failed: " ++ e) }
-        }
-        let emitter = mir.KbcEmitter { target_c_main = !is_lib_mode }
-        let raw_kbc = if opts.no_runtime {
-            let kbc_opts = if mir.kbc_target_is_mcu32(target) {
-                mir.KbcEmitOptions.freestanding_mcu32(target)
-            } else {
-                mir.KbcEmitOptions.for_freestanding(target, !is_lib_mode)
-            }
-            match emitter.emit_module_with_options(m, kbc_opts) {
-                Ok(bs) => bs
-                Err(e) => { return Err("freestanding KBC v1 emission failed: " ++ e) }
-            }
+        var rc_plans = 0
+        var raw_kbc = Bytes.new()
+        if v1_active && !opts.no_runtime {
+            let (vkbc, vcnt) = V1DriverSupport.compile_mir_to_v1_kbc(
+                m, target, is_lib_mode, opts, enable_mir_opt, simd_ext
+            )?
+            raw_kbc = vkbc
+            rc_plans = vcnt
         } else {
-            match emitter.emit_module_prevalidated_for_target_with_simd_ext(m, target, simd_ext) {
-                Ok(bs) => bs
-                Err(e) => { return Err("KBC v1 emission failed: " ++ e) }
+            match m.validate_ssa() {
+                Ok(_) => {}
+                Err(e) => { return Err("MIR SSA validation failed: " ++ e) }
+            }
+            if enable_mir_opt && !opts.no_runtime {
+                match m.run_inline_and_spec_pass() {
+                    Ok(_) => {}
+                    Err(e) => { return Err("MIR inline/spec pass failed: " ++ e) }
+                }
+            }
+            let planner = mir.PerceusPlanner.new()
+            rc_plans = match planner.run_module_count(m) {
+                Ok(n) => n
+                Err(e) => { return Err("Perceus RC planning failed: " ++ e) }
+            }
+            let emitter = mir.KbcEmitter { target_c_main = !is_lib_mode }
+            raw_kbc = if opts.no_runtime {
+                let kbc_opts = if mir.kbc_target_is_mcu32(target) {
+                    mir.KbcEmitOptions.freestanding_mcu32(target)
+                } else {
+                    mir.KbcEmitOptions.for_freestanding(target, !is_lib_mode)
+                }
+                match emitter.emit_module_with_options(m, kbc_opts) {
+                    Ok(bs) => bs
+                    Err(e) => { return Err("freestanding KBC v1 emission failed: " ++ e) }
+                }
+            } else {
+                match emitter.emit_module_prevalidated_for_target_with_simd_ext(m, target, simd_ext) {
+                    Ok(bs) => bs
+                    Err(e) => { return Err("KBC v1 emission failed: " ++ e) }
+                }
             }
         }
         var kbc = raw_kbc

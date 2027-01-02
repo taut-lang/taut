@@ -20,7 +20,11 @@ impl CompilerPipeline {
             Ok(v) => v
             Err(e) => { return CompilerPipeline.check_summary_from_comptime_err(e) }
         }
-        CompilerPipeline.summary_from_report(taut_verify_pure.PureVerifier.check_parsed(parsed, expanded, strict_overflow))
+        var rep = taut_verify_pure.PureVerifier.check_parsed(parsed, expanded, strict_overflow)
+        if V1DriverSupport.ast_uses_v1_surface_after_line(parsed.arena, parsed.program, 0) {
+            V1DriverSupport.apply_v1_verify_checks(parsed, rep, 0)
+        }
+        CompilerPipeline.summary_from_report(rep)
     }
 
     /// Checks a file, single directory package (`D-26`), OR multi-member `[workspace]` directory (`taut.toml`).

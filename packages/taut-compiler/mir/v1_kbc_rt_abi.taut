@@ -107,7 +107,7 @@ pub pure fn v1_buf_hdr_layout_valid() bool
 }
 
 pub const V1_L1_MAX_BYTES     int = 512
-pub const V1_L1_CAP_PER_CLASS int = 256
+pub const V1_L1_CAP_PER_CLASS int = 65536
 
 /// Pure formal kernel: maps requested allocation size `sz` to 8-class `M.l1_free` index (`0..7`, or `-1` if `> 512B`).
 pub pure fn v1_l1_size_class(sz int) int
@@ -157,11 +157,15 @@ record V1RtSyms {
     tb_push_str_idx int
     tb_finish_idx   int
     text_fflt_idx   int
+    write_idx       int
+    calloc_idx      int
     empty_buf_blob  int
     unit_enum_blob  int
     main_m_blob     int
     main_reg_blob   int
     main_chunk_blob int
+    cli_args_blob   int
+    empty_str_blob  int
     instrument      bool
 }
 
@@ -196,16 +200,20 @@ impl V1RtSyms {
             tb_push_str_idx = base_fn + 25
             tb_finish_idx = base_fn + 26
             text_fflt_idx = base_fn + 27
+            write_idx = base_fn + 28
+            calloc_idx = base_fn + 29
             empty_buf_blob = base_blob
             unit_enum_blob = base_blob + 1
             main_m_blob = base_blob + 2
             main_reg_blob = base_blob + 3
             main_chunk_blob = base_blob + 4
+            cli_args_blob = base_blob + 5
+            empty_str_blob = base_blob + 6
             instrument = instrument
         }
     }
 
-    pure fn rt_blob_count() int { 5 }
+    pure fn rt_blob_count() int { 7 }
 
     pure fn helper_needs_ctx(rel_idx int) bool {
         (rel_idx >= 11 && rel_idx <= 19) || rel_idx == 23
@@ -240,7 +248,9 @@ impl V1RtSyms {
             v1_build_text_slice(self),
             v1_build_tb_push_str(self),
             v1_build_tb_finish(self),
-            v1_build_text_from_float(self)
+            v1_build_text_from_float_fmt(self),
+            KbcFnBuf.new_extern("write", [K_TY_I32, K_TY_PTR, K_TY_I64], [K_TY_I64]),
+            KbcFnBuf.new_extern("calloc", [K_TY_I64, K_TY_I64], [K_TY_PTR])
         ]
     }
 }
@@ -1167,14 +1177,5 @@ pure fn v1_build_tb_finish(rt V1RtSyms) KbcFnBuf {
     let np = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, out, cur_l, MK_A0_A1_VID)
     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, np, fb.const_int(K_TY_I8, 0), MK_A0_A1_VID)
     fb.emit_ret([out])
-    fb
-}
-
-/// Pure 0-RC `Text.from_float(f64) -> Text` (integer part formatting fallback for stdlib shims).
-pure fn v1_build_text_from_float(rt V1RtSyms) KbcFnBuf {
-    var fb = KbcFnBuf.new_defined("__v1_text_from_float", [K_TY_F64], [K_TY_PTR])
-    let iv = fb.emit(K_OP_FPTOSI, K_FLAG_NONE, K_TY_I64, 0, 0, 0, MK_A0_VID)
-    let s = fb.emit_call(rt.text_fint_idx, K_TY_PTR, [iv])
-    fb.emit_ret([s])
     fb
 }

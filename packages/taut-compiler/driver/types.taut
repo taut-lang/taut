@@ -395,6 +395,9 @@ pub record CompileOptions {
     pub no_tautpkg                 bool
     pub preloaded_embeds           List[PreloadedEmbed]
     pub lean_pin_base_path         Text
+    pub v1_mode                    bool
+    pub v1_explicit                bool
+    pub v1_stats                   bool
 }
 
 impl CompileOptions {
@@ -511,6 +514,9 @@ impl CompileOptions {
             no_tautpkg = false
             preloaded_embeds = []
             lean_pin_base_path = ""
+            v1_mode = false
+            v1_explicit = false
+            v1_stats = false
         }
     }
 
@@ -635,6 +641,9 @@ impl CompileOptions {
             no_tautpkg = self.no_tautpkg
             preloaded_embeds = self.preloaded_embeds
             lean_pin_base_path = self.lean_pin_base_path
+            v1_mode = self.v1_mode
+            v1_explicit = self.v1_explicit
+            v1_stats = self.v1_stats
         }
     }
 }
