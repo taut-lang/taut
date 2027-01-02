@@ -945,6 +945,67 @@ impl AstLowerer {
         res
     }
 
+    /// Lowers `xs.get(i)` on `List[T]` to `Option[T]` (`Some(xs[i])` when `0 <= i && i < xs.len()`, else `None`).
+    pure fn lower_list_get_option(
+        inout self,
+        recv MirValId,
+        rty MirType,
+        idx_arg MirValId
+    ) MirValId {
+        let elem_nm = if !rty.elem_name.is_empty() { rty.elem_name } else { "Int" }
+        let ety = if !rty.elem_name.is_empty() { self.resolve_type_name(rty.elem_name, 0) } else { MirType.int64() }
+        let opt_ty = MirType.enum_of("Option", elem_nm)
+        let idx_v = self.coerce_mir_int(idx_arg, MirType.int64())
+        let lv = self.fresh_val(MirType.int64())
+        var li = MirInst.make(lv, MirOpKind.OpListLen, MirType.int64())
+        li.a0 = recv
+        self.emit_inst(li)
+        let z = self.emit_const_int(0)
+        let ge0 = self.fresh_val(MirType.bool_ty())
+        var c0 = MirInst.make_int_cmp(ge0, MirOpKind.OpGe, MirType.int64())
+        c0.a0 = idx_v
+        c0.a1 = z
+        self.emit_inst(c0)
+        let lt_len = self.fresh_val(MirType.bool_ty())
+        var c1 = MirInst.make_int_cmp(lt_len, MirOpKind.OpLt, MirType.int64())
+        c1.a0 = idx_v
+        c1.a1 = lv
+        self.emit_inst(c1)
+        let in_bounds = self.emit_bool_and_val(ge0, lt_len)
+        let some_bb = self.fresh_block("list_get_some")
+        let none_bb = self.fresh_block("list_get_none")
+        let merge_bb = self.fresh_block("list_get_merge")
+        let res_p = self.cur_fn.add_block_param(merge_bb, opt_ty)
+        while self.val_tys.len() <= res_p.raw() {
+            self.val_tys.push(opt_ty)
+        }
+        self.val_tys[res_p.raw()] = opt_ty
+        self.emit_term(MirTerm.branch(in_bounds, some_bb, [], none_bb, []))
+        self.cur_bb = some_bb
+        let raw_v = self.fresh_val(ety)
+        var get_ins = MirInst.make(raw_v, MirOpKind.OpListGet, ety)
+        get_ins.a0 = recv
+        get_ins.a1 = idx_v
+        get_ins.proved_safe = true
+        self.emit_inst(get_ins)
+        let sv = self.fresh_val(opt_ty)
+        var s_ins = MirInst.make(sv, MirOpKind.OpEnumNew, opt_ty)
+        s_ins.imm_int = 1
+        s_ins.imm_str = "Option"
+        s_ins.args = [raw_v]
+        self.emit_inst(s_ins)
+        self.emit_term(MirTerm.jump(merge_bb, [sv]))
+        self.cur_bb = none_bb
+        let nv = self.fresh_val(opt_ty)
+        var n_ins = MirInst.make(nv, MirOpKind.OpEnumNew, opt_ty)
+        n_ins.imm_int = 0
+        n_ins.imm_str = "Option"
+        self.emit_inst(n_ins)
+        self.emit_term(MirTerm.jump(merge_bb, [nv]))
+        self.cur_bb = merge_bb
+        res_p
+    }
+
     /// Lowers `List[T]` built-in methods `get(i)`, `set(i, v)`, `clone()`, and `slice(lo, hi)`.
     pure fn try_lower_list_extra_method(
         inout self,
@@ -957,13 +1018,7 @@ impl AstLowerer {
     ) MirValId {
         let ety = if !rty.elem_name.is_empty() { self.resolve_type_name(rty.elem_name, 0) } else { MirType.int64() }
         if method_name == "get" && arg_vals.len() == 1 {
-            let dst = self.fresh_val(ety)
-            var ins = MirInst.make(dst, MirOpKind.OpListGet, ety)
-            ins.a0 = recv
-            ins.a1 = arg_vals[0]
-            ins.proved_safe = self.expr_has_proved(eid, MirProvedFlag.MpfBounds.bit())
-            self.emit_inst(ins)
-            return dst
+            return self.lower_list_get_option(recv, rty, arg_vals[0])
         }
         if method_name == "set" && arg_vals.len() == 2 {
             let val_v = if ety.kind.is_int() {

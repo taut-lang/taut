@@ -770,7 +770,7 @@ impl AstLowerer {
                 return Ok(dst)
             }
         }
-        let fm_v = self.try_lower_enum_or_float_method(recv, rty, method_name, arg_vals)
+        let fm_v = self.try_lower_enum_or_float_ext_method(recv, rty, method_name, arg_vals)?
         if fm_v.is_some() {
             return Ok(fm_v)
         }

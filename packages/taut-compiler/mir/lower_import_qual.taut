@@ -758,3 +758,189 @@ impl KbcFnBuf {
         self.switch_to(cont_bb)
     }
 }
+
+impl AstLowerer {
+    /// Returns the exact variant count of enum `ename`, falling back to `self.arena.decls`
+    /// when a `const` references `Enum.COUNT` before `DkEnum` is populated in sub-pass 1b.
+    pure fn enum_variant_count_const(self, ename Text, eidx int) int
+        ensures result >= 0
+    {
+        if eidx >= 0 && eidx < self.module.enums.len() {
+            let n = self.module.enums[eidx].variant_names.len()
+            if n > 0 {
+                return n
+            }
+        }
+        var di = 0
+        while di < self.arena.decls.len()
+            invariant 0 <= di
+        {
+            let d = self.arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkEnum.tag() && d.name == ename {
+                return d.variants.len()
+            }
+            di = mir_inc(di)
+        }
+        0
+    }
+
+    /// Evaluates constant `ExField` expressions (`Enum.COUNT`, `pkg.Enum.COUNT`, `Type.CONST`, `pkg.CONST`).
+    pure fn eval_const_field_val(self, en syntax.ExprNode) Option[MirConstEvalVal] {
+        if !en.lhs.is_some() { return None }
+        let lidx = en.lhs.raw() - 1
+        if lidx < 0 || lidx >= self.arena.exprs.len() { return None }
+        let ln = self.arena.exprs[lidx]
+        if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
+            && ln.text != "self"
+            && self.find_local(ln.text) < 0 {
+            let ac_idx = self.find_const(ln.text ++ "__CONST__" ++ en.text)
+            if ac_idx >= 0 {
+                return self.const_val_from_binding(ac_idx)
+            }
+            let eidx = self.module.find_enum(ln.text)
+            if eidx >= 0 && eidx < self.module.enums.len() {
+                if en.text == "COUNT" {
+                    let (ev_i, ev_v) = self.find_enum_variant(ln.text, "COUNT")
+                    if ev_i < 0 || ev_v < 0 {
+                        let cnt = self.enum_variant_count_const(ln.text, eidx)
+                        return Some(MirConstEvalVal.make(cnt, 64, false, false))
+                    }
+                }
+                return None
+            }
+            if self.module.find_record(ln.text) < 0 {
+                return self.const_val_from_binding(self.find_const(en.text))
+            }
+        }
+        if ln.kind.tag() == syntax.ExprKind.ExField.tag() && ln.lhs.is_some() {
+            let bidx = ln.lhs.raw() - 1
+            if bidx >= 0 && bidx < self.arena.exprs.len() {
+                let bn = self.arena.exprs[bidx]
+                if bn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                    && self.find_local(bn.text) < 0
+                    && (self.is_import_alias(bn.text) || mir_is_builtin_std_qual(bn.text)) {
+                    let ac3_idx = self.find_const(ln.text ++ "__CONST__" ++ en.text)
+                    if ac3_idx >= 0 {
+                        return self.const_val_from_binding(ac3_idx)
+                    }
+                    let eidx3 = self.module.find_enum(ln.text)
+                    if eidx3 >= 0 && eidx3 < self.module.enums.len() && en.text == "COUNT" {
+                        let (ev_i, ev_v) = self.find_enum_variant(ln.text, "COUNT")
+                        if ev_i < 0 || ev_v < 0 {
+                            let cnt = self.enum_variant_count_const(ln.text, eidx3)
+                            return Some(MirConstEvalVal.make(cnt, 64, false, false))
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Lowers unexpanded `ExComptime` expressions by constant-folding first, then plain `comptime` block/expr lowering.
+    pure fn lower_comptime_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
+        match self.eval_const_int_val_d(e, 0, self.in_wrapping) {
+            Some(cv) => Ok(self.emit_const_int_typed(cv.val, cv.mir_type()))
+            None => if e.text == "comptime" && e.stmts.len() > 0 {
+                let v = self.lower_block_stmts_val(e.stmts, mir_inc(depth))?
+                if v.is_some() { Ok(v) } else { Ok(self.emit_const_unit()) }
+            } else if e.text == "comptime" && e.lhs.is_some() {
+                self.lower_expr(e.lhs, mir_inc(depth))
+            } else {
+                Ok(self.emit_const_int(0))
+            }
+        }
+    }
+}
+
+pure fn std_shim_sync_atomic_mem_consts_src() Text {
+    "pub const WAIT_OK int = 0\n"
+        ++ "pub const WAIT_NOT_EQUAL int = 1\n"
+        ++ "pub const WAIT_TIMED_OUT int = 2\n"
+        ++ "pub const RMW_ADD int = 0\n"
+        ++ "pub const RMW_SUB int = 1\n"
+        ++ "pub const RMW_AND int = 2\n"
+        ++ "pub const RMW_OR int = 3\n"
+        ++ "pub const RMW_XOR int = 4\n"
+        ++ "pub const RMW_XCHG int = 5\n"
+}
+
+pure fn std_shim_sync_atomic_mem_fns_src() Text {
+    let b = text.TextBuilder.new()
+    b.push(
+        "    pub fn atomic_mem_fence(ord int) { atomic_fence(ord) }\n"
+            ++ "    pub fn atomic_mem_load(addr Ptr[u8], width int) int {\n"
+            ++ "        let a = addr.as(int)\n"
+            ++ "        if a == 0 { return 0 }\n"
+            ++ "        if width != 1 && width != 2 && width != 4 { return atomic_load_raw(a, 4) }\n"
+            ++ "        let base = a & (-8)\n"
+            ++ "        let sh = (a & 7) << 3\n"
+            ++ "        let mask = if width == 1 { 255 } else if width == 2 { 65535 } else { 4294967295 }\n"
+            ++ "        (atomic_load_raw(base, 4) >> sh) & mask\n"
+            ++ "    }\n"
+    )
+    b.push(
+        "    pub fn atomic_mem_store(addr MutPtr[u8], width int, val int) {\n"
+            ++ "        let a = addr.as(int)\n"
+            ++ "        if a == 0 { return }\n"
+            ++ "        if width != 1 && width != 2 && width != 4 { atomic_store_raw(a, val, 4); return }\n"
+            ++ "        let base = a & (-8)\n"
+            ++ "        let sh = (a & 7) << 3\n"
+            ++ "        let mask = if width == 1 { 255 } else if width == 2 { 65535 } else { 4294967295 }\n"
+            ++ "        while true {\n"
+            ++ "            let old64 = atomic_load_raw(base, 4)\n"
+            ++ "            let new64 = (old64 & (~(mask << sh))) | ((val & mask) << sh)\n"
+            ++ "            if atomic_cas_val_raw(base, old64, new64, 4, 4) == old64 { return }\n"
+            ++ "        }\n"
+            ++ "    }\n"
+    )
+    b.push(
+        "    pub fn atomic_mem_cas(addr MutPtr[u8], width int, expected int, desired int) int {\n"
+            ++ "        let a = addr.as(int)\n"
+            ++ "        if a == 0 { return 0 }\n"
+            ++ "        if width != 1 && width != 2 && width != 4 { return atomic_cas_val_raw(a, expected, desired, 4, 4) }\n"
+            ++ "        let base = a & (-8)\n"
+            ++ "        let sh = (a & 7) << 3\n"
+            ++ "        let mask = if width == 1 { 255 } else if width == 2 { 65535 } else { 4294967295 }\n"
+            ++ "        let exp_m = expected & mask\n"
+            ++ "        let des_m = desired & mask\n"
+            ++ "        while true {\n"
+            ++ "            let old64 = atomic_load_raw(base, 4)\n"
+            ++ "            let old_sub = (old64 >> sh) & mask\n"
+            ++ "            if old_sub != exp_m { return old_sub }\n"
+            ++ "            let new64 = (old64 & (~(mask << sh))) | (des_m << sh)\n"
+            ++ "            if atomic_cas_val_raw(base, old64, new64, 4, 4) == old64 { return old_sub }\n"
+            ++ "        }\n"
+            ++ "        0\n"
+            ++ "    }\n"
+    )
+    b.push(
+        "    pub fn atomic_mem_rmw(addr MutPtr[u8], width int, op int, rhs int) int {\n"
+            ++ "        let a = addr.as(int)\n"
+            ++ "        if a == 0 { return 0 }\n"
+            ++ "        if width != 1 && width != 2 && width != 4 {\n"
+            ++ "            if op == 0 { return atomic_fetch_add_raw(a, rhs, 4) }\n"
+            ++ "            if op == 1 { return atomic_fetch_sub_raw(a, rhs, 4) }\n"
+            ++ "            if op != 2 && op != 3 && op != 4 { return atomic_xchg_raw(a, rhs, 4) }\n"
+            ++ "            while true {\n"
+            ++ "                let cur = atomic_load_raw(a, 4)\n"
+            ++ "                let nxt = if op == 2 { cur & rhs } else if op == 3 { cur | rhs } else { cur ^ rhs }\n"
+            ++ "                if atomic_cas_val_raw(a, cur, nxt, 4, 4) == cur { return cur }\n"
+            ++ "            }\n"
+            ++ "            return 0\n"
+            ++ "        }\n"
+            ++ "        let base = a & (-8)\n"
+            ++ "        let sh = (a & 7) << 3\n"
+            ++ "        let mask = if width == 1 { 255 } else if width == 2 { 65535 } else { 4294967295 }\n"
+            ++ "        while true {\n"
+            ++ "            let old64 = atomic_load_raw(base, 4)\n"
+            ++ "            let cur = (old64 >> sh) & mask\n"
+            ++ "            let nxt = (if op == 0 { wrapping { cur + rhs } } else if op == 1 { wrapping { cur - rhs } } else if op == 2 { cur & rhs } else if op == 3 { cur | rhs } else if op == 4 { cur ^ rhs } else { rhs }) & mask\n"
+            ++ "            let new64 = (old64 & (~(mask << sh))) | (nxt << sh)\n"
+            ++ "            if atomic_cas_val_raw(base, old64, new64, 4, 4) == old64 { return cur }\n"
+            ++ "        }\n"
+            ++ "        0\n"
+            ++ "    }\n"
+    )
+    b.finish()
+}

@@ -1939,3 +1939,43 @@ pub const MC_OFF_DIRTY int = McacheLayout.type.offset_of(dirty_mask)
     testing.assert_true(out.contains("MC_OFF_CUR int = 48"), "McacheLayout.type.offset_of(cls_cur) MUST be 48")
     testing.assert_true(out.contains("MC_OFF_DIRTY int = 144"), "McacheLayout.type.offset_of(dirty_mask) MUST be 144")
 }
+
+@test
+fn test_comptime_enum_count_folding_and_variant_shadowing() {
+    let src = """
+@ffi.repr(u8)
+pub enum KbcType {
+    Void = 0
+    I1   = 1
+    I8   = 2
+    I16  = 3
+    I32  = 4
+    I64  = 5
+    F32  = 6
+    F64  = 7
+    Ptr  = 10
+}
+
+pub enum HasCountVariant {
+    A
+    COUNT
+}
+
+pub const KBC_TYPE_COUNT int = comptime { KbcType.COUNT }
+pub const KBC_TYPE_PLUS int = comptime { KbcType.COUNT + 2 }
+pub const SHADOWED HasCountVariant = comptime { HasCountVariant.COUNT }
+"""
+    let out = match expand_program_to_source_with_opts(src, ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "enum COUNT comptime folding failed: " ++ e.format("enum_count.taut"))
+            ""
+        }
+    }
+    testing.assert_true(out.contains("KBC_TYPE_COUNT int = 9"), "comptime { KbcType.COUNT } MUST fold to 9")
+    testing.assert_true(out.contains("KBC_TYPE_PLUS int = 11"), "comptime { KbcType.COUNT + 2 } MUST fold to 11")
+    testing.assert_true(
+        out.contains("SHADOWED HasCountVariant = HasCountVariant.COUNT"),
+        "enum with explicit COUNT variant MUST preserve variant access"
+    )
+}

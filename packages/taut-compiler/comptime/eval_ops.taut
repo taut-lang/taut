@@ -1109,4 +1109,29 @@ impl ComptimeEvaluator {
         }
         CtFlow.fail(ComptimeError.eval_err("non-exhaustive `match` in comptime evaluation", e.span))
     }
+
+    pure fn eval_enum_field_access(inout self, ed IndexedDecl, member Text) CtFlow {
+        if member == "COUNT" {
+            match self.ctx.get_decl(ed.decl_id) {
+                Some(decl) => {
+                    var has_count = false
+                    var vi = 0
+                    while vi < decl.variants.len()
+                        invariant 0 <= vi
+                    {
+                        if decl.variants[vi].name == "COUNT" {
+                            has_count = true
+                            break
+                        }
+                        vi = ct_step_inc(vi)
+                    }
+                    if !has_count {
+                        return CtFlow.ok(self.heap.alloc_int(decl.variants.len()))
+                    }
+                }
+                None => {}
+            }
+        }
+        CtFlow.ok(self.heap.alloc_enum_in_pkg(ed.pkg_name, ed.name, member, []))
+    }
 }
