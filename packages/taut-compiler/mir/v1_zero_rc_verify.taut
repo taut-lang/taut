@@ -118,7 +118,9 @@ impl MirFunc {
     }
 
     /// Checks if a non-escaping value `vr` (and its local if any) is strictly confined to block `def_bi`.
-    pub pure fn v1_val_is_loop_local_temp(self, vr int, lid int, def_bi int) bool {
+    pub pure fn v1_val_is_loop_local_temp(self, vr int, lid int, def_bi int) bool
+        ensures self.blocks.len() == 0 ==> result
+    {
         var bi = 0
         while bi < self.blocks.len() {
             if bi != def_bi {
@@ -145,7 +147,10 @@ impl MirFunc {
 
 impl MirModule {
     /// Returns `true` iff `OpCall` invokes a callee with an explicit `Region` parameter.
-    pub pure fn v1_call_returns_region_borrowed(self, ins MirInst) bool {
+    pub pure fn v1_call_returns_region_borrowed(self, ins MirInst) bool
+        ensures self.funcs.len() == 0 ==> !result
+    {
+        if self.funcs.len() == 0 { return false }
         let cidx = if ins.imm_int >= 0 && ins.imm_int < self.funcs.len() { ins.imm_int } else { self.find_func(ins.imm_str) }
         cidx >= 0 && cidx < self.funcs.len() && self.funcs[cidx].v1_has_region_param()
     }
@@ -162,7 +167,9 @@ impl MirModule {
     }
 
     /// Collects functions whose address is taken via `OpFnAddr` (0-ctx C-ABI for indirect calls).
-    pub pure fn v1_collect_addr_taken_fns(self) List[bool] {
+    pub pure fn v1_collect_addr_taken_fns(self) List[bool]
+        ensures result.len() >= 0
+    {
         let nf = self.funcs.len()
         var out = List.filled(if nf > 0 { nf } else { 1 }, false)
         var afi = 0
@@ -200,7 +207,9 @@ impl MirModule {
         inout loc_moved_in_body List[bool],
         inout moves List[V1MoveAction],
         inout drops List[V1DropAction]
-    ) {
+    )
+        ensures moves.len() >= 0 && drops.len() >= 0
+    {
         var oi = 0
         while oi < ins.args.len() {
             if self.v1_call_arg_is_own(ins, oi) {

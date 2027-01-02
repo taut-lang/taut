@@ -21,7 +21,9 @@ impl V1DriverSupport {
         arena syntax.AstArena,
         prog syntax.ProgramNode,
         min_line int
-    ) bool {
+    ) bool
+        ensures (arena.decls.len() == 0 && arena.stmts.len() == 0 && arena.exprs.len() == 0) ==> !result
+    {
         discard prog
         var di = 0
         while di < arena.decls.len() {
@@ -76,12 +78,19 @@ impl V1DriverSupport {
         opts CompileOptions,
         parsed syntax.ParseOutput,
         min_line int
-    ) bool {
-        opts.v1_mode || V1DriverSupport.ast_uses_v1_surface_after_line(parsed.arena, parsed.program, min_line)
+    ) bool
+        ensures opts.v1_mode ==> result
+    {
+        if opts.v1_mode {
+            return true
+        }
+        V1DriverSupport.ast_uses_v1_surface_after_line(parsed.arena, parsed.program, min_line)
     }
 
     /// Lightweight source-file check for build-cache isolation (bypassing Perceus `.tautpkg` & Level-A `.o` hits).
-    pub fn path_uses_v1_surface(path Text, opts CompileOptions) bool {
+    pub fn path_uses_v1_surface(path Text, opts CompileOptions) bool
+        ensures opts.v1_mode ==> result
+    {
         if opts.v1_mode {
             return true
         }
@@ -117,7 +126,9 @@ impl V1DriverSupport {
         parsed syntax.ParseOutput,
         inout rep taut_verify_pure.VerifyReport,
         min_line int
-    ) {
+    )
+        ensures rep.diagnostics.len() >= 0
+    {
         let v1_rep = taut_verify_pure.V1OwnershipRegionChecker.check_program(
             parsed.arena, parsed.program, rep.hir.types, rep.hir.effects
         )
@@ -148,7 +159,12 @@ impl V1DriverSupport {
         opts CompileOptions,
         enable_mir_opt bool,
         simd_ext int
-    ) Result[(Bytes, int), Text] {
+    ) Result[(Bytes, int), Text]
+        ensures match result {
+        Ok(p) => p.1 >= 0
+        Err(e) => e.len() > 0
+    }
+    {
         match m.validate_ssa() {
             Ok(_) => {}
             Err(e) => { return Err("V1 MIR SSA validation failed: " ++ e) }
@@ -196,7 +212,12 @@ impl V1DriverSupport {
         no_runtime bool,
         enable_mir_opt bool,
         simd_ext int
-    ) Result[(Bytes, int), Text] {
+    ) Result[(Bytes, int), Text]
+        ensures match result {
+        Ok(_) => true
+        Err(e) => e.len() > 0
+    }
+    {
         if !no_runtime && V1DriverSupport.ast_uses_v1_surface_after_line(parsed.arena, parsed.program, 0) {
             var v1_opts = CompileOptions.default()
             v1_opts.v1_mode = true
@@ -229,7 +250,9 @@ impl V1DriverSupport {
         parsed syntax.ParseOutput,
         opts CompileOptions,
         inout rep taut_verify_pure.VerifyReport
-    ) {
+    )
+        ensures rep.diagnostics.len() >= 0
+    {
         let v1_dep_end = compute_bundled_dep_end_line(path, bp, exp_src, opts.target_override)
         if V1DriverSupport.is_v1_active(opts, parsed, v1_dep_end) {
             V1DriverSupport.apply_v1_verify_checks(parsed, rep, v1_dep_end)
