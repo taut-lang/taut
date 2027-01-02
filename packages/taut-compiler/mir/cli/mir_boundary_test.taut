@@ -460,7 +460,7 @@ fn test_kbc_os_random_bytes_returns_result_abi() {
         }
     }
     let emitter = mir.KbcEmitter.new()
-    let kbc = match emitter.emit_module(mir_mod) {
+    let kbc = match emitter.emit_module_for_target(mir_mod, detect_kova_target_for_mir_test()) {
         Ok(b) => b
         Err(e) => {
             io.println("emit_module failed: " ++ e)

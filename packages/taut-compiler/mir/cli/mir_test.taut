@@ -2755,7 +2755,7 @@ pub fn main() int {
     let dump = m.dump()
     assert dump.contains("__mir_os_rename")
     assert !dump.contains("mv")
-    let kbc = match mir.KbcEmitter.new().emit_module(m) {
+    let kbc = match mir.KbcEmitter.new().emit_module_for_target(m, detect_kova_target_for_mir_test()) {
         Ok(bs) => bs
         Err(e) => {
             io.println("fs_rename_native emit err: " ++ e)
@@ -3404,7 +3404,7 @@ pub fn main() int {
     assert planner.run_module(m).is_ok()
     assert m.validate_ssa().is_ok()
     let emitter = mir.KbcEmitter.new()
-    let kbc = match emitter.emit_module(m) {
+    let kbc = match emitter.emit_module_for_target(m, detect_kova_target_for_mir_test()) {
         Ok(bs) => bs
         Err(e) => {
             io.println("v2_mir_gaps KBC emit error: " ++ e)
@@ -3631,7 +3631,7 @@ pub fn main() int {
     let planner = mir.PerceusPlanner.new()
     assert planner.run_module(m).is_ok()
     let emitter = mir.KbcEmitter.new()
-    let kbc = match emitter.emit_module(m) {
+    let kbc = match emitter.emit_module_for_target(m, detect_kova_target_for_mir_test()) {
         Ok(bs) => bs
         Err(e) => {
             io.println("pack_bits_if_let_env_ftdd kbc err: " ++ e)
@@ -4202,7 +4202,7 @@ pub fn main() int {
     let planner = mir.PerceusPlanner.new()
     assert planner.run_module(m).is_ok()
     let emitter = mir.KbcEmitter.new()
-    let kbc = match emitter.emit_module(m) {
+    let kbc = match emitter.emit_module_for_target(m, detect_kova_target_for_mir_test()) {
         Ok(bs) => bs
         Err(e) => {
             io.println("wave3_shims_map_cow kbc err: " ++ e)
