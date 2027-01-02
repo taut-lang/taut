@@ -1,5 +1,5 @@
 name: 'Setup Rolling Pure-Taut Bootstrap Seed'
-description: 'Download, SHA-256 verify, and slim-cache the rolling 1-hop Pure-Taut bootstrap seed (`taut-lang/taut` v0.9.0-next.3 `bin/tautc`) with zero Rust Stage-0 and zero redundant archive unpacks on cache hit.'
+description: 'Download, SHA-256 verify, and slim-cache the rolling 1-hop Pure-Taut bootstrap seed (`taut-lang/taut` v0.9.0-next.4 `bin/tautc`) with zero Rust Stage-0 and zero redundant archive unpacks on cache hit.'
 author: 'Taut Language'
 
 inputs:
