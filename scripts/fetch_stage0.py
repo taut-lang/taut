@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fail-closed, SHA-256-pinned downloader for the rolling Pure-Taut bootstrap seed compiler.
 
-Fetches prebuilt archives from `taut-lang/taut` (`v0.9.0-next.3`, commit `5b10d564`, 100% Pure-Taut
+Fetches prebuilt archives from `taut-lang/taut` (`v0.9.0-next.5`, commit `75074bbe`, 100% Pure-Taut
 `bin/tautc[.exe]`) and strictly verifies every archive against its hardcoded 64-char SHA-256 digest
 before extracting a single byte (exit 1 on any mismatch, missing target, or archive path traversal).
 Installs the verified Pure-Taut `bin/tautc[.exe]` as both `bin/tautc[.exe]` and `bin/taut[.exe]`
@@ -26,35 +26,35 @@ import zipfile
 from pathlib import Path
 
 STAGE0_REPO = "taut-lang/taut"
-STAGE0_TAG = "v0.9.0-next.3"
-STAGE0_VERSION = "0.9.0-next.3"
-STAGE0_SOURCE_SHA = "5b10d564"
+STAGE0_TAG = "v0.9.0-next.5"
+STAGE0_VERSION = "0.9.0-next.5"
+STAGE0_SOURCE_SHA = "75074bbe"
 
-# Exact pinned SHA-256 digests from https://github.com/taut-lang/taut/releases/tag/v0.9.0-next.3
+# Exact pinned SHA-256 digests from https://github.com/taut-lang/taut/releases/tag/v0.9.0-next.5
 PINNED_TARGETS: dict[str, tuple[str, str]] = {
     "aarch64-apple-darwin": (
-        "taut-v0.9.0-next.3-aarch64-apple-darwin.tar.gz",
-        "70ee16a70ef94793524c3b868ce75844b7fdc76e3f91c08d9d8beee407a54c92",
+        "taut-v0.9.0-next.5-aarch64-apple-darwin.tar.gz",
+        "3a9c337fbc472fdf664cb677e63f875a5aea415915d0dd35a7547b6e62e1d88c",
     ),
     "x86_64-apple-darwin": (
-        "taut-v0.9.0-next.3-x86_64-apple-darwin.tar.gz",
-        "23253ac0eb2c0bc2ef486fccd5a2a29a4d0e2da2332d188d7aaead04494b81b0",
+        "taut-v0.9.0-next.5-x86_64-apple-darwin.tar.gz",
+        "684cf226b65cdd79c1fbb0e633c08c6f8614ccd05b7e3867cd0258e87b5af588",
     ),
     "aarch64-unknown-linux-gnu": (
-        "taut-v0.9.0-next.3-aarch64-unknown-linux-gnu.tar.gz",
-        "1daa49b7566213dfd67697bf9681d7e8cded8e5c4f48db0c0aed5611c2c35124",
+        "taut-v0.9.0-next.5-aarch64-unknown-linux-gnu.tar.gz",
+        "1558b5ad8834b6cbf8ce2cedf59289298df0a7781d8d340314002dc740547dc9",
     ),
     "x86_64-unknown-linux-gnu": (
-        "taut-v0.9.0-next.3-x86_64-unknown-linux-gnu.tar.gz",
-        "c3dcd4da7f5070c5ff762a70d8781ecef836be23f35f1b99fbf60dc5528fb1d1",
+        "taut-v0.9.0-next.5-x86_64-unknown-linux-gnu.tar.gz",
+        "50e16f9c0681f6616a38e2a97d9172f14e1f74d06ac4d4444130530355e629f8",
     ),
     "aarch64-pc-windows-msvc": (
-        "taut-v0.9.0-next.3-aarch64-pc-windows-msvc.zip",
-        "84ffeff6cbee9f97a6c6a36cc0093c001c0826e0da34e06db565ac3990335907",
+        "taut-v0.9.0-next.5-aarch64-pc-windows-msvc.zip",
+        "3cb2703346e1b54c937f387d59d4b2e55116065d6127b783c35c934cad5d2a34",
     ),
     "x86_64-pc-windows-msvc": (
-        "taut-v0.9.0-next.3-x86_64-pc-windows-msvc.zip",
-        "4ead15485cfcb5fddf45a3f1252e35607966897cb71b77360606c2c7430d8df1",
+        "taut-v0.9.0-next.5-x86_64-pc-windows-msvc.zip",
+        "77fa31edc4b37c23d0ab22f651e9698c0ad9f5c2749fc01cc9fe6c2edae50c96",
     ),
 }
 
