@@ -1079,6 +1079,73 @@ impl ComptimeEvaluator {
         CtFlow.ok(self.heap.alloc_unit())
     }
 
+    pure fn match_const_pattern(
+        inout self,
+        name Text,
+        sp syntax.Span,
+        val_id CtValId,
+        depth int
+    ) bool {
+        match self.ctx.lookup_const_checked(name, sp) {
+            Ok(Some(cd_ref)) => {
+                match self.ctx.get_decl(cd_ref.decl_id) {
+                    Some(cd) => {
+                        let cf = self.eval_const_in_scope(
+                            cd_ref,
+                            cd.ret_ty,
+                            cd.expr,
+                            sp,
+                            ct_step_inc(depth)
+                        )
+                        if cf.is_normal() {
+                            return self.heap.deep_eq(cf.val, val_id, 0)
+                        }
+                    }
+                    None => {}
+                }
+            }
+            Ok(None) | Err(_) => {}
+        }
+        false
+    }
+
+    pure fn match_variant_pattern(
+        inout self,
+        p syntax.PatNode,
+        val_id CtValId,
+        inout env CtEnv,
+        depth int
+    ) bool {
+        let v = self.heap.get(val_id)
+        if v.kind.tag() != CtValKind.CvEnum.tag() {
+            if p.sub_pats.len() == 0 {
+                return self.match_const_pattern(p.name, p.span, val_id, depth)
+            }
+            return false
+        }
+        let expected_var = match p.name.rfind(".") {
+            Some(dot) => p.name[ct_step_inc(dot)..p.name.len()]
+            None => p.name
+        }
+        if v.variant_name != expected_var {
+            if p.sub_pats.len() == 0 {
+                return self.match_const_pattern(p.name, p.span, val_id, depth)
+            }
+            return false
+        }
+        if p.sub_pats.len() != v.items.len() {
+            return false
+        }
+        var i = 0
+        while i < p.sub_pats.len() {
+            if !self.match_pattern(p.sub_pats[i], v.items[i], env, ct_step_inc(depth)) {
+                return false
+            }
+            i = ct_step_inc(i)
+        }
+        true
+    }
+
     pure fn eval_match_expr(inout self, e syntax.ExprNode, inout env CtEnv, depth int) CtFlow {
         let sf = self.eval_expr(e.lhs, env, ct_step_inc(depth))
         if !sf.is_normal() {
@@ -1134,4 +1201,18 @@ impl ComptimeEvaluator {
         }
         CtFlow.ok(self.heap.alloc_enum_in_pkg(ed.pkg_name, ed.name, member, []))
     }
+}
+
+pure fn decode_byte_str_to_ints(encoded Text) List[int] {
+    let bs = syntax.decode_byte_str_lit(encoded)
+    let n = bs.len()
+    var out List[int] = []
+    var i = 0
+    while i < n
+        invariant 0 <= i && i <= n
+    {
+        out.push(bs.get(i).as(int))
+        i = ct_step_inc(i)
+    }
+    out
 }

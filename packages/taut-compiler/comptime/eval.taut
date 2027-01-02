@@ -462,29 +462,7 @@ impl ComptimeEvaluator {
                 }
                 true
             }
-            PatVariant => {
-                if v.kind.tag() != CtValKind.CvEnum.tag() {
-                    return false
-                }
-                let expected_var = match p.name.rfind(".") {
-                    Some(dot) => p.name[ct_step_inc(dot)..p.name.len()]
-                    None => p.name
-                }
-                if v.variant_name != expected_var {
-                    return false
-                }
-                if len(p.sub_pats) != len(v.items) {
-                    return false
-                }
-                var i = 0
-                while i < len(p.sub_pats) {
-                    if !self.match_pattern(p.sub_pats[i], v.items[i], env, ct_step_inc(depth)) {
-                        return false
-                    }
-                    i = ct_step_inc(i)
-                }
-                true
-            }
+            PatVariant => self.match_variant_pattern(p, val_id, env, depth)
             PatRecord => {
                 if v.kind.tag() != CtValKind.CvRecord.tag() {
                     return false
@@ -570,7 +548,7 @@ impl ComptimeEvaluator {
             }
             ExBool => CtFlow.ok(self.heap.alloc_bool(e.text == "true"))
             ExStr | ExCStr => CtFlow.ok(self.heap.alloc_text(e.text))
-            ExByteStr => CtFlow.ok(self.heap.alloc_bytes(text_to_byte_list(e.text)))
+            ExByteStr => CtFlow.ok(self.heap.alloc_bytes(decode_byte_str_to_ints(e.text)))
             ExFStr => self.eval_fstring(e.text, env, e.span, depth)
             ExIdent => {
                 if e.text == "None" {

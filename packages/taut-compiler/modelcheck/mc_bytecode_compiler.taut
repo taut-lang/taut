@@ -486,12 +486,13 @@ impl McBytecodeCompiler {
 
     pure fn lookup_const_scalar(self, name Text) Option[(int, CompileValType)] {
         let n = self.ctx.const_decls.len()
-        var i = 0
-        while i < n
+        var i = n
+        while i > 0
             invariant 0 <= i && i <= n
         {
+            i = i - 1
             let cr = self.ctx.const_decls[i]
-            if cr.name == name {
+            if cr.name == name && cr.pkg_name == self.ctx.active_pkg {
                 match self.get_decl(cr.decl_id) {
                     Some(cd) => {
                         if cd.ret_ty.is_some() {
@@ -542,7 +543,6 @@ impl McBytecodeCompiler {
                     None => {}
                 }
             }
-            i = i + 1
         }
         None
     }

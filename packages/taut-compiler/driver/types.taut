@@ -356,6 +356,7 @@ pub record CompileOptions {
     pub pins_path             Text
     pub pins_root             Text
     pub pins_scan             Text
+    pub pins_scans            List[Text]
     pub strict_wired          bool
     pub test_filter                Text
     pub test_exact                 bool
@@ -469,6 +470,7 @@ impl CompileOptions {
             pins_path = ""
             pins_root = ""
             pins_scan = ""
+            pins_scans = []
             strict_wired = false
             test_filter = ""
             test_exact = false
@@ -590,6 +592,7 @@ impl CompileOptions {
             pins_path = self.pins_path
             pins_root = self.pins_root
             pins_scan = self.pins_scan
+            pins_scans = self.pins_scans
             strict_wired = self.strict_wired
             test_filter = self.test_filter
             test_exact = self.test_exact

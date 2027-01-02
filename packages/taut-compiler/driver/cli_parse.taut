@@ -138,6 +138,7 @@ impl DriverCliParser {
             opts.pins_root = val
         } else if key == "--scan" {
             opts.pins_scan = val
+            opts.pins_scans.push(val)
         } else if key == "--filter" {
             opts.test_filter = val
         } else if key == "--backend" {

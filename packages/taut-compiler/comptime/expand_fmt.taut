@@ -113,7 +113,7 @@ impl ExpandFmt {
             }
             ExByteStr => {
                 b.push("b")
-                ExpandFmt.push_escaped_str(b, e.text)
+                b.push(syntax.format_escaped_byte_str(e.text))
             }
             ExFStr => {
                 b.push("f\"")

@@ -344,6 +344,9 @@ impl MirModule {
         }
         match ty.kind {
             MirTypeKind.MtRecord => {
+                if ty.name == "Span" && !ty.elem_name.is_empty() {
+                    return 4
+                }
                 let ridx = self.find_record(ty.name)
                 if ridx < 0 || ridx >= self.records.len() {
                     return 8
@@ -418,6 +421,9 @@ impl MirModule {
     /// Returns the KBC wire type (`K_TY_I32`, `K_TY_PTR`, or `K_TY_I64`) stored in field `slot_idx` of `ty` on 32-bit.
     pure fn pod_field_kty_32(self, ty MirType, slot_idx int) int {
         if ty.kind.tag() == MirTypeKind.MtRecord.tag() {
+            if ty.name == "Span" && !ty.elem_name.is_empty() {
+                return if slot_idx == 0 { K_TY_PTR } else { K_TY_I32 }
+            }
             let ridx = self.find_record(ty.name)
             if ridx >= 0 && ridx < self.records.len() && slot_idx >= 0
                 && slot_idx < self.records[ridx].field_tys.len() {
@@ -736,6 +742,9 @@ impl MirModule {
     pure fn pod_slot_count(self, ty MirType) int {
         match ty.kind {
             MirTypeKind.MtRecord => {
+                if ty.name == "Span" && !ty.elem_name.is_empty() {
+                    return 2
+                }
                 let ridx = self.find_record(ty.name)
                 if ridx < 0 || ridx >= self.records.len() {
                     return 0

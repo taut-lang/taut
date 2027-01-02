@@ -513,9 +513,11 @@ impl Lexer {
         discard self.bump_byte()
         let slen0 = self.src_len
         let body_start = self.pos
+        let is_bstr = kind.tag() == TokKind.ByteStrLit.tag()
+        let stop_nul = forbid_nul || is_bstr
         // Zero-copy 64-bit SWAR fast path for plain single-line unescaped strings (>95% of literals)
         if body_start >= 0 && body_start <= slen0 && slen0 <= self.src.len() {
-            let stop = LexerSimd.scan_string_plain_bytes(sbuf, body_start, slen0, is_raw, forbid_nul)
+            let stop = LexerSimd.scan_string_plain_bytes(sbuf, body_start, slen0, is_raw, stop_nul)
             if stop < slen0 {
                 let sch = self.src.byte_at(stop)
                 if sch == b'"' {
@@ -541,7 +543,7 @@ impl Lexer {
             {
                 if self.pos >= 0 && self.pos <= slen0 && slen0 <= self.src.len() {
                     let cstart = self.pos
-                    let cstop = LexerSimd.scan_string_plain_bytes(sbuf, cstart, slen0, is_raw, forbid_nul)
+                    let cstop = LexerSimd.scan_string_plain_bytes(sbuf, cstart, slen0, is_raw, stop_nul)
                     if cstop > cstart {
                         b.push(self.slice_src(cstart, cstop))
                         self.advance_same_line(cstop)
@@ -577,9 +579,9 @@ impl Lexer {
                             discard b.finish()
                             return Err(SyntaxError.new("E0003", "c-string literal cannot contain an interior NUL escape", self.make_span(start, sline, scol)))
                         }
-                        b.push_byte(0)
+                        push_lex_str_byte(b, 0, is_bstr)
                     } else if esc == b'\\' {
-                        b.push_byte(b'\\')
+                        push_lex_str_byte(b, b'\\', is_bstr)
                     } else if esc == b'"' {
                         b.push_byte(b'"')
                     } else if esc == b'\'' {
@@ -595,22 +597,18 @@ impl Lexer {
                                 discard b.finish()
                                 return Err(SyntaxError.new("E0003", "c-string literal cannot contain \\x00", self.make_span(start, sline, scol)))
                             }
-                            b.push_byte(v)
+                            push_lex_str_byte(b, v, is_bstr)
                         } else {
-                            b.push_byte(b'\\')
+                            push_lex_str_byte(b, b'\\', is_bstr)
                             b.push_byte(b'x')
                         }
                     } else {
-                        b.push_byte(b'\\')
-                        if esc >= 0 && esc <= 255 {
-                            b.push_byte(esc)
-                        }
+                        push_lex_str_byte(b, b'\\', is_bstr)
+                        push_lex_str_byte(b, esc, is_bstr)
                     }
                 } else {
                     discard self.bump_byte()
-                    if ch >= 0 && ch <= 255 {
-                        b.push_byte(ch)
-                    }
+                    push_lex_str_byte(b, ch, is_bstr)
                 }
             }
             if !closed {

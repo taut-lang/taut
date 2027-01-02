@@ -416,3 +416,224 @@ pub fn main() int {
     let (rc_oob, _) = s2_run_kbc_native("fix8_bstr_oob", kbc_oob)
     assert rc_oob != 0
 }
+
+@test
+fn test_v090_next4_generic_trait_bound_monomorphization_and_freestanding_span_ghost() {
+    // 1. Trait-bounded generic functions with transitive generic calls, nominal `type` + `record` impls,
+    //    explicit `[Concrete]` + implicit inference, and `@linear pub ghost record` field erasure!
+    let pos_src = """
+pub trait Console {
+    fn put_byte(self, b u8) bool
+}
+
+pub type NominalCon = usize
+
+impl NominalCon {
+    pub fn put_byte(self, b u8) bool {
+        (self.raw().as(int) + b.as(int)) >= 0
+    }
+}
+
+impl Console for NominalCon {}
+
+pub record BiasCon {
+    pub min_b u8
+}
+
+impl Console for BiasCon {
+    pub fn put_byte(self, b u8) bool {
+        b >= self.min_b
+    }
+}
+
+pub fn console_try_two[C Console](con C, a u8, b u8) bool {
+    if !con.put_byte(a) {
+        return false
+    }
+    con.put_byte(b)
+}
+
+pub fn console_put_score[C Console](con C, a u8, b u8) int {
+    if console_try_two(con, a, b) { 10 } else { 1 }
+}
+
+@linear
+pub ghost record GhostTok {
+    pub state u8
+}
+
+pub fn update_ghost(inout tok GhostTok, ok bool) int {
+    if ok {
+        tok.state = 1u8
+        7
+    } else {
+        tok.state = 2u8
+        3
+    }
+}
+
+pub fn main() int {
+    let nc = NominalCon.from(0x1000usize)
+    let bc = BiasCon { min_b = 50u8 }
+    let s1 = console_put_score(nc, 65u8, 66u8)
+    let s2 = console_put_score[BiasCon](bc, 65u8, 66u8)
+    let s3 = console_put_score(bc, 65u8, 10u8)
+    assert s1 == 10 && s2 == 10 && s3 == 1
+    var tok = GhostTok { state = 0u8 }
+    let g = update_ghost(tok, true)
+    assert g == 7
+    println("MONO_TRAIT_BOUND_OK")
+    0
+}
+"""
+    let (m, kbc) = s2_lower_and_emit_kbc("v090_next4_mono", pos_src, s2_detect_target())
+    assert m.find_func("console_try_two__mono__NominalCon") >= 0
+    assert m.find_func("console_try_two__mono__BiasCon") >= 0
+    assert m.find_func("console_try_two") < 0
+    let (rc, out) = s2_run_kbc_native("v090_next4_mono", kbc)
+    assert rc == 0 && out.contains("MONO_TRAIT_BOUND_OK")
+
+    // 2. Freestanding `--no-runtime` `b"..."` `Span[u8]` POD allocation MUST pass freestanding KBC verification!
+    let fs_src = """
+pub trait ByteSink {
+    fn accept(self, b u8) bool
+}
+
+pub type NullSink = usize
+impl NullSink {
+    pub fn accept(self, b u8) bool { b != 0u8 }
+}
+impl ByteSink for NullSink {}
+
+pub fn check_sink[S ByteSink](s S, x u8) int {
+    if s.accept(x) { 1 } else { 0 }
+}
+
+@ffi.export
+pub fn boot_probe() u64 {
+    let sig = b"KEEL\\x00\\x01"
+    if sig.len() != 6 || sig[0] != 75u8 || sig[5] != 1u8 {
+        return 1u64
+    }
+    let ns = NullSink.from(0usize)
+    if check_sink(ns, 65u8) != 1 {
+        return 2u64
+    }
+    0u64
+}
+"""
+    let fm = match mir.AstLowerer.lower_source("v090_next4_fs_span", fs_src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("v090_next4_fs_span lower err: " ++ e)
+            assert false
+            mir.MirModule.new("err")
+        }
+    }
+    assert fm.validate_ssa().is_ok()
+    let fs_opts = mir.KbcEmitOptions.freestanding_lib("riscv64-none")
+    match mir.KbcEmitter.emit_mir_to_kbc_with_options(fm, fs_opts) {
+        Ok(bs) => { assert bs.len() >= 32 }
+        Err(e) => {
+            io.println("v090_next4_fs_span freestanding kbc err: " ++ e)
+            assert false
+        }
+    }
+
+    // 2.5. Statement-position `if` mixing concrete `Enum` branch with `@linear ghost record` method branch
+    //      + embedded `\x00` and literal `\\0` in `b"..."` byte strings (NUL-safe lossless lex/decode!)
+    let ghost_if_src = """
+pub enum ErrCode { Ok, Busy }
+@linear
+pub ghost record ShootTok { pub gen u64 }
+impl ShootTok {
+    pub pure fn release_inactive(self) { return }
+    pub fn publish_checked(self, v u8, inout out_state u8) ShootTok {
+        out_state = v
+        ShootTok { gen = 1u64 }
+    }
+}
+pub fn abort_tok(tok ShootTok) ErrCode { ErrCode.Ok }
+pub fn main() int {
+    let sig = b"KEEL\\x00\\x01"
+    if sig.len() != 6 || sig[0] != 75u8 || sig[3] != 76u8 || sig[4] != 0u8 || sig[5] != 1u8 {
+        return 21
+    }
+    let bs_esc = b"a\\\\0b"
+    if bs_esc.len() != 4 || bs_esc[0] != 97u8 || bs_esc[1] != 92u8 || bs_esc[2] != 48u8 || bs_esc[3] != 98u8 {
+        return 22
+    }
+    let tok0 = ShootTok { gen = 0u64 }
+    var pub_state u8 = 0u8
+    let tok = tok0.publish_checked(1u8, pub_state)
+    if pub_state != 1u8 {
+        return 23
+    }
+    var flag = 1u64
+    if flag > 0u64 {
+        abort_tok(tok)
+    } else {
+        tok.release_inactive()
+    }
+    0
+}
+"""
+    let (gm, gkbc) = s2_lower_and_emit_kbc("v090_next4_ghost_if_merge", ghost_if_src, s2_detect_target())
+    assert gm.validate_ssa().is_ok()
+    let (grc, _) = s2_run_kbc_native("v090_next4_ghost_if_merge", gkbc)
+    assert grc == 0
+
+    // 3. Negative control: unmonomorphizable trait-bounded call with unresolved type param MUST fail closed!
+    let neg_unresolved = """
+pub trait Ping {
+    fn ping(self) int
+}
+pub fn call_ping[P Ping]() int {
+    0
+}
+pub fn main() int {
+    call_ping()
+}
+"""
+    match mir.AstLowerer.lower_source("v090_next4_mono_neg", neg_unresolved) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("cannot monomorphize") || msg.contains("unresolved type parameter") }
+    }
+}
+
+@test
+fn test_v090_next4_spawn_capture_large_stderr_no_deadlock() {
+    // Compile a standalone native binary via our NEW `kbc_os_abi` (`poll(2)` interleaved drain)
+    // that spawns a child writing >128 KiB to stderr AND >128 KiB to stdout simultaneously!
+    let src = """
+import std.os.process
+
+pub fn main() int {
+    let py_cmd = "import sys; sys.stderr.write('E' * 150000); sys.stderr.flush(); sys.stdout.write('O' * 140000); sys.stdout.flush()"
+    let r = process.Process.spawn_capture("python3", ["-c", py_cmd])
+    if r.exit_code != 0 {
+        return 11
+    }
+    if r.stderr.len() != 150000 {
+        return 12
+    }
+    if r.stdout.len() != 140000 {
+        return 13
+    }
+    if r.stderr.byte_at(0) != 69 || r.stderr.byte_at(149999) != 69 {
+        return 14
+    }
+    if r.stdout.byte_at(0) != 79 || r.stdout.byte_at(139999) != 79 {
+        return 15
+    }
+    println("SPAWN_CAPTURE_LARGE_STDERR_OK")
+    0
+}
+"""
+    let (_, kbc) = s2_lower_and_emit_kbc("v090_next4_spawn_poll", src, s2_detect_target())
+    let kir = s2_decode_kbc("v090_next4_spawn_poll", kbc)
+    assert kir.contains("poll")
+    assert kir.contains("__mir_os_drain_two_fds")
+    let (rc, out) = s2_run_kbc_native("v090_next4_spawn_poll", kbc)
+    assert rc == 0 && out.contains("SPAWN_CAPTURE_LARGE_STDERR_OK")
+}

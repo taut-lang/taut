@@ -65,6 +65,21 @@ impl McBytecodeCompiler {
                         None => {}
                     }
                 }
+                if p.kind.tag() == syntax.PatKind.PatVariant.tag()
+                    && (scrut_ty.kind.tag() == McCompileValKind.VkInt.tag()
+                        || scrut_ty.kind.tag() == McCompileValKind.VkBool.tag()) {
+                    match self.lookup_const_scalar(p.name) {
+                        Some((cv, cty)) => {
+                            if cty.kind.tag() == scrut_ty.kind.tag() {
+                                discard chunk.emit(McBytecodeOp.OpLoadLocal, scrut_slot, 0)
+                                discard chunk.emit(McBytecodeOp.OpPushConst, cv, 0)
+                                discard chunk.emit(McBytecodeOp.OpEq, 0, 0)
+                                return Ok([chunk.emit(McBytecodeOp.OpJmpIfFalse, 0, 0)])
+                            }
+                        }
+                        None => {}
+                    }
+                }
                 if p.kind.tag() == syntax.PatKind.PatIdent.tag() {
                     let bslot = McBytecodeCompiler.alloc_local(chunk, locals, p.name, scrut_ty, scope_lvl)?
                     discard chunk.emit(McBytecodeOp.OpLoadLocal, scrut_slot, 0)

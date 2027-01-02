@@ -576,6 +576,7 @@ impl AstLowerer {
             let loc_i = self.find_local(en.text)
             if loc_i >= 0 && loc_i < self.cur_fn.locals.len() {
                 let lty = self.cur_fn.locals[loc_i].ty
+                if lty.name == "__GhostErased" { return Ok(self.emit_ghost_erased_val()) }
                 if lty.is_fixed_array() { return Ok(self.emit_array_local_load_unique(loc_i, lty)) }
                 let addr = self.fresh_val(MirType.ptr_ty())
                 var la = MirInst.make(addr, MirOpKind.OpLocalAddr, MirType.ptr_ty())
@@ -591,6 +592,7 @@ impl AstLowerer {
         if en.kind.tag() == syntax.ExprKind.ExField.tag() {
             let u_base = self.ensure_place_unique(en.lhs, mir_inc(depth))?
             let bty = self.val_type(u_base)
+            if bty.name == "__GhostErased" { return Ok(u_base) }
             let foff = self.record_field_index(bty.name, en.text)
             if foff < 0 {
                 return Err("unknown field `" ++ en.text ++ "` on record `" ++ bty.name ++ "`")
@@ -648,6 +650,7 @@ impl AstLowerer {
         }
         let v = self.lower_expr(eid, mir_inc(depth))?
         let vty = self.val_type(v)
+        if vty.name == "__GhostErased" { return Ok(v) }
         let tmp_lid = self.cur_fn.add_local_ext("__cow_rval_" ++ text.from_int(v.raw()), vty, true, false)
         var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, vty)
         st.local_id = tmp_lid

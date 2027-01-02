@@ -634,3 +634,568 @@ impl MirModule {
         Ok(true)
     }
 }
+
+// ============================================================================
+// Trait-Bounded Generic Function / Method Monomorphization (`AstLowerer`)
+// ============================================================================
+
+pub record MirMonoTemplate {
+    pub full_name  Text
+    pub decl_id    syntax.DeclId
+    pub owner_type Text
+}
+
+pub record MirMonoInstance {
+    pub mono_name  Text
+    pub decl_id    syntax.DeclId
+    pub owner_type Text
+    pub subst      List[MirTypeParamDefault]
+}
+
+pure fn mir_sanitize_mono_sym(raw Text) Text {
+    let tb = text.TextBuilder.new()
+    var i = 0
+    while i < raw.len()
+        invariant i >= 0
+    {
+        let ch = raw.byte_at(i)
+        let ok = (ch >= b'a' && ch <= b'z')
+            || (ch >= b'A' && ch <= b'Z')
+            || (ch >= b'0' && ch <= b'9')
+            || ch == b'_'
+        if ok {
+            tb.push_byte(ch)
+        } else {
+            tb.push_byte(b'_')
+        }
+        i = mir_inc(i)
+    }
+    let out = tb.finish()
+    if out.is_empty() { "T" } else { out }
+}
+
+pure fn mir_mono_find_bound_idx(names List[Text], needle Text) int {
+    var i = 0
+    while i < names.len()
+        invariant i >= 0
+    {
+        if names[i] == needle {
+            return i
+        }
+        i = mir_inc(i)
+    }
+    -1
+}
+
+impl AstLowerer {
+    /// Returns true iff `d` declares at least one type parameter carrying a trait bound
+    /// (e.g. `fn console_try_puts[C Console](con C, s Ptr[u8]) bool`).
+    pure fn decl_has_trait_bound_type_params(d syntax.DeclNode) bool {
+        var bi = 0
+        while bi < d.type_param_bounds.len()
+            invariant bi >= 0
+        {
+            if !d.type_param_bounds[bi].trim().is_empty() {
+                return true
+            }
+            bi = mir_inc(bi)
+        }
+        var gi = 0
+        while gi < d.generic_params.len()
+            invariant gi >= 0
+        {
+            let gp = d.generic_params[gi]
+            if gp.kind.tag() == syntax.GenericParamKind.GpType.tag() && !gp.bound_text.trim().is_empty() {
+                return true
+            }
+            gi = mir_inc(gi)
+        }
+        false
+    }
+
+    pure fn find_mono_template(self, full_name Text) int {
+        var i = 0
+        while i < self.mono_templates.len()
+            invariant i >= 0
+        {
+            if self.mono_templates[i].full_name == full_name {
+                return i
+            }
+            i = mir_inc(i)
+        }
+        -1
+    }
+
+    pure fn collect_decl_type_param_names(d syntax.DeclNode) List[Text] {
+        var out List[Text] = []
+        if d.generic_params.len() > 0 {
+            var gi = 0
+            while gi < d.generic_params.len()
+                invariant gi >= 0
+            {
+                let gp = d.generic_params[gi]
+                if gp.kind.tag() == syntax.GenericParamKind.GpType.tag() && !gp.name.is_empty() {
+                    out.push(gp.name)
+                }
+                gi = mir_inc(gi)
+            }
+            if out.len() > 0 {
+                return out
+            }
+        }
+        var ti = 0
+        while ti < d.type_params.len()
+            invariant ti >= 0
+        {
+            if !d.type_params[ti].is_empty() {
+                out.push(d.type_params[ti])
+            }
+            ti = mir_inc(ti)
+        }
+        out
+    }
+
+    pure fn infer_mono_param_ty(
+        self,
+        tid syntax.TypeId,
+        arg_ty MirType,
+        tp_names List[Text],
+        inout bound_names List[Text],
+        inout bound_tys List[MirType],
+        depth int
+    ) {
+        if depth > 16 || !tid.is_some() {
+            return
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= self.arena.types.len() {
+            return
+        }
+        let tn = self.arena.types[idx]
+        if mir_mono_find_bound_idx(tp_names, tn.name) >= 0 {
+            if mir_mono_find_bound_idx(bound_names, tn.name) < 0 && !arg_ty.name.starts_with("__TypeParam:") {
+                bound_names.push(tn.name)
+                bound_tys.push(arg_ty)
+            }
+            return
+        }
+        if tn.kind.tag() == syntax.TypeKind.TyTuple.tag() && arg_ty.kind.tag() == MirTypeKind.MtTuple.tag() {
+            var ti = 0
+            while ti < tn.args.len()
+                invariant ti >= 0
+            {
+                self.infer_mono_param_ty(
+                    tn.args[ti],
+                    self.tuple_elem_type(arg_ty, ti),
+                    tp_names,
+                    bound_names,
+                    bound_tys,
+                    mir_inc(depth)
+                )
+                ti = mir_inc(ti)
+            }
+            return
+        }
+        if tn.args.len() >= 1 && !arg_ty.elem_name.is_empty() {
+            let elem_ty = self.resolve_type_name(arg_ty.elem_name, 0)
+            self.infer_mono_param_ty(tn.args[0], elem_ty, tp_names, bound_names, bound_tys, mir_inc(depth))
+        }
+        if tn.args.len() >= 2 && !arg_ty.err_name.is_empty() {
+            let err_ty = self.resolve_type_name(arg_ty.err_name, 0)
+            self.infer_mono_param_ty(tn.args[1], err_ty, tp_names, bound_names, bound_tys, mir_inc(depth))
+        }
+    }
+
+    pure fn ensure_mono_instance(
+        inout self,
+        tmpl MirMonoTemplate,
+        d syntax.DeclNode,
+        tp_names List[Text],
+        subst List[MirTypeParamDefault]
+    ) Result[Text, Text] {
+        let tb = text.TextBuilder.new()
+        tb.push(tmpl.full_name)
+        tb.push("__mono")
+        var ti = 0
+        while ti < tp_names.len()
+            invariant ti >= 0
+        {
+            let tp = tp_names[ti]
+            var found_ty = MirType.int64()
+            var si = 0
+            while si < subst.len()
+                invariant si >= 0
+            {
+                if subst[si].name == tp {
+                    found_ty = subst[si].ty
+                    break
+                }
+                si = mir_inc(si)
+            }
+            tb.push("__")
+            tb.push(mir_sanitize_mono_sym(AstLowerer.mir_type_key(found_ty)))
+            ti = mir_inc(ti)
+        }
+        let mono_name = tb.finish()
+        if self.module.find_func(mono_name) >= 0 {
+            return Ok(mono_name)
+        }
+        let saved_tpd = self.type_param_defaults
+        let saved_self = self.self_type
+        self.type_param_defaults = subst
+        let new_fid = self.module.funcs.len()
+        let reg_res = self.register_fn_sig(d, mono_name, tmpl.owner_type, false)
+        self.type_param_defaults = saved_tpd
+        self.self_type = saved_self
+        match reg_res {
+            Err(e) => { return Err(e) }
+            Ok(_) => {}
+        }
+        self.record_fn_decl_id(new_fid, tmpl.decl_id)
+        self.mono_queue.push(MirMonoInstance {
+                mono_name = mono_name
+                decl_id = tmpl.decl_id
+                owner_type = tmpl.owner_type
+                subst = subst
+        })
+        Ok(mono_name)
+    }
+
+    pure fn lower_mono_template_call(
+        inout self,
+        eid syntax.ExprId,
+        tmpl_idx int,
+        explicit_targs List[syntax.TypeId],
+        arg_exprs List[syntax.ExprId],
+        arg_names List[Text],
+        param_offset int,
+        self_val_opt Option[MirValId],
+        depth int
+    ) Result[MirValId, Text] {
+        if tmpl_idx < 0 || tmpl_idx >= self.mono_templates.len() {
+            return Err("internal error: invalid monomorphization template index")
+        }
+        let tmpl = self.mono_templates[tmpl_idx]
+        let didx = tmpl.decl_id.raw() - 1
+        if didx < 0 || didx >= self.arena.decls.len() {
+            return Err("internal error: missing AST decl for generic template `" ++ tmpl.full_name ++ "`")
+        }
+        let d = self.arena.decls[didx]
+        let tp_names = AstLowerer.collect_decl_type_param_names(d)
+        let off = if param_offset < 0 { 0 } else { param_offset }
+
+        var bound_names List[Text] = []
+        var bound_tys List[MirType] = []
+        var ei = 0
+        while ei < explicit_targs.len() && ei < tp_names.len()
+            invariant ei >= 0
+        {
+            let cty = self.resolve_type_id(explicit_targs[ei], 0)
+            if !cty.name.starts_with("__TypeParam:") {
+                bound_names.push(tp_names[ei])
+                bound_tys.push(cty)
+            }
+            ei = mir_inc(ei)
+        }
+
+        // Fast path: all type params explicitly supplied -> register mono sig first and reuse unified call binder!
+        if bound_names.len() == tp_names.len() {
+            var subst List[MirTypeParamDefault] = []
+            var si = 0
+            while si < bound_names.len() && si < bound_tys.len()
+                invariant si >= 0
+            {
+                subst.push(MirTypeParamDefault { name = bound_names[si], ty = bound_tys[si] })
+                si = mir_inc(si)
+            }
+            let mono_name = self.ensure_mono_instance(tmpl, d, tp_names, subst)?
+            let m_args = self.lower_bound_call_args_for_func(
+                eid,
+                mono_name,
+                arg_exprs,
+                arg_names,
+                off,
+                self_val_opt,
+                depth
+            )?
+            var full_args List[MirValId] = []
+            match self_val_opt {
+                Some(sv) => { full_args.push(sv) }
+                None => {}
+            }
+            var ai = 0
+            while ai < m_args.len()
+                invariant ai >= 0
+            {
+                full_args.push(m_args[ai])
+                ai = mir_inc(ai)
+            }
+            return self.emit_direct_call(mono_name, full_args)
+        }
+
+        // Implicit inference path: map call args -> formal slots, lower each arg ONCE, and infer concrete types!
+        let has_named = mir_call_has_named_args(arg_names)
+        var slot_map List[int] = []
+        if has_named {
+            let plan = match syntax.CallParamBinder.bind_fn_call(d.params, off, arg_exprs.len(), arg_names) {
+                Ok(p) => p
+                Err(be) => {
+                    return Err("invalid call arguments to generic `" ++ tmpl.full_name ++ "`: " ++ be.message)
+                }
+            }
+            slot_map = plan.slot_map()
+        } else {
+            var pi = 0
+            while pi < arg_exprs.len()
+                invariant pi >= 0
+            {
+                slot_map.push(pi)
+                pi = mir_inc(pi)
+            }
+        }
+        var arg_is_io = List.filled(arg_exprs.len(), false)
+        var arg_formal_pi = List.filled(arg_exprs.len(), -1)
+        var smi = 0
+        while smi < slot_map.len()
+            invariant smi >= 0
+        {
+            let ai = slot_map[smi]
+            let fpi = off + smi
+            if ai >= 0 && ai < arg_is_io.len() && ai < arg_formal_pi.len() && fpi >= 0 && fpi < d.params.len() {
+                arg_formal_pi[ai] = fpi
+                arg_is_io[ai] = d.params[fpi].is_inout
+            }
+            smi = mir_inc(smi)
+        }
+
+        var evaled = List.filled(arg_exprs.len(), MirValId.none())
+        var eval_tys = List.filled(arg_exprs.len(), MirType.unit())
+        var ai = 0
+        while ai < arg_exprs.len() && ai < arg_is_io.len() && ai < evaled.len() && ai < eval_tys.len()
+            invariant ai >= 0
+        {
+            if !arg_is_io[ai] {
+                let v = self.lower_expr(arg_exprs[ai], mir_inc(depth))?
+                evaled[ai] = v
+                eval_tys[ai] = self.val_type(v)
+            }
+            ai = mir_inc(ai)
+        }
+        ai = 0
+        while ai < arg_exprs.len() && ai < arg_is_io.len() && ai < evaled.len() && ai < eval_tys.len()
+            invariant ai >= 0
+        {
+            if arg_is_io[ai] {
+                eval_tys[ai] = self.infer_place_type(arg_exprs[ai], 0)
+                evaled[ai] = self.lower_inout_place_addr(arg_exprs[ai], mir_inc(depth))?
+            }
+            ai = mir_inc(ai)
+        }
+        ai = 0
+        while ai < arg_exprs.len() && ai < arg_formal_pi.len() && ai < eval_tys.len()
+            invariant ai >= 0
+        {
+            let fpi = arg_formal_pi[ai]
+            if fpi >= 0 && fpi < d.params.len() {
+                self.infer_mono_param_ty(d.params[fpi].ty, eval_tys[ai], tp_names, bound_names, bound_tys, 0)
+            }
+            ai = mir_inc(ai)
+        }
+        // Apply any generic default types for remaining unbound params
+        var gi = 0
+        while gi < d.generic_params.len()
+            invariant gi >= 0
+        {
+            let gp = d.generic_params[gi]
+            if gp.has_def && gp.def_type.is_some() && !gp.name.is_empty()
+                && mir_mono_find_bound_idx(bound_names, gp.name) < 0 {
+                let dty = self.resolve_type_id(gp.def_type, 0)
+                if !dty.name.starts_with("__TypeParam:") {
+                    bound_names.push(gp.name)
+                    bound_tys.push(dty)
+                }
+            }
+            gi = mir_inc(gi)
+        }
+
+        var subst List[MirTypeParamDefault] = []
+        var ti = 0
+        while ti < tp_names.len()
+            invariant ti >= 0
+        {
+            let tp = tp_names[ti]
+            let bidx = mir_mono_find_bound_idx(bound_names, tp)
+            if bidx < 0 || bidx >= bound_tys.len() {
+                return Err(
+                    "cannot monomorphize generic `" ++ tmpl.full_name
+                        ++ "`: unresolved type parameter `" ++ tp ++ "` in `" ++ self.cur_fn.name ++ "`"
+                )
+            }
+            subst.push(MirTypeParamDefault { name = tp, ty = bound_tys[bidx] })
+            ti = mir_inc(ti)
+        }
+
+        let mono_name = self.ensure_mono_instance(tmpl, d, tp_names, subst)?
+        var full_args List[MirValId] = []
+        match self_val_opt {
+            Some(sv) => { full_args.push(sv) }
+            None => {}
+        }
+        var sj = 0
+        while sj < slot_map.len()
+            invariant sj >= 0
+        {
+            let arg_i = slot_map[sj]
+            if arg_i >= 0 && arg_i < evaled.len() {
+                full_args.push(evaled[arg_i])
+            } else {
+                let fpi = off + sj
+                if fpi >= 0 && fpi < d.params.len() && d.params[fpi].has_def && d.params[fpi].def_expr.is_some() {
+                    let dv = self.lower_expr(d.params[fpi].def_expr, mir_inc(depth))?
+                    full_args.push(dv)
+                }
+            }
+            sj = mir_inc(sj)
+        }
+        self.emit_direct_call(mono_name, full_args)
+    }
+
+    /// Lowers all queued concrete monomorphized specializations (including transitive generic calls).
+    pure fn lower_pending_mono_instances(inout self) Result[bool, Text] {
+        var qi = 0
+        while qi < self.mono_queue.len() && qi < 4096
+            invariant qi >= 0
+        {
+            let inst = self.mono_queue[qi]
+            let didx = inst.decl_id.raw() - 1
+            if didx >= 0 && didx < self.arena.decls.len() {
+                let d = self.arena.decls[didx]
+                let saved_tpd = self.type_param_defaults
+                let saved_hir = self.has_hir
+                self.type_param_defaults = inst.subst
+                self.has_hir = false
+                let res = self.lower_fn_body(d, inst.mono_name, inst.owner_type)
+                self.type_param_defaults = saved_tpd
+                self.has_hir = saved_hir
+                match res {
+                    Err(e) => { return Err(e) }
+                    Ok(_) => {}
+                }
+            }
+            qi = mir_inc(qi)
+        }
+        if self.mono_queue.len() > 0 {
+            self.module.rebuild_indexes()
+        }
+        Ok(true)
+    }
+
+    pure fn is_mono_template_inout_self(self, tmpl_idx int) bool {
+        if tmpl_idx < 0 || tmpl_idx >= self.mono_templates.len() {
+            return false
+        }
+        let didx = self.mono_templates[tmpl_idx].decl_id.raw() - 1
+        if didx < 0 || didx >= self.arena.decls.len() {
+            return false
+        }
+        let d = self.arena.decls[didx]
+        d.params.len() > 0 && d.params[0].is_inout
+    }
+
+    /// Fast compile-time fold for constant unit-enum `.tag()` (`DeclKind.DkFn.tag()`, `syntax.ExprKind.ExInt.tag()`).
+    pure fn try_fold_const_unit_enum_tag(inout self, e syntax.ExprNode) Result[Option[MirValId], Text] {
+        if e.text != "tag" || e.args.len() != 0 || !e.lhs.is_some() {
+            return Ok(None)
+        }
+        let lidx_t = e.lhs.raw() - 1
+        if lidx_t < 0 || lidx_t >= self.arena.exprs.len() {
+            return Ok(None)
+        }
+        let ln_t = self.arena.exprs[lidx_t]
+        if ln_t.kind.tag() != syntax.ExprKind.ExField.tag() || !ln_t.lhs.is_some() {
+            return Ok(None)
+        }
+        let bidx = ln_t.lhs.raw() - 1
+        if bidx < 0 || bidx >= self.arena.exprs.len() {
+            return Ok(None)
+        }
+        let bn = self.arena.exprs[bidx]
+        let can_fold = if bn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            self.find_local(bn.text) < 0
+        } else if bn.kind.tag() == syntax.ExprKind.ExField.tag() && bn.lhs.is_some() {
+            let ridx = bn.lhs.raw() - 1
+            ridx >= 0 && ridx < self.arena.exprs.len()
+                && self.arena.exprs[ridx].kind.tag() == syntax.ExprKind.ExIdent.tag()
+                && self.find_local(self.arena.exprs[ridx].text) < 0
+        } else {
+            false
+        }
+        if !can_fold {
+            return Ok(None)
+        }
+        let (ei, vi) = self.find_enum_variant(bn.text, ln_t.text)
+        if ei >= 0 && ei < self.module.enums.len() && vi >= 0 {
+            let ed = self.module.enums[ei]
+            if vi < ed.variant_tags.len() && vi < ed.has_payload.len() && !ed.has_payload[vi]
+                && self.find_method_func(ed.name, "tag", 0)?.is_empty() {
+                return Ok(Some(self.emit_const_int(ed.variant_tags[vi])))
+            }
+        }
+        Ok(None)
+    }
+
+    pure fn ghost_impl_method_has_runtime_body(self, md syntax.DeclNode) bool {
+        if md.is_ghost || md.is_proof || md.body.len() == 0 {
+            return false
+        }
+        if md.body.len() == 1 {
+            let sid = md.body[0]
+            if sid.is_some() {
+                let sidx = sid.raw() - 1
+                if sidx >= 0 && sidx < self.arena.stmts.len() {
+                    let sn = self.arena.stmts[sidx]
+                    if sn.kind.tag() == syntax.StmtKind.StReturn.tag() && !sn.expr.is_some() {
+                        return false
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    pure fn if_branches_produce_val(then_ty MirType, else_ty MirType) bool {
+        if then_ty.kind.tag() == MirTypeKind.MtUnit.tag() || else_ty.kind.tag() == MirTypeKind.MtUnit.tag() {
+            return false
+        }
+        if (then_ty.name == "__GhostErased") != (else_ty.name == "__GhostErased") {
+            return false
+        }
+        if then_ty.kind.is_int() && else_ty.kind.is_int() {
+            return true
+        }
+        let rty = AstLowerer.merge_mir_types(then_ty, else_ty)
+        MirModule.edge_types_compatible(then_ty, rty) && MirModule.edge_types_compatible(else_ty, rty)
+    }
+
+    pure fn try_lower_mono_place_method(
+        inout self,
+        eid syntax.ExprId,
+        place_ty MirType,
+        e syntax.ExprNode,
+        depth int
+    ) Result[Option[MirValId], Text] {
+        let p_mono_ti = self.find_mono_template(place_ty.name ++ "__" ++ e.text)
+        if p_mono_ti < 0 {
+            return Ok(None)
+        }
+        let recv_v = if self.is_mono_template_inout_self(p_mono_ti) {
+            self.lower_inout_place_addr(e.lhs, mir_inc(depth))?
+        } else {
+            self.lower_expr(e.lhs, mir_inc(depth))?
+        }
+        let v = self.lower_mono_template_call(
+            eid, p_mono_ti, e.type_args, e.args, e.arg_names, 1, Some(recv_v), depth
+        )?
+        Ok(Some(v))
+    }
+}
