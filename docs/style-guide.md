@@ -322,13 +322,16 @@ Follow every idiomatic rule in `lint_style` (`D-76`, `D-77`):
 |---|---|---|---|
 | Numeric literals | `8u64`, `0xFFu8`, `1.5f32`, `0usize` | `8.as(UInt64)`, `0xFF.as(UInt8)` | `S001` |
 | Checked vs. wrapping casts | `x.as(Int)` (proved), `x.as?(UInt8)` (`Option`), `x.as!(UInt8)` (trap), `x.wrapping_as(UInt32)` | `wrapping { x.as(UInt32) }`, retired `x as T` / `x as? T` (`E0454`) | `S003`, `S004` |
-| Option defaulting & early exit | `map.get(k) ?? default`, `map.get(k) ?? return Err("missing")` | `match map.get(k) { Some(v) => v, None => default }` | `S010` |
+| Option/Result defaulting & early exit | `ks.whnf(cur) ?? cur`, `map.get(k) ?? return Err("missing")` (`??` works natively on BOTH `Option[T]` and `Result[T, E]`) | `match ks.whnf(cur) { Ok(w) => w, Err(_) => cur }` | `S010` / `R02` |
 | Multi-value equality | `b.match(b' ' \| b'\t' \| b'\n' \| b'\r')` | `b == b' ' \|\| b == b'\t' \|\| b == b'\n' \|\| b == b'\r'` | `S011` |
 | Error propagation | `let cfg = load_cfg(path)?` | `let cfg = match load_cfg(path) { Ok(v) => v, Err(e) => return Err(e) }` | `S012` |
+| Bounded & indexed iteration | `for _ in 0..64 { ... }`, `for i, x in xs { ... }` (auto-proves bounds, `D-59`) | `var guard = 0; while guard < 64 { ... guard = wrapping { guard + 1 } }` | `D-59` / `R01` |
+| Control-flow `if` layout | Multi-line blocks for `break`/`continue`/`return`/mutations (`if cond {\n    break\n}`) | Inline control-flow `if nd.tag != ForallE { break }` | `R03` |
+| One statement per line | Separate lines, zero `;` statement separators (`taut fmt`) | Semicolon-packed `a.push(x); b.push(y)` | `R04` |
+| Byte literals, emptiness & formatting | `b == b'.'`, `xs.is_empty()`, `f"unknown fvar {fv.raw()}"` | `b == 46`, `xs.len() == 0`, `"unknown fvar " ++ text.from_int(fv.raw())` | `R09` |
 | Postfix await & match chains | `fetch(id).await?.as?(UInt16).match { Some(n) => ..., None => ... }` | Retired `await fetch(id)` (`E0453`) | `S004` |
 | Discarding return values | `discard fs.close_fd(fd)` | Retired `let _ = fs.close_fd(fd)` (`H9`) | `H9` |
 | Infinite loops | `while true { ... }` | Nonexistent `loop { ... }` (`D-02`) | `D-02` |
-| Indexed iteration | `for i, x in xs { ... }` (auto-proves `0 <= i < len(xs)`, `D-59`) | Manual `var i = 0; while i < len(xs) { let x = xs[i]; ... }` when unneeded | `D-59` |
 | Named & default parameters | `fn connect(host Text, port Port, timeout_ms Int = 5000)` + `connect(host, port, timeout_ms = 1000)` | Long runs of positional boolean/integer flags | — |
 | Closures & error handling | Short pipelines `\|x\| x + 1`; `Result[T, E]` for recoverable errors; `Option[T]` for absence; `panic` only for unrecoverable invariant bugs | Returning `-1`/`0` magic error sentinels from Taut functions | `S047` |
 
@@ -397,7 +400,7 @@ Before pushing, opening, or approving any PR with newly added or modified `.taut
 | **3** | **Nominal Domain Types & `@ffi.repr` Enums** | Zero bare `Int` domain IDs, FDs, ports, registers, or offsets where zero-cost nominal `type` (`D-54`) + `where` + auto-synthesized `T.try_from` (`D-64`) prevents cross-domain mixups; zero raw integer `const` tag/opcode/error tables where an `@ffi.repr(<IntTy>)` unit enum (`D-60`) belongs. |
 | **4** | **Strict OOP, Encapsulation & Linear Safety** | Type-owned and stateful APIs use `impl Type`, associated `Type.new`/`open`/`from_*` constructors, `inout self` mutators, RAII `ops.Drop` with package-private handle fields (`D-63`, `E0235`), and `@linear` must-consume typestates (`D-62`, `E0821`). Zero procedural mirrors (`S020`/`H13`) and zero new pre-OOP procedural records (`S046`). |
 | **5** | **Sizes, `D-80` Refinements, `.rodata` & Layout** | Pointer-width sizes/lengths use `USize`/`ISize`; generic refinements use explicit `NonNegative[T]`/`Positive[T]`/`NonZero[T]`/`Finite[T]`/`UnitInterval[T]` (`D-80`); static C strings/bytes use `.rodata` `c"..."`/`b"..."` literals (`D-55`); C struct layouts use `T.type.{size, align, offset_of}` (`D-76`, zero hand-computed offsets or `W0455` calls). |
-| **6** | **Idiomatic Expressions & Zero Legacy Syntax** | Use `??` (`S010`), `?` (`S012`), `.match(...)` (`S011`), suffixed numeric literals (`S001`), `.as(T)`/`.as?(T)`/`.as!(T)`/`.wrapping_as(T)` (`S003`), `Wrapping[T]`, postfix `.await`, `discard`, expression-valued `if`/`match`, and canonical lowercase machine primitives (`int`, `i8..i64`, `isize`, `u8..u64`, `usize`, `byte`, `float`, `f16`, `bf16`, `f32`, `f64`, `bool`, `char`). Zero deprecated/retired syntax (`E0452`–`E0454`, `E0456`–`E0458`, `E0460`, `S004`, `S041`, `S068`). |
+| **6** | **Idiomatic Expressions, Clean Layout & Zero Legacy Syntax** | Follow `R01`–`R12`: use `for _ in 0..N` / `for i, x in xs` (zero cargo-cult `wrapping { i + 1 }`), `??` on both `Option` & `Result` (`S010`), `?` (`S012`), `.match(...)` (`S011`), multi-line control-flow `if` (`R03`), strictly 1 statement per line with zero `;` packing (`R04`), typed views/records over raw field casts/parallel lists/tuples (`R05`–`R06`), `b'.'`/`.is_empty()`/`f"..."` (`R09`), suffixed numeric literals (`S001`), `.as(T)`/`.as?(T)`/`.as!(T)`/`.wrapping_as(T)` (`S003`), `Wrapping[T]`, postfix `.await`, `discard`, and canonical lowercase machine primitives (`int`, `i8..i64`, `isize`, `u8..u64`, `usize`, `float`, `f16`, `bf16`, `f32`, `f64`, `bool`). Zero deprecated/retired syntax (`E0452`–`E0454`, `E0456`–`E0458`, `E0460`, `S004`, `S041`, `S068`). |
 | **7** | **Contracts & Formal-First Discipline** | Uphold "mechanism in compiler, laws in `std/`": declare `requires`/`ensures`/`where` invariants on boundaries, apply `@verify.checkfree` on overflow-/bounds-sensitive arithmetic (`E0622`), use `PartialEq`/`PartialOrd` on float records (`D-80`), and never weaken existing specs, bypass `@verify.gate` (`D-72`), or introduce `sorry`/unwired `@verify.lean` proofs (`E0762`). |
 | **8** | **Module Layering, Firewall & Clean Tree** | Respect `std/` Tier-0/Tier-1 vs `packages/*` Tier-2 boundaries (`D-69`) and canonical single-source modules (GGUF, HTTP, GPU HAL); zero `StdIntrinsic` leaks outside `std/` (`H10`), zero O(N²) concat loops (`H4`), zero unhoisted hot tables (`H3`), and zero tracked/untracked build artifacts (`.wasm` `H12`, `.ll` `H17`, scratch binaries). |
 
@@ -409,14 +412,101 @@ When reporting PR readiness, agents include a compact pass/fail summary covering
 Style Gate:
   - taut fmt --check: PASS
   - lint_style --changed-since origin/main: PASS (0 new errors, 0 new warnings)
-  - audit_hygiene.py: PASS (H1–H21)
-Agent Style Review (docs/style-guide.md §9.2):
+  - audit_hygiene.py: PASS (H1–H25)
+Agent Style Review (docs/style-guide.md §9.2 & §10 R01–R12):
   [1] Typed pointers/FFI: PASS
   [2] No 0/-1 sentinels: PASS
   [3] Nominal types & @ffi.repr enums: PASS
   [4] Strict OOP / RAII / @linear (no S020/S046): PASS
   [5] USize/ISize, D-80 refinements, c"...", T.type.*: PASS
-  [6] Idiomatic expressions / zero deprecated syntax: PASS
+  [6] Idiomatic expressions, clean layout (R01–R12) / zero deprecated syntax: PASS
   [7] Contracts & formal-first discipline: PASS
   [8] Module layering, H10 firewall & clean tree: PASS
 ```
+
+---
+
+## 10. Ecosystem Code Review & Idiomatic Refactoring Playbook (`R01`–`R12`)
+
+Distilled from a full-codebase manual audit of all 12 layers of `taut-lean` (312 `.taut` files, 234,855 LOC), these **12 refactoring rules** target the recurring mechanical-migration, verbosity, and structural smells left behind by earlier toolchain transitions. Every agent refactoring or authoring `.taut` code across the 10-repository ecosystem MUST apply `R01`–`R12` in order: **abstraction & deduplication first (`R05`–`R08`, `R10`), then syntactic & layout polish (`R01`–`R04`, `R09`, `R11`–`R12`)**.
+
+### 10.1 The 12 Canonical Refactoring Rules (`R01`–`R12`)
+
+| Rule | Smell to Eliminate | Canonical Idiomatic Replacement |
+|---|---|---|
+| **`R01`** | Manual `var guard = 0; while guard < N { ... guard = wrapping { guard + 1 } }` or `while i < xs.len()` + cargo-cult `wrapping { depth + 1 }` | Use `for _ in 0..N { ... }`, `for i in 0..n { ... }`, `for i, x in xs { ... }`. Reserve `Wrapping[T]` / `.wrapping_add` strictly for genuine modular, hash, or bit-packing arithmetic (`W0460`). |
+| **`R02`** | Verbose `match expr { Ok(v) => v, Err(_) => fallback }` or `match opt { Some(v) => v, None => return ... }` | Use **`??`** (supported natively on BOTH `Option[T]` and `Result[T, E]`, lazily evaluating fallback/early-exit): `cur = ks.whnf(cur) ?? cur`, `let ty = infer(e) ?? return None`. Use `?` when propagating the same `Err`. |
+| **`R03`** | Inline single-line control-flow `if` (`if nd.tag != ForallE { break }`, `if depth > 64 { return e }`) | Always expand control-flow `if` (`break`, `continue`, `return`, mutations, side effects) to multi-line blocks. Reserve single-line `if c { a } else { b }` strictly for short pure value expressions. |
+| **`R04`** | Semicolon-packed multi-statement lines (`arg_fvs.push(fv); arg_fves.push(fv_e)`) | Strictly **one statement per line**, zero `;` statement separators. Always run `taut fmt`. |
+| **`R05`** | Leaking raw packed fields (`ExprId.from(nd.a.as(int))`, `NameId.from(nd.c.as(int))`, `nd.tag != ForallE`) across callers | Keep bit-packed layouts encapsulated inside the arena/storage type; expose zero-cost typed views & accessors (`ks.exprs.as_forall(cur) -> Option[ForallView]`, `ks.exprs.as_const_name(hd) -> Option[NameId]`). |
+| **`R06`** | Parallel arrays (`arg_fvs`/`arg_fves`/`arg_nms`/`arg_tys`/`arg_bis`), oversized anonymous tuples (`5`–`7`-tuples), and `-1` + `empty_*` sentinel returns | Combine co-indexed lists into a cohesive `List[ItemRecord]` (unless a benchmark-justified, encapsulated internal SoA); return a named `record` wrapped in `Option[T]` / `Result[Option[T], E]` instead of `-1` + dummy empty lists. |
+| **`R07`** | Copy-pasted multi-line idioms repeated across 3+ files (e.g. 36 copies of telescope peeling or duplicate SHA-256 constant tables) | Extract ONE canonical method on the owning type (e.g. `ks.peel_forall_telescope(fty, limit = 64)`) or import the single-source implementation (`std.crypto` / base package). |
+| **`R08`** | Trivial passthrough `foo()` -> `foo_inner()` wrappers left over from historical verifier workarounds | Delete redundant `*_inner` indirections unless the outer wrapper adds a real contract guard, lock/state save-restore, or recursion-depth entrypoint. |
+| **`R09`** | Magic ASCII byte integers (`b == 46`, `b == 32`, `b == 10`), `.len() == 0` / `.len() > 0`, `"msg " ++ text.from_int(n)`, and hand-rolled `var dup = false` linear search loops | Use byte literals (`b'.'`, `b' '`, `b'\n'`, `b'a'..b'z'`), `.is_empty()` / `!xs.is_empty()`, `f"msg {n}"` (outside loops; `TextBuilder` inside loops), and `.contains(...)` / `Set` / shared lookup helpers. |
+| **`R10`** | Chronological/milestone-named files (`elab_l3_7_c.taut`, `p5b_def_bridge.taut`) and 40+-field flat God Records mixing unrelated subcommands | Name files by cohesive domain responsibility (`elab_derive_nonempty.taut`, `exec_def_bridge.taut`); decompose multi-subcommand God Records into typed subcommand `enum` / nested option records. |
+| **`R11`** | Legacy uppercase runtime primitives (`Int`/`Bool` outside `proof`/`ghost`), `let empty_xs List[T] = []`, bare `@inline`/`@noinline`, and legacy ownership markers | Use lowercase runtime primitives (`int`, `bool`, `u8`, `u32`, `u64`, `usize`, `f64`; reserve `Int`/`Nat`/`Prop` for mathematical proof domains), inline `[]`, `@codegen.{inline,noinline,cold}`, and (on Taut 1.0 branches) `let`/`var`/`ref`/`own`. |
+| **`R12`** | Deeply nested `match`/`if` pyramids (`>= 5` indent levels) and stale/unjustified `@allow(...)` suppressions | Flatten control flow with early returns (`?? return ...`, `?`, guard `if` clauses) or extracted private helpers (`<= 3` nesting levels); remove obsolete `@allow(...)` annotations once fixed. |
+
+### 10.2 Canonical Before / After Example (`R01`–`R07` Combined)
+
+```taut ignore
+// BEFORE (mechanical legacy style: 7-tuple + -1 sentinel + 5 parallel lists + var guard +
+//         wrapping { guard + 1 } + match Ok/Err + inline if + semicolon packing + raw nd.a.as(Int))
+var guard = 0
+while guard < 64 {
+    cur = match ks.whnf(cur) { Ok(w) => w Err(_) => cur }
+    let nd = ks.exprs.node(cur)
+    if nd.tag != ForallE { break }
+    let dom = ExprId.from(nd.a.as(Int))
+    let fv = ks.lctx.push_decl(dom)
+    let fv_e = ks.exprs.mk_fvar(fv)
+    arg_fvs.push(fv); arg_fves.push(fv_e)
+    arg_nms.push(NameId.from(nd.c.as(Int)))
+    arg_tys.push(dom); arg_bis.push(ks.exprs.binder_info(cur))
+    cur = ks.exprs.instantiate1(ExprId.from(nd.b.as(Int)), fv_e)
+    guard = wrapping { guard + 1 }
+}
+```
+
+```taut ignore
+// AFTER (idiomatic Taut: reusable domain method, named record, for-range, ??, typed view, 1 stmt/line)
+record TelescopeBinder {
+    fv        FVarId
+    fvar_expr ExprId
+    name      NameId
+    ty        ExprId
+    info      BinderInfo
+}
+
+impl KernelState {
+    pub pure fn peel_forall_telescope(inout self, start ExprId, limit int = 64) (List[TelescopeBinder], ExprId) {
+        var binders List[TelescopeBinder] = []
+        var cur = start
+        for _ in 0..limit {
+            cur = self.whnf(cur) ?? cur
+            let fa = self.exprs.as_forall(cur) ?? break
+            let fv = self.lctx.push_decl(fa.domain)
+            let fvar_expr = self.exprs.mk_fvar(fv)
+            binders.push(TelescopeBinder {
+                fv,
+                fvar_expr,
+                name = fa.name,
+                ty = fa.domain,
+                info = fa.info,
+            })
+            cur = self.exprs.instantiate1(fa.body, fvar_expr)
+        }
+        (binders, cur)
+    }
+}
+```
+
+### 10.3 Parallel Multi-Repo Refactoring Protocol for Subagents
+
+When executing an ecosystem-wide cleanup pass across multiple repositories in parallel:
+1. **Isolated worktree per repo**: Never touch `main` directly; cut one clean refactor branch per repository (`refactor/idiomatic-r01-r12`).
+2. **Preserve behavior, public API stability (`D-70`), proof coverage (100%), and hot-path performance**: Refactor internal implementations and domain helpers without regressing frozen `std/` APIs, verifier proof counts, or hot-path microbenchmarks (especially arena/allocator/codegen hot loops).
+3. **Two-pass order**:
+   - **Pass 1 (Structural)**: Introduce typed views/accessors (`R05`), replace parallel lists/giant tuples/sentinels (`R06`), deduplicate 3+ copy-pasted loops (`R07`), remove trivial `*_inner` wrappers (`R08`), and clean up milestone filenames / God Records (`R10`).
+   - **Pass 2 (Syntactic & Layout)**: Convert bounded/indexed loops to `for` & strip cargo-cult `wrapping { i + 1 }` (`R01`), simplify `match` fallbacks to `??`/`?` (`R02`), expand inline control-flow `if` (`R03`), eliminate `;` statement packing (`R04`), modernize byte literals/`.is_empty()`/`f"..."` (`R09`), normalize lowercase primitives (`R11`), and flatten deep pyramids & obsolete `@allow`s (`R12`).
+4. **Mandatory exit gate**: Every refactored repository MUST pass `taut fmt --check`, `lint_style --strict --deny-warnings`, full `taut check` (zero proof-coverage regression), `verify-proofs`, and full `taut test` before PR submission.
