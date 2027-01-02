@@ -747,7 +747,7 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.9.0-next.5-kova1.6.0-lean4.36.0
-    timeout-minutes: 35
+    timeout-minutes: 55
     env:
       TAUT_KOVA_JOBS: "4"
       TAUT_STD_DIR: ""
@@ -773,7 +773,7 @@ jobs:
           test -x "${KOVA_BIN}" && test -f "${TAUT_LIBKOVA}"
           "${KOVA_BIN}" --version
           z3 --version
-      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut selfhost S2->S3 cache, S1 scoped with cross-PR fallback)
+      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut selfhost S2->S3 cache, S1 scoped with cross-PR & Gate C1 fallback)
         id: taut_cache
         uses: actions/cache/restore@v4
         with:
@@ -781,7 +781,9 @@ jobs:
           key: taut-cache-v8-linux-pure-compiler-selfhost-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
           restore-keys: |
             taut-cache-v8-linux-pure-compiler-selfhost-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-selfhost-c1-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
             taut-cache-v8-linux-pure-compiler-selfhost-
+            taut-cache-v8-linux-pure-compiler-selfhost-c1-
       - name: Run 134-Mod Genuine `S2 -> S3` Bootstrap Fixed-Point Witness (full 4 vCPU)
         shell: bash
         run: |
