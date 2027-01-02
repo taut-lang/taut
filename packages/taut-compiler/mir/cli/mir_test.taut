@@ -4526,6 +4526,15 @@ pub fn main() int {
         Ok(tgt) => { if tgt != "data.bin" { return 28 } }
         Err(_) => { return 29 }
     }
+    // Regression: readlink error paths must return immortal headered `empty_str_blob + 16`
+    // so `__mir_text_rc_inc` / `__mir_text_rc_dec` never write to `.rodata`.
+    let rl_dir = fs.readlink(root)
+    let rl_dir_copy = rl_dir
+    if rl_dir.is_ok() || rl_dir_copy.is_ok() { return 63 }
+    match fs.readlink(root ++ "/nonexistent_symlink_probe") {
+        Ok(_) => { return 64 }
+        Err(e) => { if e.kind != fs.ERR_ENOENT { return 65 } }
+    }
     let lst = match fs.fstatat(dfd, "link.bin", fs.AT_SYMLINK_NOFOLLOW) {
         Ok(s) => s
         Err(_) => { return 30 }

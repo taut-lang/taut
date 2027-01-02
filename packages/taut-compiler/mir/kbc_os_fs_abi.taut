@@ -642,7 +642,7 @@ pure fn build_os_readlinkat(rt KbcRtSyms, os_rt KbcOsSyms, is_wasi bool) KbcFnBu
     if is_wasi {
         let e38 = fb.const_int(K_TY_I64, 38)
         discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, 2, e38, MK_A0_A1_VID)
-        let emp = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, os_rt.empty_str_blob, 0, 0, MK_RAW)
+        let emp = mir_txt_emit_rodata_str_ptr(fb, os_rt.empty_str_blob)
         fb.emit_ret([emp])
         return fb
     }
@@ -661,7 +661,7 @@ pure fn build_os_readlinkat(rt KbcRtSyms, os_rt KbcOsSyms, is_wasi bool) KbcFnBu
     let ev = emit_os_load_errno(fb, os_rt.errno_ptr_idx, false)
     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, 2, ev, MK_A0_A1_VID)
     discard fb.emit_call(rt.text_rc_dec_idx, K_TY_VOID, [buf])
-    let emp = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, os_rt.empty_str_blob, 0, 0, MK_RAW)
+    let emp = mir_txt_emit_rodata_str_ptr(fb, os_rt.empty_str_blob)
     fb.emit_ret([emp])
 
     fb.switch_to(bb_ok)
