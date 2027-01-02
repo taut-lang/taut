@@ -1,0 +1,371 @@
+// packages/taut-compiler/driver/smt_fallback.taut
+// Stage-3 L1 Z3 SMT Batch Runner & Fail-Closed Ensures Fallback Verifier.
+// Batches SMT-LIB2 queries through deterministic `z3 -smt2` invocations (`--z3-rlimit`,
+// `TAUT_SMT_SEED`) with strict fail-closed parsing (`unsat`/`sat`/`unknown`) and zero
+// overhead when L0 already discharged all clauses.
+
+import std.os.env
+import std.os.fs
+import std.os.process
+import std.text
+import taut_compiler.loader
+import taut_compiler.syntax
+import taut_verify_pure as tv
+
+pub const DEFAULT_SMT_RLIMIT int = 1000000
+pub const DEFAULT_SMT_SEED int = 42
+pub const SMT_BATCH_SIZE int = 32
+
+pub record SmtQueryInput {
+    pub query       Text
+    pub uses_tdiv   bool
+    pub uses_bitops bool
+    pub query_vars  List[Text]
+}
+
+pub record SmtQueryVerdict {
+    pub status         Text
+    pub counterexample Text
+}
+
+pub record SmtZ3BatchRunner {}
+
+impl SmtZ3BatchRunner {
+    pub fn resolve_z3_bin() Text
+        ensures result.len() >= 1
+    {
+        let env_z3 = (env.Env.get("TAUT_Z3_BIN") ?? "").trim()
+        if env_z3.len() > 0 {
+            return env_z3
+        }
+        if fs.is_file("/opt/homebrew/bin/z3") {
+            return "/opt/homebrew/bin/z3"
+        }
+        if fs.is_file("/usr/local/bin/z3") {
+            return "/usr/local/bin/z3"
+        }
+        if fs.is_file("/usr/bin/z3") {
+            return "/usr/bin/z3"
+        }
+        "z3"
+    }
+
+    pub fn resolve_seed() int
+        ensures result >= 0
+    {
+        let raw = (env.Env.get("TAUT_SMT_SEED") ?? "").trim()
+        var out int = DEFAULT_SMT_SEED
+        if !raw.is_empty() {
+            match raw.parse_int() {
+                Ok(n) => if n >= 0 { out = n }
+                Err(_) => {}
+            }
+        }
+        if out >= 0 { out } else { DEFAULT_SMT_SEED }
+    }
+
+    pub pure fn effective_rlimit(opt_rlimit int) int
+        ensures result >= 1
+    {
+        if opt_rlimit > 0 { opt_rlimit } else { DEFAULT_SMT_RLIMIT }
+    }
+
+    pure fn strip_echo_quotes(s Text) Text {
+        let t = s.trim()
+        if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") {
+            let end_i = t.len() - 1
+            t[1..end_i]
+        } else {
+            t
+        }
+    }
+
+    pure fn emit_script_header(b text.TextBuilder, need_tdiv bool, rlimit int, seed int) {
+        b.push_line("(set-option :print-success false)")
+        b.push("(set-option :smt.random_seed ")
+        b.push_int(seed)
+        b.push_line(")")
+        b.push_line("(set-option :timeout 5000)")
+        b.push("(set-option :rlimit ")
+        b.push_int(rlimit)
+        b.push_line(")")
+        if need_tdiv {
+            b.push_line(
+                "(define-fun taut_tdiv ((a Int) (b Int)) Int (ite (= b 0) 0 (ite (>= a 0) (div a b) (- (div (- a) b)))))"
+            )
+            b.push_line(
+                "(define-fun taut_tmod ((a Int) (b Int)) Int (ite (= b 0) 0 (- a (* (taut_tdiv a b) b))))"
+            )
+        }
+    }
+
+    pure fn build_batch_script(
+        items List[SmtQueryInput],
+        start_idx int,
+        end_idx int,
+        need_tdiv bool,
+        rlimit int,
+        seed int
+    ) Text {
+        let b = text.TextBuilder.new()
+        SmtZ3BatchRunner.emit_script_header(b, need_tdiv, rlimit, seed)
+        var i = if start_idx >= 0 { start_idx } else { 0 }
+        while i < end_idx && i < items.len()
+            invariant i >= 0
+        {
+            b.push_line("(push 1)")
+            b.push("(echo \"TAUT_Q_")
+            b.push_int(i)
+            b.push_line("\")")
+            b.push(items[i].query)
+            if !items[i].query.ends_with("\n") {
+                b.push_line("")
+            }
+            b.push_line("(check-sat)")
+            b.push_line("(pop 1)")
+            i = i + 1
+        }
+        b.finish()
+    }
+
+    pure fn parse_batch_stdout(stdout Text, start_idx int, count int) List[Text]
+        ensures count >= 0 => result.len() == count
+    {
+        let n = if count > 0 { count } else { 0 }
+        var out List[Text] = []
+        var k = 0
+        while k < n
+            invariant k >= 0 && k <= n && out.len() == k
+        {
+            out.push("unknown")
+            k = k + 1
+        }
+        if n == 0 || stdout.is_empty() {
+            return out
+        }
+        let lines = stdout.split("\n")
+        var cur_slot = -1
+        var slot_done = false
+        var li = 0
+        while li < lines.len()
+            invariant li >= 0 && out.len() == n
+        {
+            let ln = SmtZ3BatchRunner.strip_echo_quotes(lines[li])
+            if ln.starts_with("TAUT_Q_") && ln.len() >= 7 {
+                let tail = ln[7..ln.len()]
+                cur_slot = -1
+                slot_done = false
+                match tail.parse_int() {
+                    Ok(idx) => {
+                        if start_idx >= 0 && idx >= start_idx {
+                            let rel = idx - start_idx
+                            if rel >= 0 && rel < n {
+                                cur_slot = rel
+                            }
+                        }
+                    }
+                    Err(_) => {}
+                }
+            } else if cur_slot >= 0 && cur_slot < n && !slot_done && !ln.is_empty() {
+                if ln.match("unsat" | "sat" | "unknown") {
+                    out[cur_slot] = ln
+                    slot_done = true
+                } else if ln.starts_with("(error") {
+                    out[cur_slot] = "unknown"
+                    slot_done = true
+                }
+            }
+            li = li + 1
+        }
+        out
+    }
+
+    pure fn flatten_model_text(raw Text) Text {
+        let lines = raw.split("\n")
+        let b = text.TextBuilder.new()
+        var started = false
+        for i in 0..lines.len() {
+            let ln = lines[i].trim()
+            if !ln.is_empty() && !ln.match("sat" | "unsat" | "unknown") && !ln.starts_with("(error") {
+                if started { b.push(" ") }
+                b.push(ln)
+                started = true
+            }
+        }
+        b.finish()
+    }
+
+    fn fetch_counterexample(
+        z3_bin Text,
+        item SmtQueryInput,
+        rlimit int,
+        seed int
+    ) Text
+        ensures item.query.len() == 0 => result.len() == 0
+    {
+        if item.query.len() == 0 || item.query_vars.len() == 0 {
+            return ""
+        }
+        let b = text.TextBuilder.new()
+        SmtZ3BatchRunner.emit_script_header(b, item.uses_tdiv, rlimit, seed)
+        b.push(item.query)
+        if !item.query.ends_with("\n") {
+            b.push_line("")
+        }
+        b.push_line("(check-sat)")
+        b.push("(get-value (")
+        for vi in 0..item.query_vars.len() {
+            if vi > 0 { b.push(" ") }
+            b.push(item.query_vars[vi])
+        }
+        b.push_line("))")
+        let tmp_dir = match make_unique_temp_dir("tautc_smt_cex") {
+            Ok(d) => d
+            // @allow(silent_err_swallow: counterexample extraction is best-effort after sat verdict)
+            Err(_) => { return "" }
+        }
+        let sp = loader.PathUtil.join(tmp_dir, "cex.smt2")
+        if fs.write(sp, b.finish()).is_err() {
+            remove_temp_dir_best_effort(tmp_dir)
+            return ""
+        }
+        let res = process.Process.spawn_capture(z3_bin, ["-smt2", sp])
+        remove_temp_dir_best_effort(tmp_dir)
+        if !res.is_ok() {
+            return ""
+        }
+        SmtZ3BatchRunner.flatten_model_text(res.stdout)
+    }
+
+    /// Runs `items` through batched deterministic `z3 -smt2` invocations, returning one
+    /// fail-closed `SmtQueryVerdict` per input item (preserving exact 1:1 index alignment).
+    pub fn run_queries(
+        items List[SmtQueryInput],
+        rlimit int,
+        want_models bool
+    ) List[SmtQueryVerdict]
+        ensures result.len() == items.len()
+    {
+        var out List[SmtQueryVerdict] = []
+        var k = 0
+        while k < items.len()
+            invariant k >= 0 && k <= items.len() && out.len() == k
+        {
+            out.push(SmtQueryVerdict { status = "unknown", counterexample = "" })
+            k = k + 1
+        }
+        if items.len() == 0 {
+            return out
+        }
+        let z3_bin = SmtZ3BatchRunner.resolve_z3_bin()
+        let seed = SmtZ3BatchRunner.resolve_seed()
+        let eff_rlimit = SmtZ3BatchRunner.effective_rlimit(rlimit)
+        let tmp_dir = match make_unique_temp_dir("tautc_smt_batch") {
+            Ok(d) => d
+            // @allow(silent_err_swallow: fail-closed unknown verdicts when temp dir cannot be created)
+            Err(_) => { return out }
+        }
+        var batch_idx = 0
+        var start = 0
+        while start < items.len()
+            invariant start >= 0 && start <= items.len() && out.len() == items.len()
+            decreases items.len() - start
+        {
+            let rem = items.len() - start
+            let cnt = if rem > SMT_BATCH_SIZE { SMT_BATCH_SIZE } else { rem }
+            let end_idx = start + cnt
+            var need_tdiv = false
+            var j = if start >= 0 { start } else { 0 }
+            while j < end_idx && j < items.len()
+                invariant j >= 0 && out.len() == items.len()
+            {
+                if j >= 0 && j < items.len() && items[j].uses_tdiv { need_tdiv = true }
+                j = j + 1
+            }
+            let script = SmtZ3BatchRunner.build_batch_script(items, start, end_idx, need_tdiv, eff_rlimit, seed)
+            let sp = loader.PathUtil.join(tmp_dir, "batch_" ++ text.from_int(batch_idx) ++ ".smt2")
+            if fs.write(sp, script).is_ok() {
+                let res = process.Process.spawn_capture(z3_bin, ["-smt2", sp])
+                let parsed = SmtZ3BatchRunner.parse_batch_stdout(res.stdout, start, cnt)
+                var pi = 0
+                while pi < cnt && pi < parsed.len()
+                    invariant pi >= 0 && out.len() == items.len()
+                {
+                    let gi = d_add(start, pi)
+                    if gi >= 0 && gi < out.len() && gi < items.len() {
+                        let st = parsed[pi]
+                        let cex = if want_models && st == "sat" {
+                            SmtZ3BatchRunner.fetch_counterexample(z3_bin, items[gi], eff_rlimit, seed)
+                        } else {
+                            ""
+                        }
+                        out[gi] = SmtQueryVerdict { status = st, counterexample = cex }
+                    }
+                    pi = pi + 1
+                }
+            }
+            start = end_idx
+            batch_idx = d_inc(batch_idx)
+        }
+        remove_temp_dir_best_effort(tmp_dir)
+        out
+    }
+}
+
+pub record SmtFallbackVerifier {}
+
+impl SmtFallbackVerifier {
+    pub pure fn target_is_freestanding(triple Text) bool
+        ensures triple.len() == 0 => !result
+    {
+        if triple.len() == 0 {
+            return false
+        }
+        triple.contains("freestanding") || triple.contains("-none")
+    }
+
+    pub pure fn is_no_runtime_target(opts CompileOptions) bool
+        ensures opts.no_runtime => result
+    {
+        if opts.no_runtime {
+            return true
+        }
+        SmtFallbackVerifier.target_is_freestanding(opts.target_override)
+    }
+
+    /// Discharges L0-`Unsupported` pure-function `ensures` obligations via Stage-3 L1 Z3 SMT.
+    /// Zero process spawns when `rep.ok` or `rep.clauses_unsupported == 0`.
+    pub fn discharge_report(
+        parsed syntax.ParseOutput,
+        rep tv.VerifyReport,
+        opts CompileOptions
+    ) tv.VerifyReport
+        ensures rep.ok => result.ok
+    {
+        if rep.ok || rep.clauses_unsupported <= 0 || rep.clauses_refuted > 0 {
+            return rep
+        }
+        let obls = tv.SmtEnsuresBuilder.collect_unsupported_ensures(parsed, rep)
+        if obls.len() == 0 {
+            return rep
+        }
+        var inputs List[SmtQueryInput] = []
+        for i in 0..obls.len() {
+            let ob = obls[i]
+            inputs.push(SmtQueryInput {
+                    query = ob.smt_query
+                    uses_tdiv = ob.uses_tdiv
+                    uses_bitops = ob.uses_bitops
+                    query_vars = []
+            })
+        }
+        let z3_lease = VerifyWatchdogRunner.acquire_z3_slot(opts)
+        let res = SmtZ3BatchRunner.run_queries(inputs, opts.z3_rlimit, false)
+        VerifyWatchdogRunner.release_z3_slot(z3_lease)
+        var verdicts List[Text] = []
+        for vi in 0..res.len() {
+            verdicts.push(res[vi].status)
+        }
+        tv.SmtEnsuresBuilder.apply_smt_results_to_report(rep, obls, verdicts)
+    }
+}

@@ -57,18 +57,51 @@ pure fn lb_detect_eq_disj(arena syntax.AstArena, eid syntax.ExprId, depth int) O
     }
 }
 
-pure fn lb_build_rcases_pattern(n int) Text {
+record LbEqDisjHyp {
+    hyp_name Text
+    cnt      int
+}
+
+pure fn lb_build_rcases_pattern_named(n int, hname Text) Text {
     if n <= 1 {
-        return "_heq"
+        return hname
     }
-    var cur = "_heq"
+    var cur = hname
     var i = 1
     while i < n {
         // @allow(loop_text_concat: nested rcases disjunction pattern over bounded case count)
-        cur = "(" ++ cur ++ " | _heq)"
+        cur = "(" ++ cur ++ " | " ++ hname ++ ")"
         i = v_inc(i)
     }
     cur
+}
+
+pure fn lb_build_rcases_pattern(n int) Text {
+    lb_build_rcases_pattern_named(n, "_heq")
+}
+
+pure fn lb_emit_bool_prop_repeat(
+    inout b text.TextBuilder,
+    prefix Text,
+    callees List[Text],
+    self_key Text
+) {
+    b.push(prefix)
+    b.push("repeat' (first | rfl | omega | decide | split | (rename_i _heq; split at _heq) | contradiction | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [")
+    b.push(LB_BOOL_PROP_SIMP)
+    b.push("]) | simp only [")
+    b.push(LB_BOOL_PROP_SIMP)
+    b.push("] at *")
+    var ci = 0
+    while ci < callees.len() {
+        if callees[ci] != self_key {
+            b.push(" | dsimp only [")
+            b.push(lb_sanitize_ident(callees[ci]))
+            b.push("] at *")
+        }
+        ci = v_inc(ci)
+    }
+    b.push_line(" | intro _h | trivial)")
 }
 
 /// Extracts `pack_bits` fields from a function body (if the body is a single `pack_bits` expr
@@ -753,38 +786,30 @@ pure fn lb_synth_pure_tactic(
         pi = v_inc(pi)
     }
 
-    // Pattern 2: Finite equality-disjunction `requires` (`rcases h_req_k with ...`)
+    let used_consts = lb_collect_used_consts(ctx, body_lean, ens_lean)
+
+    // Pattern 2: Finite equality-disjunction `requires` & param `where` refinements (`rcases h_req_k / h_ref_p`)
+    // Splits ALL distinct-variable disjunctive hypotheses up to a clean 64-branch product cap,
+    // and closes Bool/Prop equality (`==` vs `decide`) goals via `LB_BOOL_PROP_SIMP` + `omega`.
+    var disj_hyps List[LbEqDisjHyp] = []
+    var disj_vars List[Text] = []
+    var disj_prod = 1
     var ri = 0
-    while ri < ent.req_clauses.len() {
+    while ri < ent.req_clauses.len() && disj_hyps.len() < 4 {
         match lb_detect_eq_disj(arena, ent.req_clauses[ri], 0) {
-            Some((_, cnt)) => {
-                if cnt >= 2 && cnt <= 16 {
-                    let b = text.TextBuilder.new()
-                    b.push("  dsimp only [")
-                    b.push(fn_san)
-                    var ci = 0
-                    while ci < callees.len() {
-                        b.push(", ")
-                        b.push(lb_sanitize_ident(callees[ci]))
-                        ci = v_inc(ci)
-                    }
-                    b.push_line("]")
-                    b.push("  rcases h_req_")
-                    b.push_int(ri)
-                    b.push(" with ")
-                    b.push(lb_build_rcases_pattern(cnt))
-                    b.push_line(" <;> subst _heq <;> repeat (first | omega | split | decide)")
-                    return b.finish()
+            Some((vname, cnt)) => {
+                if cnt >= 2 && cnt <= 16 && !lb_list_contains(disj_vars, vname) && disj_prod <= 64 / cnt {
+                    disj_hyps.push(LbEqDisjHyp { hyp_name = "h_req_" ++ text.from_int(ri), cnt = cnt })
+                    disj_vars.push(vname)
+                    disj_prod = disj_prod * cnt
                 }
             }
             None => {}
         }
         ri = v_inc(ri)
     }
-
-    // Also check param `where` refinement for finite equality-disjunction (e.g., `SpecPow2Align`)
     var pwi = 0
-    while pwi < d.params.len() {
+    while pwi < d.params.len() && disj_hyps.len() < 4 {
         let p = d.params[pwi]
         var ref_eid = p.where_expr
         if !ref_eid.is_some() {
@@ -796,30 +821,70 @@ pure fn lb_synth_pure_tactic(
         }
         if ref_eid.is_some() {
             match lb_detect_eq_disj(arena, ref_eid, 0) {
-                Some((_, cnt)) => {
-                    if cnt >= 2 && cnt <= 16 {
-                        let b = text.TextBuilder.new()
-                        b.push("  dsimp only [")
-                        b.push(fn_san)
-                        var ci = 0
-                        while ci < callees.len() {
-                            b.push(", ")
-                            b.push(lb_sanitize_ident(callees[ci]))
-                            ci = v_inc(ci)
-                        }
-                        b.push_line("]")
-                        b.push("  rcases h_ref_")
-                        b.push(lb_sanitize_ident_raw(p.name))
-                        b.push(" with ")
-                        b.push(lb_build_rcases_pattern(cnt))
-                        b.push_line(" <;> subst _heq <;> repeat (first | omega | split | decide)")
-                        return b.finish()
+                Some((vname, cnt)) => {
+                    let eff_v = if vname == "self" { p.name } else { vname }
+                    if cnt >= 2 && cnt <= 16 && !lb_list_contains(disj_vars, eff_v) && disj_prod <= 64 / cnt {
+                        disj_hyps.push(LbEqDisjHyp {
+                                hyp_name = "h_ref_" ++ lb_sanitize_ident_raw(p.name)
+                                cnt = cnt
+                        })
+                        disj_vars.push(eff_v)
+                        disj_prod = disj_prod * cnt
                     }
                 }
                 None => {}
             }
         }
         pwi = v_inc(pwi)
+    }
+    if disj_hyps.len() > 0 {
+        let b = text.TextBuilder.new()
+        b.push("  dsimp only [")
+        b.push(fn_san)
+        var ci = 0
+        while ci < callees.len() {
+            b.push(", ")
+            b.push(lb_sanitize_ident(callees[ci]))
+            ci = v_inc(ci)
+        }
+        var rii_d = 0
+        while rii_d < rec_invs.len() {
+            b.push(", ")
+            b.push(rec_invs[rii_d])
+            rii_d = v_inc(rii_d)
+        }
+        var uci_d = 0
+        while uci_d < used_consts.len() {
+            b.push(", ")
+            b.push(used_consts[uci_d])
+            uci_d = v_inc(uci_d)
+        }
+        b.push_line("] at *")
+        var di = 0
+        while di < disj_hyps.len() {
+            let dh = disj_hyps[di]
+            let hvar = "_heq_" ++ text.from_int(di)
+            let pat = lb_build_rcases_pattern_named(dh.cnt, hvar)
+            if di == 0 {
+                b.push("  rcases ")
+                b.push(dh.hyp_name)
+                b.push(" with ")
+                b.push(pat)
+                b.push(" <;> subst ")
+                b.push_line(hvar)
+            } else {
+                b.push("  all_goals (rcases ")
+                b.push(dh.hyp_name)
+                b.push(" with ")
+                b.push(pat)
+                b.push(" <;> subst ")
+                b.push(hvar)
+                b.push_line(")")
+            }
+            di = v_inc(di)
+        }
+        lb_emit_bool_prop_repeat(b, "  all_goals ", callees, ent.key)
+        return b.finish()
     }
 
     // Pattern 3: Record constructor return (`FrameOptimalityCert_unknown`, etc.)
@@ -851,7 +916,6 @@ pure fn lb_synth_pure_tactic(
     }
 
     // Pattern 5: General pure solver (dsimp + rec_invs + consts + enum splits + bitwise hints + repeat omega/split/simp)
-    let used_consts = lb_collect_used_consts(ctx, body_lean, ens_lean)
     let b = text.TextBuilder.new()
     b.push("  dsimp only [")
     b.push(fn_san)
@@ -894,40 +958,12 @@ pure fn lb_synth_pure_tactic(
             efi = v_inc(efi)
         }
         b.push_line("")
-        b.push("  all_goals repeat' (first | rfl | omega | decide | split | (rename_i _heq; split at _heq) | contradiction | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [")
-        b.push(LB_BOOL_PROP_SIMP)
-        b.push("]) | simp only [")
-        b.push(LB_BOOL_PROP_SIMP)
-        b.push("] at *")
-        var ce = 0
-        while ce < callees.len() {
-            if callees[ce] != ent.key {
-                b.push(" | dsimp only [")
-                b.push(lb_sanitize_ident(callees[ce]))
-                b.push("] at *")
-            }
-            ce = v_inc(ce)
-        }
-        b.push_line(" | intro _h | trivial)")
+        lb_emit_bool_prop_repeat(b, "  all_goals ", callees, ent.key)
         return b.finish()
     }
     if body_lean.contains("bytesRead") || body_lean.contains("bytesWrite") || ens_lean.contains("bytesRead") {
         b.push_line("  try simp only [bytesWriteU16Le_length, bytesWriteU32Le_length, bytesWriteU64Le_length, bytesLen_writeU16Le, bytesLen_writeU32Le, bytesLen_writeU64Le, bytesReadU16Le_write_same_bounded, bytesReadU32Le_write_same_bounded, bytesReadU64Le_write_same_bounded, bytesReadU16Le_write_same_mask, bytesReadU32Le_write_same_mask, bytesReadU16Le_writeU16Le_disjoint, bytesReadU32Le_writeU32Le_disjoint, bytesReadU64Le_writeU64Le_disjoint] at *")
     }
-    b.push("  repeat' (first | rfl | omega | decide | split | (rename_i _heq; split at _heq) | contradiction | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [")
-    b.push(LB_BOOL_PROP_SIMP)
-    b.push("]) | simp only [")
-    b.push(LB_BOOL_PROP_SIMP)
-    b.push("] at *")
-    var cj = 0
-    while cj < callees.len() {
-        if callees[cj] != ent.key {
-            b.push(" | dsimp only [")
-            b.push(lb_sanitize_ident(callees[cj]))
-            b.push("] at *")
-        }
-        cj = v_inc(cj)
-    }
-    b.push_line(" | intro _h | trivial)")
+    lb_emit_bool_prop_repeat(b, "  ", callees, ent.key)
     b.finish()
 }

@@ -1,0 +1,748 @@
+// packages/taut-compiler/verify/smt_lib_encode.taut
+// Pure-Taut SMT-LIB2 Encoder for L1 Z3 Verification Fallback & `@verify.unique_result` Audits.
+// Zero OS/process/Z3 I/O dependencies (`H25` self-hostable), zero `_ =>` closed-enum wildcards (`H22`),
+// fail-closed (`None` on any unsupported AST construct, never silently weakens premises or goals).
+
+import std.text
+import taut_compiler.syntax
+
+/// Encoding mode for SMT-LIB2 synthesis:
+/// - `SmtModeInt`: exact unbounded mathematical `Int` + `Bool` (LIA/NIA, used for `@verify.unique_result` & integer specs)
+/// - `SmtModeBv64`: native 64-bit `(_ BitVec 64)` + `Bool` (`QF_BV`, fast bitblasting for bitwise & fixed-width kernels)
+@ffi.repr(u8)
+@derive(Eq, EnumName)
+pub enum SmtMode {
+    SmtModeInt  = 0
+    SmtModeBv64 = 1
+}
+
+/// Scalar SMT sort classification for parameters, constants, and return types.
+@ffi.repr(u8)
+@derive(Eq, EnumName)
+pub enum SmtValSort {
+    SmtSortInt     = 0
+    SmtSortBool    = 1
+    SmtSortUnit    = 2
+    SmtSortUnsup   = 3
+    SmtSortIntList = 4
+}
+
+/// Resolved scalar width & signedness metadata for SMT range/comparison precision.
+pub record SmtScalarInfo {
+    pub sort        SmtValSort
+    pub is_unsigned bool
+    pub bit_width   int
+    pub type_name   Text
+    pub enum_idx    int
+    pub alias_where syntax.ExprId
+}
+
+impl SmtScalarInfo {
+    pub pure fn unsup() SmtScalarInfo {
+        SmtScalarInfo {
+            sort = SmtValSort.SmtSortUnsup
+            is_unsigned = false
+            bit_width = 0
+            type_name = ""
+            enum_idx = -1
+            alias_where = syntax.ExprId.none()
+        }
+    }
+
+    pub pure fn unit_ty() SmtScalarInfo {
+        SmtScalarInfo {
+            sort = SmtValSort.SmtSortUnit
+            is_unsigned = false
+            bit_width = 0
+            type_name = "Unit"
+            enum_idx = -1
+            alias_where = syntax.ExprId.none()
+        }
+    }
+
+    pub pure fn bool_ty() SmtScalarInfo {
+        SmtScalarInfo {
+            sort = SmtValSort.SmtSortBool
+            is_unsigned = false
+            bit_width = 1
+            type_name = "Bool"
+            enum_idx = -1
+            alias_where = syntax.ExprId.none()
+        }
+    }
+
+    pub pure fn smt_sort_str(self, mode SmtMode) Text {
+        match self.sort {
+            SmtValSort.SmtSortBool => "Bool"
+            SmtValSort.SmtSortInt => match mode {
+                SmtMode.SmtModeInt => "Int"
+                SmtMode.SmtModeBv64 => "(_ BitVec 64)"
+            }
+            SmtValSort.SmtSortIntList => "(Array Int Int)"
+            SmtValSort.SmtSortUnit | SmtValSort.SmtSortUnsup => "Int"
+        }
+    }
+}
+
+/// Pre-indexed unit enum definition (`@ffi.repr` or unit-only enum) for SMT encoding.
+pub record SmtEnumDef {
+    pub name          Text
+    pub variant_names List[Text]
+    pub variant_vals  List[int]
+}
+
+/// Pre-indexed type alias or nominal `type` definition for SMT type unwrapping.
+pub record SmtAliasDef {
+    pub name       Text
+    pub base_ty    syntax.TypeId
+    pub where_expr syntax.ExprId
+}
+
+/// Pre-indexed pure helper function for transitive `(define-fun ...)` emission.
+pub record SmtHelperFn {
+    pub key         Text
+    pub short_name  Text
+    pub owner_type  Text
+    pub decl_id     syntax.DeclId
+    pub is_opaque   bool
+    pub has_body    bool
+}
+
+/// Pre-indexed module constant (supporting both signed `int` and full 64-bit hex `u64` literals).
+pub record SmtConstDef {
+    pub name        Text
+    pub expr        syntax.ExprId
+    pub is_unsigned bool
+    pub bit_width   int
+    pub has_int_val bool
+    pub int_val     int
+    pub bv64_hex    Text
+}
+
+/// Immutable program-wide symbol & type index built once per `ParseOutput`.
+pub record SmtProgIndex {
+    pub enums    List[SmtEnumDef]
+    pub aliases  List[SmtAliasDef]
+    pub consts   List[SmtConstDef]
+    pub helpers  List[SmtHelperFn]
+    pub enum_idx StrIndex
+    pub alias_idx StrIndex
+    pub const_idx StrIndex
+    pub fn_idx    StrIndex
+}
+
+/// Local expression-encoding environment for one function/query.
+pub record SmtEncEnv {
+    pub mode            SmtMode
+    pub var_names       List[Text]
+    pub var_smt         List[Text]
+    pub var_sorts       List[SmtValSort]
+    pub var_unsigned    List[bool]
+    pub owner_type      Text
+    pub self_var        Text
+    pub result_smt      Text
+    pub result_sort     SmtValSort
+    pub result_unsigned bool
+    pub active_helpers  List[Text]
+    pub uses_bitops     bool
+    pub uses_tdiv       bool
+    pub has_narrow_int  bool
+}
+
+impl SmtEncEnv {
+    pub pure fn new(mode SmtMode) SmtEncEnv {
+        SmtEncEnv {
+            mode = mode
+            var_names = []
+            var_smt = []
+            var_sorts = []
+            var_unsigned = []
+            owner_type = ""
+            self_var = ""
+            result_smt = ""
+            result_sort = SmtValSort.SmtSortUnsup
+            result_unsigned = false
+            active_helpers = []
+            uses_bitops = false
+            uses_tdiv = false
+            has_narrow_int = false
+        }
+    }
+
+    pure fn bind(inout self, name Text, smt_nm Text, sort SmtValSort, is_uns bool) {
+        var i = 0
+        while i < self.var_names.len() && i < self.var_smt.len() && i < self.var_sorts.len() && i < self.var_unsigned.len() {
+            if self.var_names[i] == name {
+                self.var_smt[i] = smt_nm
+                self.var_sorts[i] = sort
+                self.var_unsigned[i] = is_uns
+                return
+            }
+            i = v_inc(i)
+        }
+        self.var_names.push(name)
+        self.var_smt.push(smt_nm)
+        self.var_sorts.push(sort)
+        self.var_unsigned.push(is_uns)
+    }
+
+    pure fn lookup_idx(self, name Text) int {
+        var i = self.var_names.len()
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.var_names[idx] == name {
+                return idx
+            }
+            i = idx
+        }
+        -1
+    }
+}
+
+/// Sanitizes an arbitrary Taut identifier into a collision-free SMT-LIB2 symbol.
+pure fn smt_sanitize_sym(prefix Text, raw Text) Text {
+    let b = text.TextBuilder.new()
+    b.push(prefix)
+    var i = 0
+    while i < raw.len() {
+        let ch = raw.byte_at(i)
+        let is_alnum = (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z')
+            || (ch >= b'0' && ch <= b'9') || ch == b'_'
+        if is_alnum {
+            b.push_byte(ch)
+        } else {
+            b.push_byte(b'_')
+        }
+        i = v_inc(i)
+    }
+    b.finish()
+}
+
+/// Formats a signed 64-bit integer as an SMT-LIB2 `Int` literal (`(- 5)` for negatives).
+pure fn smt_int_lit_str(v int) Text {
+    if v >= 0 {
+        return text.from_int(v)
+    }
+    if v == VERIFY_I64_MIN {
+        return "(- 9223372036854775808)"
+    }
+    "(- " ++ text.from_int(wrapping { 0 - v }) ++ ")"
+}
+
+pure fn smt_hex_nibble(n int) u8 {
+    let d = n & 15
+    if d < 10 { (48 + d).wrapping_as(u8) } else { (87 + d).wrapping_as(u8) }
+}
+
+/// Formats any signed 64-bit `int` as exact 16-digit SMT-LIB2 `#x...` 64-bit two's-complement bitvector.
+pure fn smt_i64_to_bv64_hex(v int) Text {
+    let b = text.TextBuilder.new()
+    b.push("#x")
+    var nib_i = 0
+    while nib_i < 16 {
+        let shift = (15 - nib_i) * 4
+        let nib = (v >> shift) & 15
+        b.push_byte(smt_hex_nibble(nib))
+        nib_i = v_inc(nib_i)
+    }
+    b.finish()
+}
+
+/// Strips numeric type suffixes (`u8`..`usize`, `i8`..`isize`, `UInt64`, etc.) and `_` separators.
+pure fn smt_strip_int_lit_core(raw Text) Text {
+    var end = raw.len()
+    let suffixes = [
+        "usize", "isize", "u64", "u32", "u16", "u8", "i64", "i32", "i16", "i8",
+        "USize", "ISize", "UInt64", "UInt32", "UInt16", "UInt8", "Int64", "Int32", "Int16", "Int8", "Int"
+    ]
+    var si = 0
+    while si < suffixes.len() {
+        let sf = suffixes[si]
+        if raw.ends_with(sf) && raw.len() > sf.len() {
+            end = raw.len() - sf.len()
+            break
+        }
+        si = v_inc(si)
+    }
+    let b = text.TextBuilder.new()
+    var i = 0
+    while i < end {
+        let ch = raw.byte_at(i)
+        if ch != b'_' {
+            b.push_byte(ch)
+        }
+        i = v_inc(i)
+    }
+    b.finish()
+}
+
+/// Returns `true` iff a numeric literal carries an explicit unsigned suffix (`u8`..`usize`/`UInt*`).
+pure fn smt_lit_is_unsigned(raw Text) bool {
+    raw.ends_with("u8") || raw.ends_with("u16") || raw.ends_with("u32") || raw.ends_with("u64")
+        || raw.ends_with("usize") || raw.ends_with("UInt8") || raw.ends_with("UInt16")
+        || raw.ends_with("UInt32") || raw.ends_with("UInt64") || raw.ends_with("USize")
+}
+
+/// Returns `true` iff a numeric literal carries a narrow `< 64`-bit integer suffix (`u8`..`u32`, `i8`..`i32`).
+pure fn smt_lit_is_narrow(raw Text) bool {
+    raw.ends_with("u8") || raw.ends_with("u16") || raw.ends_with("u32")
+        || raw.ends_with("i8") || raw.ends_with("i16") || raw.ends_with("i32")
+        || raw.ends_with("UInt8") || raw.ends_with("UInt16") || raw.ends_with("UInt32")
+        || raw.ends_with("Int8") || raw.ends_with("Int16") || raw.ends_with("Int32")
+}
+
+/// Converts a Taut integer literal (including 64-bit unsigned hex like `0xFFFF800000000000u64`)
+/// directly to an exact 16-hex-digit SMT-LIB2 `#x...` bitvector constant.
+pure fn smt_lit_to_bv64_hex(raw Text) Option[Text] {
+    let core = smt_strip_int_lit_core(raw)
+    if core.len() == 0 {
+        return None
+    }
+    if core.starts_with("0x") || core.starts_with("0X") {
+        let digits = core[2..core.len()]
+        if digits.len() == 0 || digits.len() > 16 {
+            return None
+        }
+        let b = text.TextBuilder.new()
+        b.push("#x")
+        var pad = 16 - digits.len()
+        while pad > 0 {
+            b.push_byte(b'0')
+            pad = v_dec(pad)
+        }
+        var i = 0
+        while i < digits.len() {
+            let ch = digits.byte_at(i)
+            let is_h = (ch >= b'0' && ch <= b'9') || (ch >= b'a' && ch <= b'f') || (ch >= b'A' && ch <= b'F')
+            if !is_h {
+                return None
+            }
+            if ch >= b'A' && ch <= b'F' {
+                b.push_byte((ch.as(int) + 32).wrapping_as(u8))
+            } else {
+                b.push_byte(ch)
+            }
+            i = v_inc(i)
+        }
+        return Some(b.finish())
+    }
+    match parse_int_lit(raw) {
+        Some(v) => Some(smt_i64_to_bv64_hex(v))
+        None => None
+    }
+}
+
+/// Returns `(is_int_scalar, is_unsigned, bit_width)` for a canonical or short primitive type name.
+pure fn smt_prim_scalar_spec(raw_name Text) (bool, bool, int) {
+    let nm = canonical_prim_type_name(strip_mod_qual_name(raw_name))
+    if nm.match("Int" | "Int64" | "ISize") {
+        return (true, false, 64)
+    }
+    if nm == "UInt64" || nm == "USize" {
+        return (true, true, 64)
+    }
+    if nm == "Int32" {
+        return (true, false, 32)
+    }
+    if nm == "UInt32" {
+        return (true, true, 32)
+    }
+    if nm == "Int16" {
+        return (true, false, 16)
+    }
+    if nm == "UInt16" {
+        return (true, true, 16)
+    }
+    if nm == "Int8" {
+        return (true, false, 8)
+    }
+    if nm == "UInt8" || nm == "Byte" {
+        return (true, true, 8)
+    }
+    (false, false, 0)
+}
+
+impl SmtProgIndex {
+    /// Builds a reusable SMT index of enums, nominal/transparent aliases, constants, and pure helpers.
+    pure fn build(arena syntax.AstArena, prog syntax.ProgramNode, const_table L0ConstTable) SmtProgIndex {
+        var idx = SmtProgIndex {
+            enums = []
+            aliases = []
+            consts = []
+            helpers = []
+            enum_idx = StrIndex.new()
+            alias_idx = StrIndex.new()
+            const_idx = StrIndex.new()
+            fn_idx = StrIndex.new()
+        }
+        var i = 0
+        while i < prog.decls.len() {
+            let did = prog.decls[i]
+            match arena_get_decl(arena, did) {
+                Some(d) => match d.kind {
+                    syntax.DeclKind.DkEnum => {
+                        var is_unit = d.variants.len() > 0 && d.type_params.len() == 0
+                        var vnames List[Text] = []
+                        var vvals List[int] = []
+                        var next_d = 0
+                        var vi = 0
+                        while vi < d.variants.len() {
+                            let vn = d.variants[vi]
+                            if vn.payload.len() > 0 || vn.fields.len() > 0 {
+                                is_unit = false
+                            }
+                            let dv = if vn.discr.is_some() {
+                                eval_const_int_expr(arena, vn.discr, 0) ?? next_d
+                            } else {
+                                next_d
+                            }
+                            vnames.push(vn.name)
+                            vvals.push(dv)
+                            next_d = v_inc(dv)
+                            vi = v_inc(vi)
+                        }
+                        if is_unit && !d.name.is_empty() && idx.enum_idx.get(d.name) < 0 {
+                            let ei = idx.enums.len()
+                            idx.enums.push(SmtEnumDef {
+                                    name = d.name
+                                    variant_names = vnames
+                                    variant_vals = vvals
+                            })
+                            idx.enum_idx.put(d.name, ei)
+                        }
+                    }
+                    syntax.DeclKind.DkTypeAlias => {
+                        if !d.name.is_empty() && d.type_params.len() == 0 && idx.alias_idx.get(d.name) < 0 {
+                            let ai = idx.aliases.len()
+                            let w_eid = if d.clauses.len() > 0 { d.clauses[0] } else { syntax.ExprId.none() }
+                            idx.aliases.push(SmtAliasDef {
+                                    name = d.name
+                                    base_ty = d.ret_ty
+                                    where_expr = w_eid
+                            })
+                            idx.alias_idx.put(d.name, ai)
+                        }
+                    }
+                    syntax.DeclKind.DkConst => {
+                        if !d.name.is_empty() && idx.const_idx.get(d.name) < 0 {
+                            let ty_nm = match lb_get_type(arena, d.ret_ty) {
+                                Some(tn) => tn.name
+                                None => ""
+                            }
+                            let (_, is_u, bw) = smt_prim_scalar_spec(ty_nm)
+                            var has_iv = false
+                            var iv = 0
+                            var bvh = ""
+                            match const_table.get_int(d.name) {
+                                Some(v) => {
+                                    has_iv = true
+                                    iv = v
+                                    bvh = smt_i64_to_bv64_hex(v)
+                                }
+                                None => match arena_get_expr(arena, d.expr) {
+                                    Some(ce) => {
+                                        if ce.kind.tag() == syntax.ExprKind.ExInt.tag() {
+                                            match smt_lit_to_bv64_hex(ce.text) {
+                                                Some(hx) => { bvh = hx }
+                                                None => {}
+                                            }
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            let ci = idx.consts.len()
+                            idx.consts.push(SmtConstDef {
+                                    name = d.name
+                                    expr = d.expr
+                                    is_unsigned = is_u
+                                    bit_width = if bw > 0 { bw } else { 64 }
+                                    has_int_val = has_iv
+                                    int_val = iv
+                                    bv64_hex = bvh
+                            })
+                            idx.const_idx.put(d.name, ci)
+                        }
+                    }
+                    syntax.DeclKind.DkFn => {
+                        if d.is_pure && d.type_params.len() == 0 && !d.name.is_empty()
+                            && !attrs_has(d.attrs, "test") && idx.fn_idx.get(d.name) < 0 {
+                            let hi = idx.helpers.len()
+                            idx.helpers.push(SmtHelperFn {
+                                    key = d.name
+                                    short_name = d.name
+                                    owner_type = ""
+                                    decl_id = did
+                                    is_opaque = attrs_has(d.attrs, "verify.opaque")
+                                    has_body = d.body.len() > 0
+                            })
+                            idx.fn_idx.put(d.name, hi)
+                        }
+                    }
+                    syntax.DeclKind.DkImpl => {
+                        if d.type_params.len() == 0 && d.target_name.is_empty() {
+                            let owner = match lb_get_type(arena, d.ret_ty) {
+                                Some(tn) => tn.name
+                                None => d.name
+                            }
+                            var mi = 0
+                            while mi < d.methods.len() {
+                                let mdid = d.methods[mi]
+                                match arena_get_decl(arena, mdid) {
+                                    Some(md) => {
+                                        if md.is_pure && md.type_params.len() == 0 && !md.name.is_empty() {
+                                            let qk = owner ++ "." ++ md.name
+                                            if idx.fn_idx.get(qk) < 0 {
+                                                let hi = idx.helpers.len()
+                                                idx.helpers.push(SmtHelperFn {
+                                                        key = qk
+                                                        short_name = md.name
+                                                        owner_type = owner
+                                                        decl_id = mdid
+                                                        is_opaque = attrs_has(md.attrs, "verify.opaque")
+                                                        has_body = md.body.len() > 0
+                                                })
+                                                idx.fn_idx.put(qk, hi)
+                                            }
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                    }
+                    syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkUnion
+                        | syntax.DeclKind.DkTrait | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
+                        | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
+                        | syntax.DeclKind.DkMacroCall => {}
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        idx
+    }
+
+    pure fn resolve_type_info(self, arena syntax.AstArena, tid syntax.TypeId, owner_type Text, depth int) SmtScalarInfo {
+        if depth > 8 {
+            return SmtScalarInfo.unsup()
+        }
+        if !tid.is_some() {
+            return SmtScalarInfo.unit_ty()
+        }
+        let tn = match lb_get_type(arena, tid) {
+            Some(n) => n
+            None => { return SmtScalarInfo.unsup() }
+        }
+        if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() {
+            return SmtScalarInfo.unsup()
+        }
+        if tn.args.len() > 0 {
+            if tn.name == "List" && tn.args.len() == 1 {
+                let elem_info = self.resolve_type_info(arena, tn.args[0], owner_type, v_inc(depth))
+                if elem_info.sort.tag() == SmtValSort.SmtSortInt.tag() {
+                    return SmtScalarInfo {
+                        sort = SmtValSort.SmtSortIntList
+                        is_unsigned = elem_info.is_unsigned
+                        bit_width = elem_info.bit_width
+                        type_name = "List"
+                        enum_idx = -1
+                        alias_where = syntax.ExprId.none()
+                    }
+                }
+            }
+            return SmtScalarInfo.unsup()
+        }
+        let raw_nm = if tn.name == "Self" && !owner_type.is_empty() { owner_type } else { tn.name }
+        let nm = strip_mod_qual_name(raw_nm)
+        if nm == "Unit" {
+            return SmtScalarInfo.unit_ty()
+        }
+        if nm == "Bool" || nm == "bool" {
+            return SmtScalarInfo.bool_ty()
+        }
+        let (is_int, is_u, bw) = smt_prim_scalar_spec(nm)
+        if is_int {
+            return SmtScalarInfo {
+                sort = SmtValSort.SmtSortInt
+                is_unsigned = is_u
+                bit_width = bw
+                type_name = nm
+                enum_idx = -1
+                alias_where = syntax.ExprId.none()
+            }
+        }
+        let ei = self.enum_idx.get(nm)
+        if ei >= 0 && ei < self.enums.len() {
+            return SmtScalarInfo {
+                sort = SmtValSort.SmtSortInt
+                is_unsigned = false
+                bit_width = 64
+                type_name = nm
+                enum_idx = ei
+                alias_where = syntax.ExprId.none()
+            }
+        }
+        let ai = self.alias_idx.get(nm)
+        if ai >= 0 && ai < self.aliases.len() {
+            let al = self.aliases[ai]
+            var base_info = self.resolve_type_info(arena, al.base_ty, owner_type, v_inc(depth))
+            if base_info.sort.tag() != SmtValSort.SmtSortUnsup.tag() {
+                if al.where_expr.is_some() && !base_info.alias_where.is_some() {
+                    base_info.alias_where = al.where_expr
+                }
+                base_info.type_name = nm
+                return base_info
+            }
+        }
+        SmtScalarInfo.unsup()
+    }
+
+    pure fn lookup_enum_variant_val(self, enum_name Text, var_name Text) Option[int] {
+        let ei = self.enum_idx.get(strip_mod_qual_name(enum_name))
+        if ei < 0 || ei >= self.enums.len() {
+            return None
+        }
+        let ed = self.enums[ei]
+        var i = 0
+        while i < ed.variant_names.len() && i < ed.variant_vals.len() {
+            if ed.variant_names[i] == var_name {
+                return Some(ed.variant_vals[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    /// Emits range / enum-domain assertions for a bound SMT variable of scalar type `info`.
+    pure fn emit_scalar_domain_asserts(
+        self,
+        arena syntax.AstArena,
+        smt_var Text,
+        info SmtScalarInfo,
+        mode SmtMode,
+        inout out List[Text]
+    ) {
+        if info.sort.tag() != SmtValSort.SmtSortInt.tag() {
+            return
+        }
+        if info.enum_idx >= 0 && info.enum_idx < self.enums.len() {
+            let ed = self.enums[info.enum_idx]
+            if ed.variant_vals.len() > 0 {
+                let b = text.TextBuilder.new()
+                b.push("(or")
+                var i = 0
+                while i < ed.variant_vals.len() {
+                    b.push(" (= ")
+                    b.push(smt_var)
+                    b.push(" ")
+                    b.push(match mode {
+                            SmtMode.SmtModeInt => smt_int_lit_str(ed.variant_vals[i])
+                            SmtMode.SmtModeBv64 => smt_i64_to_bv64_hex(ed.variant_vals[i])
+                    })
+                    b.push(")")
+                    i = v_inc(i)
+                }
+                b.push(")")
+                out.push(b.finish())
+            }
+            return
+        }
+        match mode {
+            SmtMode.SmtModeInt => {
+                if info.is_unsigned {
+                    out.push("(>= " ++ smt_var ++ " 0)")
+                    if info.bit_width == 8 { out.push("(<= " ++ smt_var ++ " 255)") }
+                    else if info.bit_width == 16 { out.push("(<= " ++ smt_var ++ " 65535)") }
+                    else if info.bit_width == 32 { out.push("(<= " ++ smt_var ++ " 4294967295)") }
+                    else if info.bit_width == 64 { out.push("(<= " ++ smt_var ++ " 18446744073709551615)") }
+                } else {
+                    if info.bit_width == 8 {
+                        out.push("(>= " ++ smt_var ++ " (- 128))")
+                        out.push("(<= " ++ smt_var ++ " 127)")
+                    } else if info.bit_width == 16 {
+                        out.push("(>= " ++ smt_var ++ " (- 32768))")
+                        out.push("(<= " ++ smt_var ++ " 32767)")
+                    } else if info.bit_width == 32 {
+                        out.push("(>= " ++ smt_var ++ " (- 2147483648))")
+                        out.push("(<= " ++ smt_var ++ " 2147483647)")
+                    }
+                }
+            }
+            SmtMode.SmtModeBv64 => {
+                if info.is_unsigned {
+                    if info.bit_width == 8 { out.push("(bvule " ++ smt_var ++ " #x00000000000000ff)") }
+                    else if info.bit_width == 16 { out.push("(bvule " ++ smt_var ++ " #x000000000000ffff)") }
+                    else if info.bit_width == 32 { out.push("(bvule " ++ smt_var ++ " #x00000000ffffffff)") }
+                } else {
+                    if info.bit_width == 8 {
+                        out.push("(bvsle #xffffffffffffff80 " ++ smt_var ++ ")")
+                        out.push("(bvsle " ++ smt_var ++ " #x000000000000007f)")
+                    } else if info.bit_width == 16 {
+                        out.push("(bvsle #xffffffffffff8000 " ++ smt_var ++ ")")
+                        out.push("(bvsle " ++ smt_var ++ " #x0000000000007fff)")
+                    } else if info.bit_width == 32 {
+                        out.push("(bvsle #xffffffff80000000 " ++ smt_var ++ ")")
+                        out.push("(bvsle " ++ smt_var ++ " #x000000007fffffff)")
+                    }
+                }
+            }
+        }
+        if info.alias_where.is_some() {
+            var wenv = SmtEncEnv.new(mode)
+            wenv.bind("self", smt_var, info.sort, info.is_unsigned)
+            match self.encode_expr(arena, info.alias_where, wenv, 0) {
+                Some((ws, _)) => { out.push(ws) }
+                None => {}
+            }
+        }
+    }
+
+}
+
+/// Returns `true` iff an expression tree contains any bitwise operator (`&`, `|`, `^`, `~`, `<<`, `>>`)
+/// or `pack_bits`, signaling that native `SmtModeBv64` (`QF_BV`) should be preferred when applicable.
+pure fn smt_expr_has_bitops(arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
+    if depth > 24 || !eid.is_some() {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return false }
+    }
+    let nd = v_inc(depth)
+    if en.kind.tag() == syntax.ExprKind.ExPackBits.tag() {
+        return true
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCast.tag() && en.text == ".wrapping_as" {
+        return true
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnBitNot.tag() {
+        return true
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag()
+        && en.bin_op.match(
+        syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+            | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+    ) {
+        return true
+    }
+    if en.lhs.is_some() && smt_expr_has_bitops(arena, en.lhs, nd) { return true }
+    if en.rhs.is_some() && smt_expr_has_bitops(arena, en.rhs, nd) { return true }
+    if en.cond.is_some() && smt_expr_has_bitops(arena, en.cond, nd) { return true }
+    var ai = 0
+    while ai < en.args.len() {
+        if smt_expr_has_bitops(arena, en.args[ai], nd) { return true }
+        ai = v_inc(ai)
+    }
+    var si = 0
+    while si < en.stmts.len() {
+        match arena_get_stmt(arena, en.stmts[si]) {
+            Some(st) => { if smt_expr_has_bitops(arena, st.expr, nd) { return true } }
+            None => {}
+        }
+        si = v_inc(si)
+    }
+    false
+}

@@ -1,0 +1,721 @@
+// packages/taut-compiler/verify/unique_result_audit.taut
+// Pure-Taut `@verify.unique_result` & `--audit-specs [--require-unique-or-spec]` Spec Sufficiency Auditor.
+// Fast L0 structural uniqueness discharge (`result == E`) + exact SMT-LIB2 uniqueness query generation:
+//   `∀x, a, b. Pre(x) ∧ R(a) ∧ R(b) ∧ Post(x, a) ∧ Post(x, b) => a == b`
+// Zero OS/process deps (`H25` self-hostable), zero `_ =>` closed-enum wildcards (`H22`), fail-closed.
+
+import std.encoding.json
+import std.text
+import taut_compiler.syntax
+
+pub const SPEC_AUDIT_FORMAT Text = "taut-spec-audit-v1"
+
+@ffi.repr(u8)
+@derive(Eq, EnumName)
+pub enum UniqueResultStatus {
+    UrProved    = 0
+    UrNonUnique = 1
+    UrUnknown   = 2
+    UrNeedsSmt  = 3
+}
+
+/// One audited function's uniqueness item (carrying SMT-LIB2 query when L0 structural check is insufficient).
+pub record UniqueResultItem {
+    pub fn_name         Text
+    pub file            Text
+    pub line            int
+    pub col             int
+    pub has_unique_attr bool
+    pub status          UniqueResultStatus
+    pub detail          Text
+    pub smt_query       Text
+    pub uses_tdiv       bool
+    pub uses_bitops     bool
+    pub query_vars      List[Text]
+}
+
+/// One diagnostic finding emitted by `--audit-specs` (`E0461`, `E0462`, `W0466`).
+pub record SpecAuditFinding {
+    pub code           Text
+    pub kind           Text
+    pub fn_name        Text
+    pub file           Text
+    pub line           int
+    pub col            int
+    pub message        Text
+    pub detail         Text
+    pub counterexample Text
+}
+
+/// Complete `--audit-specs` / `--require-unique-or-spec` audit report (Stage-0 parity format).
+pub record UniqueResultAuditReport {
+    pub target                    Text
+    pub audited_functions         int
+    pub unique_result_proved      int
+    pub unsat_preconditions       int
+    pub unrealizable_postconditions int
+    pub non_unique_results        int
+    pub under_specified_results   int
+    pub redundant_clauses         int
+    pub unreachable_branches      int
+    pub unknown                   int
+    pub has_hard_error            bool
+    pub findings                  List[SpecAuditFinding]
+    pub pending_items             List[UniqueResultItem]
+}
+
+impl UniqueResultAuditReport {
+    pub pure fn empty(target Text) UniqueResultAuditReport {
+        UniqueResultAuditReport {
+            target = target
+            audited_functions = 0
+            unique_result_proved = 0
+            unsat_preconditions = 0
+            unrealizable_postconditions = 0
+            non_unique_results = 0
+            under_specified_results = 0
+            redundant_clauses = 0
+            unreachable_branches = 0
+            unknown = 0
+            has_hard_error = false
+            findings = []
+            pending_items = []
+        }
+    }
+
+    pub pure fn total_issues(self) int
+        ensures result >= 0
+    {
+        var acc = 0
+        if self.unsat_preconditions > 0 { acc = v_checked_add(acc, self.unsat_preconditions) ?? VERIFY_I64_MAX }
+        if self.unrealizable_postconditions > 0 {
+            acc = v_checked_add(acc, self.unrealizable_postconditions) ?? VERIFY_I64_MAX
+        }
+        if self.non_unique_results > 0 { acc = v_checked_add(acc, self.non_unique_results) ?? VERIFY_I64_MAX }
+        if self.under_specified_results > 0 {
+            acc = v_checked_add(acc, self.under_specified_results) ?? VERIFY_I64_MAX
+        }
+        if self.redundant_clauses > 0 { acc = v_checked_add(acc, self.redundant_clauses) ?? VERIFY_I64_MAX }
+        if self.unreachable_branches > 0 { acc = v_checked_add(acc, self.unreachable_branches) ?? VERIFY_I64_MAX }
+        if self.unknown > 0 { acc = v_checked_add(acc, self.unknown) ?? VERIFY_I64_MAX }
+        if acc >= 0 { acc } else { 0 }
+    }
+
+    pure fn record_immediate_unknown(inout self, it UniqueResultItem) {
+        self.unknown = v_inc(self.unknown)
+        if it.has_unique_attr {
+            self.has_hard_error = true
+            self.findings.push(SpecAuditFinding {
+                    code = "E0462"
+                    kind = "unknown"
+                    fn_name = it.fn_name
+                    file = it.file
+                    line = it.line
+                    col = it.col
+                    message = "`@verify.unique_result` check on `" ++ it.fn_name ++ "` is undetermined (Fail-Closed)"
+                    detail = if !it.detail.is_empty() { it.detail } else { "outside SMT uniqueness fragment" }
+                    counterexample = ""
+            })
+        } else {
+            self.findings.push(SpecAuditFinding {
+                    code = "W0466"
+                    kind = "unknown"
+                    fn_name = it.fn_name
+                    file = it.file
+                    line = it.line
+                    col = it.col
+                    message = "spec-sufficiency uniqueness check (`--require-unique-or-spec`) on `"
+                        ++ it.fn_name ++ "` is undetermined (Fail-Closed)"
+                    detail = if !it.detail.is_empty() { it.detail } else { "outside SMT uniqueness fragment" }
+                    counterexample = ""
+            })
+        }
+    }
+
+    /// Applies one Z3 SMT verdict (`"unsat"`, `"sat"`, or `"unknown"`) for `self.pending_items[idx]`.
+    pub pure fn apply_smt_verdict(inout self, idx int, verdict Text, counterexample Text)
+        ensures self.findings.len() >= old(self.findings.len())
+    {
+        if idx < 0 || idx >= self.pending_items.len() {
+            return
+        }
+        let it = self.pending_items[idx]
+        if verdict == "unsat" {
+            self.unique_result_proved = v_inc(self.unique_result_proved)
+            return
+        }
+        if verdict == "sat" {
+            if it.has_unique_attr {
+                self.non_unique_results = v_inc(self.non_unique_results)
+                self.has_hard_error = true
+                self.findings.push(SpecAuditFinding {
+                        code = "E0461"
+                        kind = "non_unique_result"
+                        fn_name = it.fn_name
+                        file = it.file
+                        line = it.line
+                        col = it.col
+                        message = "`@verify.unique_result` violated on `" ++ it.fn_name
+                            ++ "`: postcondition admits two distinct outputs (`result_a != result_b`) for the same valid input"
+                        detail = "strengthen `ensures` to uniquely determine `result` for all inputs satisfying `requires`"
+                        counterexample = counterexample
+                })
+            } else {
+                self.under_specified_results = v_inc(self.under_specified_results)
+                self.findings.push(SpecAuditFinding {
+                        code = "W0466"
+                        kind = "under_specified_result"
+                        fn_name = it.fn_name
+                        file = it.file
+                        line = it.line
+                        col = it.col
+                        message = "under-specified `ensures` on `" ++ it.fn_name
+                            ++ "`: postcondition admits distinct outputs for the same valid input (failed `--require-unique-or-spec` S-Gate A)"
+                        detail = "two distinct outputs (`result_a != result_b`) satisfy `ensures` for the same valid input; strengthen `ensures` to uniquely pin `result` and add `@verify.unique_result`"
+                        counterexample = counterexample
+                })
+            }
+            return
+        }
+        // Fail-closed on unknown / timeout / unsupported
+        self.unknown = v_inc(self.unknown)
+        if it.has_unique_attr {
+            self.has_hard_error = true
+            self.findings.push(SpecAuditFinding {
+                    code = "E0462"
+                    kind = "unknown"
+                    fn_name = it.fn_name
+                    file = it.file
+                    line = it.line
+                    col = it.col
+                    message = "`@verify.unique_result` check on `" ++ it.fn_name ++ "` is undetermined (Fail-Closed)"
+                    detail = if !it.detail.is_empty() { it.detail } else { "SMT solver returned `" ++ verdict ++ "`" }
+                    counterexample = ""
+            })
+        } else {
+            self.findings.push(SpecAuditFinding {
+                    code = "W0466"
+                    kind = "unknown"
+                    fn_name = it.fn_name
+                    file = it.file
+                    line = it.line
+                    col = it.col
+                    message = "spec-sufficiency uniqueness check (`--require-unique-or-spec`) on `"
+                        ++ it.fn_name ++ "` is undetermined (Fail-Closed)"
+                    detail = if !it.detail.is_empty() { it.detail } else { "SMT solver returned `" ++ verdict ++ "`" }
+                    counterexample = ""
+            })
+        }
+    }
+
+    /// Renders the exact Stage-0 parity summary table & findings expected by downstream auditors (e.g. Pivot).
+    pub pure fn render_table(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("=== Spec Sufficiency Audit (`")
+        b.push(self.target)
+        b.push_line("`) ===")
+        b.push("  Audited functions            : ")
+        b.push_int(self.audited_functions)
+        b.push_line("")
+        b.push("  unique_result proved         : ")
+        b.push_int(self.unique_result_proved)
+        b.push_line("")
+        b.push("  unsat_preconditions          : ")
+        b.push_int(self.unsat_preconditions)
+        b.push_line("")
+        b.push("  unrealizable_postconditions  : ")
+        b.push_int(self.unrealizable_postconditions)
+        b.push_line("")
+        b.push("  non_unique_results           : ")
+        b.push_int(self.non_unique_results)
+        b.push_line("")
+        b.push("  under_specified_results      : ")
+        b.push_int(self.under_specified_results)
+        b.push_line("")
+        b.push("  redundant_clauses            : ")
+        b.push_int(self.redundant_clauses)
+        b.push_line("")
+        b.push("  unreachable_branches         : ")
+        b.push_int(self.unreachable_branches)
+        b.push_line("")
+        b.push("  unknown                      : ")
+        b.push_int(self.unknown)
+        b.push_line("")
+        if self.findings.len() == 0 {
+            b.push_line("  Verdict: CLEAN (0 spec-sufficiency issues found)")
+        } else {
+            b.push_line("  Findings:")
+            var i = 0
+            while i < self.findings.len() {
+                let f = self.findings[i]
+                b.push("    [")
+                b.push(f.code)
+                b.push(" | ")
+                b.push(f.kind)
+                b.push("] ")
+                b.push(f.fn_name)
+                b.push(" (")
+                b.push(f.file)
+                b.push(":")
+                b.push_int(f.line)
+                b.push("): ")
+                b.push_line(f.message)
+                if !f.detail.is_empty() {
+                    b.push("      note: ")
+                    b.push_line(f.detail)
+                }
+                if !f.counterexample.is_empty() {
+                    b.push("      counterexample: ")
+                    b.push_line(f.counterexample)
+                }
+                i = v_inc(i)
+            }
+        }
+        b.finish()
+    }
+
+    pub pure fn to_json(self) Text {
+        var jfs List[json.JsonValue] = []
+        var i = 0
+        while i < self.findings.len() {
+            let f = self.findings[i]
+            jfs.push(
+                json.JsonValue.object()
+                .set("code", json.JStr(f.code))
+                .set("kind", json.JStr(f.kind))
+                .set("fn_name", json.JStr(f.fn_name))
+                .set("file", json.JStr(f.file))
+                .set("line", json.JInt(f.line))
+                .set("col", json.JInt(f.col))
+                .set("message", json.JStr(f.message))
+                .set("detail", json.JStr(f.detail))
+                .set("counterexample", json.JStr(f.counterexample))
+            )
+            i = v_inc(i)
+        }
+        let sum = json.JsonValue.object()
+        .set("audited_functions", json.JInt(self.audited_functions))
+        .set("unique_result_proved", json.JInt(self.unique_result_proved))
+        .set("unsat_preconditions", json.JInt(self.unsat_preconditions))
+        .set("unrealizable_postconditions", json.JInt(self.unrealizable_postconditions))
+        .set("non_unique_results", json.JInt(self.non_unique_results))
+        .set("under_specified_results", json.JInt(self.under_specified_results))
+        .set("redundant_clauses", json.JInt(self.redundant_clauses))
+        .set("unreachable_branches", json.JInt(self.unreachable_branches))
+        .set("unknown", json.JInt(self.unknown))
+        json.JsonValue.object()
+        .set("format", json.JStr(SPEC_AUDIT_FORMAT))
+        .set("schema_version", json.JInt(1))
+        .set("target", json.JStr(self.target))
+        .set("summary", sum)
+        .set("findings", json.JArr(jfs))
+        .stringify()
+    }
+}
+
+/// Returns `true` iff `eid` (possibly nested under `&&`) contains a direct unconditional equality
+/// `result == E` or `E == result` where `E` does not reference `result`.
+pure fn ur_clause_pins_result_direct(arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
+    if depth > 16 || !eid.is_some() {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return false }
+    }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+        return false
+    }
+    if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+        return ur_clause_pins_result_direct(arena, en.lhs, v_inc(depth))
+            || ur_clause_pins_result_direct(arena, en.rhs, v_inc(depth))
+    }
+    if en.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+        let l_is_res = match arena_get_expr(arena, en.lhs) {
+            Some(le) => le.kind.tag() == syntax.ExprKind.ExIdent.tag() && le.text == "result"
+            None => false
+        }
+        let r_is_res = match arena_get_expr(arena, en.rhs) {
+            Some(re) => re.kind.tag() == syntax.ExprKind.ExIdent.tag() && re.text == "result"
+            None => false
+        }
+        if l_is_res && !expr_mentions_ident(arena, en.rhs, "result", 0) {
+            return true
+        }
+        if r_is_res && !expr_mentions_ident(arena, en.lhs, "result", 0) {
+            return true
+        }
+    }
+    false
+}
+
+/// Pure-Taut Spec Sufficiency & `@verify.unique_result` Auditor.
+pub record UniqueResultAuditor {}
+
+impl UniqueResultAuditor {
+    /// Collects all in-scope functions, proves direct `result == E` kernels in L0 (0 subprocesses),
+    /// and emits exact SMT-LIB2 uniqueness queries into `report.pending_items` for Z3 resolution.
+    pub pure fn analyze_parsed(
+        target Text,
+        parsed syntax.ParseOutput,
+        require_unique_or_spec bool,
+        include_tests bool
+    ) UniqueResultAuditReport
+        ensures result.audited_functions >= 0 && result.unique_result_proved >= 0
+    {
+        var rep = UniqueResultAuditReport.empty(target)
+        let arena = parsed.arena
+        let prog = parsed.program
+        // Build L0 const table once for exact constant folding in SMT queries
+        var const_inits List[ConstInitEntry] = []
+        var ci = 0
+        while ci < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[ci]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkConst.tag() && !d.name.is_empty() {
+                        const_inits.push(ConstInitEntry { name = d.name, expr = d.expr })
+                    }
+                }
+                None => {}
+            }
+            ci = v_inc(ci)
+        }
+        let ctbl = L0ConstTable.build(arena, const_inits)
+        let smt_idx = SmtProgIndex.build(arena, prog, ctbl)
+
+        var i = 0
+        while i < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => match d.kind {
+                    syntax.DeclKind.DkFn => {
+                        UniqueResultAuditor.audit_one_fn(
+                            target, arena, smt_idx, d, d.name, "", require_unique_or_spec, include_tests, rep
+                        )
+                    }
+                    syntax.DeclKind.DkImpl => {
+                        if d.type_params.len() == 0 && d.target_name.is_empty() {
+                            let owner = match lb_get_type(arena, d.ret_ty) {
+                                Some(tn) => tn.name
+                                None => d.name
+                            }
+                            var mi = 0
+                            while mi < d.methods.len() {
+                                match arena_get_decl(arena, d.methods[mi]) {
+                                    Some(md) => {
+                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                                            let qn = if owner.is_empty() { md.name } else { owner ++ "::" ++ md.name }
+                                            UniqueResultAuditor.audit_one_fn(
+                                                target, arena, smt_idx, md, qn, owner,
+                                                require_unique_or_spec, include_tests, rep
+                                            )
+                                        }
+                                    }
+                                    None => {}
+                                }
+                                mi = v_inc(mi)
+                            }
+                        }
+                    }
+                    syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
+                        | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
+                        | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
+                        | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
+                        | syntax.DeclKind.DkMacroCall => {}
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        UniqueResultAuditReport {
+            target = target
+            audited_functions = if rep.audited_functions >= 0 { rep.audited_functions } else { 0 }
+            unique_result_proved = if rep.unique_result_proved >= 0 { rep.unique_result_proved } else { 0 }
+            unsat_preconditions = rep.unsat_preconditions
+            unrealizable_postconditions = rep.unrealizable_postconditions
+            non_unique_results = rep.non_unique_results
+            under_specified_results = rep.under_specified_results
+            redundant_clauses = rep.redundant_clauses
+            unreachable_branches = rep.unreachable_branches
+            unknown = rep.unknown
+            has_hard_error = rep.has_hard_error
+            findings = rep.findings
+            pending_items = rep.pending_items
+        }
+    }
+
+    pure fn audit_one_fn(
+        target Text,
+        arena syntax.AstArena,
+        smt_idx SmtProgIndex,
+        d syntax.DeclNode,
+        fn_name Text,
+        owner_type Text,
+        require_unique_or_spec bool,
+        include_tests bool,
+        inout rep UniqueResultAuditReport
+    ) {
+        let is_test = attrs_has(d.attrs, "test")
+        if is_test && !include_tests {
+            return
+        }
+        if d.is_comptime || d.is_proof || d.is_ghost {
+            return
+        }
+        let has_unique = attrs_has(d.attrs, "verify.unique_result")
+        var reqs List[syntax.ExprId] = []
+        var enss List[syntax.ExprId] = []
+        var ci = 0
+        while ci < d.clauses.len() && ci < d.clause_kinds.len() {
+            let ck = d.clause_kinds[ci]
+            if ck == "requires" {
+                reqs.push(d.clauses[ci])
+            } else if ck == "ensures" {
+                enss.push(d.clauses[ci])
+            }
+            ci = v_inc(ci)
+        }
+        let ret_info = smt_idx.resolve_type_info(arena, d.ret_ty, owner_type, 0)
+        let has_non_unit_ret = ret_info.sort.tag() != SmtValSort.SmtSortUnit.tag() && d.ret_ty.is_some()
+        rep.audited_functions = v_inc(rep.audited_functions)
+
+        let must_check = has_unique
+            || (require_unique_or_spec && d.is_pure && has_non_unit_ret && enss.len() > 0)
+        if !must_check {
+            return
+        }
+        let sp = if enss.len() > 0 {
+            match arena_get_expr(arena, enss[0]) {
+                Some(ee) => ee.span
+                None => d.span
+            }
+        } else {
+            d.span
+        }
+
+        // Reject `Unit` return type fail-closed
+        if !has_non_unit_ret {
+            let item = UniqueResultItem {
+                fn_name = fn_name, file = target, line = sp.line, col = sp.col
+                has_unique_attr = has_unique, status = UniqueResultStatus.UrUnknown
+                detail = "`@verify.unique_result` requires a non-`Unit` return type"
+                smt_query = "", uses_tdiv = false, uses_bitops = false, query_vars = []
+            }
+            rep.record_immediate_unknown(item)
+            return
+        }
+
+        // Check for inout params
+        var has_inout = false
+        var pi = 0
+        while pi < d.params.len() {
+            if d.params[pi].is_inout { has_inout = true }
+            pi = v_inc(pi)
+        }
+
+        // Fast L0 structural proof: direct `ensures result == E` (no `result` in `E`, no `inout`)
+        if !has_inout && enss.len() > 0 {
+            var ei = 0
+            while ei < enss.len() {
+                if ur_clause_pins_result_direct(arena, enss[ei], 0) {
+                    rep.unique_result_proved = v_inc(rep.unique_result_proved)
+                    return
+                }
+                ei = v_inc(ei)
+            }
+        }
+
+        // Build exact SMT-LIB2 uniqueness query for Z3
+        match UniqueResultAuditor.build_smt_uniqueness_query(
+            target, arena, smt_idx, d, fn_name, owner_type, has_unique, ret_info, reqs, enss, sp
+        ) {
+            Some(item) => {
+                rep.pending_items.push(item)
+            }
+            None => {
+                let item = UniqueResultItem {
+                    fn_name = fn_name, file = target, line = sp.line, col = sp.col
+                    has_unique_attr = has_unique, status = UniqueResultStatus.UrUnknown
+                    detail = "function signature or postcondition outside SMT uniqueness fragment"
+                    smt_query = "", uses_tdiv = false, uses_bitops = false, query_vars = []
+                }
+                rep.record_immediate_unknown(item)
+            }
+        }
+    }
+
+    pure fn build_smt_uniqueness_query(
+        target Text,
+        arena syntax.AstArena,
+        smt_idx SmtProgIndex,
+        d syntax.DeclNode,
+        fn_name Text,
+        owner_type Text,
+        has_unique bool,
+        ret_info SmtScalarInfo,
+        reqs List[syntax.ExprId],
+        enss List[syntax.ExprId],
+        sp syntax.Span
+    ) Option[UniqueResultItem] {
+        if ret_info.sort.tag() == SmtValSort.SmtSortUnsup.tag()
+            || ret_info.sort.tag() == SmtValSort.SmtSortIntList.tag() {
+            return None
+        }
+        // Check if any clause uses bitwise ops -> choose Bv64 if all params/ret are scalar ints/bools
+        var all_clauses List[syntax.ExprId] = []
+        var has_bit = false
+        var ci = 0
+        while ci < reqs.len() {
+            all_clauses.push(reqs[ci])
+            if smt_expr_has_bitops(arena, reqs[ci], 0) { has_bit = true }
+            ci = v_inc(ci)
+        }
+        ci = 0
+        while ci < enss.len() {
+            all_clauses.push(enss[ci])
+            if smt_expr_has_bitops(arena, enss[ci], 0) { has_bit = true }
+            ci = v_inc(ci)
+        }
+        var pi = 0
+        while pi < d.params.len() {
+            if d.params[pi].where_expr.is_some() {
+                all_clauses.push(d.params[pi].where_expr)
+            }
+            pi = v_inc(pi)
+        }
+        let mode = if has_bit { SmtMode.SmtModeBv64 } else { SmtMode.SmtModeInt }
+        let (hdefs, active_h, h_bitops, h_tdiv) = smt_idx.emit_helper_defs(
+            arena, all_clauses, [], mode, fn_name
+        )
+
+        let b = text.TextBuilder.new()
+        if !hdefs.is_empty() {
+            b.push(hdefs)
+        }
+        var env_a = SmtEncEnv.new(mode)
+        env_a.owner_type = owner_type
+        env_a.active_helpers = active_h
+        var env_b = SmtEncEnv.new(mode)
+        env_b.owner_type = owner_type
+        env_b.active_helpers = active_h
+        if ret_info.sort.tag() == SmtValSort.SmtSortInt.tag() && ret_info.bit_width > 0 && ret_info.bit_width < 64 {
+            env_a.has_narrow_int = true
+            env_b.has_narrow_int = true
+        }
+
+        var qvars List[Text] = []
+        var dom_asserts List[Text] = []
+        pi = 0
+        while pi < d.params.len() {
+            let p = d.params[pi]
+            if p.is_inout {
+                return None
+            }
+            let p_ty = if p.name == "self" && !p.ty.is_some() && !owner_type.is_empty() {
+                syntax.TypeId.none()
+            } else {
+                p.ty
+            }
+            let pinfo = if p.name == "self" && !p.ty.is_some() && !owner_type.is_empty() {
+                let ai = smt_idx.alias_idx.get(owner_type)
+                if ai >= 0 && ai < smt_idx.aliases.len() {
+                    smt_idx.resolve_type_info(arena, smt_idx.aliases[ai].base_ty, owner_type, 0)
+                } else {
+                    SmtScalarInfo.unsup()
+                }
+            } else {
+                smt_idx.resolve_type_info(arena, p_ty, owner_type, 0)
+            }
+            if pinfo.sort.tag() == SmtValSort.SmtSortUnsup.tag() || pinfo.sort.tag() == SmtValSort.SmtSortUnit.tag() {
+                return None
+            }
+            if pinfo.sort.tag() == SmtValSort.SmtSortIntList.tag() {
+                if mode.tag() != SmtMode.SmtModeInt.tag() {
+                    return None
+                }
+                if pinfo.sort.tag() == SmtValSort.SmtSortInt.tag() && pinfo.bit_width > 0 && pinfo.bit_width < 64 {
+                    env_a.has_narrow_int = true
+                    env_b.has_narrow_int = true
+                }
+                let psym = smt_sanitize_sym("p_", p.name)
+                let lsym = smt_sanitize_sym("p_len_", p.name)
+                b.push_line("(declare-const " ++ psym ++ " (Array Int Int))")
+                b.push_line("(declare-const " ++ lsym ++ " Int)")
+                qvars.push(lsym)
+                env_a.bind(p.name, psym, SmtValSort.SmtSortIntList, false)
+                env_b.bind(p.name, psym, SmtValSort.SmtSortIntList, false)
+                dom_asserts.push("(>= " ++ lsym ++ " 0)")
+                pi = v_inc(pi)
+                continue
+            }
+            if pinfo.sort.tag() == SmtValSort.SmtSortInt.tag() && pinfo.bit_width > 0 && pinfo.bit_width < 64 {
+                env_a.has_narrow_int = true
+                env_b.has_narrow_int = true
+            }
+            let psym = smt_sanitize_sym("p_", p.name)
+            b.push_line("(declare-const " ++ psym ++ " " ++ pinfo.smt_sort_str(mode) ++ ")")
+            qvars.push(psym)
+            env_a.bind(p.name, psym, pinfo.sort, pinfo.is_unsigned)
+            env_b.bind(p.name, psym, pinfo.sort, pinfo.is_unsigned)
+            smt_idx.emit_scalar_domain_asserts(arena, psym, pinfo, mode, dom_asserts)
+            if p.where_expr.is_some() {
+                var wenv = env_a
+                wenv.bind("self", psym, pinfo.sort, pinfo.is_unsigned)
+                let (ws, _) = smt_idx.encode_expr(arena, p.where_expr, wenv, 0)?
+                if wenv.uses_bitops { env_a.uses_bitops = true }
+                if wenv.uses_tdiv { env_a.uses_tdiv = true }
+                dom_asserts.push(ws)
+            }
+            pi = v_inc(pi)
+        }
+
+        // Declare two candidate outputs `res_a` and `res_b`
+        let rsort = ret_info.smt_sort_str(mode)
+        b.push_line("(declare-const __uniq_res_a " ++ rsort ++ ")")
+        b.push_line("(declare-const __uniq_res_b " ++ rsort ++ ")")
+        qvars.push("__uniq_res_a")
+        qvars.push("__uniq_res_b")
+        smt_idx.emit_scalar_domain_asserts(arena, "__uniq_res_a", ret_info, mode, dom_asserts)
+        smt_idx.emit_scalar_domain_asserts(arena, "__uniq_res_b", ret_info, mode, dom_asserts)
+        env_a.result_smt = "__uniq_res_a"
+        env_a.result_sort = ret_info.sort
+        env_a.result_unsigned = ret_info.is_unsigned
+        env_b.result_smt = "__uniq_res_b"
+        env_b.result_sort = ret_info.sort
+        env_b.result_unsigned = ret_info.is_unsigned
+
+        var di = 0
+        while di < dom_asserts.len() {
+            b.push_line("(assert " ++ dom_asserts[di] ++ ")")
+            di = v_inc(di)
+        }
+        var ri = 0
+        while ri < reqs.len() {
+            let (rs, _) = smt_idx.encode_expr(arena, reqs[ri], env_a, 0)?
+            b.push_line("(assert " ++ rs ++ ")")
+            ri = v_inc(ri)
+        }
+        var ei = 0
+        while ei < enss.len() {
+            let (esa, _) = smt_idx.encode_expr(arena, enss[ei], env_a, 0)?
+            let (esb, _) = smt_idx.encode_expr(arena, enss[ei], env_b, 0)?
+            b.push_line("(assert " ++ esa ++ ")")
+            b.push_line("(assert " ++ esb ++ ")")
+            ei = v_inc(ei)
+        }
+        b.push_line("(assert (distinct __uniq_res_a __uniq_res_b))")
+
+        Some(UniqueResultItem {
+                fn_name = fn_name
+                file = target
+                line = sp.line
+                col = sp.col
+                has_unique_attr = has_unique
+                status = UniqueResultStatus.UrNeedsSmt
+                detail = ""
+                smt_query = b.finish()
+                uses_tdiv = h_tdiv || env_a.uses_tdiv || env_b.uses_tdiv
+                uses_bitops = h_bitops || env_a.uses_bitops || env_b.uses_bitops
+                query_vars = qvars
+        })
+    }
+}

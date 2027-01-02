@@ -4,25 +4,25 @@
     "total_tasks": 150,
     "safe_tasks": 103,
     "unsafe_tasks": 47,
-    "correct_true": 38,
+    "correct_true": 39,
     "correct_false": 45,
-    "unknown": 65,
+    "unknown": 64,
     "tracked_gap": 2,
     "wrong_true": 0,
     "wrong_false": 0,
-    "svcomp_score": 121,
+    "svcomp_score": 123,
     "svcomp_max_score": 253,
-    "svcomp_pct": 47.8,
-    "total_l0": 471,
+    "svcomp_pct": 48.6,
+    "total_l0": 497,
     "total_l1": 0,
     "l0_offload_pct": 100.0,
     "median_annotation_ratio": 0.48,
     "mean_annotation_ratio": 0.47,
-    "kernel_checked": 38,
-    "kernel_passed": 38,
-    "total_kernel_certs": 520,
-    "mir_checked": 36,
-    "mir_passed": 36,
+    "kernel_checked": 39,
+    "kernel_passed": 39,
+    "total_kernel_certs": 546,
+    "mir_checked": 37,
+    "mir_passed": 37,
     "tracks": {
       "verifythis": {
         "total": 16,
@@ -72,7 +72,7 @@
         "total": 32,
         "safe": 21,
         "unsafe": 11,
-        "score": 23,
+        "score": 25,
         "max_score": 53,
         "wrong_true": 0,
         "wrong_false": 0,
@@ -143,7 +143,6 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0411",
         "E0622"
       ],
       "error_snippet": ""
@@ -395,8 +394,7 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0410",
-        "E0411"
+        "E0410"
       ],
       "error_snippet": ""
     },
@@ -683,7 +681,7 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0411"
+        "E0414"
       ],
       "error_snippet": ""
     },
@@ -871,7 +869,7 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0411"
+        "E0414"
       ],
       "error_snippet": ""
     },
@@ -1624,7 +1622,6 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0411",
         "E0622"
       ],
       "error_snippet": ""
@@ -1825,19 +1822,17 @@
       "category": "Crypto-CT",
       "path": "standards/std24_cryptographic_ct_mask_safe.taut",
       "expected": "SAFE",
-      "outcome": "unknown",
-      "score": 0,
-      "l0_proved": 0,
+      "outcome": "correct_true",
+      "score": 2,
+      "l0_proved": 26,
       "l1_proved": 0,
       "spec_lines": 8,
       "code_lines": 4,
       "annotation_ratio": 2.0,
-      "kernel_ok": null,
-      "kernel_certs": 0,
-      "mir_ok": null,
-      "diag_codes": [
-        "E0411"
-      ],
+      "kernel_ok": true,
+      "kernel_certs": 26,
+      "mir_ok": true,
+      "diag_codes": [],
       "error_snippet": ""
     },
     {

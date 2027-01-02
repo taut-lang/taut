@@ -292,6 +292,7 @@ impl L0Verifier {
     ) bool {
         prove_callee_requires_in_caller_env(arena, cid, pnames, ord_args, self_eid, env)
             || self.verify_callee_req_via_disj(arena, cid, self_eid, pnames, ord_args, env, types)
+            || self.prove_callee_req_via_pure_let_alias(arena, cid, self_eid, pnames, ord_args, env)
     }
 
     /// Discharges a callee `requires` clause `cid` via caller's `assumed_disjs` (e.g. `bias.rows == 1 || bias.rows == a.rows`).

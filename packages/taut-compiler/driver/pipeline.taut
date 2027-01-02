@@ -211,7 +211,7 @@ impl CompilerPipeline {
         }
     }
 
-    /// Builds `taut_verify_pure.VerifyOptions` from driver `CompileOptions` (propagating `--max-z3-per-fn`, target width, & `--no-runtime`).
+    /// Builds `taut_verify_pure.VerifyOptions` from driver `CompileOptions` (propagating `--max-z3-per-fn`, target width, & `--no-runtime`/freestanding).
     pure fn verify_options(opts CompileOptions) taut_verify_pure.VerifyOptions {
         let base = if opts.strict_overflow {
             taut_verify_pure.VerifyOptions.strict()
@@ -219,7 +219,7 @@ impl CompilerPipeline {
             taut_verify_pure.VerifyOptions.default()
         }
         let ptr_bits = mir.MirType.target_ptr_bits(opts.target_override)
-        base.with_max_z3_per_fn(opts.max_z3_per_fn).with_ptr_width_bits(ptr_bits).with_no_runtime(opts.no_runtime)
+        base.with_max_z3_per_fn(opts.max_z3_per_fn).with_ptr_width_bits(ptr_bits).with_no_runtime(SmtFallbackVerifier.is_no_runtime_target(opts))
     }
 
     pure fn verify_options_with_embeds(

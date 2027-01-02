@@ -688,3 +688,170 @@ pure fn apply_pop_with_pre_lrel(arr_key Text, cur Interval, pre_lrel List[RelDif
     apply_mutating_pop_len(arr_key, cur, env)
     shift_len_local_rel_le(pre_lrel, arr_key, -1, !cur.empty && cur.lo >= 1, env)
 }
+
+/// Exhaustive syntactic outer-`break` check walking `ExUnsafe` blocks precisely (0 closed-enum `_ =>`,
+/// fail-closed `true` on macros/comptime/depth overflow) so `unsafe { p.read() }` inside a `while` loop
+/// does not falsely invalidate loop-exit invariants.
+pure fn expr_has_outer_break_ast(arena syntax.AstArena, eid syntax.ExprId, loop_depth int, depth int) bool {
+    if !eid.is_some() { return false }
+    if depth > 64 { return true }
+    let nd = v_inc(depth)
+    let en = match arena_get_expr(arena, eid) { Some(v) => v, None => { return true } }
+    match en.kind {
+        syntax.ExprKind.ExBreak => loop_depth == 0 || !en.text.is_empty()
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+            | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExIdent
+            | syntax.ExprKind.ExContinue => false
+        syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExComptime | syntax.ExprKind.ExQuote
+            | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExLambda => true
+        syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping => {
+            expr_has_outer_break_ast(arena, en.lhs, loop_depth, nd)
+                || stmts_have_outer_break_ast(arena, en.stmts, loop_depth, nd)
+        }
+        syntax.ExprKind.ExIf => {
+            if expr_has_outer_break_ast(arena, en.cond, loop_depth, nd)
+                || stmts_have_outer_break_ast(arena, en.stmts, loop_depth, nd) {
+                return true
+            }
+            // Flatten `else if` chains iteratively so long dispatch ladders use O(1) recursion depth.
+            var cur_rhs = en.rhs
+            var steps = 0
+            while cur_rhs.is_some() && steps < 256 {
+                let rn = match arena_get_expr(arena, cur_rhs) { Some(v) => v, None => { return true } }
+                if rn.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                    if expr_has_outer_break_ast(arena, rn.cond, loop_depth, nd)
+                        || stmts_have_outer_break_ast(arena, rn.stmts, loop_depth, nd) {
+                        return true
+                    }
+                    cur_rhs = rn.rhs
+                } else {
+                    return expr_has_outer_break_ast(arena, cur_rhs, loop_depth, nd)
+                }
+                steps = steps + 1
+            }
+            cur_rhs.is_some()
+        }
+        syntax.ExprKind.ExMatch => {
+            if expr_has_outer_break_ast(arena, en.lhs, loop_depth, nd) { return true }
+            var mi = 0
+            while mi < en.arms.len() {
+                if expr_has_outer_break_ast(arena, en.arms[mi].guard, loop_depth, nd)
+                    || expr_has_outer_break_ast(arena, en.arms[mi].body, loop_depth, nd) {
+                    return true
+                }
+                mi = v_inc(mi)
+            }
+            false
+        }
+        syntax.ExprKind.ExUnary | syntax.ExprKind.ExBinary | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+            | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+            | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExCall
+            | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExCast | syntax.ExprKind.ExTry
+            | syntax.ExprKind.ExAwait | syntax.ExprKind.ExFStr | syntax.ExprKind.ExTuple
+            | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+            | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExForall
+            | syntax.ExprKind.ExExists => {
+            if expr_has_outer_break_ast(arena, en.lhs, loop_depth, nd)
+                || expr_has_outer_break_ast(arena, en.rhs, loop_depth, nd)
+                || expr_has_outer_break_ast(arena, en.cond, loop_depth, nd) {
+                return true
+            }
+            var ai = 0
+            while ai < en.args.len() {
+                if expr_has_outer_break_ast(arena, en.args[ai], loop_depth, nd) { return true }
+                ai = v_inc(ai)
+            }
+            false
+        }
+    }
+}
+
+pure fn stmts_have_outer_break_ast(arena syntax.AstArena, stmts List[syntax.StmtId], loop_depth int, depth int) bool {
+    if depth > 64 { return true }
+    let nd = v_inc(depth)
+    var i = 0
+    while i < stmts.len() {
+        let st = match arena_get_stmt(arena, stmts[i]) { Some(v) => v, None => { return true } }
+        match st.kind {
+            syntax.StmtKind.StBreak => if loop_depth == 0 || !st.label.is_empty() { return true }
+            syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
+                if expr_has_outer_break_ast(arena, st.expr, loop_depth, nd)
+                    || stmts_have_outer_break_ast(arena, st.body, v_inc(loop_depth), nd) {
+                    return true
+                }
+            }
+            syntax.StmtKind.StLet | syntax.StmtKind.StVar | syntax.StmtKind.StAssign | syntax.StmtKind.StExpr
+                | syntax.StmtKind.StDiscard | syntax.StmtKind.StReturn | syntax.StmtKind.StAssert
+                | syntax.StmtKind.StDefer | syntax.StmtKind.StPhase => {
+                if expr_has_outer_break_ast(arena, st.lhs, loop_depth, nd)
+                    || expr_has_outer_break_ast(arena, st.expr, loop_depth, nd)
+                    || stmts_have_outer_break_ast(arena, st.body, loop_depth, nd)
+                    || stmts_have_outer_break_ast(arena, st.else_body, loop_depth, nd) {
+                    return true
+                }
+            }
+            syntax.StmtKind.StContinue | syntax.StmtKind.StDecl | syntax.StmtKind.StProof
+                | syntax.StmtKind.StGhost => {}
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Returns `true` iff a `.raw()` receiver under `(snames, sexprs)` resolves to a nominal int type in `env`.
+pure fn subst_raw_recv_allows_raw_int(
+    arena syntax.AstArena,
+    recv_eid syntax.ExprId,
+    snames List[Text],
+    sexprs List[syntax.ExprId],
+    env L0Env
+) bool {
+    match arena_get_expr(arena, recv_eid) {
+        Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            var i = 0
+            while i < snames.len() && i < sexprs.len() {
+                if snames[i] == rn.text {
+                    return if sexprs[i].is_some() {
+                        env.allows_raw_identity(arena, sexprs[i])
+                    } else {
+                        list_has_text(env.nominal_raw_vars, rn.text)
+                    }
+                }
+                i = v_inc(i)
+            }
+            list_has_text(env.nominal_raw_vars, rn.text)
+        } else { false }
+        None => false
+    }
+}
+
+/// Extracts `LinExpr` for `<recv>.raw()` under `(snames, sexprs)`, supporting nominal int wrappers (`PhysAddr`).
+pure fn eval_subst_raw_method_lin(
+    arena syntax.AstArena,
+    recv_eid syntax.ExprId,
+    snames List[Text],
+    sexprs List[syntax.ExprId],
+    env L0Env,
+    depth int
+) Option[LinExpr] {
+    match eval_subst_lin(arena, recv_eid, snames, sexprs, env, depth) {
+        Some(v) => { return Some(v) }
+        None => {}
+    }
+    match arena_get_expr(arena, recv_eid) {
+        Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            var i = 0
+            while i < snames.len() && i < sexprs.len() {
+                if snames[i] == rn.text && sexprs[i].is_some() && env.allows_raw_identity(arena, sexprs[i]) {
+                    match extract_ident_or_raw_in_env(arena, sexprs[i], env) {
+                        Some(k) => { return Some(LinExpr.var_term(k)) }
+                        None => {}
+                    }
+                }
+                i = v_inc(i)
+            }
+        }
+        None => {}
+    }
+    None
+}

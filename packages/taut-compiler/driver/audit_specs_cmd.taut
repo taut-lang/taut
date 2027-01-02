@@ -1,0 +1,99 @@
+// packages/taut-compiler/driver/audit_specs_cmd.taut
+// CLI Runner for `tautc check --audit-specs [--require-unique-or-spec] [--strict] [--json] <path>`.
+// Runs full fail-closed base verification (L0 + Stage-3 L1 Z3 SMT + `@verify.lean` audit)
+// followed by `@verify.unique_result` / S-Gate A spec-sufficiency uniqueness verification via Z3.
+
+import std.os.io
+import std.text
+import taut_verify_pure as tv
+
+pub record AuditSpecsCliRunner {}
+
+impl AuditSpecsCliRunner {
+    /// Executes `--audit-specs [--require-unique-or-spec]` on a file or D-26 package target.
+    pub fn run_cli(target Text, opts CompileOptions) int
+        ensures result >= 0 && result <= 2
+    {
+        if target.is_empty() {
+            io.eprintln("error: `check --audit-specs` requires <path>")
+            return 2
+        }
+        let bp = match CompilerPipeline.bundle_for_lean4_export(target, opts) {
+            Ok(b) => b
+            Err(e) => {
+                io.eprintln(e)
+                return 1
+            }
+        }
+        let (expanded, parsed) = match CompilerPipeline.expand_source_to_parsed_for_target(
+            target, bp.source, opts.target_override
+        ) {
+            Ok(v) => v
+            Err(e) => {
+                io.eprintln(e)
+                return 1
+            }
+        }
+        let is_std_proof = LeanDepDiskLoader.is_defining_std_proof_target(target, opts.std_override)
+        var rep = tv.PureVerifier.check_parsed_with_options(
+            parsed,
+            expanded,
+            LeanDepDiskLoader.attach_lean_pkgs(
+                CompilerPipeline.verify_options_with_embeds(opts, bp.embeds)
+                .with_defining_std_proof_pkg(is_std_proof),
+                target,
+                expanded
+            )
+        )
+        rep = SmtFallbackVerifier.discharge_report(parsed, rep, opts)
+        var summary = CompilerPipeline.summary_from_report(rep)
+        summary.files_checked = bp.files_bundled
+        summary.modules_loaded = bp.modules_loaded
+        if !summary.ok && verify_report_certified_by_lean_pins(target, parsed, rep) {
+            summary = clear_summary_for_lean_cert(summary)
+        }
+        if !summary.ok {
+            if opts.ai_json {
+                io.println(AiDiagEmitter.from_check_summary(target, summary))
+            } else if opts.json_output {
+                io.println(summary.json_body)
+            } else {
+                io.eprintln(summary.format_human_for_target(target))
+            }
+            return 1
+        }
+
+        var audit = tv.UniqueResultAuditor.analyze_parsed(
+            target, parsed, opts.require_unique_or_spec, opts.check_include_tests
+        )
+        if audit.pending_items.len() > 0 {
+            var inputs List[SmtQueryInput] = []
+            for pi in 0..audit.pending_items.len() {
+                let it = audit.pending_items[pi]
+                inputs.push(SmtQueryInput {
+                        query = it.smt_query
+                        uses_tdiv = it.uses_tdiv
+                        uses_bitops = it.uses_bitops
+                        query_vars = it.query_vars
+                })
+            }
+            let z3_lease = VerifyWatchdogRunner.acquire_z3_slot(opts)
+            let verdicts = SmtZ3BatchRunner.run_queries(inputs, opts.z3_rlimit, true)
+            VerifyWatchdogRunner.release_z3_slot(z3_lease)
+            for vi in 0..verdicts.len() {
+                audit.apply_smt_verdict(vi, verdicts[vi].status, verdicts[vi].counterexample)
+            }
+        }
+
+        if opts.json_output || opts.ai_json {
+            io.println(audit.to_json())
+        } else {
+            io.print(audit.render_table())
+        }
+        if audit.has_hard_error || (opts.strict_coverage && audit.total_issues() > 0) {
+            1
+        } else {
+            0
+        }
+    }
+}

@@ -200,6 +200,9 @@ impl L0Verifier {
                         None => {}
                     }
                 }
+                if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() && !self.in_wrapping {
+                    res_iv = refine_bin_add_via_lin_le_facts(arena, eid, env, a, b, res_iv)
+                }
                 if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() && !self.in_wrapping && !res_iv.empty {
                     if !a.empty && a.lo >= 0 && sub_is_same_var_pos_rem(arena, en.lhs, en.rhs, env) {
                         res_iv = res_iv.refine_ge(0)
@@ -225,7 +228,7 @@ impl L0Verifier {
                         None => {}
                     }
                 } else if en.bin_op.match(
-                    syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr
+                    syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
                         | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
                 ) {
                     let kb = self.eval_expr_known_bits(arena, eid, env, types, 0)
@@ -658,20 +661,9 @@ impl L0Verifier {
                 if !has_user_method && en.text == "byte_at" && en.args.len() == 1 && owner_tn.match("Text" | "Bytes") {
                     return Interval.range(0, 255)
                 }
-                if !has_user_method && en.text.match("read" | "read_volatile") && en.args.len() == 0 {
-                    let er = eid.raw()
-                    if er > 0 && er < self.hir_expr_tys.len() {
-                        let ht = types.get(self.hir_expr_tys[er])
-                        if ht.is_int_scalar() { return self.initial_interval_for_ty(ht, types) }
-                    }
-                    let r_p = types.get(self.infer_l0_ty_id(arena, en.lhs, types, 0))
-                    if r_p.name.match("Ptr" | "MutPtr") || r_p.name.starts_with("Ptr[")
-                        || r_p.name.starts_with("MutPtr[") {
-                        if r_p.elem.raw() > 0 { return self.initial_interval_for_ty(types.get(r_p.elem), types) }
-                        if r_p.name.contains("[UInt8]") || r_p.name.contains("[Byte]") { return Interval.range(0, 255) }
-                        if r_p.name.contains("[UInt32]") { return Interval.range(0, 4294967295) }
-                        if r_p.name.contains("[UInt16]") { return Interval.range(0, 65535) }
-                    }
+                match self.eval_ptr_raw_io_method(arena, eid, en, owner_tn, has_user_method, types) {
+                    Some(piv) => { return piv }
+                    None => {}
                 }
                 if !has_user_method && en.text.match(
                     "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "wrapping_neg"
@@ -1188,7 +1180,7 @@ impl L0Verifier {
                                         }
                                     }
                                 }
-                                let call_ret = self.eval_callee_ensures_ret(
+                                let call_ret0 = self.eval_callee_ensures_ret(
                                     arena,
                                     cn.text,
                                     fs,
@@ -1197,6 +1189,9 @@ impl L0Verifier {
                                     types,
                                     priv_ret_iv,
                                     has_priv_ret_iv
+                                )
+                                let call_ret = self.refine_callee_ensures_ret_via_caller_lin(
+                                    arena, cn.text, fs, ord_args, env, call_ret0
                                 )
                                 if self.callee_zero_iff_reflexive_eq(arena, cn.text, fs, ord_args, env) {
                                     return call_ret.intersect(Interval.point(0))

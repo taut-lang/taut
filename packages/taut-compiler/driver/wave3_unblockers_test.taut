@@ -1,0 +1,161 @@
+// packages/taut-compiler/driver/wave3_unblockers_test.taut
+// FTDD end-to-end driver tests for Wave 3 unblockers:
+//   - CLI flag parsing & help parity for `--audit-specs` and `--require-unique-or-spec`
+//   - `target_is_freestanding` target classification
+//   - End-to-end Z3 SMT fallback for bitwise `ensures` (positive + negative counterexample)
+//   - End-to-end `--audit-specs --require-unique-or-spec` (positive unique + negative degenerate & non-unique).
+
+import std.os.fs
+import std.testing
+import taut_compiler.loader
+
+fn w3_write_tmp(path Text, body Text) bool {
+    match fs.write(path, body) {
+        Ok(_) => true
+        Err(_) => false
+    }
+}
+
+@test
+fn test_wave3_cli_flags_and_freestanding_target_detection() {
+    let parsed = DriverCliParser.parse([
+            "check",
+            "--audit-specs",
+            "--require-unique-or-spec",
+            "--target",
+            "riscv64-freestanding",
+            "abi/core.taut",
+    ])
+    assert parsed.error_msg.is_empty()
+    assert parsed.exit_code == 0
+    assert parsed.opts.audit_specs
+    assert parsed.opts.require_unique_or_spec
+    assert parsed.opts.target_override == "riscv64-freestanding"
+    assert SmtFallbackVerifier.target_is_freestanding("riscv64-freestanding")
+    assert SmtFallbackVerifier.target_is_freestanding("aarch64-unknown-none-elf")
+    assert !SmtFallbackVerifier.target_is_freestanding("aarch64-apple-darwin")
+    assert !SmtFallbackVerifier.target_is_freestanding("x86_64-unknown-linux-gnu")
+    assert !SmtFallbackVerifier.target_is_freestanding("")
+
+    let help_txt = TautcDriver.usage()
+    assert help_txt.contains("--audit-specs")
+    assert help_txt.contains("--require-unique-or-spec")
+}
+
+@test
+fn test_wave3_e2e_audit_specs_and_z3_bitwise_fallback() {
+    let work = match make_unique_temp_dir("tautc_w3_e2e") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let f_uniq_ok = loader.PathUtil.join(work, "uniq_ok.taut")
+    let f_uniq_bad = loader.PathUtil.join(work, "uniq_bad.taut")
+    let f_degen = loader.PathUtil.join(work, "degen.taut")
+    let f_bv_ok = loader.PathUtil.join(work, "bv_ok.taut")
+    let f_bv_bad = loader.PathUtil.join(work, "bv_bad.taut")
+
+    let uniq_ok_src = "import std.verify\n\n"
+        ++ "@verify.unique_result\n"
+        ++ "pub pure fn add_one(x int) int\n"
+        ++ "    requires x >= 0 && x <= 100\n"
+        ++ "    ensures result == x + 1\n"
+        ++ "{\n"
+        ++ "    x + 1\n"
+        ++ "}\n"
+    let uniq_bad_src = "import std.verify\n\n"
+        ++ "@verify.unique_result\n"
+        ++ "pub pure fn loose_spec(x int) int\n"
+        ++ "    requires x >= 0 && x <= 100\n"
+        ++ "    ensures result >= x\n"
+        ++ "{\n"
+        ++ "    x + 1\n"
+        ++ "}\n"
+    let degen_src = "import std.verify\n\n"
+        ++ "@verify.unique_result\n"
+        ++ "pub pure fn degen_body(x int) int\n"
+        ++ "    requires x >= 0 && x <= 100\n"
+        ++ "    ensures result == x + 1\n"
+        ++ "{\n"
+        ++ "    0\n"
+        ++ "}\n"
+    let bv_ok_src = "pub pure fn mask_low_bits(x u64) u64\n"
+        ++ "    ensures (result & 1u64) == 1u64\n"
+        ++ "{\n"
+        ++ "    x | 1u64\n"
+        ++ "}\n"
+    let bv_bad_src = "pub pure fn bad_mask(x u64) u64\n"
+        ++ "    ensures (result & 1u64) == 1u64\n"
+        ++ "{\n"
+        ++ "    x & 6u64\n"
+        ++ "}\n"
+
+    assert w3_write_tmp(f_uniq_ok, uniq_ok_src)
+    assert w3_write_tmp(f_uniq_bad, uniq_bad_src)
+    assert w3_write_tmp(f_degen, degen_src)
+    assert w3_write_tmp(f_bv_ok, bv_ok_src)
+    assert w3_write_tmp(f_bv_bad, bv_bad_src)
+
+    // Positive & negative `--audit-specs --require-unique-or-spec`
+    testing.assert_eq_int(
+        TautcDriver.run_argv(["check", "--no-cache", "--audit-specs", "--require-unique-or-spec", f_uniq_ok]),
+        0,
+        "unique_result clean file must pass audit-specs"
+    )
+    testing.assert_eq_int(
+        TautcDriver.run_argv(["check", "--no-cache", "--audit-specs", "--require-unique-or-spec", f_uniq_bad]),
+        1,
+        "non-unique @verify.unique_result must fail audit-specs with exit 1"
+    )
+    testing.assert_eq_int(
+        TautcDriver.run_argv(["check", "--no-cache", "--audit-specs", "--require-unique-or-spec", f_degen]),
+        1,
+        "degenerate body must fail closed with exit 1"
+    )
+
+    // Positive & negative Stage-3 Z3 bitwise `ensures` fallback
+    testing.assert_eq_int(
+        TautcDriver.run_argv(["check", "--no-cache", f_bv_ok]),
+        0,
+        "bitwise ensures (x | 1) & 1 == 1 must be proved by Stage-3 Z3 fallback"
+    )
+    testing.assert_eq_int(
+        TautcDriver.run_argv(["check", "--no-cache", f_bv_bad]),
+        1,
+        "broken bitwise ensures (x & 6) & 1 == 1 must be refuted by Stage-3 Z3 fallback"
+    )
+
+    // Adversarial soundness negative controls: wrapping { ... } & .wrapping_as MUST NEVER false-green!
+    let f_wrap_inc = loader.PathUtil.join(work, "wrap_false_inc.taut")
+    let f_wrap_u8 = loader.PathUtil.join(work, "wrap_u8_false_pos.taut")
+    let f_wrap_i8 = loader.PathUtil.join(work, "wrap_as_i8_bad.taut")
+    let f_wrap_u64 = loader.PathUtil.join(work, "wrap_as_u64_bad.taut")
+    assert w3_write_tmp(f_wrap_inc, "pub pure fn f(x int) int ensures result > x { wrapping { x + 1 } }\n")
+    assert w3_write_tmp(f_wrap_u8, "pub pure fn f() u8 ensures result >= 1 { wrapping { 255u8 + 1u8 } }\n")
+    assert w3_write_tmp(f_wrap_i8, "pub pure fn f() i8 ensures result >= 0i8 { 255.wrapping_as(i8) }\n")
+    assert w3_write_tmp(f_wrap_u64, "pub pure fn f(x int) u64 ensures result == 0u64 { x.wrapping_as(u64) }\n")
+    testing.assert_eq_int(
+        TautcDriver.run_argv(["check", "--no-cache", f_wrap_inc]),
+        1,
+        "f2_wrap_false_inc must NEVER false-green under Stage-3 + Z3 fallback"
+    )
+    testing.assert_eq_int(
+        TautcDriver.run_argv(["check", "--no-cache", f_wrap_u8]),
+        1,
+        "f2_wrap_u8_false_pos must NEVER false-green under Stage-3 + Z3 fallback"
+    )
+    testing.assert_eq_int(
+        TautcDriver.run_argv(["check", "--no-cache", f_wrap_i8]),
+        1,
+        "255.wrapping_as(i8) >= 0i8 must be refuted (wraps to -1i8)"
+    )
+    testing.assert_eq_int(
+        TautcDriver.run_argv(["check", "--no-cache", f_wrap_u64]),
+        1,
+        "x.wrapping_as(u64) == 0u64 must be refuted"
+    )
+
+    remove_temp_dir_best_effort(work)
+}

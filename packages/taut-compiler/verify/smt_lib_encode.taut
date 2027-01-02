@@ -1,0 +1,847 @@
+// packages/taut-compiler/verify/smt_lib_encode.taut
+// Pure-Taut SMT-LIB2 Expression, Statement & Transitive Helper Encoder (split from `smt_lib_index.taut` per H15/S062).
+// Zero OS/process deps (`H25` self-hostable), zero `_ =>` closed-enum wildcards (`H22`), fail-closed.
+
+import std.text
+import taut_compiler.syntax
+
+impl SmtProgIndex {
+    /// Encodes a pure AST expression into `(smt_term, is_unsigned_hint)`, returning `None` fail-closed
+    /// on any unsupported construct.
+    pure fn encode_expr(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        inout env SmtEncEnv,
+        depth int
+    ) Option[(Text, bool)] {
+        if depth > 40 || !eid.is_some() {
+            return None
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return None }
+        }
+        let nd = v_inc(depth)
+        match en.kind {
+            syntax.ExprKind.ExInt => {
+                let is_u = smt_lit_is_unsigned(en.text)
+                if smt_lit_is_narrow(en.text) { env.has_narrow_int = true }
+                match env.mode {
+                    SmtMode.SmtModeInt => match parse_int_lit(en.text) {
+                        Some(v) => Some((smt_int_lit_str(v), is_u))
+                        None => None
+                    }
+                    SmtMode.SmtModeBv64 => match smt_lit_to_bv64_hex(en.text) {
+                        Some(hx) => Some((hx, is_u))
+                        None => None
+                    }
+                }
+            }
+            syntax.ExprKind.ExBool => Some((if en.text == "true" { "true" } else { "false" }, false))
+            syntax.ExprKind.ExIdent => {
+                if en.text == "result" && !env.result_smt.is_empty() {
+                    return Some((env.result_smt, env.result_unsigned))
+                }
+                let vi = env.lookup_idx(en.text)
+                if vi >= 0 && vi < env.var_smt.len() && vi < env.var_unsigned.len() {
+                    return Some((env.var_smt[vi], env.var_unsigned[vi]))
+                }
+                let ci = self.const_idx.get(en.text)
+                if ci >= 0 && ci < self.consts.len() {
+                    let cd = self.consts[ci]
+                    return self.encode_const_def(arena, cd, env, nd)
+                }
+                None
+            }
+            syntax.ExprKind.ExField => {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => {
+                        if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                            match self.lookup_enum_variant_val(ln.text, en.text) {
+                                Some(dv) => {
+                                    let s = match env.mode {
+                                        SmtMode.SmtModeInt => smt_int_lit_str(dv)
+                                        SmtMode.SmtModeBv64 => smt_i64_to_bv64_hex(dv)
+                                    }
+                                    return Some((s, false))
+                                }
+                                None => {}
+                            }
+                            let ci = self.const_idx.get(en.text)
+                            if ci >= 0 && ci < self.consts.len() && env.lookup_idx(ln.text) < 0 {
+                                return self.encode_const_def(arena, self.consts[ci], env, nd)
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                None
+            }
+            syntax.ExprKind.ExUnary => {
+                let (ls, lu) = self.encode_expr(arena, en.lhs, env, nd)?
+                match en.un_op {
+                    syntax.UnOpKind.UnNot => Some(("(not " ++ ls ++ ")", false))
+                    syntax.UnOpKind.UnNeg => match env.mode {
+                        SmtMode.SmtModeInt => Some(("(- " ++ ls ++ ")", false))
+                        SmtMode.SmtModeBv64 => Some(("(bvneg " ++ ls ++ ")", false))
+                    }
+                    syntax.UnOpKind.UnBitNot => match env.mode {
+                        SmtMode.SmtModeInt => None
+                        SmtMode.SmtModeBv64 => if env.has_narrow_int { None } else { Some(("(bvnot " ++ ls ++ ")", lu)) }
+                    }
+                    syntax.UnOpKind.UnAwait => None
+                }
+            }
+            syntax.ExprKind.ExImplies => {
+                let (ls, _) = self.encode_expr(arena, en.lhs, env, nd)?
+                let (rs, _) = self.encode_expr(arena, en.rhs, env, nd)?
+                Some(("(=> " ++ ls ++ " " ++ rs ++ ")", false))
+            }
+            syntax.ExprKind.ExBinary => self.encode_binary(arena, en, env, nd)
+            syntax.ExprKind.ExCast => {
+                if en.flag || en.text == ".as?" {
+                    return None
+                }
+                let (ls, lu) = self.encode_expr(arena, en.lhs, env, nd)?
+                let tinfo = self.resolve_type_info(arena, en.ty, env.owner_type, 0)
+                if tinfo.sort.tag() != SmtValSort.SmtSortInt.tag() {
+                    return None
+                }
+                if en.text == ".wrapping_as" {
+                    if env.mode.tag() != SmtMode.SmtModeBv64.tag() {
+                        // Never approximate modular `.wrapping_as` as identity in unbounded `Int` mode (fail-closed).
+                        return None
+                    }
+                    if tinfo.is_unsigned {
+                        if tinfo.bit_width == 8 { return Some(("(bvand " ++ ls ++ " #x00000000000000ff)", true)) }
+                        if tinfo.bit_width == 16 { return Some(("(bvand " ++ ls ++ " #x000000000000ffff)", true)) }
+                        if tinfo.bit_width == 32 { return Some(("(bvand " ++ ls ++ " #x00000000ffffffff)", true)) }
+                        if tinfo.bit_width == 64 { return Some((ls, true)) }
+                        return None
+                    }
+                    if tinfo.bit_width == 8 { return Some(("((_ sign_extend 56) ((_ extract 7 0) " ++ ls ++ "))", false)) }
+                    if tinfo.bit_width == 16 { return Some(("((_ sign_extend 48) ((_ extract 15 0) " ++ ls ++ "))", false)) }
+                    if tinfo.bit_width == 32 { return Some(("((_ sign_extend 32) ((_ extract 31 0) " ++ ls ++ "))", false)) }
+                    if tinfo.bit_width == 64 { return Some((ls, false)) }
+                    return None
+                }
+                if tinfo.bit_width > 0 && tinfo.bit_width < 64 { env.has_narrow_int = true }
+                Some((ls, tinfo.is_unsigned))
+            }
+            syntax.ExprKind.ExIf => {
+                if en.pat.is_some() || !en.rhs.is_some() {
+                    return None
+                }
+                let (cs, _) = self.encode_expr(arena, en.cond, env, nd)?
+                let (ts, tu) = self.encode_stmts(arena, en.stmts, env, nd)?
+                let (es, eu) = self.encode_expr(arena, en.rhs, env, nd)?
+                Some(("(ite " ++ cs ++ " " ++ ts ++ " " ++ es ++ ")", tu || eu))
+            }
+            syntax.ExprKind.ExBlock => {
+                self.encode_stmts(arena, en.stmts, env, nd)
+            }
+            syntax.ExprKind.ExWrapping => None
+            syntax.ExprKind.ExCall => self.encode_call(arena, en, env, nd)
+            syntax.ExprKind.ExMethodCall => self.encode_method_call(arena, en, env, nd)
+            syntax.ExprKind.ExPackBits => self.encode_pack_bits(arena, eid, env, nd)
+            syntax.ExprKind.ExIndex => {
+                if env.mode.tag() != SmtMode.SmtModeInt.tag() {
+                    return None
+                }
+                let bn = arena_get_expr(arena, en.lhs)?
+                if bn.kind.tag() != syntax.ExprKind.ExIdent.tag() {
+                    return None
+                }
+                let vi = env.lookup_idx(bn.text)
+                if vi < 0 || vi >= env.var_smt.len() || vi >= env.var_sorts.len()
+                    || env.var_sorts[vi].tag() != SmtValSort.SmtSortIntList.tag() {
+                    return None
+                }
+                let (idx_s, _) = self.encode_expr(arena, en.rhs, env, nd)?
+                Some(("(select " ++ env.var_smt[vi] ++ " " ++ idx_s ++ ")", false))
+            }
+            syntax.ExprKind.ExForall | syntax.ExprKind.ExExists => {
+                if env.mode.tag() != SmtMode.SmtModeInt.tag() || en.arg_names.len() == 0 {
+                    return None
+                }
+                let qkw = if en.kind.tag() == syntax.ExprKind.ExForall.tag() { "forall" } else { "exists" }
+                var qnames List[Text] = []
+                var qbi = 0
+                while qbi < en.arg_names.len() {
+                    let raw_nm = en.arg_names[qbi]
+                    if !raw_nm.is_empty() && !raw_nm.starts_with("@") {
+                        let clean_nm = match raw_nm.find(" ") {
+                            Some(si) => if si > 0 && si <= raw_nm.len() { raw_nm[0..si] } else { raw_nm }
+                            None => raw_nm
+                        }
+                        if !clean_nm.is_empty() { qnames.push(clean_nm) }
+                    }
+                    qbi = v_inc(qbi)
+                }
+                if qnames.len() == 0 {
+                    return None
+                }
+                var qenv = env
+                let bind_b = text.TextBuilder.new()
+                bind_b.push("(")
+                var bi = 0
+                while bi < qnames.len() {
+                    let bnm = qnames[bi]
+                    let bsym = smt_sanitize_sym("q_", bnm)
+                    if bi > 0 { bind_b.push(" ") }
+                    bind_b.push("(" ++ bsym ++ " Int)")
+                    qenv.bind(bnm, bsym, SmtValSort.SmtSortInt, false)
+                    bi = v_inc(bi)
+                }
+                bind_b.push(")")
+                var guards List[Text] = []
+                var ri = 0
+                while ri < en.args.len() && ri < qnames.len() {
+                    let re = arena_get_expr(arena, en.args[ri])?
+                    if re.kind.tag() != syntax.ExprKind.ExRange.tag() {
+                        return None
+                    }
+                    let (lo_s, _) = self.encode_expr(arena, re.lhs, qenv, nd)?
+                    let (hi_s, _) = self.encode_expr(arena, re.rhs, qenv, nd)?
+                    let bsym = smt_sanitize_sym("q_", qnames[ri])
+                    let hi_cmp = if re.text == "..=" { "<=" } else { "<" }
+                    guards.push("(<= " ++ lo_s ++ " " ++ bsym ++ ")")
+                    guards.push("(" ++ hi_cmp ++ " " ++ bsym ++ " " ++ hi_s ++ ")")
+                    ri = v_inc(ri)
+                }
+                let (body_s, _) = self.encode_expr(arena, en.lhs, qenv, nd)?
+                if qenv.uses_tdiv { env.uses_tdiv = true }
+                if qenv.uses_bitops { env.uses_bitops = true }
+                let full_body = if guards.len() > 0 {
+                    let gb = text.TextBuilder.new()
+                    gb.push("(and")
+                    var gi = 0
+                    while gi < guards.len() {
+                        gb.push(" ")
+                        gb.push(guards[gi])
+                        gi = v_inc(gi)
+                    }
+                    if en.kind.tag() == syntax.ExprKind.ExForall.tag() {
+                        gb.push(")")
+                        "(=> " ++ gb.finish() ++ " " ++ body_s ++ ")"
+                    } else {
+                        gb.push(" " ++ body_s ++ ")")
+                        gb.finish()
+                    }
+                } else {
+                    body_s
+                }
+                Some(("(" ++ qkw ++ " " ++ bind_b.finish() ++ " " ++ full_body ++ ")", false))
+            }
+            syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr
+                | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExFStr | syntax.ExprKind.ExRange
+                | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
+                | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExMatch | syntax.ExprKind.ExTuple
+                | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+                | syntax.ExprKind.ExOld | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => None
+        }
+    }
+
+    pure fn encode_const_def(
+        self,
+        arena syntax.AstArena,
+        cd SmtConstDef,
+        inout env SmtEncEnv,
+        depth int
+    ) Option[(Text, bool)] {
+        match env.mode {
+            SmtMode.SmtModeInt => {
+                if cd.has_int_val {
+                    return Some((smt_int_lit_str(cd.int_val), cd.is_unsigned))
+                }
+                self.encode_expr(arena, cd.expr, env, depth)
+            }
+            SmtMode.SmtModeBv64 => {
+                if !cd.bv64_hex.is_empty() {
+                    return Some((cd.bv64_hex, cd.is_unsigned))
+                }
+                self.encode_expr(arena, cd.expr, env, depth)
+            }
+        }
+    }
+
+    pure fn encode_binary(
+        self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        inout env SmtEncEnv,
+        depth int
+    ) Option[(Text, bool)] {
+        let (ls, lu) = self.encode_expr(arena, en.lhs, env, depth)?
+        let (rs, ru) = self.encode_expr(arena, en.rhs, env, depth)?
+        let is_u = lu || ru
+        match en.bin_op {
+            syntax.BinOpKind.BinAnd => Some(("(and " ++ ls ++ " " ++ rs ++ ")", false))
+            syntax.BinOpKind.BinOr => Some(("(or " ++ ls ++ " " ++ rs ++ ")", false))
+            syntax.BinOpKind.BinEq => Some(("(= " ++ ls ++ " " ++ rs ++ ")", false))
+            syntax.BinOpKind.BinNe => Some(("(distinct " ++ ls ++ " " ++ rs ++ ")", false))
+            syntax.BinOpKind.BinLt => match env.mode {
+                SmtMode.SmtModeInt => Some(("(< " ++ ls ++ " " ++ rs ++ ")", false))
+                SmtMode.SmtModeBv64 => Some(((if is_u { "(bvult " } else { "(bvslt " }) ++ ls ++ " " ++ rs ++ ")", false))
+            }
+            syntax.BinOpKind.BinLe => match env.mode {
+                SmtMode.SmtModeInt => Some(("(<= " ++ ls ++ " " ++ rs ++ ")", false))
+                SmtMode.SmtModeBv64 => Some(((if is_u { "(bvule " } else { "(bvsle " }) ++ ls ++ " " ++ rs ++ ")", false))
+            }
+            syntax.BinOpKind.BinGt => match env.mode {
+                SmtMode.SmtModeInt => Some(("(> " ++ ls ++ " " ++ rs ++ ")", false))
+                SmtMode.SmtModeBv64 => Some(((if is_u { "(bvugt " } else { "(bvsgt " }) ++ ls ++ " " ++ rs ++ ")", false))
+            }
+            syntax.BinOpKind.BinGe => match env.mode {
+                SmtMode.SmtModeInt => Some(("(>= " ++ ls ++ " " ++ rs ++ ")", false))
+                SmtMode.SmtModeBv64 => Some(((if is_u { "(bvuge " } else { "(bvsge " }) ++ ls ++ " " ++ rs ++ ")", false))
+            }
+            syntax.BinOpKind.BinAdd => match env.mode {
+                SmtMode.SmtModeInt => Some(("(+ " ++ ls ++ " " ++ rs ++ ")", is_u))
+                SmtMode.SmtModeBv64 => Some(("(bvadd " ++ ls ++ " " ++ rs ++ ")", is_u))
+            }
+            syntax.BinOpKind.BinSub => match env.mode {
+                SmtMode.SmtModeInt => Some(("(- " ++ ls ++ " " ++ rs ++ ")", is_u))
+                SmtMode.SmtModeBv64 => Some(("(bvsub " ++ ls ++ " " ++ rs ++ ")", is_u))
+            }
+            syntax.BinOpKind.BinMul => match env.mode {
+                SmtMode.SmtModeInt => Some(("(* " ++ ls ++ " " ++ rs ++ ")", is_u))
+                SmtMode.SmtModeBv64 => Some(("(bvmul " ++ ls ++ " " ++ rs ++ ")", is_u))
+            }
+            syntax.BinOpKind.BinDiv => match env.mode {
+                SmtMode.SmtModeInt => {
+                    env.uses_tdiv = true
+                    Some(("(taut_tdiv " ++ ls ++ " " ++ rs ++ ")", is_u))
+                }
+                SmtMode.SmtModeBv64 => Some(((if is_u { "(bvudiv " } else { "(bvsdiv " }) ++ ls ++ " " ++ rs ++ ")", is_u))
+            }
+            syntax.BinOpKind.BinRem => match env.mode {
+                SmtMode.SmtModeInt => {
+                    env.uses_tdiv = true
+                    Some(("(taut_tmod " ++ ls ++ " " ++ rs ++ ")", is_u))
+                }
+                SmtMode.SmtModeBv64 => Some(((if is_u { "(bvurem " } else { "(bvsrem " }) ++ ls ++ " " ++ rs ++ ")", is_u))
+            }
+            syntax.BinOpKind.BinBitAnd => match env.mode {
+                SmtMode.SmtModeInt => {
+                    env.uses_bitops = true
+                    Some(("(taut_band " ++ ls ++ " " ++ rs ++ ")", is_u))
+                }
+                SmtMode.SmtModeBv64 => Some(("(bvand " ++ ls ++ " " ++ rs ++ ")", is_u))
+            }
+            syntax.BinOpKind.BinBitOr => match env.mode {
+                SmtMode.SmtModeInt => {
+                    env.uses_bitops = true
+                    Some(("(taut_bor " ++ ls ++ " " ++ rs ++ ")", is_u))
+                }
+                SmtMode.SmtModeBv64 => Some(("(bvor " ++ ls ++ " " ++ rs ++ ")", is_u))
+            }
+            syntax.BinOpKind.BinBitXor => match env.mode {
+                SmtMode.SmtModeInt => {
+                    env.uses_bitops = true
+                    Some(("(taut_bxor " ++ ls ++ " " ++ rs ++ ")", is_u))
+                }
+                SmtMode.SmtModeBv64 => Some(("(bvxor " ++ ls ++ " " ++ rs ++ ")", is_u))
+            }
+            syntax.BinOpKind.BinShl => match env.mode {
+                SmtMode.SmtModeInt => {
+                    env.uses_bitops = true
+                    Some(("(taut_shl " ++ ls ++ " " ++ rs ++ ")", is_u))
+                }
+                SmtMode.SmtModeBv64 => if env.has_narrow_int { None } else { Some(("(bvshl " ++ ls ++ " " ++ rs ++ ")", is_u)) }
+            }
+            syntax.BinOpKind.BinShr => match env.mode {
+                SmtMode.SmtModeInt => {
+                    env.uses_bitops = true
+                    Some(("(taut_shr " ++ ls ++ " " ++ rs ++ ")", is_u))
+                }
+                SmtMode.SmtModeBv64 => {
+                    let op = if is_u || en.text == ">>>" { "(bvlshr " } else { "(bvashr " }
+                    Some((op ++ ls ++ " " ++ rs ++ ")", is_u))
+                }
+            }
+            syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinMatMul | syntax.BinOpKind.BinNone => None
+        }
+    }
+
+    pure fn encode_pack_bits(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        inout env SmtEncEnv,
+        depth int
+    ) Option[(Text, bool)] {
+        let fields = extract_valid_pack_fields(arena, eid)?
+        if fields.len() == 0 {
+            return None
+        }
+        var acc = match env.mode {
+            SmtMode.SmtModeInt => "0"
+            SmtMode.SmtModeBv64 => "#x0000000000000000"
+        }
+        var i = 0
+        while i < fields.len() {
+            let f = fields[i]
+            let w = f.hi - f.lo + 1
+            if w <= 0 || w > 63 || f.lo < 0 || f.lo > 63 {
+                return None
+            }
+            let (vs, _) = self.encode_expr(arena, f.val_eid, env, depth)?
+            let mask_v = if w == 63 { VERIFY_I64_MAX } else { (1 << w) - 1 }
+            let term = match env.mode {
+                SmtMode.SmtModeInt => {
+                    env.uses_bitops = true
+                    let masked = "(taut_band " ++ vs ++ " " ++ smt_int_lit_str(mask_v) ++ ")"
+                    if f.lo > 0 { "(taut_shl " ++ masked ++ " " ++ smt_int_lit_str(f.lo) ++ ")" } else { masked }
+                }
+                SmtMode.SmtModeBv64 => {
+                    let masked = "(bvand " ++ vs ++ " " ++ smt_i64_to_bv64_hex(mask_v) ++ ")"
+                    if f.lo > 0 { "(bvshl " ++ masked ++ " " ++ smt_i64_to_bv64_hex(f.lo) ++ ")" } else { masked }
+                }
+            }
+            acc = if i == 0 {
+                term
+            } else {
+                match env.mode {
+                    SmtMode.SmtModeInt => "(taut_bor " ++ acc ++ " " ++ term ++ ")"
+                    SmtMode.SmtModeBv64 => "(bvor " ++ acc ++ " " ++ term ++ ")"
+                }
+            }
+            i = v_inc(i)
+        }
+        Some((acc, true))
+    }
+
+    pure fn encode_call(
+        self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        inout env SmtEncEnv,
+        depth int
+    ) Option[(Text, bool)] {
+        let cal = arena_get_expr(arena, en.lhs)?
+        if cal.kind.tag() != syntax.ExprKind.ExIdent.tag() {
+            return None
+        }
+        let cname = cal.text
+        // Builtin `len(xs)` for bound `List[int]` parameters in Int mode
+        if cname == "len" && en.args.len() == 1 && env.mode.tag() == SmtMode.SmtModeInt.tag() {
+            let an = arena_get_expr(arena, en.args[0])?
+            if an.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                let vi = env.lookup_idx(an.text)
+                if vi >= 0 && vi < env.var_sorts.len()
+                    && env.var_sorts[vi].tag() == SmtValSort.SmtSortIntList.tag() {
+                    return Some((smt_sanitize_sym("p_len_", an.text), false))
+                }
+            }
+            return None
+        }
+        // Pure zero-cost 64-bit wrapping builtins (fail-closed in Int mode or on narrow < 64-bit types)
+        if cname == "wrapping_add" && en.args.len() == 2 {
+            let (a, au) = self.encode_expr(arena, en.args[0], env, depth)?
+            let (b, bu) = self.encode_expr(arena, en.args[1], env, depth)?
+            return match env.mode {
+                SmtMode.SmtModeBv64 => if env.has_narrow_int { None } else { Some(("(bvadd " ++ a ++ " " ++ b ++ ")", au || bu)) }
+                SmtMode.SmtModeInt => None
+            }
+        }
+        if cname == "wrapping_sub" && en.args.len() == 2 {
+            let (a, au) = self.encode_expr(arena, en.args[0], env, depth)?
+            let (b, bu) = self.encode_expr(arena, en.args[1], env, depth)?
+            return match env.mode {
+                SmtMode.SmtModeBv64 => if env.has_narrow_int { None } else { Some(("(bvsub " ++ a ++ " " ++ b ++ ")", au || bu)) }
+                SmtMode.SmtModeInt => None
+            }
+        }
+        let hi = self.fn_idx.get(cname)
+        if hi < 0 || hi >= self.helpers.len() {
+            return None
+        }
+        let hf = self.helpers[hi]
+        if hf.is_opaque || !hf.has_body || !list_has_text(env.active_helpers, hf.key) {
+            return None
+        }
+        let hdecl = arena_get_decl(arena, hf.decl_id)?
+        if hdecl.params.len() != en.args.len() {
+            return None
+        }
+        let ret_info = self.resolve_type_info(arena, hdecl.ret_ty, hf.owner_type, 0)
+        if ret_info.sort.tag() == SmtValSort.SmtSortUnsup.tag() || ret_info.sort.tag() == SmtValSort.SmtSortUnit.tag() {
+            return None
+        }
+        let fn_sym = smt_sanitize_sym("fn_", hf.key)
+        if en.args.len() == 0 {
+            return Some((fn_sym, ret_info.is_unsigned))
+        }
+        let b = text.TextBuilder.new()
+        b.push("(")
+        b.push(fn_sym)
+        var i = 0
+        while i < en.args.len() {
+            let (as_s, _) = self.encode_expr(arena, en.args[i], env, depth)?
+            b.push(" ")
+            b.push(as_s)
+            i = v_inc(i)
+        }
+        b.push(")")
+        Some((b.finish(), ret_info.is_unsigned))
+    }
+
+    pure fn encode_method_call(
+        self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        inout env SmtEncEnv,
+        depth int
+    ) Option[(Text, bool)] {
+        // Nominal `Type.from(x)` -> `x`
+        if en.text == "from" && en.args.len() == 1 {
+            match arena_get_expr(arena, en.lhs) {
+                Some(ln) => {
+                    if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                        && self.alias_idx.get(ln.text) >= 0 {
+                        let ai = self.alias_idx.get(ln.text)
+                        if ai >= 0 && ai < self.aliases.len() {
+                            let (vs, _) = self.encode_expr(arena, en.args[0], env, depth)?
+                            let tinfo = self.resolve_type_info(arena, self.aliases[ai].base_ty, "", 0)
+                            return Some((vs, tinfo.is_unsigned))
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        // Nominal `.raw()` / enum `.tag()` -> receiver value
+        if en.text.match("raw" | "tag") && en.args.len() == 0 {
+            return self.encode_expr(arena, en.lhs, env, depth)
+        }
+        // Pure zero-cost 64-bit wrapping arithmetic methods in Bv64 mode (fail-closed on narrow < 64-bit widths)
+        if en.text.match("wrapping_add" | "wrapping_sub" | "wrapping_mul") && en.args.len() == 1
+            && env.mode.tag() == SmtMode.SmtModeBv64.tag() {
+            let (a, au) = self.encode_expr(arena, en.lhs, env, depth)?
+            let (b, bu) = self.encode_expr(arena, en.args[0], env, depth)?
+            if env.has_narrow_int { return None }
+            let op = if en.text == "wrapping_add" { "(bvadd " } else if en.text == "wrapping_sub" { "(bvsub " } else { "(bvmul " }
+            return Some((op ++ a ++ " " ++ b ++ ")", au || bu))
+        }
+        None
+    }
+
+    /// Encodes a pure statement sequence (`let` bindings + trailing expression or early `if ... { return ... }`)
+    /// into a single functional SMT-LIB2 `let`/`ite` term.
+    pure fn encode_stmts(
+        self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        inout env SmtEncEnv,
+        depth int
+    ) Option[(Text, bool)] {
+        if depth > 40 || stmts.len() == 0 {
+            return None
+        }
+        self.encode_stmts_from(arena, stmts, 0, env, depth)
+    }
+
+    pure fn encode_stmts_from(
+        self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        idx int,
+        inout env SmtEncEnv,
+        depth int
+    ) Option[(Text, bool)] {
+        if depth > 40 || idx < 0 || idx >= stmts.len() {
+            return None
+        }
+        let st = arena_get_stmt(arena, stmts[idx])?
+        let is_last = v_inc(idx) >= stmts.len()
+        match st.kind {
+            syntax.StmtKind.StGhost | syntax.StmtKind.StProof => {
+                if is_last { return None }
+                self.encode_stmts_from(arena, stmts, v_inc(idx), env, v_inc(depth))
+            }
+            syntax.StmtKind.StReturn => self.encode_expr(arena, st.expr, env, v_inc(depth))
+            syntax.StmtKind.StExpr => {
+                if is_last {
+                    return self.encode_expr(arena, st.expr, env, v_inc(depth))
+                }
+                // Handle early-exit guard `if cond { return e1 }; rest...`
+                match arena_get_expr(arena, st.expr) {
+                    Some(en) => {
+                        if en.kind.tag() == syntax.ExprKind.ExIf.tag() && !en.pat.is_some()
+                            && !en.rhs.is_some() && en.stmts.len() > 0 {
+                            let last_in = en.stmts[en.stmts.len() - 1]
+                            match arena_get_stmt(arena, last_in) {
+                                Some(ls) => {
+                                    if ls.kind.tag() == syntax.StmtKind.StReturn.tag() {
+                                        let (cs, _) = self.encode_expr(arena, en.cond, env, v_inc(depth))?
+                                        let (ts, tu) = self.encode_stmts(arena, en.stmts, env, v_inc(depth))?
+                                        let (rs, ru) = self.encode_stmts_from(arena, stmts, v_inc(idx), env, v_inc(depth))?
+                                        return Some(("(ite " ++ cs ++ " " ++ ts ++ " " ++ rs ++ ")", tu || ru))
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                    None => {}
+                }
+                None
+            }
+            syntax.StmtKind.StLet => {
+                if is_last || st.else_body.len() > 0 || st.name.is_empty() || st.name == "_" {
+                    return None
+                }
+                let (rhs_s, rhs_u) = self.encode_expr(arena, st.expr, env, v_inc(depth))?
+                let smt_loc = smt_sanitize_sym("l_" ++ text.from_int(idx) ++ "_", st.name)
+                var sub_env = env
+                let loc_u = if st.ty.is_some() {
+                    let ti = self.resolve_type_info(arena, st.ty, env.owner_type, 0)
+                    if ti.sort.tag() == SmtValSort.SmtSortInt.tag() && ti.bit_width > 0 && ti.bit_width < 64 {
+                        sub_env.has_narrow_int = true
+                    }
+                    if ti.sort.tag() == SmtValSort.SmtSortInt.tag() { ti.is_unsigned } else { rhs_u }
+                } else {
+                    rhs_u
+                }
+                sub_env.bind(st.name, smt_loc, SmtValSort.SmtSortInt, loc_u)
+                let (rest_s, rest_u) = self.encode_stmts_from(arena, stmts, v_inc(idx), sub_env, v_inc(depth))?
+                if sub_env.uses_bitops { env.uses_bitops = true }
+                if sub_env.uses_tdiv { env.uses_tdiv = true }
+                if sub_env.has_narrow_int { env.has_narrow_int = true }
+                Some(("(let ((" ++ smt_loc ++ " " ++ rhs_s ++ ")) " ++ rest_s ++ ")", rest_u))
+            }
+            syntax.StmtKind.StVar | syntax.StmtKind.StAssign | syntax.StmtKind.StWhile
+                | syntax.StmtKind.StFor | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
+                | syntax.StmtKind.StAssert | syntax.StmtKind.StDefer | syntax.StmtKind.StDiscard
+                | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => None
+        }
+    }
+
+    /// Collects direct pure callee names referenced inside an expression (bounded depth).
+    pure fn collect_expr_callees(
+        self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        inout out List[Text],
+        depth int
+    ) {
+        if depth > 24 || !eid.is_some() || out.len() >= 24 {
+            return
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return }
+        }
+        let nd = v_inc(depth)
+        if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+            match arena_get_expr(arena, en.lhs) {
+                Some(cal) => {
+                    if cal.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        let hi = self.fn_idx.get(cal.text)
+                        if hi >= 0 && hi < self.helpers.len() && !list_has_text(out, cal.text) {
+                            out.push(cal.text)
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        if en.lhs.is_some() { self.collect_expr_callees(arena, en.lhs, out, nd) }
+        if en.rhs.is_some() { self.collect_expr_callees(arena, en.rhs, out, nd) }
+        if en.cond.is_some() { self.collect_expr_callees(arena, en.cond, out, nd) }
+        var ai = 0
+        while ai < en.args.len() {
+            self.collect_expr_callees(arena, en.args[ai], out, nd)
+            ai = v_inc(ai)
+        }
+        var si = 0
+        while si < en.stmts.len() {
+            match arena_get_stmt(arena, en.stmts[si]) {
+                Some(st) => { self.collect_expr_callees(arena, st.expr, out, nd) }
+                None => {}
+            }
+            si = v_inc(si)
+        }
+    }
+
+    /// Topologically collects and emits `(define-fun fn_<name> ...)` for transitive pure helpers
+    /// used by `root_exprs` / `root_stmts`, returning `(defs_text, active_helper_keys)`.
+    pure fn emit_helper_defs(
+        self,
+        arena syntax.AstArena,
+        root_exprs List[syntax.ExprId],
+        root_stmts List[syntax.StmtId],
+        mode SmtMode,
+        self_key Text
+    ) (Text, List[Text], bool, bool) {
+        var needed List[Text] = []
+        var ri = 0
+        while ri < root_exprs.len() {
+            self.collect_expr_callees(arena, root_exprs[ri], needed, 0)
+            ri = v_inc(ri)
+        }
+        var si = 0
+        while si < root_stmts.len() {
+            match arena_get_stmt(arena, root_stmts[si]) {
+                Some(st) => { self.collect_expr_callees(arena, st.expr, needed, 0) }
+                None => {}
+            }
+            si = v_inc(si)
+        }
+        // Expand up to 4 hops (acyclic topological order: emit leaves first)
+        var hop = 0
+        while hop < 4 && needed.len() < 24 {
+            let cur_n = needed.len()
+            var ni = 0
+            while ni < cur_n && ni < needed.len() {
+                let hk = needed[ni]
+                let hi = self.fn_idx.get(hk)
+                if hi >= 0 && hi < self.helpers.len() {
+                    match arena_get_decl(arena, self.helpers[hi].decl_id) {
+                        Some(hd) => {
+                            var bs = 0
+                            while bs < hd.body.len() {
+                                match arena_get_stmt(arena, hd.body[bs]) {
+                                    Some(st) => { self.collect_expr_callees(arena, st.expr, needed, 0) }
+                                    None => {}
+                                }
+                                bs = v_inc(bs)
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                ni = v_inc(ni)
+            }
+            if needed.len() == cur_n {
+                break
+            }
+            hop = v_inc(hop)
+        }
+        // Emit definitions iteratively as dependencies become active (prevents forward references & recursion)
+        let b = text.TextBuilder.new()
+        var active List[Text] = []
+        var any_bitops = false
+        var any_tdiv = false
+        var pass = 0
+        while pass < 6 {
+            var added = false
+            var k = 0
+            while k < needed.len() {
+                let hk = needed[k]
+                if hk != self_key && !list_has_text(active, hk) {
+                    let hi = self.fn_idx.get(hk)
+                    if hi >= 0 && hi < self.helpers.len() {
+                        let hf = self.helpers[hi]
+                        if !hf.is_opaque && hf.has_body {
+                            match arena_get_decl(arena, hf.decl_id) {
+                                Some(hd) => {
+                                    match self.try_emit_single_helper(arena, hf, hd, mode, active) {
+                                        Some((def_s, ub, ut)) => {
+                                            b.push_line(def_s)
+                                            active.push(hk)
+                                            if ub { any_bitops = true }
+                                            if ut { any_tdiv = true }
+                                            added = true
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                }
+                k = v_inc(k)
+            }
+            if !added {
+                break
+            }
+            pass = v_inc(pass)
+        }
+        (b.finish(), active, any_bitops, any_tdiv)
+    }
+
+    pure fn try_emit_single_helper(
+        self,
+        arena syntax.AstArena,
+        hf SmtHelperFn,
+        hd syntax.DeclNode,
+        mode SmtMode,
+        active List[Text]
+    ) Option[(Text, bool, bool)] {
+        let rinfo = self.resolve_type_info(arena, hd.ret_ty, hf.owner_type, 0)
+        if rinfo.sort.tag() == SmtValSort.SmtSortUnsup.tag() || rinfo.sort.tag() == SmtValSort.SmtSortUnit.tag()
+            || rinfo.sort.tag() == SmtValSort.SmtSortIntList.tag() {
+            return None
+        }
+        var henv = SmtEncEnv.new(mode)
+        henv.owner_type = hf.owner_type
+        henv.active_helpers = active
+        if rinfo.sort.tag() == SmtValSort.SmtSortInt.tag() && rinfo.bit_width > 0 && rinfo.bit_width < 64 {
+            henv.has_narrow_int = true
+        }
+        let b = text.TextBuilder.new()
+        b.push("(define-fun ")
+        b.push(smt_sanitize_sym("fn_", hf.key))
+        b.push(" (")
+        var pi = 0
+        while pi < hd.params.len() {
+            let p = hd.params[pi]
+            if p.is_inout {
+                return None
+            }
+            let pinfo = self.resolve_type_info(arena, p.ty, hf.owner_type, 0)
+            if pinfo.sort.tag() == SmtValSort.SmtSortUnsup.tag() || pinfo.sort.tag() == SmtValSort.SmtSortUnit.tag()
+                || pinfo.sort.tag() == SmtValSort.SmtSortIntList.tag() {
+                return None
+            }
+            if pinfo.sort.tag() == SmtValSort.SmtSortInt.tag() && pinfo.bit_width > 0 && pinfo.bit_width < 64 {
+                henv.has_narrow_int = true
+            }
+            let psym = smt_sanitize_sym("p_", p.name)
+            if pi > 0 { b.push(" ") }
+            b.push("(")
+            b.push(psym)
+            b.push(" ")
+            b.push(pinfo.smt_sort_str(mode))
+            b.push(")")
+            henv.bind(p.name, psym, pinfo.sort, pinfo.is_unsigned)
+            pi = v_inc(pi)
+        }
+        b.push(") ")
+        b.push(rinfo.smt_sort_str(mode))
+        b.push(" ")
+        let (body_s, _) = self.encode_stmts(arena, hd.body, henv, 0)?
+        b.push(body_s)
+        b.push(")")
+        Some((b.finish(), henv.uses_bitops, henv.uses_tdiv))
+    }
+}
+
+/// Returns standard SMT-LIB2 preamble helpers (`taut_tdiv`/`taut_tmod` and `Int`-mode bitwise helpers).
+pub pure fn smt_emit_preamble(uses_tdiv bool, uses_bitops bool, seed int, rlimit int) Text {
+    let b = text.TextBuilder.new()
+    b.push_line("(set-option :smt.random_seed " ++ text.from_int(if seed >= 0 { seed } else { 42 }) ++ ")")
+    if rlimit > 0 {
+        b.push_line("(set-option :rlimit " ++ text.from_int(rlimit) ++ ")")
+    }
+    if uses_tdiv {
+        b.push_line("(define-fun taut_tdiv ((a Int) (b Int)) Int (ite (= b 0) 0 (ite (> b 0) (ite (>= a 0) (div a b) (- (div (- a) b))) (ite (>= a 0) (- (div a (- b))) (div (- a) (- b))))))")
+        b.push_line("(define-fun taut_tmod ((a Int) (b Int)) Int (ite (= b 0) 0 (- a (* b (taut_tdiv a b)))))")
+    }
+    if uses_bitops {
+        b.push_line("(define-fun taut_band ((a Int) (b Int)) Int (bv2nat (bvand ((_ int2bv 64) a) ((_ int2bv 64) b))))")
+        b.push_line("(define-fun taut_bor ((a Int) (b Int)) Int (bv2nat (bvor ((_ int2bv 64) a) ((_ int2bv 64) b))))")
+        b.push_line("(define-fun taut_bxor ((a Int) (b Int)) Int (bv2nat (bvxor ((_ int2bv 64) a) ((_ int2bv 64) b))))")
+        b.push_line("(define-fun taut_bnot ((a Int)) Int (bv2nat (bvnot ((_ int2bv 64) a))))")
+        b.push_line("(define-fun taut_shl ((a Int) (b Int)) Int (bv2nat (bvshl ((_ int2bv 64) a) ((_ int2bv 64) b))))")
+        b.push_line("(define-fun taut_shr ((a Int) (b Int)) Int (bv2nat (bvlshr ((_ int2bv 64) a) ((_ int2bv 64) b))))")
+    }
+    b.finish()
+}

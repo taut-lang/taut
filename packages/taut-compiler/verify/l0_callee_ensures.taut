@@ -425,7 +425,7 @@ impl L0Verifier {
         tmp_env.set("result", Interval.top())
         tmp_env.reset_len_under("result")
         tmp_env.invalidate_dotted_under("result")
-        self.seed_callee_result_type_tags(arena, md, tmp_env, types)
+        self.seed_nominal_result_and_mod_zero(arena, md, target_var, has_self, recv_eid, args, pre_env, tmp_env, env, types)
         var pi = 0
         var ai = 0
         while pi < md.params.len() {

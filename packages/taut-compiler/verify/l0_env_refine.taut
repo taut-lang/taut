@@ -111,6 +111,7 @@ pure fn refine_env_from_cond(
         }
     }
     refine_env_parity_from_cond(arena, cn, op_tag, env)
+    refine_bitmask_zero_from_cond(arena, cn, op_tag, env)
 
     // Form 1: `ident op const_int`, unoverridden `ident.raw() op const_int`, or `a.b op const_int`
     let lhs_name_opt = match extract_ident_or_raw_in_env(arena, cn.lhs, env) {
@@ -812,8 +813,11 @@ pure fn eval_const_int_in_env(
         }
         return None
     }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() || en.kind.tag() == syntax.ExprKind.ExCast.tag() {
-        if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && en.args.len() == 0
+    if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
+        return eval_const_cast_in_env(arena, eid, en, env, depth)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+        if en.text == "len" && en.args.len() == 0
             && env_allows_builtin_len_d(arena, en.lhs, env, v_inc(depth)) {
             match expr_arr_key_env_d(arena, en.lhs, env, v_inc(depth)) {
                 Some(ak) => {
@@ -842,15 +846,9 @@ pure fn eval_const_int_in_env(
         match lv {
             Some(a) => match rv {
                 Some(b) => {
-                    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
-                        return v_checked_add(a, b)
-                    }
-                    if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
-                        return v_checked_sub(a, b)
-                    }
-                    if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() {
-                        return v_checked_mul(a, b)
-                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() { return v_checked_add(a, b) }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() { return v_checked_sub(a, b) }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() { return v_checked_mul(a, b) }
                     if en.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() && b != 0 {
                         if a == VERIFY_I64_MIN && b == -1 { return None }
                         return Some(safe_i64_div(a, b))
@@ -859,6 +857,7 @@ pure fn eval_const_int_in_env(
                         if a == VERIFY_I64_MIN && b == -1 { return None }
                         return Some(safe_i64_rem(a, b))
                     }
+                    return eval_const_bitop_int(en.bin_op, a, b)
                 }
                 None => {}
             }
@@ -1092,6 +1091,7 @@ pure fn eval_concrete_expr(
                         if a == VERIFY_I64_MIN && b == -1 { return None }
                         return Some(safe_i64_rem(a, b))
                     }
+                    return eval_const_bitop_int(en.bin_op, a, b)
                 }
                 None => {}
             }

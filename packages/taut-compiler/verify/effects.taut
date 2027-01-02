@@ -21,7 +21,7 @@ pub record EffectAnalyzer {
     ffi_repr_enums   List[Text]
     enum_name_types  List[Text]
     extern_fns       List[Text]
-    extern_no_heap   List[Text]
+    extern_no_heap   List[Text], pub is_freestanding bool
     pub summary_idx      StrIndex
     pub rec_field_idx    StrPairIndex
     pub rec_tparam_idx   StrIndex
@@ -54,7 +54,7 @@ impl EffectAnalyzer {
             ffi_repr_enums = []
             enum_name_types = []
             extern_fns = []
-            extern_no_heap = []
+            extern_no_heap = [], is_freestanding = false
             summary_idx = StrIndex.new()
             rec_field_idx = StrPairIndex.new()
             rec_tparam_idx = StrIndex.new()

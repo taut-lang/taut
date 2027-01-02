@@ -126,7 +126,7 @@ impl PureVerifier {
         // Pass 2b: Unified Interprocedural `Reads/Writes` Field-Level Frame Inference (`D-82` Slice 4)
         hir.frames = FrameAnalyzer.compute_program_frames(np.arena, np.program)
         // Pass 3: L0 Interval Abstract Interpretation + Fail-Closed Contract Verification + `taut_kernel` Farkas/BV
-        var l0 = L0Verifier.with_source(strict_overflow, src)
+        var l0 = L0Verifier.with_source_mode(strict_overflow, src, opts.no_runtime)
         if opts.is_defining_std_proof_pkg { l0.proof_state.has_std_proof = true }
         l0.with_lean_import_env(lean_env)
         l0.with_max_z3_per_fn(opts.max_z3_per_fn)
@@ -210,7 +210,7 @@ impl PureVerifier {
         }
 
         // Pass 5: Higher-Order Effect Propagation (`D-82` Slice 3b: `[effect E]`, `@mem.no_heap`, `@verify.checkfree`, `is_nounwind`)
-        var eff_analyzer = EffectAnalyzer.with_source(src)
+        var eff_analyzer = EffectAnalyzer.with_source_mode(src, opts.no_runtime)
         eff_analyzer.analyze_program(np.arena, np.program, l0.fn_may_trap)
         hir.effects = eff_analyzer.summaries
         d84_finish_effect_and_surface_passes(np.arena, np.program, eff_analyzer.diagnostics, hir, diags)
@@ -651,7 +651,7 @@ impl PureVerifier {
         let frames = FrameAnalyzer.compute_program_frames(np.arena, np.program)
         hir.frames = frames
 
-        var l0 = L0Verifier.with_source(opts.strict_overflow, src)
+        var l0 = L0Verifier.with_source_mode(opts.strict_overflow, src, opts.no_runtime)
         if opts.is_defining_std_proof_pkg { l0.proof_state.has_std_proof = true }
         l0.with_lean_import_env(lean_env)
         l0.with_max_z3_per_fn(opts.max_z3_per_fn)
@@ -740,7 +740,7 @@ impl PureVerifier {
             nci = v_inc(nci)
         }
 
-        var eff_analyzer = EffectAnalyzer.with_source(src)
+        var eff_analyzer = EffectAnalyzer.with_source_mode(src, l0.no_runtime)
         eff_analyzer.analyze_program(np.arena, np.program, l0.fn_may_trap)
         hir.effects = eff_analyzer.summaries
         d84_finish_effect_and_surface_passes(np.arena, np.program, eff_analyzer.diagnostics, hir, diags)
