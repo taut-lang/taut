@@ -837,14 +837,14 @@ impl AstLowerer {
         None
     }
 
-    /// Lowers unexpanded `ExComptime` expressions by constant-folding first, then block/inner lowering.
+    /// Lowers unexpanded `ExComptime` expressions by constant-folding first, then plain `comptime` block/expr lowering.
     pure fn lower_comptime_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
         match self.eval_const_int_val_d(e, 0, self.in_wrapping) {
             Some(cv) => Ok(self.emit_const_int_typed(cv.val, cv.mir_type()))
             None => if e.text == "comptime" && e.stmts.len() > 0 {
                 let v = self.lower_block_stmts_val(e.stmts, mir_inc(depth))?
                 if v.is_some() { Ok(v) } else { Ok(self.emit_const_unit()) }
-            } else if e.lhs.is_some() {
+            } else if e.text == "comptime" && e.lhs.is_some() {
                 self.lower_expr(e.lhs, mir_inc(depth))
             } else {
                 Ok(self.emit_const_int(0))
