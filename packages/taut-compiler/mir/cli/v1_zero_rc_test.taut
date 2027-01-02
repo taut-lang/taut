@@ -916,7 +916,66 @@ pub fn main() int {
     assert out3.contains("800080000")
     assert out3.contains("V1_STATS|heap_allocs=0|")
     assert out3.contains("|drops=0")
-    io.println("PASS_T5_NATIVE_STATS")
+
+    // 5. Case 14 (Gap 5 — Cross-Function Static Allocation Tier Isolation, LIVE Native Kova!):
+    //    `fn append(ref xs List[int], v int) { xs.push(v) }` called inside `region { ... }` on outer `out`
+    //    MUST allocate `out` on Tier-3 M-private heap (NOT Tier1ImplicitRegion / TierEmptyZeroByte),
+    //    while `tmp` inside `region { ... }` stays on Tier-1 implicit region — 0 UAF, 0 leaks!
+    let src_c14 = """
+pub fn append(ref xs List[int], v int) {
+    xs.push(v)
+}
+
+pub fn case14_step(i int) int {
+    var out List[int] = []
+    region {
+        var tmp = [i, i + 1, i + 2, i + 3]
+        append(ref out, tmp[0] + tmp[3])
+        append(ref out, 42)
+    }
+    out[0] + out[1]
+}
+
+pub fn main() int {
+    var acc = 0
+    var i = 0
+    while i < 1000 {
+        acc = acc + case14_step(i)
+        i = i + 1
+    }
+    println(acc)
+    0
+}
+"""
+    let (m14, _p14, rp14, kbc14) = v1_compile_source_v1("v1_case14_tier_iso", src_c14, true, "append")
+    let (ok_ap, fp_ap) = v1_find_reg_plan(rp14, "append")
+    assert ok_ap && fp_ap.needs_heap_alloc && fp_ap.needs_ctx && !fp_ap.needs_region_mark
+    let (ok_st, fp_st) = v1_find_reg_plan(rp14, "case14_step")
+    assert ok_st && fp_st.heap_count >= 1 && fp_st.region_count >= 1
+    // Negative control: corrupting `out` to Tier1ImplicitRegion MUST fail closed with [V1_REF_ARG_IN_REGION]!
+    var rp14_bad = rp14
+    var li14 = 0
+    while li14 < rp14_bad.fn_plans[fp_st.func_idx].local_tiers.len() {
+        if rp14_bad.fn_plans[fp_st.func_idx].local_tiers[li14].tag() == mir.V1AllocTier.Tier3OwnedHeap.tag() {
+            rp14_bad.fn_plans[fp_st.func_idx].local_tiers[li14] = mir.V1AllocTier.Tier1ImplicitRegion
+        }
+        li14 = li14 + 1
+    }
+    match mir.V1RegionLowering.verify_region_plan(m14, rp14_bad) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_REF_ARG_IN_REGION]") }
+    }
+    // Live native ARM64 Kova execution: exact checksum + 0 UAF + exact 1:1 heap alloc == drop (0 leaks)!
+    let (rc14, out14, _b14) = v1_compile_and_run_kbc("stats_case14", kbc14, false)
+    if rc14 != 0 || !out14.contains("1044000") || !out14.contains("V1_STATS|heap_allocs=2000|region_bumps=1000|drops=2000") {
+        io.println("TEST5.5 CASE14 FAIL: rc=" ++ text.from_int(rc14) ++ " out=`" ++ out14 ++ "`")
+    }
+    assert rc14 == 0
+    // sum_{i=0}^{999} ((2*i + 3) + 42) = 2 * 499_500 + 45_000 = 1_044_000
+    assert out14.contains("1044000")
+    // 1000 * (1 hdr + 1 dat on Tier-3 heap) = 2000 heap_allocs == 2000 drops (0 leaks!), 1000 region_bumps for `tmp`!
+    assert out14.contains("V1_STATS|heap_allocs=2000|region_bumps=1000|drops=2000")
+    io.println("PASS_T5_NATIVE_STATS_AND_CASE14")
 }
 
 @test

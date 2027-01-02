@@ -1,21 +1,13 @@
 // packages/taut-compiler/verify/v1_region_state.taut
-// Taut 1.0 Scoped `region` Soundness, Cross-`.await` Rejection, `@mem.no_heap` Strictness,
-// Destructor Timing Preservation & Unified `V1OwnershipRegionChecker` Pipeline Entry:
-//   - Two-capability `region` model:
-//     * Stable-address append (`r Region`): `r.alloc(...)` / `r.try_alloc(...)` / `build_tree(r)`
-//       preserves validity & address stability of existing views derived from `r`
-//     * Destructive `r.reset()` / `r.rewind(mark)` / region exit: requires reset permission (`E0863`),
-//       exact same-region mark ownership (`E0865`), and zero live views in reclaimed range (`E0864`)
-//   - V1 cross-`.await` static rejection (`E0862`) over transitive suspension call graph
-//   - Explicit `@mem.no_heap` zero-fallback strictness (`E0866`; bounded `FixedBuf` allowed)
-//   - Observable destructor timing preservation (`V1LocalDropPlan`) & `@mem.linear` rejection (`E0867`)
+// Taut 1.0 Scoped `region` State, Hidden `OriginSet`, Transitive Suspension & Heap-Effect Call Graphs,
+// and LIFO Region `dtor_list` Tracking for `V1RegionVerifier`.
 // Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
 
 import std.text
 import taut_compiler.syntax
 
 // ============================================================================
-// 1. Region, Mark, Derived-View & Suspension State Records
+// 1. Region, Mark, Derived-View, LIFO Dtor & Suspension State Records
 // ============================================================================
 
 pub record V1RegionSlot {
@@ -52,35 +44,39 @@ pub record V1RegVarMeta {
     pub is_ref_borrow bool
     pub is_linear     bool
     pub scope_depth   int
+    pub origins       V1OriginSet
 }
 
 pub record V1RegionFnMeta {
-    pub fn_name            Text
-    pub owner_type         Text
-    pub param_names        List[Text]
-    pub param_is_region    List[bool]
-    pub param_is_ref       List[bool]
-    pub borrows_region_idx int
-    pub ret_ty             Text
-    pub is_no_heap         bool
-    pub is_async           bool
+    pub fn_name             Text
+    pub owner_type          Text
+    pub type_params         List[Text]
+    pub param_names         List[Text]
+    pub param_is_region     List[bool]
+    pub param_is_ref        List[bool]
+    pub borrows_region_idxs List[int]
+    pub ret_ty              Text
+    pub is_no_heap          bool
+    pub is_async            bool
 }
 
 pub record V1RegExprRes {
-    pub ty_name          Text
-    pub is_region        bool
-    pub region_id        RegionId
-    pub backing          RegionBackingKind
-    pub oom_policy       OomPolicyKind
-    pub is_mark          bool
-    pub mark_region_id   RegionId
-    pub mark_region_name Text
-    pub mark_epoch       EpochId
-    pub is_view          bool
-    pub view_region_id   RegionId
-    pub view_region_name Text
-    pub view_alloc_epoch EpochId
-    pub is_ref_borrow    bool
+    pub ty_name           Text
+    pub is_region         bool
+    pub region_id         RegionId
+    pub backing           RegionBackingKind
+    pub oom_policy        OomPolicyKind
+    pub is_mark           bool
+    pub mark_region_id    RegionId
+    pub mark_region_name  Text
+    pub mark_epoch        EpochId
+    pub is_view           bool
+    pub view_region_id    RegionId
+    pub view_region_name  Text
+    pub view_alloc_epoch  EpochId
+    pub is_ref_borrow     bool
+    pub pushed_dtor_entry bool
+    pub origins           V1OriginSet
 }
 
 impl V1RegExprRes {
@@ -102,7 +98,26 @@ impl V1RegExprRes {
             view_region_name = ""
             view_alloc_epoch = EpochId.from(0)
             is_ref_borrow = false
+            pushed_dtor_entry = false
+            origins = V1OriginSet.empty()
         }
+    }
+
+    pub pure fn with_origins(ty_name Text, origs V1OriginSet) V1RegExprRes
+        ensures !result.is_region && !result.is_mark
+    {
+        var r = V1RegExprRes.plain(ty_name)
+        r.origins = origs
+        match origs.first_region_origin() {
+            Some(rk) => {
+                r.is_view = true
+                r.view_region_id = rk.region_id
+                r.view_region_name = rk.name
+                r.view_alloc_epoch = rk.alloc_epoch
+            }
+            None => {}
+        }
+        r
     }
 
     pub pure fn view_of(ty_name Text, rid RegionId, rname Text, ep EpochId) V1RegExprRes
@@ -113,6 +128,7 @@ impl V1RegExprRes {
         r.view_region_id = rid
         r.view_region_name = rname
         r.view_alloc_epoch = ep
+        r.origins = V1OriginSet.singleton(V1OriginKey.region(rname, rid, ep, true, 0))
         r
     }
 
@@ -144,6 +160,7 @@ pub record V1RegionEnv {
     pub marks          List[V1MarkSlot]
     pub views          List[V1RegionViewSlot]
     pub vars           List[V1RegVarMeta]
+    pub dtor_stack     List[V1RegionDtorEntry]
     pub next_region_id int
     pub scope_depth    int
 }
@@ -157,6 +174,7 @@ impl V1RegionEnv {
             marks = []
             views = []
             vars = []
+            dtor_stack = []
             next_region_id = 1
             scope_depth = 0
         }
@@ -192,14 +210,31 @@ impl V1RegionEnv {
         while m < self.vars.len()
             invariant m >= 0
         {
-            vars.push(self.vars[m])
+            let vm = self.vars[m]
+            vars.push(V1RegVarMeta {
+                    name = vm.name
+                    ty_name = vm.ty_name
+                    is_ref_borrow = vm.is_ref_borrow
+                    is_linear = vm.is_linear
+                    scope_depth = vm.scope_depth
+                    origins = vm.origins.clone_set()
+            })
             m = v_inc(m)
+        }
+        var ds List[V1RegionDtorEntry] = []
+        var d = 0
+        while d < self.dtor_stack.len()
+            invariant d >= 0
+        {
+            ds.push(self.dtor_stack[d])
+            d = v_inc(d)
         }
         V1RegionEnv {
             regions = rs
             marks = ms
             views = vs
             vars = vars
+            dtor_stack = ds
             next_region_id = self.next_region_id
             scope_depth = self.scope_depth
         }
@@ -318,6 +353,23 @@ impl V1RegionEnv {
         self.vars.push(vm)
     }
 
+    pure fn add_var_origins(inout self, name Text, extra V1OriginSet) {
+        if name.is_empty() || extra.is_empty() {
+            return
+        }
+        var i = self.vars.len()
+        while i > 0
+            invariant i >= 0
+        {
+            let idx = v_dec(i)
+            if self.vars[idx].name == name {
+                self.vars[idx].origins = self.vars[idx].origins.union(extra)
+                return
+            }
+            i = idx
+        }
+    }
+
     pure fn find_var_meta(self, name Text) Option[V1RegVarMeta] {
         var i = self.vars.len()
         while i > 0
@@ -330,6 +382,36 @@ impl V1RegionEnv {
             i = idx
         }
         None
+    }
+
+    /// Pops all `dtor_stack` entries for `rid` with `alloc_epoch >= min_epoch` in strict LIFO reverse order!
+    pure fn pop_dtors_lifo(inout self, rid RegionId, min_epoch int) List[Text] {
+        var popped List[Text] = []
+        var kept List[V1RegionDtorEntry] = []
+        var i = self.dtor_stack.len()
+        while i > 0
+            invariant i >= 0
+        {
+            let idx = v_dec(i)
+            let d = self.dtor_stack[idx]
+            if d.region_id.raw() == rid.raw() && d.alloc_epoch.raw() >= min_epoch {
+                popped.push(d.binding_var)
+            } else {
+                kept.push(d)
+            }
+            i = idx
+        }
+        var restored List[V1RegionDtorEntry] = []
+        var k = kept.len()
+        while k > 0
+            invariant k >= 0
+        {
+            let idx = v_dec(k)
+            restored.push(kept[idx])
+            k = idx
+        }
+        self.dtor_stack = restored
+        popped
     }
 
     /// Returns `(has_active, region_name)` if any local or implicit stack-backed region is active.
@@ -362,7 +444,7 @@ impl V1RegionEnv {
         false
     }
 
-    /// Finds any live view derived from `rid` whose `alloc_epoch >= min_epoch`.
+    /// Finds any live view (direct or propagated through `OriginSet`) derived from `rid` at `alloc_epoch >= min_epoch`.
     pure fn find_live_view_in_range(
         self,
         rid RegionId,
@@ -380,10 +462,31 @@ impl V1RegionEnv {
             }
             i = v_inc(i)
         }
+        var vi = 0
+        while vi < self.vars.len()
+            invariant vi >= 0
+        {
+            let vm = self.vars[vi]
+            if V1PathUtil.live_has(live_vars, vm.name) {
+                match vm.origins.find_region_in_range(rid, min_epoch) {
+                    Some(ok) => {
+                        return Some(V1RegionViewSlot {
+                                var_name = vm.name
+                                region_id = ok.region_id
+                                region_name = ok.name
+                                alloc_epoch = ok.alloc_epoch
+                                span = syntax.Span.zero()
+                        })
+                    }
+                    None => {}
+                }
+            }
+            vi = v_inc(vi)
+        }
         None
     }
 
-    /// Finds any live view derived from ANY region across a suspension point.
+    /// Finds any live view (direct or via `OriginSet`) derived from ANY region across a suspension point.
     pure fn find_any_live_region_view(self, live_vars List[LiveUseEntry]) Option[V1RegionViewSlot] {
         var i = 0
         while i < self.views.len()
@@ -394,6 +497,27 @@ impl V1RegionEnv {
                 return Some(v)
             }
             i = v_inc(i)
+        }
+        var vi = 0
+        while vi < self.vars.len()
+            invariant vi >= 0
+        {
+            let vm = self.vars[vi]
+            if V1PathUtil.live_has(live_vars, vm.name) {
+                match vm.origins.first_region_origin() {
+                    Some(ok) => {
+                        return Some(V1RegionViewSlot {
+                                var_name = vm.name
+                                region_id = ok.region_id
+                                region_name = ok.name
+                                alloc_epoch = ok.alloc_epoch
+                                span = syntax.Span.zero()
+                        })
+                    }
+                    None => {}
+                }
+            }
+            vi = v_inc(vi)
         }
         None
     }
@@ -421,14 +545,16 @@ impl V1RegionEnv {
 pub record V1RegionVerifier {
     pub diagnostics         List[V1Diag]
     pub drop_plans          List[V1LocalDropPlan]
+    pub region_dtor_order   List[Text]
     pub fn_metas            List[V1RegionFnMeta]
     pub suspending_fns      List[Text]
+    pub may_heap_fns        List[Text]
     pub classifier          V1TypeClassifier
     pub regions_checked     int
     pub await_sites_checked int
     pub cur_fn_name         Text
     pub cur_no_heap         bool
-    pub cur_borrows         Text
+    pub cur_borrows_list    List[Text]
 }
 
 impl V1RegionVerifier {
@@ -438,14 +564,16 @@ impl V1RegionVerifier {
         V1RegionVerifier {
             diagnostics = []
             drop_plans = []
+            region_dtor_order = []
             fn_metas = []
             suspending_fns = []
+            may_heap_fns = []
             classifier = classifier
             regions_checked = 0
             await_sites_checked = 0
             cur_fn_name = ""
             cur_no_heap = false
-            cur_borrows = ""
+            cur_borrows_list = []
         }
     }
 
@@ -453,7 +581,17 @@ impl V1RegionVerifier {
         self.diagnostics.push(V1Diag.new(code, msg, hint, sp))
     }
 
-    /// Runs Taut 1.0 scoped `region`, cross-`.await`, `@mem.no_heap`, and drop-timing checks.
+    pure fn record_popped_dtors(inout self, names List[Text]) {
+        var i = 0
+        while i < names.len()
+            invariant i >= 0
+        {
+            self.region_dtor_order.push(names[i])
+            i = v_inc(i)
+        }
+    }
+
+    /// Runs Taut 1.0 scoped `region`, cross-`.await`, `@mem.no_heap`, `OriginSet`, and LIFO dtor checks.
     pub pure fn check_program(
         inout self,
         arena syntax.AstArena,
@@ -468,6 +606,7 @@ impl V1RegionVerifier {
         }
         self.collect_fn_metas(arena, prog)
         self.compute_suspending_fns(arena, prog)
+        self.compute_may_heap_fns(arena, prog)
         var di = 0
         while di < prog.decls.len()
             invariant di >= 0
@@ -515,25 +654,33 @@ impl V1RegionVerifier {
         bv_type_head(V1TypeClassifier.ast_type_name(arena, d.ret_ty, 0))
     }
 
-    pure fn first_borrows_attr_arg(arena syntax.AstArena, attrs List[syntax.AttrNode]) Text {
+    /// Collects ALL argument identifiers from `@mem.borrows(p1, p2, ...)` (Gap 3 multi-origin!).
+    pure fn all_borrows_attr_args(arena syntax.AstArena, attrs List[syntax.AttrNode]) List[Text] {
+        var out List[Text] = []
         var ai = 0
         while ai < attrs.len()
             invariant ai >= 0
         {
             let a = attrs[ai]
-            if (a.path == "mem.borrows" || a.path == "borrows") && a.args.len() > 0 {
-                match arena_get_expr(arena, a.args[0]) {
-                    Some(ae) => {
-                        if !ae.text.is_empty() {
-                            return ae.text
+            if a.path == "mem.borrows" || a.path == "borrows" {
+                var gi = 0
+                while gi < a.args.len()
+                    invariant gi >= 0
+                {
+                    match arena_get_expr(arena, a.args[gi]) {
+                        Some(ae) => {
+                            if !ae.text.is_empty() && !list_has_text(out, ae.text) {
+                                out.push(ae.text)
+                            }
                         }
+                        None => {}
                     }
-                    None => {}
+                    gi = v_inc(gi)
                 }
             }
             ai = v_inc(ai)
         }
-        ""
+        out
     }
 
     pure fn collect_fn_metas(inout self, arena syntax.AstArena, prog syntax.ProgramNode) {
@@ -570,11 +717,12 @@ impl V1RegionVerifier {
     }
 
     pure fn register_fn_meta(inout self, arena syntax.AstArena, d syntax.DeclNode, owner_type Text) {
-        let bp = V1RegionVerifier.first_borrows_attr_arg(arena, d.attrs)
+        let bps = V1RegionVerifier.all_borrows_attr_args(arena, d.attrs)
         var pnames List[Text] = []
         var preg List[bool] = []
         var pref List[bool] = []
-        var borrows_reg_idx = -1
+        var borrows_reg_idxs List[int] = []
+        var all_reg_idxs List[int] = []
         var pi = 0
         while pi < d.params.len()
             invariant pi >= 0
@@ -588,20 +736,29 @@ impl V1RegionVerifier {
             let is_reg = V1TypeClassifier.is_region_type(pty)
             pnames.push(p.name)
             preg.push(is_reg)
-            pref.push(p.is_inout)
-            if is_reg && !bp.is_empty() && p.name == bp {
-                borrows_reg_idx = pi
+            pref.push(p.is_ref() || p.is_inout)
+            if is_reg {
+                all_reg_idxs.push(pi)
+                if list_has_text(bps, p.name) {
+                    borrows_reg_idxs.push(pi)
+                }
             }
             pi = v_inc(pi)
+        }
+        let rty = V1TypeClassifier.ast_type_name(arena, d.ret_ty, 0)
+        // Gap 3: view-returning fn with Region param(s) and no explicit `@mem.borrows` auto-borrows those Region(s)!
+        if borrows_reg_idxs.len() == 0 && bps.len() == 0 && self.classifier.is_view_type(rty) {
+            borrows_reg_idxs = all_reg_idxs
         }
         self.fn_metas.push(V1RegionFnMeta {
                 fn_name = d.name
                 owner_type = owner_type
+                type_params = d.type_params
                 param_names = pnames
                 param_is_region = preg
                 param_is_ref = pref
-                borrows_region_idx = borrows_reg_idx
-                ret_ty = V1TypeClassifier.ast_type_name(arena, d.ret_ty, 0)
+                borrows_region_idxs = borrows_reg_idxs
+                ret_ty = rty
                 is_no_heap = attrs_has(d.attrs, "mem.no_heap") || attrs_has(d.attrs, "no_heap")
                 is_async = d.is_async
         })
@@ -619,6 +776,219 @@ impl V1RegionVerifier {
             i = v_inc(i)
         }
         None
+    }
+
+    /// Computes transitive heap-allocating function set (`Gap 5 / Case 15`: `@mem.no_heap` rejects
+    /// calling generic heap helpers such as `fn append(ref xs List[int]) { xs.push(42) }` with `E0866`!).
+    pure fn compute_may_heap_fns(inout self, arena syntax.AstArena, prog syntax.ProgramNode) {
+        var fn_names List[Text] = []
+        var fn_decls List[syntax.DeclNode] = []
+        var di = 0
+        while di < prog.decls.len()
+            invariant di >= 0
+        {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && !d.is_ghost && !d.is_proof {
+                        fn_names.push(d.name)
+                        fn_decls.push(d)
+                    } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() {
+                        let owner = self.impl_owner(arena, d)
+                        var mi = 0
+                        while mi < d.methods.len()
+                            invariant mi >= 0
+                        {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof {
+                                        fn_names.push(owner ++ "." ++ md.name)
+                                        fn_decls.push(md)
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        var round = 0
+        while round < 12
+            invariant round >= 0
+        {
+            var changed = false
+            var fi = 0
+            while fi < fn_names.len() && fi < fn_decls.len()
+                invariant fi >= 0
+            {
+                let nm = fn_names[fi]
+                let d = fn_decls[fi]
+                let is_nh = attrs_has(d.attrs, "mem.no_heap") || attrs_has(d.attrs, "no_heap")
+                if !is_nh && !list_has_text(self.may_heap_fns, nm) {
+                    if self.stmts_may_heap_alloc(arena, d.body, 0) {
+                        self.may_heap_fns.push(nm)
+                        changed = true
+                    }
+                }
+                fi = v_inc(fi)
+            }
+            if !changed {
+                break
+            }
+            round = v_inc(round)
+        }
+    }
+
+    pure fn stmts_may_heap_alloc(self, arena syntax.AstArena, stmts List[syntax.StmtId], depth int) bool {
+        if depth > 24 { return false }
+        var i = 0
+        while i < stmts.len()
+            invariant i >= 0
+        {
+            match arena_get_stmt(arena, stmts[i]) {
+                Some(st) => {
+                    let nd = v_inc(depth)
+                    let hit = match st.kind {
+                        syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                            let ann_ty = V1TypeClassifier.ast_type_name(arena, st.ty, 0)
+                            let is_arr = ann_ty.starts_with("Array")
+                            (!is_arr && self.expr_may_heap_alloc(arena, st.expr, nd))
+                                || self.stmts_may_heap_alloc(arena, st.else_body, nd)
+                        }
+                        syntax.StmtKind.StAssign => {
+                            self.expr_may_heap_alloc(arena, st.lhs, nd)
+                                || self.expr_may_heap_alloc(arena, st.expr, nd)
+                        }
+                        syntax.StmtKind.StReturn | syntax.StmtKind.StExpr | syntax.StmtKind.StDiscard
+                            | syntax.StmtKind.StAssert => self.expr_may_heap_alloc(arena, st.expr, nd)
+                        syntax.StmtKind.StWhile | syntax.StmtKind.StFor | syntax.StmtKind.StDefer => {
+                            self.expr_may_heap_alloc(arena, st.expr, nd)
+                                || self.stmts_may_heap_alloc(arena, st.body, nd)
+                        }
+                        syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StGhost
+                            | syntax.StmtKind.StProof | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => false
+                    }
+                    if hit { return true }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn expr_may_heap_alloc(self, arena syntax.AstArena, eid syntax.ExprId, depth int) bool {
+        if depth > 24 || !eid.is_some() { return false }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return false }
+        }
+        let nd = v_inc(depth)
+        match en.kind {
+            syntax.ExprKind.ExList | syntax.ExprKind.ExFStr => true
+            syntax.ExprKind.ExBinary => {
+                en.bin_op.tag() == syntax.BinOpKind.BinConcat.tag()
+                    || self.expr_may_heap_alloc(arena, en.lhs, nd)
+                    || self.expr_may_heap_alloc(arena, en.rhs, nd)
+            }
+            syntax.ExprKind.ExCall => {
+                let cname = match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { ln.text } else { "" }
+                    None => ""
+                }
+                if !cname.is_empty() && (list_has_text(self.may_heap_fns, cname)
+                        || cname.match("bytes_new" | "bytes_zeroed" | "bytes_filled" | "atomic_new" | "spawn" | "spawn_async")) {
+                    return true
+                }
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    if self.expr_may_heap_alloc(arena, en.args[ai], nd) { return true }
+                    ai = v_inc(ai)
+                }
+                false
+            }
+            syntax.ExprKind.ExMethodCall => {
+                if v1_is_heap_grow_method(en.text) {
+                    return true
+                }
+                let rname = match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { ln.text } else { "" }
+                    None => ""
+                }
+                if rname.match("List" | "Map" | "Set" | "Bytes" | "Box" | "Shared" | "Channel" | "Mutex" | "TextBuilder")
+                    && en.text.match("new" | "with_capacity" | "filled" | "zeroed" | "from_text" | "from_list") {
+                    return true
+                }
+                if self.expr_may_heap_alloc(arena, en.lhs, nd) { return true }
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    if self.expr_may_heap_alloc(arena, en.args[ai], nd) { return true }
+                    ai = v_inc(ai)
+                }
+                false
+            }
+            syntax.ExprKind.ExIf => {
+                self.expr_may_heap_alloc(arena, en.cond, nd)
+                    || self.stmts_may_heap_alloc(arena, en.stmts, nd)
+                    || self.expr_may_heap_alloc(arena, en.rhs, nd)
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping => {
+                if en.is_region_block() && en.region_form.match(syntax.RegionForm.RfAnonymous | syntax.RegionForm.RfNamed) {
+                    return true
+                }
+                self.stmts_may_heap_alloc(arena, en.stmts, nd)
+            }
+            syntax.ExprKind.ExMatch => {
+                if self.expr_may_heap_alloc(arena, en.lhs, nd) { return true }
+                var ai = 0
+                while ai < en.arms.len()
+                    invariant ai >= 0
+                {
+                    if self.expr_may_heap_alloc(arena, en.arms[ai].guard, nd)
+                        || self.expr_may_heap_alloc(arena, en.arms[ai].body, nd) {
+                        return true
+                    }
+                    ai = v_inc(ai)
+                }
+                false
+            }
+            syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
+                | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait | syntax.ExprKind.ExOld => {
+                self.expr_may_heap_alloc(arena, en.lhs, nd)
+            }
+            syntax.ExprKind.ExIndex | syntax.ExprKind.ExRange | syntax.ExprKind.ExImplies | syntax.ExprKind.ExCoalesce
+                | syntax.ExprKind.ExArrayRepeat => {
+                self.expr_may_heap_alloc(arena, en.lhs, nd) || self.expr_may_heap_alloc(arena, en.rhs, nd)
+            }
+            syntax.ExprKind.ExSlice => {
+                self.expr_may_heap_alloc(arena, en.lhs, nd)
+                    || self.expr_may_heap_alloc(arena, en.rhs, nd)
+                    || self.expr_may_heap_alloc(arena, en.cond, nd)
+            }
+            syntax.ExprKind.ExTuple | syntax.ExprKind.ExRecordLit => {
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    if self.expr_may_heap_alloc(arena, en.args[ai], nd) { return true }
+                    ai = v_inc(ai)
+                }
+                false
+            }
+            syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
+                | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExIdent
+                | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExMacroCall
+                | syntax.ExprKind.ExPackBits | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote
+                | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak
+                | syntax.ExprKind.ExContinue => false
+        }
     }
 
     /// Computes transitive async / suspension call graph across all functions & methods in `prog`.
@@ -838,5 +1208,4 @@ impl V1RegionVerifier {
                 | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
         }
     }
-
 }

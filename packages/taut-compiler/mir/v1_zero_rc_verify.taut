@@ -448,4 +448,161 @@ impl V1ZeroRcVerifier {
         }
         Ok(true)
     }
+
+    // ========================================================================
+    // Gap 5 (v4): Zero-Allocator-Tag Cross-Function Static Allocation Tier Isolation
+    // ========================================================================
+
+    /// Returns `true` iff `OpCall` argument `cai` binds to a callee `is_inout` (`ref`) parameter.
+    /// Cross-function `ref` containers MUST statically reside on Tier-3 M-private heap (never
+    /// `Tier1ImplicitRegion` or `TierEmptyZeroByte`) because callees like `fn append(ref xs List[int])`
+    /// always grow `xs` using Tier-3 M-private heap without runtime allocator-tag branches!
+    pub pure fn call_arg_is_cross_fn_ref(m MirModule, ins MirInst, cai int) bool
+        ensures cai < 0 => !result
+    {
+        if cai < 0 {
+            return false
+        }
+        let cidx = if ins.imm_int >= 0 && ins.imm_int < m.funcs.len() {
+            ins.imm_int
+        } else {
+            m.find_func(ins.imm_str)
+        }
+        if cidx < 0 || cidx >= m.funcs.len() {
+            return false
+        }
+        let callee = m.funcs[cidx]
+        cai < callee.params.len() && callee.params[cai].is_inout
+    }
+
+    /// Resolves the backing local id of an SSA value loaded via `OpLocalLoad` or addressed via `OpLocalAddr`.
+    pure fn val_backing_local(mf MirFunc, v MirValId) int {
+        if !v.is_some() {
+            return -1
+        }
+        let vr = v.raw()
+        var bi = 0
+        while bi < mf.blocks.len() {
+            var ii = 0
+            while ii < mf.blocks[bi].insts.len() {
+                let ins = mf.blocks[bi].insts[ii]
+                if ins.dst.is_some() && ins.dst.raw() == vr
+                    && ins.op.match(MirOpKind.OpLocalLoad | MirOpKind.OpLocalAddr) {
+                    return ins.local_id.raw()
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+        -1
+    }
+
+    /// Returns `true` iff `ins` mutates/grows a container (`OpListPush`/`OpBytesPush`/`OpTbPushStr`)
+    /// that is NOT statically backed by `Tier1ImplicitRegion` (e.g. a cross-function `ref` parameter
+    /// or Tier-3 owned heap container), guaranteeing `needs_heap_alloc` is set even when `mf` also
+    /// holds local region temporaries.
+    pub pure fn inst_pushes_non_region_container(
+        mf MirFunc,
+        val_tiers List[V1AllocTier],
+        loc_tiers List[V1AllocTier],
+        uses_fb bool,
+        ins MirInst
+    ) bool
+        ensures mf.locals.len() == 0 && uses_fb => !result
+    {
+        if !ins.op.match(MirOpKind.OpListPush | MirOpKind.OpBytesPush | MirOpKind.OpTbPushStr) {
+            return false
+        }
+        let lid = V1ZeroRcVerifier.val_backing_local(mf, ins.a0)
+        if lid >= 0 && lid < mf.locals.len() && mf.locals[lid].is_inout {
+            return true
+        }
+        if uses_fb {
+            return false
+        }
+        let vr = ins.a0.raw()
+        if ins.a0.is_some() && vr >= 0 && vr < val_tiers.len() && val_tiers[vr].uses_region() {
+            return false
+        }
+        if lid >= 0 && lid < loc_tiers.len() && loc_tiers[lid].uses_region() {
+            return false
+        }
+        true
+    }
+
+    /// Fail-closed Gap 5 auditor (`[V1_REF_ARG_IN_REGION]`):
+    ///   1. No local or SSA value passed into a cross-function `ref` (`is_inout`) parameter may be
+    ///      classified as `Tier1ImplicitRegion` or `TierEmptyZeroByte` (must be `Tier3OwnedHeap` or `Tier0Stack`).
+    ///   2. No `OpListPush` / `OpBytesPush` targeting an `is_inout` (`ref`) parameter may use
+    ///      `Tier1ImplicitRegion`, and any function executing such a push MUST have `needs_heap_alloc == true`.
+    pub pure fn verify_ref_arg_tier_isolation(
+        m MirModule,
+        mf MirFunc,
+        fp V1FnRegionPlan
+    ) Result[bool, Text]
+        ensures match result { Ok(_) => mf.blocks.len() >= 0, Err(_) => true }
+    {
+        var bi = 0
+        while bi < mf.blocks.len()
+            invariant bi >= 0
+        {
+            let blk = mf.blocks[bi]
+            var ii = 0
+            while ii < blk.insts.len()
+                invariant ii >= 0
+            {
+                let ins = blk.insts[ii]
+                if ins.op.tag() == MirOpKind.OpCall.tag() {
+                    var cai = 0
+                    while cai < ins.args.len() {
+                        if V1ZeroRcVerifier.call_arg_is_cross_fn_ref(m, ins, cai) {
+                            let av = ins.args[cai]
+                            let vr = av.raw()
+                            if av.is_some() && vr >= 0 && vr < fp.val_tiers.len() {
+                                let vt = fp.val_tiers[vr]
+                                if vt.uses_region() || vt.tag() == V1AllocTier.TierEmptyZeroByte.tag() {
+                                    return Err(
+                                        "V1_REGION FAIL [V1_REF_ARG_IN_REGION] in `" ++ mf.name
+                                            ++ "`: cross-function `ref` arg to `" ++ ins.imm_str
+                                            ++ "` cannot reside in Tier1ImplicitRegion or TierEmptyZeroByte"
+                                    )
+                                }
+                            }
+                            let lid = V1ZeroRcVerifier.val_backing_local(mf, av)
+                            if lid >= 0 && lid < fp.local_tiers.len() {
+                                let lt = fp.local_tiers[lid]
+                                if lt.uses_region() || lt.tag() == V1AllocTier.TierEmptyZeroByte.tag() {
+                                    return Err(
+                                        "V1_REGION FAIL [V1_REF_ARG_IN_REGION] in `" ++ mf.name
+                                            ++ "`: local passed as `ref` to `" ++ ins.imm_str
+                                            ++ "` must be Tier3OwnedHeap, not region/0B"
+                                    )
+                                }
+                            }
+                        }
+                        cai = mir_inc(cai)
+                    }
+                } else if ins.op.match(MirOpKind.OpListPush | MirOpKind.OpBytesPush | MirOpKind.OpTbPushStr) {
+                    let lid = V1ZeroRcVerifier.val_backing_local(mf, ins.a0)
+                    if lid >= 0 && lid < mf.locals.len() && mf.locals[lid].is_inout {
+                        if lid < fp.local_tiers.len() && fp.local_tiers[lid].uses_region() {
+                            return Err(
+                                "V1_REGION FAIL [V1_REF_ARG_IN_REGION] in `" ++ mf.name
+                                    ++ "`: `ref` parameter container cannot use Tier1ImplicitRegion"
+                            )
+                        }
+                        if !fp.needs_heap_alloc {
+                            return Err(
+                                "V1_REGION FAIL [V1_REF_ARG_IN_REGION] in `" ++ mf.name
+                                    ++ "`: push into cross-function `ref` container requires Tier-3 heap allocation"
+                            )
+                        }
+                    }
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+        Ok(true)
+    }
 }

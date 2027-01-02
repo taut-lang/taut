@@ -452,7 +452,11 @@ impl Resolver {
         } else if en.kind.tag() == syntax.ExprKind.ExMatch.tag() {
             res = self.check_match_expr(arena, owner, en, v_inc(depth))
         } else if en.kind.tag() == syntax.ExprKind.ExBlock.tag() || en.kind.tag() == syntax.ExprKind.ExWrapping.tag() {
-            res = self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, v_inc(depth))
+            res = if en.is_region_block() {
+                self.check_region_block_expr(arena, owner, en, depth)
+            } else {
+                self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, v_inc(depth))
+            }
         } else if en.kind.tag() == syntax.ExprKind.ExTry.tag() {
             let inner = self.check_expr(arena, owner, en.lhs, v_inc(depth))
             let it = self.types.get(inner)

@@ -596,7 +596,8 @@ pure fn v1_analyze_fn_escapes(
                 MirOpKind.OpCall => {
                     var cai = 0
                     while cai < ins.args.len() {
-                        if m.callee_param_escapes(ins.imm_str, cai) {
+                        if m.callee_param_escapes(ins.imm_str, cai)
+                            || V1ZeroRcVerifier.call_arg_is_cross_fn_ref(m, ins, cai) {
                             mir_mark_val_flag(val_esc, ins.args[cai])
                         }
                         cai = mir_inc(cai)
@@ -962,7 +963,7 @@ impl V1RegionLowering {
                         }
                     }
                 }
-                if ins.op.match(MirOpKind.OpListPush | MirOpKind.OpBytesPush | MirOpKind.OpTbPushStr) && !uses_fb && !needs_reg_mark {
+                if V1ZeroRcVerifier.inst_pushes_non_region_container(mf, val_tiers, loc_tiers, uses_fb, ins) {
                     drops_external_heap = true
                 }
                 if ins.dst.is_some() && v1_op_is_alloc_site(ins.op) {
@@ -1259,6 +1260,7 @@ impl V1RegionLowering {
                 }
                 si = mir_inc(si)
             }
+            discard V1ZeroRcVerifier.verify_ref_arg_tier_isolation(m, mf, fp)?
             // Check transitive `ctx(0)` call-graph closure
             if !mf.is_extern && !mf.is_ffi_export && mf.name != "main" {
                 var bi = 0

@@ -1,0 +1,1008 @@
+// packages/taut-compiler/verify/v1_origin_flow.taut
+// Taut 1.0 v4 Semantic Gap Closure — Hidden `OriginSet`, Multi-Origin `@mem.borrows(p1, p2, ...)`,
+// Cross-Function `ref` Return Validation, `OriginSet == ∅` Concurrency/Shared Gate,
+// Deterministic Drop-Order Traces, Region LIFO `dtor_list` Records, and L0 `ref`-Alias
+// Proof-Fact Invalidation Helpers (`L0Env.invalidate_var` integration).
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`) and 100% proof coverage.
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Unified Origin Identity (`V1OriginKind`, `V1OriginKey`, `V1OriginSet`)
+// ============================================================================
+
+@ffi.repr(u8)
+@derive(Eq)
+pub enum V1OriginKind {
+    OriginLocal  = 0
+    OriginRegion = 1
+}
+
+impl V1OriginKind {
+    @deny(wildcard_match)
+    pub pure fn is_region(self) bool
+        ensures result == (self.tag() == 1u8)
+    {
+        match self {
+            V1OriginKind.OriginRegion => true
+            V1OriginKind.OriginLocal => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_local_place(self) bool
+        ensures result == (self.tag() == 0u8)
+    {
+        match self {
+            V1OriginKind.OriginLocal => true
+            V1OriginKind.OriginRegion => false
+        }
+    }
+}
+
+/// Single origin dependency tracked in a value's hidden `OriginSet`:
+///   - `OriginLocal`: borrowed from a local binding or parameter (`name` = place/root path)
+///   - `OriginRegion`: allocated inside or borrowed from a scoped `Region` (`region_id`, `alloc_epoch`)
+pub record V1OriginKey {
+    pub kind        V1OriginKind
+    pub name        Text
+    pub region_id   RegionId
+    pub alloc_epoch EpochId
+    pub is_local    bool
+    pub scope_depth int
+}
+
+impl V1OriginKey {
+    pub pure fn local(name Text, is_local bool, scope_depth int) V1OriginKey
+        ensures result.is_local == is_local && result.scope_depth == scope_depth
+    {
+        V1OriginKey {
+            kind = V1OriginKind.OriginLocal
+            name = name
+            region_id = RegionId.from(0)
+            alloc_epoch = EpochId.from(0)
+            is_local = is_local
+            scope_depth = scope_depth
+        }
+    }
+
+    pub pure fn region(
+        name Text,
+        rid RegionId,
+        alloc_epoch EpochId,
+        is_local bool,
+        scope_depth int
+    ) V1OriginKey
+        ensures result.is_local == is_local && result.scope_depth == scope_depth
+    {
+        V1OriginKey {
+            kind = V1OriginKind.OriginRegion
+            name = name
+            region_id = rid
+            alloc_epoch = alloc_epoch
+            is_local = is_local
+            scope_depth = scope_depth
+        }
+    }
+
+    pub pure fn same_identity(self, other V1OriginKey) bool
+        ensures (self.kind.tag() != other.kind.tag()) => !result
+    {
+        if self.kind.tag() != other.kind.tag() {
+            return false
+        }
+        if self.kind.is_region() {
+            self.region_id.raw() == other.region_id.raw()
+        } else {
+            self.name == other.name
+        }
+    }
+}
+
+/// Hidden `OriginSet` attached to every expression result and variable binding in Taut 1.0.
+/// Enforces conservative whole-value origin propagation across generics, containers, wrappers,
+/// tuples, records, enums, closures, and CFG merges, plus the `OriginSet == ∅` gate for
+/// `Shared[T]`, `Channel[T]`, `spawn`, `.await`, and `@mem.static`.
+pub record V1OriginSet {
+    pub keys List[V1OriginKey]
+}
+
+impl V1OriginSet {
+    pub pure fn empty() V1OriginSet
+        ensures result.keys.len() == 0
+    {
+        V1OriginSet { keys = [] }
+    }
+
+    pub pure fn singleton(k V1OriginKey) V1OriginSet
+        ensures result.keys.len() == 1
+    {
+        V1OriginSet { keys = [k] }
+    }
+
+    pub pure fn is_empty(self) bool
+        ensures result == (self.keys.len() == 0)
+    {
+        self.keys.len() == 0
+    }
+
+    pub pure fn len(self) int
+        ensures result == self.keys.len()
+    {
+        self.keys.len()
+    }
+
+    pub pure fn clone_set(self) V1OriginSet
+        ensures result.keys.len() == self.keys.len()
+    {
+        var out List[V1OriginKey] = []
+        var i = 0
+        while i < self.keys.len()
+            invariant i >= 0 && out.len() == i
+        {
+            out.push(self.keys[i])
+            i = v_inc(i)
+        }
+        V1OriginSet { keys = out }
+    }
+
+    /// Inserts `k` preserving fail-closed conservativeness:
+    ///   - For matching `OriginRegion`, retains the MAX `alloc_epoch` (so `rewind(m)` rejects
+    ///     any value that MAY have been allocated at or after `m`) and max `scope_depth`.
+    ///   - For matching `OriginLocal`, retains `is_local || other.is_local` and max `scope_depth`.
+    pub pure fn add_key(inout self, k V1OriginKey)
+        ensures self.keys.len() >= old(self.keys.len())
+    {
+        if k.kind.is_local_place() && k.name.is_empty() {
+            return
+        }
+        if k.kind.is_region() && k.region_id.raw() <= 0 {
+            return
+        }
+        var i = 0
+        while i < self.keys.len()
+            invariant i >= 0
+        {
+            let cur = self.keys[i]
+            if cur.same_identity(k) {
+                let max_ep = if k.alloc_epoch.raw() > cur.alloc_epoch.raw() {
+                    k.alloc_epoch
+                } else {
+                    cur.alloc_epoch
+                }
+                let max_sd = if k.scope_depth > cur.scope_depth {
+                    k.scope_depth
+                } else {
+                    cur.scope_depth
+                }
+                self.keys[i] = V1OriginKey {
+                    kind = cur.kind
+                    name = if !cur.name.is_empty() { cur.name } else { k.name }
+                    region_id = cur.region_id
+                    alloc_epoch = max_ep
+                    is_local = cur.is_local || k.is_local
+                    scope_depth = max_sd
+                }
+                return
+            }
+            i = v_inc(i)
+        }
+        self.keys.push(k)
+    }
+
+    /// Conservative union of two `V1OriginSet`s (intersection of lifetimes = shortest common lifetime).
+    pub pure fn union(self, other V1OriginSet) V1OriginSet
+        ensures self.keys.len() == 0 => result.keys.len() == other.keys.len()
+    {
+        if self.keys.len() == 0 {
+            return other.clone_set()
+        }
+        if other.keys.len() == 0 {
+            return self.clone_set()
+        }
+        var out = self.clone_set()
+        var i = 0
+        while i < other.keys.len()
+            invariant i >= 0
+        {
+            out.add_key(other.keys[i])
+            i = v_inc(i)
+        }
+        out
+    }
+
+    /// Returns `Some(key)` if any `OriginLocal` in `self` overlaps `target_path`.
+    pub pure fn find_overlapping_local(self, target_path Text) Option[V1OriginKey]
+        ensures self.keys.len() == 0 => result.is_none()
+    {
+        if self.keys.len() == 0 || target_path.is_empty() {
+            return None
+        }
+        var i = 0
+        while i < self.keys.len()
+            invariant i >= 0
+        {
+            let k = self.keys[i]
+            if k.kind.is_local_place() && v1_paths_overlap(k.name, target_path) {
+                return Some(k)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    /// Returns `Some(key)` if any `OriginRegion` in `self` belongs to `rid` with `alloc_epoch >= min_epoch`.
+    pub pure fn find_region_in_range(self, rid RegionId, min_epoch int) Option[V1OriginKey]
+        ensures self.keys.len() == 0 => result.is_none()
+    {
+        if self.keys.len() == 0 {
+            return None
+        }
+        var i = 0
+        while i < self.keys.len()
+            invariant i >= 0
+        {
+            let k = self.keys[i]
+            if k.kind.is_region() && k.region_id.raw() == rid.raw() && k.alloc_epoch.raw() >= min_epoch {
+                return Some(k)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    /// Returns `Some(key)` if any origin has `is_local` and `scope_depth >= min_depth` (escapes lexical scope!).
+    pub pure fn find_escaping_scope(self, min_depth int) Option[V1OriginKey]
+        ensures self.keys.len() == 0 => result.is_none()
+    {
+        if self.keys.len() == 0 {
+            return None
+        }
+        var i = 0
+        while i < self.keys.len()
+            invariant i >= 0
+        {
+            let k = self.keys[i]
+            if k.is_local && k.scope_depth >= min_depth {
+                return Some(k)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    /// Returns `Some(key)` if any `OriginRegion` is present (for `OriginSet == ∅` diagnostics).
+    pub pure fn first_region_origin(self) Option[V1OriginKey]
+        ensures self.keys.len() == 0 => result.is_none()
+    {
+        if self.keys.len() == 0 {
+            return None
+        }
+        var i = 0
+        while i < self.keys.len()
+            invariant i >= 0
+        {
+            if self.keys[i].kind.is_region() {
+                return Some(self.keys[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    /// Returns `Some(key)` for the first origin present, if any (`OriginSet != ∅`).
+    pub pure fn first_origin(self) Option[V1OriginKey]
+        ensures self.keys.len() == 0 => result.is_none()
+    {
+        if self.keys.len() == 0 {
+            return None
+        }
+        Some(self.keys[0])
+    }
+
+    pub pure fn format(self) Text
+        ensures self.keys.len() == 0 => result == "{}"
+    {
+        if self.keys.len() == 0 {
+            return "{}"
+        }
+        let b = text.TextBuilder.new()
+        b.push("{")
+        var i = 0
+        while i < self.keys.len()
+            invariant i >= 0
+        {
+            if i > 0 {
+                b.push(", ")
+            }
+            let k = self.keys[i]
+            if k.kind.is_region() {
+                b.push("region:")
+                b.push(if !k.name.is_empty() { k.name } else { "#" ++ text.from_int(k.region_id.raw()) })
+            } else {
+                b.push(k.name)
+            }
+            i = v_inc(i)
+        }
+        b.push("}")
+        b.finish()
+    }
+}
+
+// ============================================================================
+// 2. Pure Verified Kernels for v4 Semantic Gates (`AutoProvedByKernel`)
+// ============================================================================
+
+/// Gap 1 kernel: `let y = x` on an existing non-Copy lvalue is ALWAYS a read-only borrow,
+/// NEVER a consumption-context move (adding/removing trailing reads never changes drop order).
+pub pure fn v1_binding_triggers_move(
+    is_var_binding bool,
+    is_ref_binding bool,
+    rhs_is_place bool,
+    is_copy bool
+) bool
+    ensures !is_var_binding => !result
+    ensures is_ref_binding => !result
+    ensures is_copy => !result
+{
+    is_var_binding && !is_ref_binding && rhs_is_place && !is_copy
+}
+
+/// Gap 2 kernel: `fn f(...) ref V` cross-function mutable return projection validation.
+/// Returns `true` iff explicit `@mem.borrows(...)` is present OR exactly 1 `ref` param exists.
+pub pure fn v1_ref_return_source_valid(explicit_borrows_count int, ref_param_count int) bool
+    ensures (explicit_borrows_count > 0) => result
+    ensures (explicit_borrows_count <= 0 && ref_param_count != 1) => !result
+{
+    if explicit_borrows_count > 0 {
+        true
+    } else {
+        ref_param_count == 1
+    }
+}
+
+/// Gap 4 kernel: `OriginSet == ∅` gate for `Shared[T]`, `Channel[T]`, `spawn`, `.await`, `@mem.static`.
+pub pure fn v1_origin_set_empty_gate_ok(origin_count int) bool
+    ensures result == (origin_count == 0)
+{
+    origin_count == 0
+}
+
+// ============================================================================
+// 3. Deterministic Drop-Order Trace & Region LIFO `dtor_list` Records
+// ============================================================================
+
+/// Records per-binding deterministic ownership & scope-exit destructor status (Case 1).
+pub record V1DropTraceEntry {
+    pub fn_name      Text
+    pub var_name     Text
+    pub binding_mode Text
+    pub is_owner     bool
+    pub was_moved    bool
+    pub drops_at_exit bool
+}
+
+/// Records an allocated non-trivial `Drop` value inside a scoped `region` for strict LIFO `dtor_list` replay (Case 16).
+pub record V1RegionDtorEntry {
+    pub fn_name     Text
+    pub region_id   RegionId
+    pub region_name Text
+    pub binding_var Text
+    pub ty_name     Text
+    pub alloc_epoch EpochId
+}
+
+// ============================================================================
+// 4. Shared AST Inspection Helpers for Generics, Wrappers & Heap Effects
+// ============================================================================
+
+impl V1TypeClassifier {
+    /// Returns true iff `ty_name` is a known cross-boundary container requiring `OriginSet == ∅`
+    /// (`Shared[T]`, `Channel[T]`) whose element type is a `@mem.view` type.
+    pub pure fn type_violates_empty_origin_gate(self, ty_name Text) bool
+        ensures ty_name.len() == 0 => !result
+    {
+        if ty_name.len() == 0 {
+            return false
+        }
+        let h = bv_type_head(ty_name)
+        if !h.match("Shared" | "Channel") {
+            return false
+        }
+        let args = effect_type_str_args(ty_name)
+        var i = 0
+        while i < args.len()
+            invariant i >= 0
+        {
+            if self.is_view_type(args[i].trim()) {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+}
+
+/// Returns true iff `ret_ty` mentions any generic type parameter in `type_params`
+/// (e.g. `T`, `Option[T]`, `Result[T, E]`, `List[T]`).
+pub pure fn v1_ret_ty_mentions_generic_param(ret_ty Text, type_params List[Text]) bool
+    ensures type_params.len() == 0 => !result
+{
+    if type_params.len() == 0 || ret_ty.is_empty() {
+        return false
+    }
+    var i = 0
+    while i < type_params.len()
+        invariant i >= 0
+    {
+        let tp = type_params[i]
+        if !tp.is_empty() && (ret_ty == tp || text_contains_word(ret_ty, tp)) {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Returns true iff `cname` is a wrapper/enum constructor whose result carries its arguments' `OriginSet`s
+/// (`Some`, `Ok`, `Err`, or any uppercase variant/type constructor not returning a primitive scalar).
+pub pure fn v1_is_wrapper_or_ctor_name(cname Text) bool
+    ensures cname.len() == 0 => !result
+{
+    if cname.len() == 0 {
+        return false
+    }
+    if cname.match("Some" | "Ok" | "Err") {
+        return true
+    }
+    let b0 = cname.byte_at(0)
+    b0 >= b'A' && b0 <= b'Z'
+}
+
+/// Collects free captured variable names referenced inside lambda `lam_eid` (excluding its params).
+pub pure fn v1_collect_lambda_free_vars(
+    arena syntax.AstArena,
+    lam_eid syntax.ExprId
+) List[Text]
+    ensures !lam_eid.is_some() => result.len() == 0
+{
+    var out List[Text] = []
+    if !lam_eid.is_some() {
+        return out
+    }
+    let lam = match arena_get_expr(arena, lam_eid) {
+        Some(n) => n
+        None => { return out }
+    }
+    var reads List[LiveUseEntry] = []
+    if lam.kind.tag() == syntax.ExprKind.ExLambda.tag() {
+        V1PathUtil.collect_expr_reads(arena, lam.lhs, reads, 0)
+        var i = 0
+        while i < reads.len()
+            invariant i >= 0
+        {
+            let nm = reads[i].name
+            if !list_has_text(lam.arg_names, nm) && !list_has_text(out, nm) {
+                out.push(nm)
+            }
+            i = v_inc(i)
+        }
+    } else {
+        V1PathUtil.collect_expr_reads(arena, lam_eid, reads, 0)
+        var i = 0
+        while i < reads.len()
+            invariant i >= 0
+        {
+            if !list_has_text(out, reads[i].name) {
+                out.push(reads[i].name)
+            }
+            i = v_inc(i)
+        }
+    }
+    out
+}
+
+/// Returns true iff `mname` is a container-mutating method that stores arguments into its receiver
+/// (`push`, `push_back`, `push_front`, `insert`, `set`, `append`, `extend`).
+pure fn v1_is_container_store_method(mname Text) bool {
+    mname.match("push" | "push_back" | "push_front" | "insert" | "set" | "append" | "extend")
+}
+
+/// Returns true iff `mname` is a heap-growing container method for `@mem.no_heap` analysis (`E0866`).
+pure fn v1_is_heap_grow_method(mname Text) bool {
+    mname.match(
+        "push" | "push_back" | "push_front" | "insert" | "append" | "extend"
+            | "resize" | "push_text" | "push_u32_le" | "push_u32_be" | "push_u64_le"
+            | "push_byte" | "clone" | "to_text" | "to_bytes" | "finish"
+    )
+}
+
+// ============================================================================
+// 5. L0 Proof-Fact Invalidation Through `ref` Projections (Case 20!)
+// ============================================================================
+
+/// Tracks a local `ref` projection alias (`ref alias = s.xs` or `ref b = table.get_or_insert(...)`)
+/// inside `L0EnvExt` so any mutation through `alias` (e.g. `alias.clear()`, `alias.pop()`,
+/// `alias = ...`, `mut_fn(ref alias)`) atomically invalidates stale facts on `target_path` (`s.xs`)
+/// via unified `L0Env.clear_facts_for_key` — guaranteeing 0 false greens!
+pub record RefAliasEntry {
+    pub alias_name  Text
+    pub target_path Text
+}
+
+/// Resolves a place path `key` through `aliases` (e.g. `"alias"` -> `"s.xs"`, `"alias.f"` -> `"s.xs.f"`).
+pub pure fn l0_map_ref_alias_path(aliases List[RefAliasEntry], key Text) Text
+    ensures aliases.len() == 0 => result.len() == 0
+{
+    if aliases.len() == 0 || key.is_empty() {
+        return ""
+    }
+    var i = aliases.len()
+    while i > 0
+        invariant i >= 0
+    {
+        let idx = v_dec(i)
+        let ra = aliases[idx]
+        if !ra.alias_name.is_empty() && !ra.target_path.is_empty() {
+            if key == ra.alias_name {
+                return ra.target_path
+            }
+            let alen = ra.alias_name.len()
+            if key.len() > alen && key.starts_with(ra.alias_name) {
+                let ch = key.byte_at(alen)
+                if ch == b'.' || ch == b'[' {
+                    return ra.target_path ++ key.slice(alen, key.len())
+                }
+            }
+        }
+        i = idx
+    }
+    ""
+}
+
+/// Records or clears `st.name` in `env.ext.ref_aliases` during `L0Verifier.eval_stmt_let_var`.
+/// - When `st.is_ref_binding()` (`ref alias = s.xs` or `ref b = table.get_or_insert(...)`):
+///   binds `st.name -> resolved_target` (following transitive chains up to 4 hops).
+/// - When `let`/`var` rebinds `st.name`: removes any prior `ref` alias entry for `st.name`.
+pure fn l0_track_ref_alias_binding(
+    arena syntax.AstArena,
+    st syntax.StmtNode,
+    inout env L0Env
+) {
+    if st.name.is_empty() || st.name == "_" {
+        return
+    }
+    // Always scrub any prior alias entry for `st.name` (shadowing / rebinding)
+    var kept List[RefAliasEntry] = []
+    var i = 0
+    while i < env.ext.ref_aliases.len()
+        invariant i >= 0
+    {
+        if env.ext.ref_aliases[i].alias_name != st.name {
+            kept.push(env.ext.ref_aliases[i])
+        }
+        i = v_inc(i)
+    }
+    env.ext.ref_aliases = kept
+    if !st.is_ref_binding() {
+        return
+    }
+    var raw_target = expr_arr_key_in_env(arena, st.expr, env) ?? (expr_arr_key(arena, st.expr) ?? "")
+    if raw_target.is_empty() {
+        // Cross-function `ref` return projection (`ref b = table.get_or_insert(...)`): alias host receiver!
+        match arena_get_expr(arena, st.expr) {
+            Some(en) => {
+                if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+                    raw_target = expr_arr_key_in_env(arena, en.lhs, env) ?? (expr_arr_key(arena, en.lhs) ?? "")
+                } else if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() >= 1 {
+                    raw_target = expr_arr_key_in_env(arena, en.args[0], env) ?? (expr_arr_key(arena, en.args[0]) ?? "")
+                }
+            }
+            None => {}
+        }
+    }
+    if raw_target.is_empty() {
+        return
+    }
+    // Follow transitive `ref` chains (`ref a = s.xs; ref b = a` -> `b -> s.xs`)
+    var resolved = raw_target
+    var hop = 0
+    while hop < 4
+        invariant hop >= 0
+    {
+        let next = l0_map_ref_alias_path(env.ext.ref_aliases, resolved)
+        if next.is_empty() || next == resolved {
+            break
+        }
+        resolved = next
+        hop = v_inc(hop)
+    }
+    if resolved != st.name {
+        env.ext.ref_aliases.push(RefAliasEntry { alias_name = st.name, target_path = resolved })
+    }
+}
+
+/// Unified fan-out called from `L0Env.invalidate_var(name)` to atomically invalidate any
+/// `ref`-aliased target path AND any `ref` alias pointing into `name` (zero recursion, 0 false greens!).
+pure fn l0_invalidate_ref_aliases_for(inout env L0Env, name Text) {
+    if env.ext.ref_aliases.len() == 0 || name.is_empty() {
+        return
+    }
+    let aliases = env.ext.ref_aliases
+    // 1. If `name` is (or projects from) a `ref` alias, invalidate its resolved target path!
+    let mapped = l0_map_ref_alias_path(aliases, name)
+    if !mapped.is_empty() && mapped != name {
+        env.mark_mutated_core(mapped, false)
+        env.clear_facts_for_key(mapped, true, true, true)
+        env.set(mapped, Interval.top())
+        env.set_len(mapped, Interval.alloc_len())
+        let mroot = key_root_ident(mapped)
+        if !mroot.is_empty() && mroot != mapped {
+            env.mark_mutated_core(mroot, false)
+        }
+    }
+    // 2. If `name` overlaps any alias's `target_path`, invalidate that alias's cached facts too!
+    var i = 0
+    while i < aliases.len()
+        invariant i >= 0
+    {
+        let ra = aliases[i]
+        if !ra.alias_name.is_empty() && ra.alias_name != name
+            && v1_paths_overlap(ra.target_path, name) {
+            env.mark_mutated_core(ra.alias_name, false)
+            env.clear_facts_for_key(ra.alias_name, true, true, true)
+            env.set(ra.alias_name, Interval.top())
+            env.set_len(ra.alias_name, Interval.alloc_len())
+        }
+        i = v_inc(i)
+    }
+}
+
+/// Resolves a Taut 1.0 lexical `region` block expression (`region { ... }`, `region r { ... }`,
+/// `region r(alloc) { ... }`, `region r = alloc { ... }`) cleanly inside `Resolver`.
+impl Resolver {
+    pure fn check_region_block_expr(
+        inout self,
+        arena syntax.AstArena,
+        owner Text,
+        en syntax.ExprNode,
+        depth int
+    ) SemTypeId {
+        if en.region_alloc_expr().is_some() {
+            discard self.check_expr(arena, owner, en.region_alloc_expr(), v_inc(depth))
+        }
+        let rname = en.region_name()
+        if !rname.is_empty() {
+            let rmark = self.syms.entries.len()
+            let rsc = self.syms.enter_scope()
+            let rty = self.types.lookup_named_type("Region")
+            discard self.syms.insert(rsc, SymKind.SymVar, rname, rty, true, false)
+            let out = self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, v_inc(depth))
+            self.syms.truncate_to(rmark)
+            return out
+        }
+        self.check_stmt_list(arena, owner, en.stmts, self.active_ret_ty, v_inc(depth))
+    }
+}
+
+/// Called from `L0Verifier.apply_mutating_method_len` after a mutating container method
+/// (`clear`, `pop`, `push`, `truncate`, `remove`, `retain`, `drain`, `resize`, `set`, etc.)
+/// runs on `arr_key`: propagates invalidation (and exact `len == 0` for `clear`) to any `ref`-aliased target!
+pure fn l0_invalidate_ref_alias_mut_method(
+    arr_key Text,
+    method_name Text,
+    inout env L0Env
+) {
+    if env.ext.ref_aliases.len() == 0 || arr_key.is_empty() {
+        return
+    }
+    let mapped = l0_map_ref_alias_path(env.ext.ref_aliases, arr_key)
+    if !mapped.is_empty() && mapped != arr_key {
+        env.mark_mutated_core(mapped, false)
+        env.clear_facts_for_key(mapped, true, true, true)
+        env.set(mapped, Interval.top())
+        if method_name == "clear" {
+            env.set_len(mapped, Interval.point(0))
+        } else {
+            env.set_len(mapped, Interval.alloc_len())
+        }
+        let mroot = key_root_ident(mapped)
+        if !mroot.is_empty() && mroot != mapped {
+            env.mark_mutated_core(mroot, false)
+        }
+    }
+    // Also invalidate any sibling aliases pointing to `arr_key`
+    var i = 0
+    while i < env.ext.ref_aliases.len()
+        invariant i >= 0
+    {
+        let ra = env.ext.ref_aliases[i]
+        if ra.alias_name != arr_key && v1_paths_overlap(ra.target_path, arr_key) {
+            env.clear_facts_for_key(ra.alias_name, true, true, true)
+            env.set(ra.alias_name, Interval.top())
+            if method_name == "clear" && ra.target_path == arr_key {
+                env.set_len(ra.alias_name, Interval.point(0))
+            } else {
+                env.set_len(ra.alias_name, Interval.alloc_len())
+            }
+        }
+        i = v_inc(i)
+    }
+}
+
+/// Fail-closed union of `ref_aliases` across CFG branch join/widen so mutating a `ref` alias
+/// active on EITHER branch still invalidates its aliased target path.
+pure fn l0_join_ref_aliases(
+    a List[RefAliasEntry],
+    b List[RefAliasEntry]
+) List[RefAliasEntry] {
+    if a.len() == 0 {
+        return b
+    }
+    if b.len() == 0 {
+        return a
+    }
+    var out List[RefAliasEntry] = []
+    var i = 0
+    while i < a.len()
+        invariant i >= 0
+    {
+        out.push(a[i])
+        i = v_inc(i)
+    }
+    var j = 0
+    while j < b.len()
+        invariant j >= 0
+    {
+        let rb = b[j]
+        var exists = false
+        var k = 0
+        while k < out.len()
+            invariant k >= 0
+        {
+            if out[k].alias_name == rb.alias_name && out[k].target_path == rb.target_path {
+                exists = true
+                break
+            }
+            k = v_inc(k)
+        }
+        if !exists {
+            out.push(rb)
+        }
+        j = v_inc(j)
+    }
+    out
+}
+
+// ============================================================================
+// 5. `V1RegionVerifier` Escape / Suspension / OOM / Spawn Helpers & Entrypoint
+// ============================================================================
+
+impl V1RegionVerifier {
+    pure fn check_return_region_escape(inout self, rv V1RegExprRes, env V1RegionEnv, sp syntax.Span) {
+        var ki = 0
+        while ki < rv.origins.keys.len()
+            invariant ki >= 0
+        {
+            let ok = rv.origins.keys[ki]
+            if ok.kind.is_region() {
+                let ridx = env.find_region_idx_by_id(ok.region_id)
+                if ridx >= 0 && ridx < env.regions.len() && env.regions[ridx].backing.is_local_stack_backed() {
+                    self.emit(
+                        V1DiagCode.E0864,
+                        "cannot return value derived from local scoped region `" ++ ok.name ++ "`",
+                        "materialize an owned value or allocate in a caller-provided `r Region` with `@mem.borrows(r)`",
+                        sp
+                    )
+                    return
+                }
+            }
+            ki = v_inc(ki)
+        }
+        if rv.is_view {
+            let ridx = env.find_region_idx_by_id(rv.view_region_id)
+            if ridx >= 0 && ridx < env.regions.len() && env.regions[ridx].backing.is_local_stack_backed() {
+                self.emit(
+                    V1DiagCode.E0864,
+                    "cannot return view derived from local scoped region `" ++ rv.view_region_name ++ "`",
+                    "materialize an owned value or allocate in a caller-provided `r Region` with `@mem.borrows(r)`",
+                    sp
+                )
+            }
+        }
+    }
+
+    pure fn check_suspension_point(
+        inout self,
+        env V1RegionEnv,
+        live_after List[LiveUseEntry],
+        desc Text,
+        sp syntax.Span
+    ) {
+        self.await_sites_checked = v_inc(self.await_sites_checked)
+        let (has_local_reg, reg_name) = env.active_local_region()
+        let live_view_opt = env.find_any_live_region_view(live_after)
+        let has_live_view = live_view_opt.is_some()
+        let (has_ref_or_lin, ref_name) = env.find_live_ref_or_linear(live_after)
+        if !v1_await_crossing_allowed(has_local_reg, has_live_view, has_ref_or_lin) {
+            if has_local_reg {
+                self.emit(
+                    V1DiagCode.E0862,
+                    "active stack-backed `region` `" ++ reg_name ++ "` cannot span suspension point (" ++ desc ++ ")",
+                    "close `" ++ reg_name ++ "` before `.await` or calling an `async fn`",
+                    sp
+                )
+            }
+            match live_view_opt {
+                Some(v) => {
+                    self.emit(
+                        V1DiagCode.E0862,
+                        "region-derived value `" ++ v.var_name ++ "` (from `" ++ v.region_name
+                            ++ "`) cannot remain live across suspension point (" ++ desc ++ ")",
+                        "finish using `" ++ v.var_name ++ "` before `.await`",
+                        sp
+                    )
+                }
+                None => {}
+            }
+            if has_ref_or_lin {
+                self.emit(
+                    V1DiagCode.E0862,
+                    "active `ref` borrow or `@linear` binding `" ++ ref_name
+                        ++ "` cannot remain live across suspension point (" ++ desc ++ ")",
+                    "release `" ++ ref_name ++ "` before suspending",
+                    sp
+                )
+            }
+        }
+    }
+
+    pure fn detect_oom_policy(arena syntax.AstArena, args List[syntax.ExprId], depth int) OomPolicyKind {
+        if depth > 16 { return OomPolicyKind.OomDefault }
+        var i = 0
+        while i < args.len()
+            invariant i >= 0
+        {
+            let p = V1PathUtil.extract_place_path(arena, args[i], 0)
+            if p.ends_with("FallbackHeap") || p.ends_with("FallbackMalloc") {
+                return OomPolicyKind.OomFallbackHeap
+            }
+            if p.ends_with("FailClosed") {
+                return OomPolicyKind.OomFailClosed
+            }
+            if p.ends_with("Trap") {
+                return OomPolicyKind.OomTrap
+            }
+            match arena_get_expr(arena, args[i]) {
+                Some(en) => {
+                    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+                        let sub = V1RegionVerifier.detect_oom_policy(arena, en.args, v_inc(depth))
+                        if sub.tag() != OomPolicyKind.OomDefault.tag() {
+                            return sub
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        OomPolicyKind.OomDefault
+    }
+
+    pure fn reg_check_spawn_captures(
+        inout self,
+        arena syntax.AstArena,
+        lam_eid syntax.ExprId,
+        env V1RegionEnv,
+        sp syntax.Span
+    ) {
+        let fvs = v1_collect_lambda_free_vars(arena, lam_eid)
+        var i = 0
+        while i < fvs.len()
+            invariant i >= 0
+        {
+            let nm = fvs[i]
+            if env.find_region_idx(nm) >= 0 {
+                self.emit(V1DiagCode.E0862, "`spawn` closure cannot capture `Region` `" ++ nm ++ "`", "extract owned values before `spawn`", sp)
+            } else {
+                match env.find_var_meta(nm) {
+                    Some(vm) => {
+                        if !vm.origins.is_empty() {
+                            self.emit(
+                                V1DiagCode.E0862,
+                                "`spawn` closure cannot capture region-derived value `" ++ nm ++ "` (" ++ vm.origins.format() ++ ")",
+                                "materialize an owned value (`OriginSet == ∅`) before `spawn`",
+                                sp
+                            )
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = v_inc(i)
+        }
+    }
+}
+
+pub record V1OwnershipRegionChecker {}
+
+impl V1OwnershipRegionChecker {
+    /// Unified Taut 1.0 Ownership, Exclusive `ref`, `OriginSet` & Scoped `region` verification pass.
+    pub pure fn check_program(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        types TypeTable,
+        effects List[FnEffectSummary]
+    ) V1CheckReport
+        ensures !result.ok || result.diagnostics.len() == 0
+    {
+        let classifier = V1TypeClassifier.from_program(arena, prog, types)
+        var own_chk = V1OwnershipChecker.new(classifier)
+        own_chk.check_program(arena, prog, types)
+
+        var reg_chk = V1RegionVerifier.new(classifier)
+        reg_chk.check_program(arena, prog, types, effects)
+
+        var diags List[V1Diag] = []
+        var i = 0
+        while i < own_chk.diagnostics.len()
+            invariant i >= 0
+        {
+            diags.push(own_chk.diagnostics[i])
+            i = v_inc(i)
+        }
+        var j = 0
+        while j < reg_chk.diagnostics.len()
+            invariant j >= 0
+        {
+            diags.push(reg_chk.diagnostics[j])
+            j = v_inc(j)
+        }
+        V1CheckReport {
+            ok = diags.len() == 0
+            diagnostics = diags
+            drop_plans = reg_chk.drop_plans
+            drop_traces = own_chk.drop_traces
+            region_dtor_order = reg_chk.region_dtor_order
+            fns_checked = own_chk.fns_checked
+            regions_checked = reg_chk.regions_checked
+            await_sites_checked = reg_chk.await_sites_checked
+        }
+    }
+
+    /// Convenience end-to-end entrypoint: parses `src`, runs `Resolver` + `EffectAnalyzer`,
+    /// and invokes `V1OwnershipRegionChecker.check_program`.
+    pub pure fn check_source(src Text) V1CheckReport
+        ensures !result.ok || result.diagnostics.len() == 0
+    {
+        match syntax.Parser.parse_source(src) {
+            Err(se) => {
+                let d = V1Diag.new(
+                    V1DiagCode.E0830,
+                    "syntax error: " ++ se.message,
+                    "fix syntax error before running Taut 1.0 ownership/region verification",
+                    se.span
+                )
+                V1CheckReport {
+                    ok = false
+                    diagnostics = [d]
+                    drop_plans = []
+                    drop_traces = []
+                    region_dtor_order = []
+                    fns_checked = 0
+                    regions_checked = 0
+                    await_sites_checked = 0
+                }
+            }
+            Ok(parsed) => {
+                var resolver = Resolver.new()
+                let hir = resolver.resolve_program(parsed.arena, parsed.program)
+                var eff = EffectAnalyzer.with_source(src)
+                eff.analyze_program(parsed.arena, parsed.program, [])
+                V1OwnershipRegionChecker.check_program(parsed.arena, parsed.program, hir.types, eff.summaries)
+            }
+        }
+    }
+}

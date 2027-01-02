@@ -585,6 +585,7 @@ impl L0Verifier {
                 env.reset_len_under(st.name)
             }
             self.mark_shadowed_if_inout(env, st.name)
+            l0_track_ref_alias_binding(arena, st, env)
             env.set(st.name, iv)
             copy_expr_mod_zero_to_var(arena, st.expr, st.name, pre_bind_env, env)
             record_assign_bool_facts(arena, st.name, st.expr, pre_bind_env, env, false)

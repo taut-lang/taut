@@ -848,7 +848,15 @@ impl Parser {
             Err(e) => { return Err(e) }
         }
         var ret_ty = TypeId.none()
-        if self.can_start_type() {
+        var ret_mode = ParamMode.PmDefault
+        if self.at_ident("ref") && Parser.token_can_start_type(self.peek_offset(1)) {
+            discard self.bump()
+            ret_mode = ParamMode.PmRef
+            match self.parse_type_expr() {
+                Ok(rt) => { ret_ty = rt }
+                Err(e) => { return Err(e) }
+            }
+        } else if self.can_start_type() {
             match self.parse_type_expr() {
                 Ok(rt) => { ret_ty = rt }
                 Err(e) => { return Err(e) }
@@ -861,16 +869,33 @@ impl Parser {
                 Err(e) => { return Err(e) }
             }
         }
+        var all_attrs = attrs
+        while self.at(TokKind.At)
+            invariant self.tokens.len() == old(self.tokens.len())
+        {
+            match self.parse_attr() {
+                Ok(ta) => { all_attrs.push(ta) }
+                Err(e) => { return Err(e) }
+            }
+        }
         var clause_kinds List[Text] = []
         var clause_names List[Text] = []
         let clauses = self.parse_fn_clauses_with_kinds(clause_kinds, clause_names)?
+        while self.at(TokKind.At)
+            invariant self.tokens.len() == old(self.tokens.len())
+        {
+            match self.parse_attr() {
+                Ok(ta) => { all_attrs.push(ta) }
+                Err(e) => { return Err(e) }
+            }
+        }
         var body List[StmtId] = []
         var end_sp = name_tok.span
         let body_tok = self.peek_non_nl()
         var is_proof_axiom = false
         var axi = 0
-        while axi < attrs.len() {
-            if attrs[axi].path == "proof.axiom" {
+        while axi < all_attrs.len() {
+            if all_attrs[axi].path == "proof.axiom" {
                 is_proof_axiom = true
             }
             axi = step_inc(axi)
@@ -888,7 +913,7 @@ impl Parser {
             return Err(SyntaxError.new("E0014", "expected `{` for function body of `" ++ name_tok.text ++ "`", body_tok.span))
         }
         let nid = self.arena.alloc_node_id()
-        var node = DeclNode.make(nid, DeclKind.DkFn, vis, attrs, name_tok.text, start_sp.merge(end_sp))
+        var node = DeclNode.make(nid, DeclKind.DkFn, vis, all_attrs, name_tok.text, start_sp.merge(end_sp))
         node.is_pure = is_pure
         node.is_async = is_async
         node.is_unsafe = is_unsafe
@@ -903,6 +928,7 @@ impl Parser {
         node.effects = fn_effects
         node.params = params
         node.ret_ty = ret_ty
+        node.ret_mode = ret_mode
         node.clauses = clauses
         node.clause_kinds = clause_kinds
         node.clause_names = clause_names

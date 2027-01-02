@@ -1,24 +1,29 @@
 // packages/taut-compiler/verify/v1_ownership.taut
-// Taut 1.0 Unique Ownership, Exclusive `ref` Borrow & Escape Verifier (`V1OwnershipChecker`).
-// Per-binding state records live in `v1_ownership_env.taut`; call/branch aliasing lives in `v1_ownership_calls.taut`.
+// Taut 1.0 Unique Ownership, Exclusive `ref` Borrow, Cross-Fn `ref` Return, Multi-Origin
+// `@mem.borrows(p1, ...)`, Hidden `OriginSet` & Escape Verifier (`V1OwnershipChecker`).
+// Per-binding state lives in `v1_ownership_env.taut`; call/branch aliasing in `v1_ownership_calls.taut`;
+// `V1OriginSet` & v4 kernels in `v1_origin_flow.taut`.
 // Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
 
 import std.text
 import taut_compiler.syntax
 
 // ============================================================================
-// 2. `V1OwnershipChecker`: Unique Ownership, `ref` Non-Aliasing & Escape Engine
+// 2. `V1OwnershipChecker`: Unique Ownership, `ref` Non-Aliasing & OriginSet Engine
 // ============================================================================
 
 pub record V1OwnershipChecker {
-    pub diagnostics  List[V1Diag]
-    pub fn_sigs      List[V1FnSigMeta]
-    pub classifier   V1TypeClassifier
-    pub fns_checked  int
-    pub cur_fn_name  Text
-    pub cur_borrows  Text
-    pub cur_is_async bool
-    pub cur_deny_cl  bool
+    pub diagnostics      List[V1Diag]
+    pub drop_traces      List[V1DropTraceEntry]
+    pub fn_sigs          List[V1FnSigMeta]
+    pub classifier       V1TypeClassifier
+    pub fns_checked      int
+    pub cur_fn_name      Text
+    pub cur_borrows_list List[Text]
+    pub cur_ret_is_ref   bool
+    pub cur_ret_ty       Text
+    pub cur_is_async     bool
+    pub cur_deny_cl      bool
 }
 
 impl V1OwnershipChecker {
@@ -27,11 +32,14 @@ impl V1OwnershipChecker {
     {
         V1OwnershipChecker {
             diagnostics = []
+            drop_traces = []
             fn_sigs = []
             classifier = classifier
             fns_checked = 0
             cur_fn_name = ""
-            cur_borrows = ""
+            cur_borrows_list = []
+            cur_ret_is_ref = false
+            cur_ret_ty = ""
             cur_is_async = false
             cur_deny_cl = false
         }
@@ -41,7 +49,7 @@ impl V1OwnershipChecker {
         self.diagnostics.push(V1Diag.new(code, msg, hint, sp))
     }
 
-    /// Runs Taut 1.0 unique-ownership, exclusive `ref`, and frame-escape verification across `prog`.
+    /// Runs Taut 1.0 unique-ownership, exclusive `ref`, `OriginSet`, and escape verification across `prog`.
     pub pure fn check_program(
         inout self,
         arena syntax.AstArena,
@@ -81,165 +89,49 @@ impl V1OwnershipChecker {
                                 mi = v_inc(mi)
                             }
                         }
-                        syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
-                            | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
-                            | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
-                            | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
-                            | syntax.DeclKind.DkMacroCall => {}
-                    }
-                }
-                None => {}
-            }
-            di = v_inc(di)
-        }
-    }
-
-    pure fn impl_owner_name(self, arena syntax.AstArena, d syntax.DeclNode) Text {
-        if !d.name.is_empty() {
-            return bv_type_head(d.name)
-        }
-        bv_type_head(V1TypeClassifier.ast_type_name(arena, d.ret_ty, 0))
-    }
-
-    pure fn extract_attr_ident_args(arena syntax.AstArena, attrs List[syntax.AttrNode], p1 Text, p2 Text) List[Text] {
-        var out List[Text] = []
-        var ai = 0
-        while ai < attrs.len()
-            invariant ai >= 0
-        {
-            let a = attrs[ai]
-            if a.path == p1 || (!p2.is_empty() && a.path == p2) {
-                var gi = 0
-                while gi < a.args.len()
-                    invariant gi >= 0
-                {
-                    match arena_get_expr(arena, a.args[gi]) {
-                        Some(ae) => {
-                            if !ae.text.is_empty() {
-                                out.push(ae.text)
-                            }
-                        }
-                        None => {}
-                    }
-                    gi = v_inc(gi)
-                }
-            }
-            ai = v_inc(ai)
-        }
-        out
-    }
-
-    pure fn collect_fn_sigs(inout self, arena syntax.AstArena, prog syntax.ProgramNode) {
-        var di = 0
-        while di < prog.decls.len()
-            invariant di >= 0
-        {
-            match arena_get_decl(arena, prog.decls[di]) {
-                Some(d) => {
-                    match d.kind {
-                        syntax.DeclKind.DkFn => {
-                            self.register_fn_sig(arena, d, "")
-                        }
-                        syntax.DeclKind.DkImpl => {
-                            let owner = self.impl_owner_name(arena, d)
-                            var mi = 0
-                            while mi < d.methods.len()
-                                invariant mi >= 0
+                        syntax.DeclKind.DkRecord => {
+                            // Gap 4 static `OriginSet == ∅` gate on `Shared[View]` / `Channel[View]` record fields!
+                            var fi = 0
+                            while fi < d.fields.len()
+                                invariant fi >= 0
                             {
-                                match arena_get_decl(arena, d.methods[mi]) {
-                                    Some(md) => {
-                                        if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
-                                            self.register_fn_sig(arena, md, owner)
-                                        }
-                                    }
-                                    None => {}
+                                let f = d.fields[fi]
+                                let fty = V1TypeClassifier.ast_type_name(arena, f.ty, 0)
+                                if !f.is_ghost && self.classifier.type_violates_empty_origin_gate(fty) {
+                                    self.emit(
+                                        V1DiagCode.E0864,
+                                        "`" ++ fty ++ "` in field `" ++ d.name ++ "." ++ f.name
+                                            ++ "` violates `OriginSet == ∅` gate (cannot wrap `@mem.view` type)",
+                                        "store an owned value or region handle ID instead of a borrowed view",
+                                        f.span
+                                    )
                                 }
-                                mi = v_inc(mi)
+                                fi = v_inc(fi)
                             }
                         }
-                        syntax.DeclKind.DkImport | syntax.DeclKind.DkRecord | syntax.DeclKind.DkEnum
-                            | syntax.DeclKind.DkUnion | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias
-                            | syntax.DeclKind.DkConst | syntax.DeclKind.DkStaticVar | syntax.DeclKind.DkExtern
-                            | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr | syntax.DeclKind.DkComptime
-                            | syntax.DeclKind.DkMacroCall => {}
+                        syntax.DeclKind.DkStaticVar => {
+                            let sty = V1TypeClassifier.ast_type_name(arena, d.ret_ty, 0)
+                            if self.classifier.type_violates_empty_origin_gate(sty)
+                                || self.classifier.is_view_type(sty) {
+                                self.emit(
+                                    V1DiagCode.E0833,
+                                    "`@mem.static` `" ++ d.name ++ "` of type `" ++ sty
+                                        ++ "` violates `OriginSet == ∅` gate",
+                                    "static storage cannot hold borrowed views or region-derived values",
+                                    d.span
+                                )
+                            }
+                        }
+                        syntax.DeclKind.DkImport | syntax.DeclKind.DkEnum | syntax.DeclKind.DkUnion
+                            | syntax.DeclKind.DkTrait | syntax.DeclKind.DkTypeAlias | syntax.DeclKind.DkConst
+                            | syntax.DeclKind.DkExtern | syntax.DeclKind.DkMacro | syntax.DeclKind.DkAttr
+                            | syntax.DeclKind.DkComptime | syntax.DeclKind.DkMacroCall => {}
                     }
                 }
                 None => {}
             }
             di = v_inc(di)
         }
-    }
-
-    pure fn register_fn_sig(inout self, arena syntax.AstArena, d syntax.DeclNode, owner_type Text) {
-        let own_params = V1OwnershipChecker.extract_attr_ident_args(arena, d.attrs, "mem.own", "v1.own")
-        let ref_params = V1OwnershipChecker.extract_attr_ident_args(arena, d.attrs, "mem.ref", "v1.ref")
-        let is_consume_fn = attrs_has(d.attrs, "mem.consume")
-        let borrows_args = V1OwnershipChecker.extract_attr_ident_args(arena, d.attrs, "mem.borrows", "borrows")
-        let borrows_p = if borrows_args.len() > 0 { borrows_args[0] } else { "" }
-        var pnames List[Text] = []
-        var ptys List[Text] = []
-        var pmodes List[ParamPassMode] = []
-        var pi = 0
-        while pi < d.params.len()
-            invariant pi >= 0
-        {
-            let p = d.params[pi]
-            let pty = if p.name == "self" && !owner_type.is_empty() {
-                owner_type
-            } else {
-                V1TypeClassifier.ast_type_name(arena, p.ty, 0)
-            }
-            let phead = bv_type_head(pty)
-            let is_lin_p = list_has_text(self.classifier.linear_types, phead)
-            let mode = if p.is_inout || list_has_text(ref_params, p.name) {
-                ParamPassMode.PassRef
-            } else if list_has_text(own_params, p.name) || (is_consume_fn && !p.is_inout) || (is_lin_p && !p.is_inout) {
-                ParamPassMode.PassOwn
-            } else {
-                ParamPassMode.PassBorrowRead
-            }
-            pnames.push(p.name)
-            ptys.push(pty)
-            pmodes.push(mode)
-            pi = v_inc(pi)
-        }
-        let rty = V1TypeClassifier.ast_type_name(arena, d.ret_ty, 0)
-        self.fn_sigs.push(V1FnSigMeta {
-                fn_name = d.name
-                owner_type = owner_type
-                param_names = pnames
-                param_tys = ptys
-                param_modes = pmodes
-                ret_ty = rty
-                ret_is_view = self.classifier.is_view_type(rty) || !borrows_p.is_empty()
-                borrows_param = borrows_p
-                is_async = d.is_async
-        })
-    }
-
-    pure fn find_sig(self, owner_type Text, fn_name Text) Option[V1FnSigMeta] {
-        var i = 0
-        while i < self.fn_sigs.len()
-            invariant i >= 0
-        {
-            let s = self.fn_sigs[i]
-            if s.fn_name == fn_name && s.owner_type == owner_type {
-                return Some(s)
-            }
-            i = v_inc(i)
-        }
-        if !owner_type.is_empty() {
-            var j = 0
-            while j < self.fn_sigs.len()
-                invariant j >= 0
-            {
-                if self.fn_sigs[j].fn_name == fn_name && !self.fn_sigs[j].owner_type.is_empty() {
-                    return Some(self.fn_sigs[j])
-                }
-                j = v_inc(j)
-            }
-        }
-        None
     }
 
     pure fn own_check_fn_decl(
@@ -254,11 +146,25 @@ impl V1OwnershipChecker {
         }
         self.fns_checked = v_inc(self.fns_checked)
         self.cur_fn_name = if owner_type.is_empty() { d.name } else { owner_type ++ "." ++ d.name }
-        let borrows_args = V1OwnershipChecker.extract_attr_ident_args(arena, d.attrs, "mem.borrows", "borrows")
-        self.cur_borrows = if borrows_args.len() > 0 { borrows_args[0] } else { "" }
+        self.cur_ret_is_ref = d.is_ref_return()
+        self.cur_ret_ty = V1TypeClassifier.ast_type_name(arena, d.ret_ty, 0)
+        self.cur_borrows_list = match self.find_sig(owner_type, d.name) {
+            Some(sig) => sig.borrows_params
+            None => V1OwnershipChecker.extract_attr_ident_args(arena, d.attrs, "mem.borrows", "borrows")
+        }
         self.cur_is_async = d.is_async
         let deny_args = V1OwnershipChecker.extract_attr_ident_args(arena, d.attrs, "deny", "")
         self.cur_deny_cl = list_has_text(deny_args, "clone")
+
+        if self.classifier.type_violates_empty_origin_gate(self.cur_ret_ty) {
+            self.emit(
+                V1DiagCode.E0864,
+                "return type `" ++ self.cur_ret_ty ++ "` of `" ++ self.cur_fn_name
+                    ++ "` violates `OriginSet == ∅` gate",
+                "`Shared[T]` and `Channel[T]` cannot wrap `@mem.view` types",
+                d.span
+            )
+        }
 
         let own_params = V1OwnershipChecker.extract_attr_ident_args(arena, d.attrs, "mem.own", "v1.own")
         let ref_params = V1OwnershipChecker.extract_attr_ident_args(arena, d.attrs, "mem.ref", "v1.ref")
@@ -275,15 +181,25 @@ impl V1OwnershipChecker {
             } else {
                 V1TypeClassifier.ast_type_name(arena, p.ty, 0)
             }
-            let is_ref_p = p.is_inout || list_has_text(ref_params, p.name)
-            let is_own_p = list_has_text(own_params, p.name) || (is_consume_fn && !is_ref_p)
+            if self.classifier.type_violates_empty_origin_gate(pty) {
+                self.emit(
+                    V1DiagCode.E0864,
+                    "parameter `" ++ p.name ++ "` of type `" ++ pty ++ "` violates `OriginSet == ∅` gate",
+                    "`Shared[T]` and `Channel[T]` cannot wrap `@mem.view` types",
+                    p.span
+                )
+            }
+            let is_ref_p = p.is_ref() || p.is_inout || list_has_text(ref_params, p.name)
+            let is_own_p = p.is_own() || list_has_text(own_params, p.name) || (is_consume_fn && !is_ref_p)
             let is_cp = self.classifier.is_copy_type(pty, types, 0)
             let is_v = self.classifier.is_view_type(pty)
             // In an `async fn`, task-owned params live in the coroutine frame and CANNOT be borrowed out on return!
-            let is_frame_local = d.is_async && (is_own_p || self.cur_borrows != p.name)
+            let is_frame_local = d.is_async && (is_own_p || !list_has_text(self.cur_borrows_list, p.name))
+            let bmode = if is_ref_p { "ref" } else if is_own_p { "own" } else { "let" }
             env.set_var(V1VarSlot {
                     name = p.name
                     ty_name = pty
+                    binding_mode = bmode
                     is_var = is_ref_p || p.is_var
                     is_copy = is_cp
                     is_param = true
@@ -294,12 +210,36 @@ impl V1OwnershipChecker {
                     borrow_target = ""
                     origin_root = p.name
                     origin_is_local = is_frame_local
+                    scope_depth = 0
+                    origins = V1OriginSet.empty()
                     moved_line = 0
                     span = p.span
             })
             pi = v_inc(pi)
         }
         discard self.own_check_stmts(arena, d.body, env, [], types, true, d.is_async, 0)
+
+        // Record deterministic LIFO drop-order trace at function scope exit (Gap 1 / Case 1)!
+        var vi = env.vars.len()
+        while vi > 0
+            invariant vi >= 0
+        {
+            let idx = v_dec(vi)
+            let v = env.vars[idx]
+            if !v.is_param && !v.is_copy && !v.is_view && v.scope_depth == 0 {
+                let is_owner = v.borrow_kind.tag() == OwnershipStateKind.Owned.tag()
+                let was_moved = v.state.tag() == OwnershipStateKind.Moved.tag()
+                self.drop_traces.push(V1DropTraceEntry {
+                        fn_name = self.cur_fn_name
+                        var_name = v.name
+                        binding_mode = v.binding_mode
+                        is_owner = is_owner
+                        was_moved = was_moved
+                        drops_at_exit = is_owner && !was_moved
+                })
+            }
+            vi = idx
+        }
     }
 
     pure fn own_check_stmts(
@@ -376,7 +316,14 @@ impl V1OwnershipChecker {
                 V1ExprVal.plain("")
             }
             syntax.StmtKind.StReturn => {
+                let rpath = V1PathUtil.extract_place_path(arena, st.expr, 0)
                 let rv = self.own_check_expr(arena, st.expr, env, [], live_after, types, in_task_frame, true, nd)
+                // Consumption context: returning an owned non-Copy local moves ownership out (not dropped locally)
+                if !self.cur_ret_is_ref && !rpath.is_empty()
+                    && !self.classifier.is_copy_type(rv.ty_name, types, 0)
+                    && rv.borrow_kind.tag() == OwnershipStateKind.Owned.tag() {
+                    env.mark_path_moved(rpath, st.span.line)
+                }
                 self.check_return_val_escape(rv, st.span, in_task_frame)
                 env.diverged = true
                 rv
@@ -396,6 +343,12 @@ impl V1OwnershipChecker {
                     nd
                 )
                 if is_fn_tail {
+                    let tpath = V1PathUtil.extract_place_path(arena, st.expr, 0)
+                    if !self.cur_ret_is_ref && !tpath.is_empty()
+                        && !self.classifier.is_copy_type(ev.ty_name, types, 0)
+                        && ev.borrow_kind.tag() == OwnershipStateKind.Owned.tag() {
+                        env.mark_path_moved(tpath, st.span.line)
+                    }
                     self.check_return_val_escape(ev, st.span, in_task_frame)
                 }
                 ev
@@ -441,25 +394,68 @@ impl V1OwnershipChecker {
         depth int
     ) {
         if depth > 48 { return }
-        let is_var_decl = st.kind.tag() == syntax.StmtKind.StVar.tag()
+        let bmode = st.effective_binding_mode()
+        let is_ref_decl = bmode.is_ref()
+        let is_var_decl = bmode.is_var()
         let ann_ty = V1TypeClassifier.ast_type_name(arena, st.ty, 0)
+        if self.classifier.type_violates_empty_origin_gate(ann_ty) {
+            self.emit(
+                V1DiagCode.E0864,
+                "binding `" ++ st.name ++ "` of type `" ++ ann_ty ++ "` violates `OriginSet == ∅` gate",
+                "`Shared[T]` and `Channel[T]` cannot wrap `@mem.view` types",
+                st.span
+            )
+        }
         var stmt_reads List[LiveUseEntry] = []
         V1PathUtil.collect_expr_reads(arena, st.expr, stmt_reads, 0)
-
         let src_path = V1PathUtil.extract_place_path(arena, st.expr, 0)
-        let ev = self.own_check_expr(arena, st.expr, env, stmt_reads, live_after, types, in_task_frame, false, v_inc(depth))
+
+        // Slot 2 first-class `ref x = place` vs `ref x = call_returning_ref(...)`!
+        let ev = if is_ref_decl && !src_path.is_empty() {
+            self.eval_ref_borrow_expr(arena, st.expr, env, stmt_reads, live_after, st.span)
+        } else {
+            self.own_check_expr(arena, st.expr, env, stmt_reads, live_after, types, in_task_frame, false, v_inc(depth))
+        }
         let eff_ty = if !ann_ty.is_empty() { ann_ty } else { ev.ty_name }
         let is_cp = self.classifier.is_copy_type(eff_ty, types, 0)
         let is_v = ev.is_view || self.classifier.is_view_type(eff_ty)
 
-        // Direct non-Copy place binding: `var y = x` MOVES `x`; `let b = x` READ-BORROWS `x`!
         var bkind = ev.borrow_kind
         var btarget = ev.borrow_target
         var orig_root = ev.origin_root
         var orig_local = ev.origin_is_local
-        var bind_is_var = is_var_decl || bkind.tag() == OwnershipStateKind.BorrowedRef.tag()
+        var orig_set = ev.origins.clone_set()
+        var bind_is_var = is_var_decl || is_ref_decl || bkind.tag() == OwnershipStateKind.BorrowedRef.tag()
 
-        if !src_path.is_empty() && !is_cp && !is_v && bkind.tag() == OwnershipStateKind.Owned.tag() {
+        let is_legacy_ref_bridge = match arena_get_expr(arena, st.expr) {
+            Some(se) => if se.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                match arena_get_expr(arena, se.lhs) {
+                    Some(cn) => cn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                        && cn.text.match("ref_borrow" | "borrow_ref" | "v1_ref")
+                    None => false
+                }
+            } else {
+                false
+            }
+            None => false
+        }
+
+        if is_ref_decl {
+            // `ref` binding MUST hold an exclusive `BorrowedRef` (from a place or a `ref`-returning call)!
+            if bkind.tag() != OwnershipStateKind.BorrowedRef.tag() {
+                self.emit(
+                    V1DiagCode.E0834,
+                    "`ref` binding `" ++ st.name ++ "` requires a mutable place path or `ref`-returning call",
+                    "use `var` to own a newly constructed rvalue or bind `ref` to a mutable place",
+                    st.span
+                )
+            }
+            bind_is_var = true
+        } else if !is_var_decl && !is_legacy_ref_bridge && bkind.tag() == OwnershipStateKind.BorrowedRef.tag() {
+            // Gap 2 read-only downgrade: `let bucket = table.get_or_insert(k, [])` locks host as `BorrowedRead`!
+            bkind = OwnershipStateKind.BorrowedRead
+            bind_is_var = false
+        } else if !src_path.is_empty() && !is_cp && !is_v && bkind.tag() == OwnershipStateKind.Owned.tag() {
             let src_root = V1PathUtil.root_of_path(src_path)
             let sidx = env.find_var_idx(src_root)
             let src_is_local = if sidx >= 0 && sidx < env.vars.len() {
@@ -467,26 +463,35 @@ impl V1OwnershipChecker {
             } else {
                 true
             }
-            if is_var_decl {
-                // `var y = x` moves unique ownership of non-Copy `x` into `y`
+            let src_depth = if sidx >= 0 && sidx < env.vars.len() { env.vars[sidx].scope_depth } else { env.scope_depth }
+            if v1_binding_triggers_move(is_var_decl, is_ref_decl, true, is_cp) {
+                // Gap 1 consumption context: `var y = x` MOVES unique ownership of non-Copy `x` into `y`
                 self.perform_move_on_path(src_path, env, live_after, st.name, st.span)
                 orig_root = st.name
                 orig_local = true
             } else {
-                // `let b = x` forms a zero-copy read-only borrow of non-Copy `x`!
+                // Gap 1: `let y = x` on non-Copy lvalue is ALWAYS a zero-copy read-only borrow, NEVER a move!
                 bkind = OwnershipStateKind.BorrowedRead
                 btarget = src_path
                 orig_root = src_root
                 orig_local = src_is_local
+                orig_set.add_key(V1OriginKey.local(src_path, src_is_local, src_depth))
             }
         } else if orig_root.is_empty() && !is_v {
             orig_root = st.name
             orig_local = true
         }
 
+        // Static `OriginSet == ∅` gate for `Shared[T]` / `Channel[T]` bindings initialized from borrowed values
+        let eff_head = bv_type_head(eff_ty)
+        if eff_head.match("Shared" | "Channel") && !orig_set.is_empty() {
+            self.emit_origin_gate_violation(eff_head, orig_set, st.span)
+        }
+
         env.set_var(V1VarSlot {
                 name = st.name
                 ty_name = eff_ty
+                binding_mode = bmode.keyword_text()
                 is_var = bind_is_var
                 is_copy = is_cp
                 is_param = false
@@ -497,6 +502,8 @@ impl V1OwnershipChecker {
                 borrow_target = btarget
                 origin_root = orig_root
                 origin_is_local = orig_local
+                scope_depth = env.scope_depth
+                origins = orig_set
                 moved_line = 0
                 span = st.span
         })
@@ -505,6 +512,22 @@ impl V1OwnershipChecker {
             var e_env = env.clone_env()
             discard self.own_check_stmts(arena, st.else_body, e_env, live_after, types, false, in_task_frame, v_inc(depth))
         }
+    }
+
+    pure fn emit_origin_gate_violation(inout self, target_desc Text, origins V1OriginSet, sp syntax.Span) {
+        let code = if target_desc.match("Channel" | "spawn" | ".await") {
+            V1DiagCode.E0862
+        } else if origins.first_region_origin().is_some() {
+            V1DiagCode.E0864
+        } else {
+            V1DiagCode.E0833
+        }
+        self.emit(
+            code,
+            "`" ++ target_desc ++ "` requires `OriginSet == ∅`, found active origins " ++ origins.format(),
+            "materialize an owned value (e.g. `.clone()`) with empty `OriginSet` before crossing boundary",
+            sp
+        )
     }
 
     pure fn own_check_assign_stmt(
@@ -538,6 +561,21 @@ impl V1OwnershipChecker {
                     st.span
                 )
             }
+            // Reject escaping inner-scope origins into an outer-scope variable!
+            let lhs_depth = env.vars[ridx].scope_depth
+            match rhs_val.origins.find_escaping_scope(v_inc(lhs_depth)) {
+                Some(esc) => {
+                    let code = if esc.kind.is_region() { V1DiagCode.E0864 } else { V1DiagCode.E0833 }
+                    self.emit(
+                        code,
+                        "cannot assign value borrowing inner-scope origin `" ++ esc.name
+                            ++ "` into outer variable `" ++ root ++ "`",
+                        "keep borrowed/region values within the lifetime of `" ++ esc.name ++ "`",
+                        st.span
+                    )
+                }
+                None => {}
+            }
         }
         let active = bv_live_union(stmt_reads, live_after)
         let (has_ref, has_read, bname, bpath) = env.find_active_borrow_overlap(lhs_path, active, "")
@@ -555,6 +593,13 @@ impl V1OwnershipChecker {
         } else {
             // Plain `=` re-initializes `lhs_path` (even if previously `Moved`!)
             env.reinit_path(lhs_path)
+            if ridx >= 0 && ridx < env.vars.len() {
+                if lhs_path == root {
+                    env.vars[ridx].origins = rhs_val.origins.clone_set()
+                } else {
+                    env.vars[ridx].origins = env.vars[ridx].origins.union(rhs_val.origins)
+                }
+            }
             if !rhs_path.is_empty() && rhs_path != lhs_path
                 && !self.classifier.is_copy_type(rhs_val.ty_name, types, 0)
                 && rhs_val.borrow_kind.tag() == OwnershipStateKind.Owned.tag() {
@@ -578,8 +623,8 @@ impl V1OwnershipChecker {
         V1PathUtil.collect_expr_reads(arena, st.expr, hdr_reads, 0)
         discard self.own_check_expr(arena, st.expr, env, hdr_reads, live_after, types, in_task_frame, false, v_inc(depth))
         let body_live_after = V1PathUtil.live_before_stmts(arena, st.body, live_after, 0)
-        // Two-pass loop simulation catches outer non-Copy values moved on iteration 1 and reused on iteration 2!
         var loop_env = env.clone_env()
+        loop_env.scope_depth = v_inc(env.scope_depth)
         var pass = 0
         while pass < 2
             invariant pass >= 0
@@ -588,6 +633,7 @@ impl V1OwnershipChecker {
                 loop_env.set_var(V1VarSlot {
                         name = st.name
                         ty_name = "int"
+                        binding_mode = "let"
                         is_var = false
                         is_copy = true
                         is_param = false
@@ -598,6 +644,8 @@ impl V1OwnershipChecker {
                         borrow_target = ""
                         origin_root = st.name
                         origin_is_local = true
+                        scope_depth = loop_env.scope_depth
+                        origins = V1OriginSet.empty()
                         moved_line = 0
                         span = st.span
                 })
@@ -686,25 +734,95 @@ impl V1OwnershipChecker {
     }
 
     pure fn check_return_val_escape(inout self, rv V1ExprVal, sp syntax.Span, in_task_frame bool) {
-        if rv.borrow_kind.tag() == OwnershipStateKind.BorrowedRef.tag() {
-            self.emit(
-                V1DiagCode.E0833,
-                "cannot return second-class exclusive `ref` borrow of `" ++ rv.borrow_target ++ "`",
-                "`ref` borrows are lexically scoped and cannot escape their defining function",
-                sp
-            )
-            return
-        }
-        if rv.is_view || rv.borrow_kind.tag() == OwnershipStateKind.BorrowedRead.tag() {
-            if in_task_frame && !rv.origin_root.is_empty() && rv.origin_is_local {
+        // Gap 2: `fn f(...) ref V` MUST return a projection derived from its declared `ref` param (NEVER local!)
+        if self.cur_ret_is_ref {
+            if rv.origins.is_empty() && rv.borrow_target.is_empty() {
                 self.emit(
                     V1DiagCode.E0833,
-                    "cannot return view/borrow derived from task-owned frame binding `" ++ rv.origin_root ++ "`",
-                    "materialize an owned value (e.g. `.clone()`) before returning from an `async`/task frame",
+                    "`ref` return in `" ++ self.cur_fn_name ++ "` cannot return a local temporary or owned rvalue",
+                    "return a projection derived from a `ref` parameter",
                     sp
                 )
                 return
             }
+            var ki = 0
+            while ki < rv.origins.keys.len()
+                invariant ki >= 0
+            {
+                let k = rv.origins.keys[ki]
+                if k.is_local {
+                    self.emit(
+                        V1DiagCode.E0833,
+                        "cannot return `ref` projection derived from local variable `" ++ k.name ++ "`",
+                        "return a projection derived from a `ref` parameter instead",
+                        sp
+                    )
+                    return
+                }
+                let kroot = V1PathUtil.root_of_path(k.name)
+                if self.cur_borrows_list.len() > 0 && !kroot.is_empty()
+                    && !list_has_text(self.cur_borrows_list, kroot) {
+                    self.emit(
+                        V1DiagCode.E0833,
+                        "`ref` return in `" ++ self.cur_fn_name ++ "` borrows `" ++ kroot
+                            ++ "` which is not in `@mem.borrows(...)`",
+                        "return a projection from the declared `ref` source or update `@mem.borrows(...)`",
+                        sp
+                    )
+                    return
+                }
+                ki = v_inc(ki)
+            }
+            return
+        }
+        if rv.borrow_kind.tag() == OwnershipStateKind.BorrowedRef.tag() {
+            self.emit(
+                V1DiagCode.E0833,
+                "cannot return second-class exclusive `ref` borrow of `" ++ rv.borrow_target ++ "`",
+                "declare return type as `ref T` (borrowing from a `ref` param) or return an owned value",
+                sp
+            )
+            return
+        }
+        // Gaps 3 & 4: Check ALL origins in `rv.origins` (catches multi-origin, generic, wrapper, container escapes!)
+        var ki = 0
+        while ki < rv.origins.keys.len()
+            invariant ki >= 0
+        {
+            let k = rv.origins.keys[ki]
+            if k.is_local {
+                let code = if k.kind.is_region() { V1DiagCode.E0864 } else { V1DiagCode.E0833 }
+                let msg = if in_task_frame {
+                    "cannot return value borrowing task-owned frame binding `" ++ k.name ++ "`"
+                } else if k.kind.is_region() {
+                    "cannot return value derived from local scoped `region` `" ++ k.name ++ "`"
+                } else {
+                    "cannot return value borrowing local variable `" ++ k.name ++ "`"
+                }
+                self.emit(
+                    code,
+                    msg,
+                    "materialize an owned value (e.g. `.clone()`) or borrow from a declared `@mem.borrows(...)` param",
+                    sp
+                )
+                return
+            }
+            // Exact subset enforcement: if `@mem.borrows(a)` is declared, returning an origin from `b` is rejected!
+            let kroot = V1PathUtil.root_of_path(k.name)
+            if self.cur_borrows_list.len() > 0 && !kroot.is_empty()
+                && !list_has_text(self.cur_borrows_list, kroot) {
+                self.emit(
+                    V1DiagCode.E0833,
+                    "returned value in `" ++ self.cur_fn_name ++ "` borrows `" ++ kroot
+                        ++ "` which is not declared in `@mem.borrows(...)`",
+                    "add `" ++ kroot ++ "` to `@mem.borrows(...)` or return a value borrowing only declared params",
+                    sp
+                )
+                return
+            }
+            ki = v_inc(ki)
+        }
+        if rv.is_view || rv.borrow_kind.tag() == OwnershipStateKind.BorrowedRead.tag() {
             if rv.origin_is_local && !rv.origin_root.is_empty() {
                 self.emit(
                     V1DiagCode.E0833,
@@ -713,6 +831,28 @@ impl V1OwnershipChecker {
                     sp
                 )
             }
+        }
+    }
+
+    pure fn check_await_origin_gate(inout self, env V1OwnEnv, live_after List[LiveUseEntry], sp syntax.Span) {
+        var i = 0
+        while i < env.vars.len()
+            invariant i >= 0
+        {
+            let v = env.vars[i]
+            if V1PathUtil.live_has(live_after, v.name) {
+                if !v.origins.is_empty()
+                    || v.borrow_kind.match(OwnershipStateKind.BorrowedRef | OwnershipStateKind.BorrowedRead) {
+                    self.emit(
+                        V1DiagCode.E0862,
+                        "binding `" ++ v.name ++ "` carries non-empty `OriginSet` " ++ v.origins.format()
+                            ++ " across `.await` suspension point",
+                        "finish using `" ++ v.name ++ "` or materialize an owned value before `.await`",
+                        sp
+                    )
+                }
+            }
+            i = v_inc(i)
         }
     }
 
@@ -808,6 +948,11 @@ impl V1OwnershipChecker {
                 }
                 self.check_path_readable(en.text, env, active, en.span)
                 let v = env.vars[idx]
+                var origs = v.origins.clone_set()
+                if self.cur_ret_is_ref && is_return_pos && origs.is_empty() {
+                    let is_loc = !v.is_param || v.origin_is_local
+                    origs.add_key(V1OriginKey.local(v.name, is_loc, v.scope_depth))
+                }
                 V1ExprVal {
                     ty_name = v.ty_name
                     is_view = v.is_view
@@ -815,6 +960,7 @@ impl V1OwnershipChecker {
                     borrow_target = v.borrow_target
                     origin_root = v.origin_root
                     origin_is_local = v.origin_is_local
+                    origins = origs
                 }
             }
             syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx => {
@@ -824,9 +970,26 @@ impl V1OwnershipChecker {
                     let fty = self.infer_path_type(fpath, env)
                     let root = V1PathUtil.root_of_path(fpath)
                     let ridx = env.find_var_idx(root)
-                    let r_local = if ridx >= 0 && ridx < env.vars.len() { env.vars[ridx].origin_is_local } else { true }
+                    let r_local = if ridx >= 0 && ridx < env.vars.len() {
+                        !env.vars[ridx].is_param || env.vars[ridx].origin_is_local
+                    } else {
+                        true
+                    }
+                    let r_depth = if ridx >= 0 && ridx < env.vars.len() { env.vars[ridx].scope_depth } else { env.scope_depth }
+                    let r_origs = if ridx >= 0 && ridx < env.vars.len() { env.vars[ridx].origins.clone_set() } else { V1OriginSet.empty() }
+                    if self.cur_ret_is_ref && is_return_pos {
+                        var ro = r_origs
+                        ro.add_key(V1OriginKey.local(root, r_local, r_depth))
+                        return V1ExprVal.ref_with_origins(fty, fpath, ro)
+                    }
                     if self.classifier.is_view_type(fty) {
-                        return V1ExprVal.view_from(fty, root, r_local)
+                        var vo = r_origs
+                        vo.add_key(V1OriginKey.local(root, r_local, r_depth))
+                        return V1ExprVal.view_with_origins(fty, vo)
+                    }
+                    let f_is_cp = self.classifier.is_copy_type(fty, types, 0)
+                    if !f_is_cp && !r_origs.is_empty() {
+                        return V1ExprVal.with_origins(fty, r_origs)
                     }
                     return V1ExprVal.plain(fty)
                 }
@@ -841,11 +1004,36 @@ impl V1OwnershipChecker {
                     discard self.own_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
                 }
                 discard self.own_check_expr(arena, en.rhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
-                V1ExprVal.plain(self.infer_path_type(ipath, env))
+                let ity = self.infer_path_type(ipath, env)
+                if !ipath.is_empty() {
+                    let root = V1PathUtil.root_of_path(ipath)
+                    let ridx = env.find_var_idx(root)
+                    let r_local = if ridx >= 0 && ridx < env.vars.len() {
+                        !env.vars[ridx].is_param || env.vars[ridx].origin_is_local
+                    } else {
+                        true
+                    }
+                    let r_depth = if ridx >= 0 && ridx < env.vars.len() { env.vars[ridx].scope_depth } else { env.scope_depth }
+                    let r_origs = if ridx >= 0 && ridx < env.vars.len() { env.vars[ridx].origins.clone_set() } else { V1OriginSet.empty() }
+                    if self.cur_ret_is_ref && is_return_pos {
+                        var ro = r_origs
+                        ro.add_key(V1OriginKey.local(root, r_local, r_depth))
+                        return V1ExprVal.ref_with_origins(ity, ipath, ro)
+                    }
+                    if !self.classifier.is_copy_type(ity, types, 0) && !r_origs.is_empty() {
+                        return V1ExprVal.with_origins(ity, r_origs)
+                    }
+                }
+                V1ExprVal.plain(ity)
             }
             syntax.ExprKind.ExUnary | syntax.ExprKind.ExCast | syntax.ExprKind.ExTry
                 | syntax.ExprKind.ExAwait | syntax.ExprKind.ExOld => {
                 let sub = self.own_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                if en.kind.tag() == syntax.ExprKind.ExAwait.tag()
+                    || (en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnAwait.tag()) {
+                    self.check_await_origin_gate(env, live_after, en.span)
+                    return V1ExprVal.plain("")
+                }
                 if en.kind.tag() == syntax.ExprKind.ExTry.tag() {
                     let uw = BorrowViewChecker.unwrap_wrapper_view_ty_name(sub.ty_name)
                     V1ExprVal {
@@ -855,6 +1043,7 @@ impl V1OwnershipChecker {
                         borrow_target = sub.borrow_target
                         origin_root = sub.origin_root
                         origin_is_local = sub.origin_is_local
+                        origins = sub.origins
                     }
                 } else {
                     V1ExprVal.plain("")
@@ -868,7 +1057,14 @@ impl V1OwnershipChecker {
             syntax.ExprKind.ExCoalesce => {
                 let lv = self.own_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
                 let rv = self.own_check_expr(arena, en.rhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
-                if lv.is_view { lv } else { rv }
+                let merged_o = lv.origins.union(rv.origins)
+                if lv.is_view {
+                    V1ExprVal.view_with_origins(lv.ty_name, merged_o)
+                } else if rv.is_view {
+                    V1ExprVal.view_with_origins(rv.ty_name, merged_o)
+                } else {
+                    V1ExprVal.with_origins(if !lv.ty_name.is_empty() { lv.ty_name } else { rv.ty_name }, merged_o)
+                }
             }
             syntax.ExprKind.ExSlice => {
                 discard self.own_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
@@ -877,60 +1073,60 @@ impl V1OwnershipChecker {
                 V1ExprVal.plain("")
             }
             syntax.ExprKind.ExList => {
+                var origs = V1OriginSet.empty()
                 var ai = 0
                 while ai < en.args.len()
                     invariant ai >= 0
                 {
                     let ap = V1PathUtil.extract_place_path(arena, en.args[ai], 0)
                     let av = self.own_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                    origs = origs.union(av.origins)
                     if !ap.is_empty() && !self.classifier.is_copy_type(av.ty_name, types, 0) {
                         self.perform_move_on_path(ap, env, live_after, "", en.span)
                     }
                     ai = v_inc(ai)
                 }
-                V1ExprVal.plain("List")
+                V1ExprVal.with_origins("List", origs)
             }
             syntax.ExprKind.ExArrayRepeat => {
-                discard self.own_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                let lv = self.own_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
                 discard self.own_check_expr(arena, en.rhs, env, stmt_reads, live_after, types, in_task_frame, false, nd)
-                V1ExprVal.plain("Array")
+                V1ExprVal.with_origins("Array", lv.origins)
             }
             syntax.ExprKind.ExTuple => {
+                var origs = V1OriginSet.empty()
                 var ai = 0
                 while ai < en.args.len()
                     invariant ai >= 0
                 {
-                    discard self.own_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                    let av = self.own_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                    origs = origs.union(av.origins)
                     ai = v_inc(ai)
                 }
-                V1ExprVal.plain("Tuple")
+                V1ExprVal.with_origins("Tuple", origs)
             }
             syntax.ExprKind.ExRecordLit => {
                 let rname = bv_strip_mod_prefix(en.text)
                 var has_v = self.classifier.is_view_type(rname)
-                var orig_r = ""
-                var orig_l = false
+                var origs = V1OriginSet.empty()
                 var ai = 0
                 while ai < en.args.len()
                     invariant ai >= 0
                 {
                     let ap = V1PathUtil.extract_place_path(arena, en.args[ai], 0)
                     let av = self.own_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                    origs = origs.union(av.origins)
                     if av.is_view {
                         has_v = true
-                        if orig_r.is_empty() {
-                            orig_r = av.origin_root
-                            orig_l = av.origin_is_local
-                        }
                     } else if !ap.is_empty() && !self.classifier.is_copy_type(av.ty_name, types, 0) {
                         self.perform_move_on_path(ap, env, live_after, "", en.span)
                     }
                     ai = v_inc(ai)
                 }
                 if has_v {
-                    V1ExprVal.view_from(rname, orig_r, orig_l)
+                    V1ExprVal.view_with_origins(rname, origs)
                 } else {
-                    V1ExprVal.plain(rname)
+                    V1ExprVal.with_origins(rname, origs)
                 }
             }
             syntax.ExprKind.ExCall => {
@@ -946,10 +1142,57 @@ impl V1OwnershipChecker {
                 self.own_check_match_expr(arena, en, env, stmt_reads, live_after, types, in_task_frame, is_return_pos, nd)
             }
             syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping => {
-                self.own_check_stmts(arena, en.stmts, env, live_after, types, false, in_task_frame, nd)
+                if en.is_region_block() && en.region_alloc_expr().is_some() {
+                    discard self.own_check_expr(arena, en.region_alloc_expr(), env, stmt_reads, live_after, types, in_task_frame, false, nd)
+                }
+                var sub_env = env.clone_env()
+                sub_env.scope_depth = v_inc(env.scope_depth)
+                if en.is_region_block() && !en.region_name().is_empty() {
+                    let rnm = en.region_name()
+                    sub_env.set_var(V1VarSlot {
+                            name = rnm
+                            ty_name = "Region"
+                            binding_mode = "var"
+                            is_var = true
+                            is_copy = false
+                            is_param = false
+                            is_view = false
+                            state = OwnershipStateKind.Owned
+                            moved_paths = []
+                            borrow_kind = OwnershipStateKind.Owned
+                            borrow_target = ""
+                            origin_root = rnm
+                            origin_is_local = true
+                            scope_depth = sub_env.scope_depth
+                            origins = V1OriginSet.empty()
+                            moved_line = 0
+                            span = en.span
+                    })
+                }
+                let tail = self.own_check_stmts(arena, en.stmts, sub_env, live_after, types, false, in_task_frame, nd)
+                // Check escaping block-local or region-local origins on block exit!
+                match tail.origins.find_escaping_scope(sub_env.scope_depth) {
+                    Some(esc) => {
+                        let code = if esc.kind.is_region() || en.is_region_block() {
+                            V1DiagCode.E0864
+                        } else {
+                            V1DiagCode.E0833
+                        }
+                        self.emit(
+                            code,
+                            "value borrowing block-local origin `" ++ esc.name ++ "` cannot escape block exit",
+                            "extract an owned value before exiting the block or region",
+                            en.span
+                        )
+                    }
+                    None => {}
+                }
+                env.commit_inner_block(sub_env)
+                tail
             }
             syntax.ExprKind.ExLambda => {
                 var lam_env = env.clone_env()
+                lam_env.scope_depth = v_inc(env.scope_depth)
                 var pi = 0
                 while pi < en.arg_names.len()
                     invariant pi >= 0
@@ -963,6 +1206,7 @@ impl V1OwnershipChecker {
                     lam_env.set_var(V1VarSlot {
                             name = pn
                             ty_name = pty
+                            binding_mode = "let"
                             is_var = V1TypeClassifier.is_region_type(pty)
                             is_copy = self.classifier.is_copy_type(pty, types, 0)
                             is_param = true
@@ -973,6 +1217,8 @@ impl V1OwnershipChecker {
                             borrow_target = ""
                             origin_root = pn
                             origin_is_local = in_task_frame
+                            scope_depth = lam_env.scope_depth
+                            origins = V1OriginSet.empty()
                             moved_line = 0
                             span = en.span
                     })
@@ -993,5 +1239,4 @@ impl V1OwnershipChecker {
             }
         }
     }
-
 }

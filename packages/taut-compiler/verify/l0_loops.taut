@@ -651,6 +651,7 @@ impl L0Verifier {
             next_iv = Interval.point(0)
         } else if en.text == "pop" {
             apply_pop_len_and_lin(arr_key, cur, pre_lrel, pre_lin_le, env)
+            l0_invalidate_ref_alias_mut_method(arr_key, en.text, env)
             return
         } else {
             env.invalidate_arr_len_bounds(arr_key)
@@ -658,6 +659,7 @@ impl L0Verifier {
             next_iv = Interval.alloc_len()
         }
         env.set_len(arr_key, next_iv)
+        l0_invalidate_ref_alias_mut_method(arr_key, en.text, env)
     }
 
     /// Evaluates a `for` loop with sound dry widening + final verified body pass.

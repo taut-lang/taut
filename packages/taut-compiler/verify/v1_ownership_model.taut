@@ -464,6 +464,8 @@ pub record V1CheckReport {
     pub ok                  bool
     pub diagnostics         List[V1Diag]
     pub drop_plans          List[V1LocalDropPlan]
+    pub drop_traces         List[V1DropTraceEntry]
+    pub region_dtor_order   List[Text]
     pub fns_checked         int
     pub regions_checked     int
     pub await_sites_checked int
@@ -477,10 +479,52 @@ impl V1CheckReport {
             ok = true
             diagnostics = []
             drop_plans = []
+            drop_traces = []
+            region_dtor_order = []
             fns_checked = 0
             regions_checked = 0
             await_sites_checked = 0
         }
+    }
+
+    /// Returns the deterministic LIFO variable drop order at scope exit for `fn_name` (Case 1).
+    pub pure fn drop_order_for(self, fn_name Text) List[Text]
+        ensures self.drop_traces.len() == 0 => result.len() == 0
+    {
+        var out List[Text] = []
+        if self.drop_traces.len() == 0 {
+            return out
+        }
+        var i = 0
+        while i < self.drop_traces.len()
+            invariant i >= 0
+        {
+            let dt = self.drop_traces[i]
+            if dt.fn_name == fn_name && dt.drops_at_exit {
+                out.push(dt.var_name)
+            }
+            i = v_inc(i)
+        }
+        out
+    }
+
+    pub pure fn find_drop_trace(self, fn_name Text, var_name Text) Option[V1DropTraceEntry]
+        ensures self.drop_traces.len() == 0 => result.is_none()
+    {
+        if self.drop_traces.len() == 0 {
+            return None
+        }
+        var i = 0
+        while i < self.drop_traces.len()
+            invariant i >= 0
+        {
+            let dt = self.drop_traces[i]
+            if dt.fn_name == fn_name && dt.var_name == var_name {
+                return Some(dt)
+            }
+            i = v_inc(i)
+        }
+        None
     }
 
     pub pure fn has_code(self, code V1DiagCode) bool

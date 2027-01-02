@@ -929,6 +929,7 @@ pub record DeclNode {
     pub supertraits   List[Text]
     pub params        List[ParamNode]
     pub ret_ty        TypeId
+    pub ret_mode      ParamMode = ParamMode.PmDefault
     pub fields        List[FieldNode]
     pub variants      List[VariantNode]
     pub methods       List[DeclId]
@@ -1223,6 +1224,7 @@ impl DeclNode {
             supertraits = []
             params = []
             ret_ty = TypeId.none()
+            ret_mode = ParamMode.PmDefault
             fields = []
             variants = []
             methods = []
@@ -1237,6 +1239,12 @@ impl DeclNode {
 
     pub pure fn is_file_attr(self) bool {
         self.kind.tag() == DeclKind.DkAttr.tag() && self.name == "@file"
+    }
+
+    pub pure fn is_ref_return(self) bool
+        ensures result == (self.ret_mode.tag() == ParamMode.PmRef.tag())
+    {
+        self.ret_mode.tag() == ParamMode.PmRef.tag()
     }
 }
 

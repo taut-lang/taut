@@ -444,14 +444,18 @@ impl Parser {
         Ok(self.arena.alloc_expr(node))
     }
 
-    pure fn parse_if_head(inout self) Result[(Span, PatId, ExprId, List[StmtId]), SyntaxError]
+    pure fn parse_if_head(inout self) Result[(Span, PatId, Text, ExprId, List[StmtId]), SyntaxError]
         ensures self.tokens.len() == old(self.tokens.len())
     {
         let kw = self.bump()
         var pat = PatId.none()
+        var hyp_name = ""
         if self.eat(TokKind.KwLet) {
             pat = self.parse_pattern()?
             discard self.expect(TokKind.Eq, "`=`")?
+        } else if self.at(TokKind.Ident) && self.peek_offset(1).is_kind(TokKind.Colon) {
+            hyp_name = self.bump().text
+            discard self.bump()
         }
         let prev_nsl = self.no_struct_lit
         let prev_req_as = self.allow_top_requires_as
@@ -463,7 +467,7 @@ impl Parser {
         let cond = cond_res?
         self.skip_newlines()
         let then_stmts = self.parse_block_stmts()?
-        Ok((kw.span.merge(self.prev_span()), pat, cond, then_stmts))
+        Ok((kw.span.merge(self.prev_span()), pat, hyp_name, cond, then_stmts))
     }
 
     pure fn parse_if_expr(inout self) Result[ExprId, SyntaxError]
@@ -471,11 +475,12 @@ impl Parser {
     {
         // Fast path for single `if` / `if ... else { ... }` (zero extra List allocations),
         // falling back to an iterative chain for `else if` so long chains stay O(1) stack depth.
-        let (sp0, pat0, cond0, then0) = self.parse_if_head()?
+        let (sp0, pat0, hyp0, cond0, then0) = self.parse_if_head()?
         if !self.peek_non_nl().is_kind(TokKind.KwElse) {
             let nid = self.arena.alloc_node_id()
             var node = ExprNode.make(nid, ExprKind.ExIf, "if", sp0)
             node.pat = pat0
+            node.raw_body = hyp0
             node.cond = cond0
             node.stmts = then0
             return Ok(self.arena.alloc_expr(node))
@@ -498,18 +503,20 @@ impl Parser {
             let nid = self.arena.alloc_node_id()
             var node = ExprNode.make(nid, ExprKind.ExIf, "if", sp0.merge(e_end))
             node.pat = pat0
+            node.raw_body = hyp0
             node.cond = cond0
             node.stmts = then0
             node.rhs = else_id
             return Ok(self.arena.alloc_expr(node))
         }
-        self.parse_if_else_chain(sp0, pat0, cond0, then0)
+        self.parse_if_else_chain(sp0, pat0, hyp0, cond0, then0)
     }
 
     pure fn parse_if_else_chain(
         inout self,
         sp0 Span,
         pat0 PatId,
+        hyp0 Text,
         cond0 ExprId,
         then0 List[StmtId]
     ) Result[ExprId, SyntaxError]
@@ -517,15 +524,17 @@ impl Parser {
     {
         var spans List[Span] = [sp0]
         var pats List[PatId] = [pat0]
+        var hyps List[Text] = [hyp0]
         var conds List[ExprId] = [cond0]
         var thens List[List[StmtId]] = [then0]
         var final_else = ExprId.none()
         while self.at(TokKind.KwIf)
             invariant self.tokens.len() == old(self.tokens.len())
         {
-            let (sp, pat, cond, then_stmts) = self.parse_if_head()?
+            let (sp, pat, hyp, cond, then_stmts) = self.parse_if_head()?
             spans.push(sp)
             pats.push(pat)
+            hyps.push(hyp)
             conds.push(cond)
             thens.push(then_stmts)
             if !self.peek_non_nl().is_kind(TokKind.KwElse) {
@@ -551,12 +560,13 @@ impl Parser {
         }
         var acc = final_else
         var idx = conds.len() - 1
-        while idx >= 0 && idx < spans.len() && idx < pats.len() && idx < conds.len() && idx < thens.len()
+        while idx >= 0 && idx < spans.len() && idx < pats.len() && idx < hyps.len() && idx < conds.len() && idx < thens.len()
             invariant self.tokens.len() == old(self.tokens.len())
         {
             let nid = self.arena.alloc_node_id()
             var node = ExprNode.make(nid, ExprKind.ExIf, "if", spans[idx])
             node.pat = pats[idx]
+            node.raw_body = hyps[idx]
             node.cond = conds[idx]
             node.stmts = thens[idx]
             node.rhs = acc

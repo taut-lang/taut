@@ -1,10 +1,6 @@
 // packages/taut-compiler/comptime/expand_fmt.taut
 // Pure-Taut `expand` API (`expand_program_to_source`, `expand_modules_to_sources`) (P1 #5):
-//   - Expands comptime blocks, hygienic macros, `@derive_impl`, `comptime for`/`if`/`match`,
-//     and dynamic call-arg / field / variant splices into closed post-expansion AST
-//   - Formats complete, valid, re-parseable `.taut` source preserving `///` doc comments
-//   - Annotates synthesized items with `// @expanded-from <kind> <label> (<file>:<line>:<col>)`
-//     provenance comments keyed by `NodeId` (ready for `tautc-pure expand <file>` CLI wiring)
+// expands comptime blocks/macros/splices into re-parseable `.taut` source with provenance comments.
 
 import std.text
 import taut_compiler.syntax
@@ -303,6 +299,9 @@ impl ExpandFmt {
                     b.push("let ")
                     ExpandFmt.fmt_pat(arena, e.pat, b, ct_step_inc(depth))
                     b.push(" = ")
+                } else if !e.raw_body.is_empty() {
+                    b.push(e.raw_body)
+                    b.push(": ")
                 }
                 ExpandFmt.fmt_expr(arena, e.cond, b, indent, ct_step_inc(depth))
                 b.push(" {\n")
@@ -1048,6 +1047,7 @@ impl ExpandFmt {
                 b.push(")")
                 if d.ret_ty.is_some() {
                     b.push(" ")
+                    if d.is_ref_return() { b.push("ref ") }
                     ExpandFmt.fmt_type(arena, d.ret_ty, b, ct_step_inc(depth))
                 }
                 if d.effects.len() > 0 {

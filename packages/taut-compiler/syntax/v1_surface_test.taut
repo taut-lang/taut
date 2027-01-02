@@ -532,3 +532,45 @@ pub pure fn all_attrs_fn(x int) int {
         }
     }
 }
+
+@test
+fn test_v1_ref_return_multi_borrows_and_named_if_hypothesis() {
+    let src = """
+pub fn get_or_insert(ref self, k int, own v List[int]) ref List[int] {
+    self.buckets[0]
+}
+
+pub fn parse(input Bytes, r Region) Ast @mem.borrows(input, r) {
+    r.alloc(input.len())
+}
+
+pub fn pick_first(a Bytes, b Bytes) Span[u8] @mem.borrows(a) {
+    Span.from_bytes(a)
+}
+
+pub fn check_hyp(ref xs List[int]) int {
+    if h: xs.len() > 0 {
+        return xs[0]
+    }
+    0
+}
+"""
+    let out = must_parse("v1_v4_surface", src)
+    assert out.program.decls.len() == 4
+    let d0 = out.arena.decls[out.program.decls[0].raw() - 1]
+    assert d0.is_ref_return()
+    assert d0.params[0].is_ref() && d0.params[2].is_own()
+    let d1 = out.arena.decls[out.program.decls[1].raw() - 1]
+    assert !d1.is_ref_return()
+    assert d1.attrs.len() == 1 && d1.attrs[0].path == "mem.borrows" && d1.attrs[0].args.len() == 2
+    let d2 = out.arena.decls[out.program.decls[2].raw() - 1]
+    assert d2.attrs.len() == 1 && d2.attrs[0].path == "mem.borrows" && d2.attrs[0].args.len() == 1
+    let d3 = out.arena.decls[out.program.decls[3].raw() - 1]
+    let st0 = out.arena.stmts[d3.body[0].raw() - 1]
+    let if_e = out.arena.exprs[st0.expr.raw() - 1]
+    assert if_e.kind.tag() == ExprKind.ExIf.tag() && if_e.raw_body == "h"
+    let fp = SyntaxFmt.format_program(out.arena, out.program)
+    assert fp.contains(") ref List[int]")
+    assert fp.contains("@mem.borrows(input, r)")
+    assert fp.contains("@mem.borrows(a)")
+}

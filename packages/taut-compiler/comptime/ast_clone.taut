@@ -493,6 +493,7 @@ impl AstCloner {
         nd.supertraits = d.supertraits
         nd.params = nparams
         nd.ret_ty = nret
+        nd.ret_mode = d.ret_mode
         nd.fields = nfields
         nd.variants = nvars
         nd.methods = nmeths
