@@ -5,7 +5,7 @@
 
 import std.text
 
-pub const KBC_OS_HELPER_COUNT int = 35
+pub const KBC_OS_HELPER_COUNT int = 50
 pub const KBC_OS_DATA_BLOB_COUNT int = 4
 
 pub record KbcOsSyms {
@@ -44,6 +44,21 @@ pub record KbcOsSyms {
     pub vmem_free_idx    int
     pub vmem_jit_wp_idx  int
     pub vmem_icache_idx  int
+    pub openat_idx       int
+    pub fstat_idx        int
+    pub fstatat_idx      int
+    pub lseek_idx        int
+    pub linkat_idx       int
+    pub mkdirat_idx      int
+    pub symlinkat_idx    int
+    pub readlinkat_idx   int
+    pub renameat_idx     int
+    pub unlinkat_idx     int
+    pub ftruncate_idx    int
+    pub dup_idx          int
+    pub fdopendir_idx    int
+    pub rewinddir_idx    int
+    pub errno_ptr_idx    int
     pub cli_args_blob    int
     pub mode_rb_blob     int
     pub mode_wb_blob     int
@@ -52,6 +67,10 @@ pub record KbcOsSyms {
     pub dirent_name_off  int
     pub readdir_sym      Text
     pub lstat_sym        Text
+    pub openat_sym       Text
+    pub fstat_sym        Text
+    pub fstatat_sym      Text
+    pub fdopendir_sym    Text
     pub is_linux         bool
     pub is_win           bool
     pub is_x86           bool
@@ -74,45 +93,6 @@ impl MirModule {
 
 impl KbcOsSyms {
     pure fn allocate(base_idx int, blob_base int, target_triple Text, cli_args_blob int) KbcOsSyms {
-        let i0 = base_idx
-        let i1 = mir_inc(i0)
-        let i2 = mir_inc(i1)
-        let i3 = mir_inc(i2)
-        let i4 = mir_inc(i3)
-        let i5 = mir_inc(i4)
-        let i6 = mir_inc(i5)
-        let i7 = mir_inc(i6)
-        let i8 = mir_inc(i7)
-        let i9 = mir_inc(i8)
-        let i10 = mir_inc(i9)
-        let i11 = mir_inc(i10)
-        let i12 = mir_inc(i11)
-        let i13 = mir_inc(i12)
-        let i14 = mir_inc(i13)
-        let i15 = mir_inc(i14)
-        let i16 = mir_inc(i15)
-        let i17 = mir_inc(i16)
-        let i18 = mir_inc(i17)
-        let i19 = mir_inc(i18)
-        let i20 = mir_inc(i19)
-        let i21 = mir_inc(i20)
-        let i22 = mir_inc(i21)
-        let i23 = mir_inc(i22)
-        let i24 = mir_inc(i23)
-        let i25 = mir_inc(i24)
-        let i26 = mir_inc(i25)
-        let i27 = mir_inc(i26)
-        let i28 = mir_inc(i27)
-        let i29 = mir_inc(i28)
-        let i30 = mir_inc(i29)
-        let i31 = mir_inc(i30)
-        let i32 = mir_inc(i31)
-        let i33 = mir_inc(i32)
-        let i34 = mir_inc(i33)
-        let b0 = blob_base
-        let b1 = mir_inc(b0)
-        let b2 = mir_inc(b1)
-        let b3 = mir_inc(b2)
         let is_linux = target_triple.contains("linux")
         let is_win = target_triple.contains("windows") || target_triple.contains("win64")
             || target_triple.contains("msvc") || target_triple.contains("mingw")
@@ -120,49 +100,68 @@ impl KbcOsSyms {
         let is_x86_darwin = is_x86
             && (target_triple.contains("darwin") || target_triple.contains("apple") || target_triple.contains("macos"))
         KbcOsSyms {
-            write_idx = i0
-            read_idx = i1
-            fopen_idx = i2
-            fclose_idx = i3
-            fread_idx = i4
-            fwrite_idx = i5
-            fseek_idx = i6
-            ftell_idx = i7
-            opendir_idx = i8
-            readdir_idx = i9
-            closedir_idx = i10
-            mkdir_idx = i11
-            unlink_idx = i12
-            getenv_idx = i13
-            getcwd_idx = i14
-            pipe_idx = i15
-            fork_idx = i16
-            dup2_idx = i17
-            close_idx = i18
-            execvp_idx = i19
-            waitpid_idx = i20
-            uexit_idx = i21
-            gettimeofday_idx = i22
-            drain_fd_idx = i23
-            rename_idx = i24
-            open_idx = i25
-            fchmod_idx = i26
-            lstat_idx = i27
-            setenv_idx = i28
-            utimensat_idx = i29
-            vmem_alloc_idx = i30
-            vmem_protect_idx = i31
-            vmem_free_idx = i32
-            vmem_jit_wp_idx = i33
-            vmem_icache_idx = i34
+            write_idx = base_idx
+            read_idx = base_idx + 1
+            fopen_idx = base_idx + 2
+            fclose_idx = base_idx + 3
+            fread_idx = base_idx + 4
+            fwrite_idx = base_idx + 5
+            fseek_idx = base_idx + 6
+            ftell_idx = base_idx + 7
+            opendir_idx = base_idx + 8
+            readdir_idx = base_idx + 9
+            closedir_idx = base_idx + 10
+            mkdir_idx = base_idx + 11
+            unlink_idx = base_idx + 12
+            getenv_idx = base_idx + 13
+            getcwd_idx = base_idx + 14
+            pipe_idx = base_idx + 15
+            fork_idx = base_idx + 16
+            dup2_idx = base_idx + 17
+            close_idx = base_idx + 18
+            execvp_idx = base_idx + 19
+            waitpid_idx = base_idx + 20
+            uexit_idx = base_idx + 21
+            gettimeofday_idx = base_idx + 22
+            drain_fd_idx = base_idx + 23
+            rename_idx = base_idx + 24
+            open_idx = base_idx + 25
+            fchmod_idx = base_idx + 26
+            lstat_idx = base_idx + 27
+            setenv_idx = base_idx + 28
+            utimensat_idx = base_idx + 29
+            vmem_alloc_idx = base_idx + 30
+            vmem_protect_idx = base_idx + 31
+            vmem_free_idx = base_idx + 32
+            vmem_jit_wp_idx = base_idx + 33
+            vmem_icache_idx = base_idx + 34
+            openat_idx = base_idx + 35
+            fstat_idx = base_idx + 36
+            fstatat_idx = base_idx + 37
+            lseek_idx = base_idx + 38
+            linkat_idx = base_idx + 39
+            mkdirat_idx = base_idx + 40
+            symlinkat_idx = base_idx + 41
+            readlinkat_idx = base_idx + 42
+            renameat_idx = base_idx + 43
+            unlinkat_idx = base_idx + 44
+            ftruncate_idx = base_idx + 45
+            dup_idx = base_idx + 46
+            fdopendir_idx = base_idx + 47
+            rewinddir_idx = base_idx + 48
+            errno_ptr_idx = base_idx + 49
             cli_args_blob = cli_args_blob
-            mode_rb_blob = b0
-            mode_wb_blob = b1
-            urandom_blob = b2
-            empty_str_blob = b3
+            mode_rb_blob = blob_base
+            mode_wb_blob = blob_base + 1
+            urandom_blob = blob_base + 2
+            empty_str_blob = blob_base + 3
             dirent_name_off = if is_linux { 19 } else { 21 }
             readdir_sym = if is_x86_darwin { "readdir$INODE64" } else { "readdir" }
             lstat_sym = if is_x86_darwin { "lstat$INODE64" } else { "lstat" }
+            openat_sym = if !is_linux && !is_win { "__openat" } else { "openat" }
+            fstat_sym = if is_x86_darwin { "fstat$INODE64" } else { "fstat" }
+            fstatat_sym = if is_x86_darwin { "fstatat$INODE64" } else { "fstatat" }
+            fdopendir_sym = if is_x86_darwin { "fdopendir$INODE64" } else { "fdopendir" }
             is_linux = is_linux
             is_win = is_win
             is_x86 = is_x86
@@ -228,6 +227,7 @@ impl KbcOsSyms {
                 self.vmem_icache_idx = kbc_pick_extern_idx(kbc_find_extern_in(m, exts, "__clear_cache", [K_TY_PTR, K_TY_PTR], []), self.vmem_icache_idx)
             }
         }
+        kbc_bind_user_fs_posix_os_externs(self, m, exts)
     }
 
     pure fn append_helpers(self, rt KbcRtSyms, inout fbs List[KbcFnBuf]) {
@@ -299,6 +299,7 @@ impl KbcOsSyms {
             fbs.push(kbc_rt_extern_slot(self.utimensat_idx, base_idx + 29, "utimensat", [K_TY_I32, K_TY_PTR, K_TY_PTR, K_TY_I32], [K_TY_I32]))
         }
         kbc_append_vmem_os_externs(self, base_idx, is_wasi, fbs)
+        kbc_append_fs_posix_os_externs(self, base_idx, is_wasi, fbs)
     }
 }
 
@@ -866,6 +867,10 @@ pure fn kbc_emit_os_helper_for_target(
     if name == "__mir_os_vmem_write_ptr" { return Ok(build_os_vmem_write_ptr(rt.memcpy_idx, os_rt, is_wasi)) }
     if name == "__mir_os_vmem_seal_code" { return Ok(build_os_vmem_seal_code(os_rt, is_wasi)) }
     if name == "__mir_os_vmem_unmap" { return Ok(build_os_vmem_unmap(os_rt, is_wasi)) }
+    match kbc_emit_os_fs_posix_helper_for_target(name, rt, os_rt, is_wasi) {
+        Some(fb) => { return Ok(fb) }
+        None => {}
+    }
     Err("unknown `__mir_os_*` helper `" ++ name ++ "`")
 }
 
@@ -1034,34 +1039,6 @@ pure fn build_os_is_file(os_rt KbcOsSyms) KbcFnBuf {
     fb.switch_to(bb_no)
     let f1 = fb.const_int(K_TY_I1, 0)
     fb.emit_ret([f1])
-    fb
-}
-
-pure fn build_os_mkdir(mkdir_idx int) KbcFnBuf {
-    var fb = KbcFnBuf.new_defined("__mir_os_mkdir", [K_TY_PTR], [K_TY_I1])
-    let mode = fb.const_int(K_TY_I32, 493)
-    let rc = fb.emit_call(mkdir_idx, K_TY_I32, [0, mode])
-    let z32 = fb.const_int(K_TY_I32, 0)
-    let ok = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, rc, z32, MK_A0_A1_VID)
-    fb.emit_ret([ok])
-    fb
-}
-
-pure fn build_os_unlink(unlink_idx int) KbcFnBuf {
-    var fb = KbcFnBuf.new_defined("__mir_os_unlink", [K_TY_PTR], [K_TY_I1])
-    let rc = fb.emit_call(unlink_idx, K_TY_I32, [0])
-    let z32 = fb.const_int(K_TY_I32, 0)
-    let ok = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, rc, z32, MK_A0_A1_VID)
-    fb.emit_ret([ok])
-    fb
-}
-
-pure fn build_os_rename(rename_idx int) KbcFnBuf {
-    var fb = KbcFnBuf.new_defined("__mir_os_rename", [K_TY_PTR, K_TY_PTR], [K_TY_I1])
-    let rc = fb.emit_call(rename_idx, K_TY_I32, [0, 1])
-    let z32 = fb.const_int(K_TY_I32, 0)
-    let ok = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, rc, z32, MK_A0_A1_VID)
-    fb.emit_ret([ok])
     fb
 }
 

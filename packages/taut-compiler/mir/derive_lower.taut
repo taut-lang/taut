@@ -530,11 +530,20 @@ impl AstLowerer {
                 self.emit_inst(cmp)
                 dst
             }
+            MirTypeKind.MtBytes => {
+                let dst = self.fresh_val(MirType.bool_ty())
+                var cmp = MirInst.make(dst, MirOpKind.OpEq, MirType.bool_ty())
+                cmp.a0 = lv
+                cmp.a1 = rv
+                cmp.imm_str = "__mir_bytes_eq"
+                self.emit_inst(cmp)
+                dst
+            }
             MirTypeKind.MtUnit => self.emit_const_bool(true)
             MirTypeKind.MtBool | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8
                 | MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32
                 | MirTypeKind.MtUInt64 | MirTypeKind.MtPtr | MirTypeKind.MtList | MirTypeKind.MtTuple
-                | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtArray => {
+                | MirTypeKind.MtDyn | MirTypeKind.MtClosure | MirTypeKind.MtArray => {
                 let dst = self.fresh_val(MirType.bool_ty())
                 let cmp_ty = if ty.kind.is_int() { ty } else { MirType.int64() }
                 var cmp = MirInst.make_int_cmp(dst, MirOpKind.OpEq, cmp_ty)

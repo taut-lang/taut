@@ -928,18 +928,9 @@ impl AstLowerer {
                 self.emit_inst(ins)
                 return Ok(dst)
             }
-            if method_name == "is_empty" && arg_vals.len() == 0 {
-                let lv = self.fresh_val(MirType.int64())
-                var ins = MirInst.make(lv, MirOpKind.OpBytesLen, MirType.int64())
-                ins.a0 = recv
-                self.emit_inst(ins)
-                let z = self.emit_const_int(0)
-                let dst = self.fresh_val(MirType.bool_ty())
-                var cmp = MirInst.make(dst, MirOpKind.OpEq, MirType.bool_ty())
-                cmp.a0 = lv
-                cmp.a1 = z
-                self.emit_inst(cmp)
-                return Ok(dst)
+            match self.try_lower_bytes_pred_method(recv, method_name, arg_vals) {
+                Some(v) => { return Ok(v) }
+                None => {}
             }
             if (method_name == "get" || method_name == "byte_at") && arg_vals.len() == 1 {
                 let dst = self.fresh_val(MirType.uint8())

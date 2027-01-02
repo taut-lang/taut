@@ -187,6 +187,7 @@ impl KbcRtSyms {
             rc_stat_cow_idx = -1
             rc_stat_free_idx = -1
             print_stats_idx = -1
+            bytes_eq_idx = -1
             save_args_idx = -1
             saved_argc_idx = -1
             saved_argv_idx = -1

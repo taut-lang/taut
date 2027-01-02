@@ -42,7 +42,6 @@ pure fn std_shim_sync_full_src() Text {
     let b = text.TextBuilder.new()
     b.push(
         "extern \"C\" {\n"
-            ++ "    fn __mir_os_cell_rmw(cell List[int], idx int, op int, expected int, val int) int\n"
             ++ "    fn __mir_os_list_push_shared_i(lst List[int], val int)\n"
             ++ "    fn __mir_os_list_push_shared_p(lst List[Bytes], val Bytes)\n"
             ++ "    fn __mir_os_list_push_shared_t(lst List[Text], val Text)\n"
