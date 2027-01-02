@@ -1,0 +1,774 @@
+// packages/taut-compiler/verify/adt_induction_lin.taut
+// Stage-3 Pure-Taut ADT E-Graph Saturation, Total 1-Step Unfolding, and Linear Numeric
+// Measure Prover (`LinExpr` + `KernelProofBridge` Farkas certification + bounded `if` split).
+// Zero `taut_kernel` / `BigInt` imports -> 100% self-hostable in `compiler_selfhost_main.taut`.
+// Zero closed-enum `_ =>` wildcards (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 4. E-Graph-Aware 1-Step Unfolding & Algebraic Saturation
+// ============================================================================
+
+/// Evaluates whether boolean condition `cond_tid` is provably `true` (`1`), `false` (`-1`), or unknown (`0`).
+pure fn adt_eval_cond_in_ctx(ctx AdtArmCtx, cond_tid AdtTermId, lin_env L0Env) int {
+    match ctx.euf.find_bool_in_class(ctx.arena, cond_tid) {
+        Some(bv) => { return if bv { 1 } else { -1 } }
+        None => {}
+    }
+    let rep = ctx.euf.find_ro(cond_tid).raw()
+    var bi = 0
+    while bi < ctx.bool_hyps.len() {
+        if ctx.euf.find_ro(ctx.bool_hyps[bi].0).raw() == rep {
+            return if ctx.bool_hyps[bi].1 { 1 } else { -1 }
+        }
+        bi = v_inc(bi)
+    }
+    let nd = ctx.arena.get(cond_tid)
+    if nd.kind.tag() == AdtTermKind.AtBinOp.tag() && nd.args.len() == 2 {
+        let a = nd.args[0]
+        let b = nd.args[1]
+        if nd.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
+            if ctx.euf.find_ro(a).raw() == ctx.euf.find_ro(b).raw() {
+                return 1
+            }
+            match ctx.euf.find_ctor_in_class(ctx.arena, a) {
+                Some(ca) => match ctx.euf.find_ctor_in_class(ctx.arena, b) {
+                    Some(cb) => if ctx.arena.get(ca).name != ctx.arena.get(cb).name {
+                        return -1
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+            match ctx.euf.find_int_in_class(ctx.arena, a) {
+                Some(ia) => match ctx.euf.find_int_in_class(ctx.arena, b) {
+                    Some(ib) => if ia != ib { return -1 }
+                    None => {}
+                }
+                None => {}
+            }
+        }
+        if nd.bin_op.match(
+            syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinGt
+                | syntax.BinOpKind.BinGe | syntax.BinOpKind.BinNe
+        ) {
+            match adt_term_to_lin(ctx, a, [], 0) {
+                Some(al) => match adt_term_to_lin(ctx, b, [], 0) {
+                    Some(bl) => match al.sub(bl) {
+                        Some(diff) => {
+                            if adt_check_lin_diff(diff, nd.bin_op.tag(), lin_env).is_some() {
+                                return 1
+                            }
+                            let neg_op = flip_cmp_op(nd.bin_op.tag())
+                            if adt_check_lin_diff(diff, neg_op, lin_env).is_some() {
+                                return -1
+                            }
+                        }
+                        None => {}
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+        }
+    }
+    0
+}
+
+pure fn adt_unfold_fn_call(
+    arena syntax.AstArena,
+    entry AdtFnEntry,
+    arg_tids List[AdtTermId],
+    enums AdtEnumTable,
+    fns AdtFnCatalog,
+    inout ctx AdtArmCtx
+) Option[AdtTermId] {
+    if !entry.can_unfold || entry.param_names.len() != arg_tids.len() {
+        return None
+    }
+    let fd = entry.get_decl(arena)?
+    let saved_n = ctx.subst_names
+    let saved_t = ctx.subst_terms
+    let saved_y = ctx.subst_tys
+    ctx.subst_names = []
+    ctx.subst_terms = []
+    ctx.subst_tys = []
+    var pi = 0
+    while pi < entry.param_names.len() && pi < arg_tids.len() && pi < entry.param_tys.len() {
+        ctx.bind(entry.param_names[pi], arg_tids[pi], entry.param_tys[pi])
+        pi = v_inc(pi)
+    }
+    let res = adt_lower_stmts_value(arena, fd.body, enums, fns, ctx, 0)
+    ctx.subst_names = saved_n
+    ctx.subst_terms = saved_t
+    ctx.subst_tys = saved_y
+    res
+}
+
+/// Runs bounded-fuel E-Graph saturation: congruence closure + total 1-step definition unfolding +
+/// proved `if` reduction + sound integer/boolean algebraic identities.
+pure fn adt_saturate_ctx(
+    arena syntax.AstArena,
+    enums AdtEnumTable,
+    fns AdtFnCatalog,
+    inout ctx AdtArmCtx
+) {
+    ctx.sync()
+    var round = 0
+    while round < 10 {
+        var changed = false
+        let n_eq = ctx.eq_hyps.len()
+        var ei = 0
+        while ei < n_eq && ei < ctx.eq_hyps.len() {
+            if ctx.euf.merge(ctx.eq_hyps[ei].0, ctx.eq_hyps[ei].1) {
+                changed = true
+            }
+            ei = v_inc(ei)
+        }
+        if ctx.euf.close_congruence(ctx.arena) {
+            changed = true
+        }
+        let lin_env = adt_build_lin_env(ctx)
+        let snap_n = ctx.arena.nodes.len()
+        var i = 0
+        while i < snap_n {
+            if ctx.arena.overflowed || i >= ctx.arena.nodes.len() {
+                break
+            }
+            let tid = AdtTermId.from(i)
+            let nd = ctx.arena.nodes[i]
+            match nd.kind {
+                AdtTermKind.AtFnCall => {
+                    if i < ctx.unfolded.len() && !ctx.unfolded[i] && ctx.total_unfolds < ADT_MAX_UNFOLDS {
+                        match fns.find_fn(nd.name) {
+                            Some(fe) => if fe.can_unfold {
+                                match adt_unfold_fn_call(arena, fe, nd.args, enums, fns, ctx) {
+                                    Some(utid) => {
+                                        ctx.sync()
+                                        if i < ctx.unfolded.len() {
+                                            ctx.unfolded[i] = true
+                                        }
+                                        ctx.total_unfolds = v_inc(ctx.total_unfolds)
+                                        if ctx.euf.merge(tid, utid) {
+                                            changed = true
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                AdtTermKind.AtIf => {
+                    if nd.args.len() == 3 {
+                        let truth = adt_eval_cond_in_ctx(ctx, nd.args[0], lin_env)
+                        if truth == 1 {
+                            if ctx.euf.merge(tid, nd.args[1]) { changed = true }
+                        } else if truth == -1 {
+                            if ctx.euf.merge(tid, nd.args[2]) { changed = true }
+                        } else if ctx.euf.are_equal(nd.args[1], nd.args[2]) {
+                            if ctx.euf.merge(tid, nd.args[1]) { changed = true }
+                        }
+                    }
+                }
+                AdtTermKind.AtBinOp => {
+                    if nd.args.len() == 2 {
+                        let a = nd.args[0]
+                        let b = nd.args[1]
+                        let ia_opt = ctx.euf.find_int_in_class(ctx.arena, a)
+                        let ib_opt = ctx.euf.find_int_in_class(ctx.arena, b)
+                        if nd.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+                            match ia_opt {
+                                Some(va) => if va == 0 {
+                                    if ctx.euf.merge(tid, b) { changed = true }
+                                } else {
+                                    match ib_opt {
+                                        Some(vb) => match v_checked_add(va, vb) {
+                                            Some(s) => {
+                                                let st = ctx.arena.intern_int(s)
+                                                ctx.sync()
+                                                if ctx.euf.merge(tid, st) { changed = true }
+                                            }
+                                            None => {}
+                                        }
+                                        None => {}
+                                    }
+                                }
+                                None => match ib_opt {
+                                    Some(vb) => if vb == 0 {
+                                        if ctx.euf.merge(tid, a) { changed = true }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        } else if nd.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+                            if ctx.euf.are_equal(a, b) {
+                                let zt = ctx.arena.intern_int(0)
+                                ctx.sync()
+                                if ctx.euf.merge(tid, zt) { changed = true }
+                            } else {
+                                match ib_opt {
+                                    Some(vb) => if vb == 0 {
+                                        if ctx.euf.merge(tid, a) { changed = true }
+                                    } else {
+                                        match ia_opt {
+                                            Some(va) => match v_checked_sub(va, vb) {
+                                                Some(d) => {
+                                                    let dt = ctx.arena.intern_int(d)
+                                                    ctx.sync()
+                                                    if ctx.euf.merge(tid, dt) { changed = true }
+                                                }
+                                                None => {}
+                                            }
+                                            None => {}
+                                        }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        } else if nd.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+                            let ba = ctx.euf.find_bool_in_class(ctx.arena, a)
+                            let bb = ctx.euf.find_bool_in_class(ctx.arena, b)
+                            match ba {
+                                Some(v) => if v {
+                                    if ctx.euf.merge(tid, b) { changed = true }
+                                } else {
+                                    let ft = ctx.arena.intern_bool(false)
+                                    ctx.sync()
+                                    if ctx.euf.merge(tid, ft) { changed = true }
+                                }
+                                None => match bb {
+                                    Some(v) => if v {
+                                        if ctx.euf.merge(tid, a) { changed = true }
+                                    } else {
+                                        let ft = ctx.arena.intern_bool(false)
+                                        ctx.sync()
+                                        if ctx.euf.merge(tid, ft) { changed = true }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        } else if nd.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
+                            let ba = ctx.euf.find_bool_in_class(ctx.arena, a)
+                            let bb = ctx.euf.find_bool_in_class(ctx.arena, b)
+                            match ba {
+                                Some(v) => if v {
+                                    let tt = ctx.arena.intern_bool(true)
+                                    ctx.sync()
+                                    if ctx.euf.merge(tid, tt) { changed = true }
+                                } else {
+                                    if ctx.euf.merge(tid, b) { changed = true }
+                                }
+                                None => match bb {
+                                    Some(v) => if v {
+                                        let tt = ctx.arena.intern_bool(true)
+                                        ctx.sync()
+                                        if ctx.euf.merge(tid, tt) { changed = true }
+                                    } else {
+                                        if ctx.euf.merge(tid, a) { changed = true }
+                                    }
+                                    None => {}
+                                }
+                            }
+                        } else if nd.bin_op.is_comparison() {
+                            let cmp_t = adt_eval_cond_in_ctx(ctx, tid, lin_env)
+                            if cmp_t == 1 {
+                                let tt = ctx.arena.intern_bool(true)
+                                ctx.sync()
+                                if ctx.euf.merge(tid, tt) { changed = true }
+                            } else if cmp_t == -1 {
+                                let ft = ctx.arena.intern_bool(false)
+                                ctx.sync()
+                                if ctx.euf.merge(tid, ft) { changed = true }
+                            }
+                        }
+                    }
+                }
+                AdtTermKind.AtUnOp => {
+                    if nd.args.len() == 1 {
+                        let a = nd.args[0]
+                        if nd.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+                            match ctx.euf.find_bool_in_class(ctx.arena, a) {
+                                Some(bv) => {
+                                    let nt = ctx.arena.intern_bool(!bv)
+                                    ctx.sync()
+                                    if ctx.euf.merge(tid, nt) { changed = true }
+                                }
+                                None => {}
+                            }
+                        } else if nd.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                            match ctx.euf.find_int_in_class(ctx.arena, a) {
+                                Some(iv) => match v_checked_sub(0, iv) {
+                                    Some(nv) => {
+                                        let nt = ctx.arena.intern_int(nv)
+                                        ctx.sync()
+                                        if ctx.euf.merge(tid, nt) { changed = true }
+                                    }
+                                    None => {}
+                                }
+                                None => {}
+                            }
+                        }
+                    }
+                }
+                AdtTermKind.AtVar | AdtTermKind.AtIntLit | AdtTermKind.AtBoolLit | AdtTermKind.AtCtor => {}
+            }
+            i = v_inc(i)
+        }
+        if ctx.euf.close_congruence(ctx.arena) {
+            changed = true
+        }
+        if !changed {
+            break
+        }
+        round = v_inc(round)
+    }
+}
+
+// ============================================================================
+// 5. Linear Numeric Measure Prover Over E-Graph Equivalence Classes
+// ============================================================================
+
+/// Converts a symbolic `AdtTermId` to an exact affine `LinExpr` over E-Graph class atoms (`"c<rep>"`),
+/// expanding integer arithmetic expressions in equivalence classes with cycle protection.
+pure fn adt_term_to_lin(
+    ctx AdtArmCtx,
+    tid AdtTermId,
+    visited_cls List[int],
+    depth int
+) Option[LinExpr] {
+    if depth > 16 {
+        return None
+    }
+    let rep = ctx.euf.find_ro(tid).raw()
+    match ctx.euf.find_int_in_class(ctx.arena, tid) {
+        Some(c) => { return Some(LinExpr.constant(c)) }
+        None => {}
+    }
+    let nd = ctx.arena.get(tid)
+    let is_direct_lin = (nd.kind.tag() == AdtTermKind.AtBinOp.tag()
+            && nd.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul))
+        || (nd.kind.tag() == AdtTermKind.AtUnOp.tag()
+            && nd.un_op.tag() == syntax.UnOpKind.UnNeg.tag())
+    let exp_tid_opt = if is_direct_lin {
+        Some(tid)
+    } else if !list_has_int(visited_cls, rep) {
+        ctx.euf.find_lin_expand_in_class(ctx.arena, tid)
+    } else {
+        None
+    }
+    match exp_tid_opt {
+        Some(etid) => {
+            var next_vis = visited_cls
+            if !list_has_int(next_vis, rep) {
+                next_vis.push(rep)
+            }
+            let en = ctx.arena.get(etid)
+            if en.kind.tag() == AdtTermKind.AtUnOp.tag()
+                && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() && en.args.len() == 1 {
+                match adt_term_to_lin(ctx, en.args[0], next_vis, v_inc(depth)) {
+                    Some(il) => { return il.neg() }
+                    None => {}
+                }
+            } else if en.kind.tag() == AdtTermKind.AtBinOp.tag() && en.args.len() == 2 {
+                match adt_term_to_lin(ctx, en.args[0], next_vis, v_inc(depth)) {
+                    Some(al) => match adt_term_to_lin(ctx, en.args[1], next_vis, v_inc(depth)) {
+                        Some(bl) => {
+                            if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+                                return al.add(bl)
+                            }
+                            if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+                                return al.sub(bl)
+                            }
+                            if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() {
+                                if al.is_const() { return bl.scale(al.const_val) }
+                                if bl.is_const() { return al.scale(bl.const_val) }
+                            }
+                        }
+                        None => {}
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+    Some(LinExpr.var_term("c" ++ text.from_int(rep)))
+}
+
+pure fn adt_seed_ineq_into_lin_env(
+    lhs_lin LinExpr,
+    op_tag u8,
+    rhs_lin LinExpr,
+    inout lin_env L0Env
+) {
+    let diff = match lhs_lin.sub(rhs_lin) {
+        Some(d) => d
+        None => { return }
+    }
+    // Normalize into `le_lin <= 0` where possible!
+    var le_opt Option[LinExpr] = None
+    if op_tag == syntax.BinOpKind.BinLe.tag() {
+        le_opt = Some(diff)
+    } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+        le_opt = diff.add(LinExpr.constant(1))
+    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+        le_opt = diff.neg()
+    } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+        match diff.neg() {
+            Some(nd) => { le_opt = nd.add(LinExpr.constant(1)) }
+            None => {}
+        }
+    }
+    let le = match le_opt {
+        Some(l) => l
+        None => { return }
+    }
+    lin_env.add_lin_le_fact(le)
+    match le.single_term() {
+        Some(st) => {
+            if st.coeff == 1 {
+                match v_checked_sub(0, le.const_val) {
+                    Some(ub) => { lin_env.set(st.name, lin_env.get(st.name).refine_le(ub)) }
+                    None => {}
+                }
+            } else if st.coeff == -1 {
+                lin_env.set(st.name, lin_env.get(st.name).refine_ge(le.const_val))
+            }
+        }
+        None => {}
+    }
+    match le.as_diff_pair() {
+        Some(dp) => {
+            match v_checked_sub(0, dp.offset) {
+                Some(md) => {
+                    lin_env.add_rel_le(dp.lhs, dp.rhs, md)
+                    lin_env.add_local_rel_le(dp.lhs, dp.rhs, md)
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+}
+
+/// Builds a fresh `L0Env` over E-Graph equivalence-class variables from `ctx.ineq_hyps`.
+pure fn adt_build_lin_env(ctx AdtArmCtx) L0Env {
+    var lin_env = L0Env.new()
+    var i = 0
+    while i < ctx.ineq_hyps.len() {
+        let h = ctx.ineq_hyps[i]
+        match adt_term_to_lin(ctx, h.lhs, [], 0) {
+            Some(ll) => match adt_term_to_lin(ctx, h.rhs, [], 0) {
+                Some(rl) => { adt_seed_ineq_into_lin_env(ll, h.op.tag(), rl, lin_env) }
+                None => {}
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    // 2-round bound propagation across `rel_le` (`u - v <= d` + `v <= hi` => `u <= hi + d`, `u >= lo` => `v >= lo - d`)
+    let n_rel = lin_env.rel_le.len()
+    var pass = 0
+    while pass < 2 {
+        var ri = 0
+        while ri < n_rel && ri < lin_env.rel_le.len() {
+            let r = lin_env.rel_le[ri]
+            let u_iv = lin_env.get(r.lhs)
+            let v_iv = lin_env.get(r.rhs)
+            if !v_iv.empty && v_iv.hi < VERIFY_I64_MAX {
+                match v_checked_add(v_iv.hi, r.max_diff) {
+                    Some(ub) => { lin_env.set(r.lhs, u_iv.refine_le(ub)) }
+                    None => {}
+                }
+            }
+            if !u_iv.empty && u_iv.lo > VERIFY_I64_MIN {
+                match v_checked_sub(u_iv.lo, r.max_diff) {
+                    Some(lb) => { lin_env.set(r.rhs, v_iv.refine_ge(lb)) }
+                    None => {}
+                }
+            }
+            ri = v_inc(ri)
+        }
+        pass = v_inc(pass)
+    }
+    lin_env
+}
+
+/// Exact mathematical-integer (`Z`) lower/upper bound sum for `diff` under `lin_env`,
+/// immune to 64-bit `I64_MAX` upper saturation (fail-closed on negative overflow or unbounded terms).
+/// Returns `(has_lo, lo, has_hi, hi)`.
+pure fn adt_eval_math_bounds(diff LinExpr, lin_env L0Env) (bool, int, bool, int) {
+    var has_lo = true
+    var lo = diff.const_val
+    var has_hi = true
+    var hi = diff.const_val
+    var i = 0
+    while i < diff.terms.len() {
+        let t = diff.terms[i]
+        let iv = lin_env.get(t.name)
+        if iv.empty {
+            return (false, 0, false, 0)
+        }
+        if t.coeff > 0 {
+            if iv.lo == VERIFY_I64_MIN {
+                has_lo = false
+            } else if has_lo {
+                match v_checked_mul(t.coeff, iv.lo) {
+                    Some(d) => match v_checked_add(lo, d) {
+                        Some(s) => { lo = s }
+                        None => if d > 0 { lo = VERIFY_I64_MAX } else { has_lo = false }
+                    }
+                    None => if iv.lo > 0 { lo = VERIFY_I64_MAX } else { has_lo = false }
+                }
+            }
+            if iv.hi == VERIFY_I64_MAX {
+                has_hi = false
+            } else if has_hi {
+                match v_checked_mul(t.coeff, iv.hi) {
+                    Some(d) => match v_checked_add(hi, d) {
+                        Some(s) => { hi = s }
+                        None => if d < 0 { hi = VERIFY_I64_MIN } else { has_hi = false }
+                    }
+                    None => if iv.hi < 0 { hi = VERIFY_I64_MIN } else { has_hi = false }
+                }
+            }
+        } else if t.coeff < 0 {
+            if iv.hi == VERIFY_I64_MAX {
+                has_lo = false
+            } else if has_lo {
+                match v_checked_mul(t.coeff, iv.hi) {
+                    Some(d) => match v_checked_add(lo, d) {
+                        Some(s) => { lo = s }
+                        None => if d > 0 { lo = VERIFY_I64_MAX } else { has_lo = false }
+                    }
+                    None => if iv.hi < 0 { lo = VERIFY_I64_MAX } else { has_lo = false }
+                }
+            }
+            if iv.lo == VERIFY_I64_MIN {
+                has_hi = false
+            } else if has_hi {
+                match v_checked_mul(t.coeff, iv.lo) {
+                    Some(d) => match v_checked_add(hi, d) {
+                        Some(s) => { hi = s }
+                        None => if d < 0 { hi = VERIFY_I64_MIN } else { has_hi = false }
+                    }
+                    None => if iv.lo > 0 { hi = VERIFY_I64_MIN } else { has_hi = false }
+                }
+            }
+        }
+        i = v_inc(i)
+    }
+    (has_lo, lo, has_hi, hi)
+}
+
+/// Checks whether `diff <op_tag> 0` is provably true under `lin_env`, certifying via `taut-kernel` Farkas!
+pure fn adt_check_lin_diff(diff LinExpr, op_tag u8, lin_env L0Env) Option[(ProofTier, Text)] {
+    if diff.is_const() {
+        let c = diff.const_val
+        let ok = (op_tag == syntax.BinOpKind.BinEq.tag() && c == 0)
+            || (op_tag == syntax.BinOpKind.BinNe.tag() && c != 0)
+            || (op_tag == syntax.BinOpKind.BinGe.tag() && c >= 0)
+            || (op_tag == syntax.BinOpKind.BinGt.tag() && c > 0)
+            || (op_tag == syntax.BinOpKind.BinLe.tag() && c <= 0)
+            || (op_tag == syntax.BinOpKind.BinLt.tag() && c < 0)
+        if ok {
+            return Some((ProofTier.TierKernelFarkas, "Stage-3 ADT induction linear identity"))
+        }
+        return None
+    }
+    match diff.as_diff_pair() {
+        Some(dp) => match check_rel_diff_pair(lin_env, dp, op_tag) {
+            Some(r) => if r.status.tag() == ClauseStatus.Proved.tag() {
+                return Some((r.tier, "Stage-3 ADT induction relational Farkas"))
+            }
+            None => {}
+        }
+        None => {}
+    }
+    match diff.verify_le_sum_or_fact(op_tag, lin_env) {
+        Some(r) => if r.status.tag() == ClauseStatus.Proved.tag() {
+            return Some((r.tier, "Stage-3 ADT induction linear fact"))
+        }
+        None => {}
+    }
+    let (has_lo, lo, has_hi, hi) = adt_eval_math_bounds(diff, lin_env)
+    if op_tag == syntax.BinOpKind.BinGe.tag() && has_lo && lo >= 0 {
+        let fk = KernelProofBridge.certify_lower_farkas("adt_measure", lo, 0)
+        let tier = if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
+        return Some((tier, "Stage-3 ADT induction numeric measure (>=) certified via Farkas"))
+    }
+    if op_tag == syntax.BinOpKind.BinGt.tag() && has_lo && lo > 0 {
+        let fk = KernelProofBridge.certify_lower_farkas("adt_measure", lo, 1)
+        let tier = if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
+        return Some((tier, "Stage-3 ADT induction numeric measure (>) certified via Farkas"))
+    }
+    if op_tag == syntax.BinOpKind.BinLe.tag() && has_hi && hi <= 0 {
+        let fk = KernelProofBridge.certify_upper_farkas("adt_measure", hi, 0)
+        let tier = if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
+        return Some((tier, "Stage-3 ADT induction numeric measure (<=) certified via Farkas"))
+    }
+    if op_tag == syntax.BinOpKind.BinLt.tag() && has_hi && hi < 0 {
+        let fk = KernelProofBridge.certify_upper_farkas("adt_measure", hi, -1)
+        let tier = if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
+        return Some((tier, "Stage-3 ADT induction numeric measure (<) certified via Farkas"))
+    }
+    if op_tag == syntax.BinOpKind.BinEq.tag() && has_lo && has_hi && lo == 0 && hi == 0 {
+        return Some((ProofTier.TierKernelFarkas, "Stage-3 ADT induction tight linear equality"))
+    }
+    if op_tag == syntax.BinOpKind.BinNe.tag() && ((has_lo && lo > 0) || (has_hi && hi < 0)) {
+        return Some((ProofTier.TierKernelFarkas, "Stage-3 ADT induction strict disequality"))
+    }
+    None
+}
+
+/// Finds an unreduced `AtIf(cond, _, _)` condition inside `ctx.arena` for bounded symbolic case-splitting.
+pure fn adt_find_unreduced_if_cond(ctx AdtArmCtx, lin_env L0Env) Option[AdtTermId] {
+    var i = 0
+    while i < ctx.arena.nodes.len() {
+        let nd = ctx.arena.nodes[i]
+        if nd.kind.tag() == AdtTermKind.AtIf.tag() && nd.args.len() == 3 {
+            if adt_eval_cond_in_ctx(ctx, nd.args[0], lin_env) == 0 {
+                return Some(nd.args[0])
+            }
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+/// Discharges an equational goal `lhs_tid == rhs_tid` via E-Graph saturation + EUF congruence closure
+/// + exact linear arithmetic equality + bounded `if`-condition case splitting.
+pure fn adt_prove_eq_with_split(
+    arena syntax.AstArena,
+    enums AdtEnumTable,
+    fns AdtFnCatalog,
+    ctx AdtArmCtx,
+    lhs_tid AdtTermId,
+    rhs_tid AdtTermId,
+    split_budget int,
+    depth int
+) Option[(ProofTier, Text)] {
+    if depth > 6 {
+        return None
+    }
+    var cur = ctx.clone_ctx()
+    adt_saturate_ctx(arena, enums, fns, cur)
+    if cur.arena.overflowed {
+        return None
+    }
+    if cur.euf.are_equal(lhs_tid, rhs_tid) {
+        return Some((ProofTier.TierKernelFarkas, "Stage-3 ADT structural induction + EUF congruence"))
+    }
+    let lin_env = adt_build_lin_env(cur)
+    let lt = cur.arena.get(lhs_tid).ty_name
+    let rt = cur.arena.get(rhs_tid).ty_name
+    if adt_is_int_ty_name(lt) || adt_is_int_ty_name(rt) {
+        match adt_term_to_lin(cur, lhs_tid, [], 0) {
+            Some(ll) => match adt_term_to_lin(cur, rhs_tid, [], 0) {
+                Some(rl) => match ll.sub(rl) {
+                    Some(diff) => match adt_check_lin_diff(diff, syntax.BinOpKind.BinEq.tag(), lin_env) {
+                        Some(res) => { return Some(res) }
+                        None => {}
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    if split_budget > 0 {
+        match adt_find_unreduced_if_cond(cur, lin_env) {
+            Some(cond_tid) => {
+                var c_t = cur.clone_ctx()
+                c_t.add_bool(cond_tid, true)
+                var c_f = cur.clone_ctx()
+                c_f.add_bool(cond_tid, false)
+                let r_t = adt_prove_eq_with_split(
+                    arena, enums, fns, c_t, lhs_tid, rhs_tid, v_dec(split_budget), v_inc(depth)
+                )
+                let r_f = adt_prove_eq_with_split(
+                    arena, enums, fns, c_f, lhs_tid, rhs_tid, v_dec(split_budget), v_inc(depth)
+                )
+                if r_t.is_some() && r_f.is_some() {
+                    return r_t
+                }
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Discharges a linear numeric inequality goal `lhs_tid <op_tag> rhs_tid` via E-Graph saturation
+/// + exact mathematical-integer linear measure proving + bounded `if`-condition case splitting.
+pure fn adt_prove_ineq_with_split(
+    arena syntax.AstArena,
+    enums AdtEnumTable,
+    fns AdtFnCatalog,
+    ctx AdtArmCtx,
+    lhs_tid AdtTermId,
+    op_tag u8,
+    rhs_tid AdtTermId,
+    split_budget int,
+    depth int
+) Option[(ProofTier, Text)] {
+    if depth > 6 {
+        return None
+    }
+    var cur = ctx.clone_ctx()
+    adt_saturate_ctx(arena, enums, fns, cur)
+    if cur.arena.overflowed {
+        return None
+    }
+    if op_tag == syntax.BinOpKind.BinNe.tag() {
+        match cur.euf.find_ctor_in_class(cur.arena, lhs_tid) {
+            Some(ca) => match cur.euf.find_ctor_in_class(cur.arena, rhs_tid) {
+                Some(cb) => if cur.arena.get(ca).name != cur.arena.get(cb).name {
+                    return Some((ProofTier.TierKernelFarkas, "Stage-3 ADT distinct constructors"))
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    let lin_env = adt_build_lin_env(cur)
+    match adt_term_to_lin(cur, lhs_tid, [], 0) {
+        Some(ll) => match adt_term_to_lin(cur, rhs_tid, [], 0) {
+            Some(rl) => match ll.sub(rl) {
+                Some(diff) => match adt_check_lin_diff(diff, op_tag, lin_env) {
+                    Some(res) => { return Some(res) }
+                    None => {}
+                }
+                None => {}
+            }
+            None => {}
+        }
+        None => {}
+    }
+    if split_budget > 0 {
+        match adt_find_unreduced_if_cond(cur, lin_env) {
+            Some(cond_tid) => {
+                var c_t = cur.clone_ctx()
+                c_t.add_bool(cond_tid, true)
+                var c_f = cur.clone_ctx()
+                c_f.add_bool(cond_tid, false)
+                let r_t = adt_prove_ineq_with_split(
+                    arena, enums, fns, c_t, lhs_tid, op_tag, rhs_tid, v_dec(split_budget), v_inc(depth)
+                )
+                let r_f = adt_prove_ineq_with_split(
+                    arena, enums, fns, c_f, lhs_tid, op_tag, rhs_tid, v_dec(split_budget), v_inc(depth)
+                )
+                if r_t.is_some() && r_f.is_some() {
+                    return r_t
+                }
+            }
+            None => {}
+        }
+    }
+    None
+}

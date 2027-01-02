@@ -1,0 +1,791 @@
+// packages/taut-compiler/verify/adt_induction_types.taut
+// Stage-3 Pure-Taut Structural Induction Core Types, Inductive Enum Metadata,
+// Total-Termination Pure Function Catalog, Exhaustiveness & Strict Subterm Decrease Guards.
+// Zero `taut_kernel` / `BigInt` imports -> 100% self-hostable in `compiler_selfhost_main.taut`.
+// Zero closed-enum `_ =>` wildcards (`H22`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+pub const ADT_MAX_TERMS int = 512
+pub const ADT_MAX_UNFOLDS int = 64
+pub const ADT_MAX_DEPTH int = 28
+
+// ============================================================================
+// 1. Nominal Term ID & Closed Term Kind Enum (`D-54`, `D-60`)
+// ============================================================================
+
+@derive(Eq, Ord, Hash, Display)
+pub type AdtTermId = int where self >= 0
+
+@ffi.repr(u8)
+@derive(Eq)
+pub enum AdtTermKind {
+    AtVar     = 0
+    AtIntLit  = 1
+    AtBoolLit = 2
+    AtCtor    = 3
+    AtFnCall  = 4
+    AtBinOp   = 5
+    AtUnOp    = 6
+    AtIf      = 7
+}
+
+impl AdtTermKind {
+    pure fn is_compound(self) bool {
+        match self {
+            AtCtor | AtFnCall | AtBinOp | AtUnOp | AtIf => true
+            AtVar | AtIntLit | AtBoolLit => false
+        }
+    }
+}
+
+pub record AdtTermNode {
+    pub kind     AdtTermKind
+    pub name     Text
+    pub ty_name  Text
+    pub int_val  int
+    pub bool_val bool
+    pub bin_op   syntax.BinOpKind
+    pub un_op    syntax.UnOpKind
+    pub args     List[AdtTermId]
+}
+
+impl AdtTermNode {
+    pure fn dummy() AdtTermNode {
+        AdtTermNode {
+            kind = AdtTermKind.AtVar
+            name = "$err"
+            ty_name = ""
+            int_val = 0
+            bool_val = false
+            bin_op = syntax.BinOpKind.BinNone
+            un_op = syntax.UnOpKind.UnNeg
+            args = []
+        }
+    }
+}
+
+pub record AdtTermArena {
+    pub nodes      List[AdtTermNode]
+    pub overflowed bool
+    pub next_fresh int
+}
+
+pure fn adt_term_ids_eq(a List[AdtTermId], b List[AdtTermId]) bool {
+    if a.len() != b.len() {
+        return false
+    }
+    var i = 0
+    while i < a.len() && i < b.len() {
+        if a[i].raw() != b[i].raw() {
+            return false
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+impl AdtTermArena {
+    pure fn new() AdtTermArena {
+        AdtTermArena {
+            nodes = []
+            overflowed = false
+            next_fresh = 0
+        }
+    }
+
+    pure fn clone_arena(self) AdtTermArena {
+        var ns List[AdtTermNode] = []
+        var i = 0
+        while i < self.nodes.len() {
+            ns.push(self.nodes[i])
+            i = v_inc(i)
+        }
+        AdtTermArena {
+            nodes = ns
+            overflowed = self.overflowed
+            next_fresh = self.next_fresh
+        }
+    }
+
+    pure fn get(self, tid AdtTermId) AdtTermNode {
+        let idx = tid.raw()
+        if idx >= 0 && idx < self.nodes.len() {
+            return self.nodes[idx]
+        }
+        AdtTermNode.dummy()
+    }
+
+    pure fn intern_node(inout self, nd AdtTermNode) AdtTermId {
+        var i = 0
+        while i < self.nodes.len() {
+            let ex = self.nodes[i]
+            if ex.kind.tag() == nd.kind.tag()
+                && ex.name == nd.name
+                && ex.int_val == nd.int_val
+                && ex.bool_val == nd.bool_val
+                && ex.bin_op.tag() == nd.bin_op.tag()
+                && ex.un_op.tag() == nd.un_op.tag()
+                && adt_term_ids_eq(ex.args, nd.args) {
+                return AdtTermId.from(i)
+            }
+            i = v_inc(i)
+        }
+        if self.nodes.len() >= ADT_MAX_TERMS {
+            self.overflowed = true
+            return AdtTermId.from(0)
+        }
+        let id = AdtTermId.from(self.nodes.len())
+        self.nodes.push(nd)
+        id
+    }
+
+    pure fn intern_var(inout self, name Text, ty_name Text) AdtTermId {
+        self.intern_node(AdtTermNode {
+                kind = AdtTermKind.AtVar
+                name = name
+                ty_name = ty_name
+                int_val = 0
+                bool_val = false
+                bin_op = syntax.BinOpKind.BinNone
+                un_op = syntax.UnOpKind.UnNeg
+                args = []
+        })
+    }
+
+    pure fn intern_fresh_var(inout self, prefix Text, ty_name Text) AdtTermId {
+        let fid = self.next_fresh
+        self.next_fresh = v_inc(self.next_fresh)
+        let nm = prefix ++ "$" ++ text.from_int(fid)
+        self.intern_var(nm, ty_name)
+    }
+
+    pure fn intern_int(inout self, v int) AdtTermId {
+        self.intern_node(AdtTermNode {
+                kind = AdtTermKind.AtIntLit
+                name = ""
+                ty_name = "Int"
+                int_val = v
+                bool_val = false
+                bin_op = syntax.BinOpKind.BinNone
+                un_op = syntax.UnOpKind.UnNeg
+                args = []
+        })
+    }
+
+    pure fn intern_bool(inout self, b bool) AdtTermId {
+        self.intern_node(AdtTermNode {
+                kind = AdtTermKind.AtBoolLit
+                name = ""
+                ty_name = "Bool"
+                int_val = 0
+                bool_val = b
+                bin_op = syntax.BinOpKind.BinNone
+                un_op = syntax.UnOpKind.UnNeg
+                args = []
+        })
+    }
+
+    pure fn intern_ctor(inout self, full_name Text, enum_name Text, args List[AdtTermId]) AdtTermId {
+        self.intern_node(AdtTermNode {
+                kind = AdtTermKind.AtCtor
+                name = full_name
+                ty_name = enum_name
+                int_val = 0
+                bool_val = false
+                bin_op = syntax.BinOpKind.BinNone
+                un_op = syntax.UnOpKind.UnNeg
+                args = args
+        })
+    }
+
+    pure fn intern_call(inout self, fn_qname Text, ret_ty Text, args List[AdtTermId]) AdtTermId {
+        self.intern_node(AdtTermNode {
+                kind = AdtTermKind.AtFnCall
+                name = fn_qname
+                ty_name = ret_ty
+                int_val = 0
+                bool_val = false
+                bin_op = syntax.BinOpKind.BinNone
+                un_op = syntax.UnOpKind.UnNeg
+                args = args
+        })
+    }
+
+    pure fn intern_binop(
+        inout self,
+        op syntax.BinOpKind,
+        ty_name Text,
+        lhs AdtTermId,
+        rhs AdtTermId
+    ) AdtTermId {
+        self.intern_node(AdtTermNode {
+                kind = AdtTermKind.AtBinOp
+                name = ""
+                ty_name = ty_name
+                int_val = 0
+                bool_val = false
+                bin_op = op
+                un_op = syntax.UnOpKind.UnNeg
+                args = [lhs, rhs]
+        })
+    }
+
+    pure fn intern_unop(inout self, op syntax.UnOpKind, ty_name Text, arg AdtTermId) AdtTermId {
+        self.intern_node(AdtTermNode {
+                kind = AdtTermKind.AtUnOp
+                name = ""
+                ty_name = ty_name
+                int_val = 0
+                bool_val = false
+                bin_op = syntax.BinOpKind.BinNone
+                un_op = op
+                args = [arg]
+        })
+    }
+
+    pure fn intern_if(
+        inout self,
+        ty_name Text,
+        cond AdtTermId,
+        t_br AdtTermId,
+        e_br AdtTermId
+    ) AdtTermId {
+        self.intern_node(AdtTermNode {
+                kind = AdtTermKind.AtIf
+                name = ""
+                ty_name = ty_name
+                int_val = 0
+                bool_val = false
+                bin_op = syntax.BinOpKind.BinNone
+                un_op = syntax.UnOpKind.UnNeg
+                args = [cond, t_br, e_br]
+        })
+    }
+}
+
+// ============================================================================
+// 2. Inductive User-Defined `enum` Registry (`AdtEnumTable`)
+// ============================================================================
+
+record AdtVariantSpec {
+    enum_name     Text
+    name          Text
+    full_name     Text
+    field_names   List[Text]
+    field_tys     List[Text]
+    rec_positions List[int]
+}
+
+record AdtEnumSpec {
+    name         Text
+    variants     List[AdtVariantSpec]
+    has_base     bool
+    has_rec      bool
+    is_inductive bool
+    eq_reflexive bool
+}
+
+record AdtEnumTable {
+    enums List[AdtEnumSpec]
+}
+
+pure fn adt_canonical_ty_name(arena syntax.AstArena, tid syntax.TypeId) Text {
+    if !tid.is_some() {
+        return ""
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= arena.types.len() {
+        return ""
+    }
+    let tn = arena.types[idx]
+    if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() {
+        return ""
+    }
+    if tn.name.is_empty() {
+        return ""
+    }
+    canonical_prim_type_name(tn.name)
+}
+
+pure fn adt_is_discrete_prim_ty(tn Text) bool {
+    tn.match(
+        "Unit" | "Bool" | "Int" | "Int8" | "Int16" | "Int32" | "Int64"
+            | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "ISize" | "USize"
+            | "Char" | "Text" | "Bytes"
+    )
+}
+
+pure fn adt_is_float_ty_name(tn Text) bool {
+    let c = canonical_prim_type_name(tn)
+    c.match("Float" | "Float32" | "Float64" | "Float16" | "BFloat16")
+}
+
+pure fn adt_is_int_ty_name(tn Text) bool {
+    let c = canonical_prim_type_name(tn)
+    c.match(
+        "Int" | "Int8" | "Int16" | "Int32" | "Int64"
+            | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "ISize" | "USize" | "Char"
+    )
+}
+
+impl AdtEnumSpec {
+    pure fn find_variant_by_pat(self, pat_name Text) Option[AdtVariantSpec] {
+        var i = 0
+        while i < self.variants.len() {
+            let v = self.variants[i]
+            if pat_name == v.full_name || pat_name == v.name || pat_name == "." ++ v.name {
+                return Some(v)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn find_variant_idx(self, full_or_short Text) int {
+        var i = 0
+        while i < self.variants.len() {
+            let v = self.variants[i]
+            if full_or_short == v.full_name || full_or_short == v.name || full_or_short == "." ++ v.name {
+                return i
+            }
+            i = v_inc(i)
+        }
+        -1
+    }
+}
+
+impl AdtEnumTable {
+    pure fn new() AdtEnumTable {
+        AdtEnumTable { enums = [] }
+    }
+
+    pure fn find_enum(self, name Text) Option[AdtEnumSpec] {
+        var i = 0
+        while i < self.enums.len() {
+            if self.enums[i].name == name {
+                return Some(self.enums[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn find_ctor_qualified(self, enum_name Text, var_name Text) Option[AdtVariantSpec] {
+        match self.find_enum(enum_name) {
+            Some(es) => es.find_variant_by_pat(var_name)
+            None => None
+        }
+    }
+
+    /// Resolves an unqualified variant name (e.g. `Zero`, `Nil`, `Cons`) iff it uniquely matches
+    /// exactly one enum variant in the table (fail-closed on ambiguity!).
+    pure fn find_unique_ctor(self, short_name Text) Option[AdtVariantSpec] {
+        var hit_enum = -1
+        var hit_var = -1
+        var hits = 0
+        var ei = 0
+        while ei < self.enums.len() {
+            let es = self.enums[ei]
+            var vi = 0
+            while vi < es.variants.len() {
+                if es.variants[vi].name == short_name || es.variants[vi].full_name == short_name {
+                    hit_enum = ei
+                    hit_var = vi
+                    hits = v_inc(hits)
+                }
+                vi = v_inc(vi)
+            }
+            ei = v_inc(ei)
+        }
+        if hits == 1 && hit_enum >= 0 && hit_enum < self.enums.len()
+            && hit_var >= 0 && hit_var < self.enums[hit_enum].variants.len() {
+            return Some(self.enums[hit_enum].variants[hit_var])
+        }
+        None
+    }
+
+    pure fn from_arena(arena syntax.AstArena) AdtEnumTable {
+        var enums List[AdtEnumSpec] = []
+        var di = 0
+        while di < arena.decls.len() {
+            let d = arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkEnum.tag()
+                && d.type_params.len() == 0
+                && d.variants.len() > 0 {
+                var vars List[AdtVariantSpec] = []
+                var has_base = false
+                var has_rec = false
+                var valid_enum = true
+                var vi = 0
+                while vi < d.variants.len() {
+                    let v = d.variants[vi]
+                    if v.comptime_expr.is_some() {
+                        valid_enum = false
+                        break
+                    }
+                    var fnames List[Text] = []
+                    var ftys List[Text] = []
+                    var rpos List[int] = []
+                    if v.fields.len() > 0 {
+                        var fi = 0
+                        while fi < v.fields.len() {
+                            let f = v.fields[fi]
+                            let ftn = adt_canonical_ty_name(arena, f.ty)
+                            if ftn.is_empty() {
+                                valid_enum = false
+                                break
+                            }
+                            if ftn == d.name {
+                                rpos.push(fi)
+                            }
+                            fnames.push(f.name)
+                            ftys.push(ftn)
+                            fi = v_inc(fi)
+                        }
+                    } else {
+                        var pi = 0
+                        while pi < v.payload.len() {
+                            let ptn = adt_canonical_ty_name(arena, v.payload[pi])
+                            if ptn.is_empty() {
+                                valid_enum = false
+                                break
+                            }
+                            if ptn == d.name {
+                                rpos.push(pi)
+                            }
+                            let pnm = if pi < v.payload_names.len() { v.payload_names[pi] } else { "" }
+                            fnames.push(pnm)
+                            ftys.push(ptn)
+                            pi = v_inc(pi)
+                        }
+                    }
+                    if !valid_enum {
+                        break
+                    }
+                    if rpos.len() == 0 {
+                        has_base = true
+                    } else {
+                        has_rec = true
+                    }
+                    vars.push(AdtVariantSpec {
+                            enum_name = d.name
+                            name = v.name
+                            full_name = d.name ++ "." ++ v.name
+                            field_names = fnames
+                            field_tys = ftys
+                            rec_positions = rpos
+                    })
+                    vi = v_inc(vi)
+                }
+                if valid_enum && vars.len() > 0 {
+                    enums.push(AdtEnumSpec {
+                            name = d.name
+                            variants = vars
+                            has_base = has_base
+                            has_rec = has_rec
+                            is_inductive = has_base && has_rec
+                            eq_reflexive = true
+                    })
+                }
+            }
+            di = v_inc(di)
+        }
+        // Propagate D-80 discrete reflexivity (`eq_reflexive`) conservatively over all enums.
+        var round = 0
+        while round < 16 {
+            var changed = false
+            var ei = 0
+            while ei < enums.len() {
+                if enums[ei].eq_reflexive {
+                    var ok_refl = true
+                    var vi = 0
+                    while vi < enums[ei].variants.len() {
+                        let v = enums[ei].variants[vi]
+                        var fi = 0
+                        while fi < v.field_tys.len() {
+                            let fty = v.field_tys[fi]
+                            if fty != enums[ei].name && !adt_is_discrete_prim_ty(fty) {
+                                var found_refl_enum = false
+                                var ej = 0
+                                while ej < enums.len() {
+                                    if enums[ej].name == fty {
+                                        found_refl_enum = enums[ej].eq_reflexive
+                                        break
+                                    }
+                                    ej = v_inc(ej)
+                                }
+                                if !found_refl_enum {
+                                    ok_refl = false
+                                    break
+                                }
+                            }
+                            fi = v_inc(fi)
+                        }
+                        if !ok_refl {
+                            break
+                        }
+                        vi = v_inc(vi)
+                    }
+                    if !ok_refl {
+                        enums[ei].eq_reflexive = false
+                        changed = true
+                    }
+                }
+                ei = v_inc(ei)
+            }
+            if !changed {
+                break
+            }
+            round = v_inc(round)
+        }
+        AdtEnumTable { enums = enums }
+    }
+}
+
+// ============================================================================
+// 3. Pattern Extraction, Exhaustiveness & Strict Subterm Decrease Guards
+// ============================================================================
+
+record AdtPatBind {
+    var_name       Text
+    ty_name        Text
+    is_rec_subterm bool
+    field_idx      int
+}
+
+record AdtPatMatch {
+    matched     bool
+    is_catchall bool
+    catch_var   Text
+    binds       List[AdtPatBind]
+}
+
+impl AdtPatMatch {
+    pure fn miss() AdtPatMatch {
+        AdtPatMatch { matched = false, is_catchall = false, catch_var = "", binds = [] }
+    }
+}
+
+pure fn adt_var_is_rec_pos(v AdtVariantSpec, idx int) bool {
+    list_has_int(v.rec_positions, idx)
+}
+
+/// Checks if a sub-pattern is irrefutable (`_` or bare non-constructor identifier).
+/// Rejects nested variant/literal patterns so partial nested matches NEVER pass exhaustiveness!
+pure fn adt_subpat_bind_name(arena syntax.AstArena, pid syntax.PatId, enums AdtEnumTable) Option[Text] {
+    if !pid.is_some() {
+        return None
+    }
+    let pn = match arena_get_pat(arena, pid) {
+        Some(p) => p
+        None => { return None }
+    }
+    match pn.kind {
+        syntax.PatKind.PatWild => Some("_")
+        syntax.PatKind.PatIdent => {
+            if pn.name.is_empty() || enums.find_unique_ctor(pn.name).is_some() {
+                None
+            } else {
+                Some(pn.name)
+            }
+        }
+        syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr | syntax.PatKind.PatRange
+            | syntax.PatKind.PatTuple | syntax.PatKind.PatVariant | syntax.PatKind.PatRecord
+            | syntax.PatKind.PatOr | syntax.PatKind.PatBind | syntax.PatKind.PatUnquote => None
+    }
+}
+
+/// Matches an AST `PatId` against a concrete variant `v` of `enum_spec`.
+/// Fail-closed on nested refutable patterns, mismatched arities, or unsupported pattern kinds.
+pure fn adt_match_pat_for_variant(
+    arena syntax.AstArena,
+    pid syntax.PatId,
+    enum_spec AdtEnumSpec,
+    v AdtVariantSpec,
+    enums AdtEnumTable
+) AdtPatMatch {
+    if !pid.is_some() {
+        return AdtPatMatch.miss()
+    }
+    let pn = match arena_get_pat(arena, pid) {
+        Some(p) => p
+        None => { return AdtPatMatch.miss() }
+    }
+    match pn.kind {
+        syntax.PatKind.PatWild => AdtPatMatch {
+            matched = true
+            is_catchall = true
+            catch_var = ""
+            binds = []
+        }
+        syntax.PatKind.PatIdent => {
+            if pn.name == v.full_name || pn.name == v.name || pn.name == "." ++ v.name {
+                if v.field_tys.len() == 0 {
+                    return AdtPatMatch { matched = true, is_catchall = false, catch_var = "", binds = [] }
+                }
+                return AdtPatMatch.miss()
+            }
+            if enum_spec.find_variant_by_pat(pn.name).is_some() {
+                return AdtPatMatch.miss()
+            }
+            if pn.name.is_empty() || syntax.is_upper_ident(pn.name) {
+                return AdtPatMatch.miss()
+            }
+            AdtPatMatch {
+                matched = true
+                is_catchall = true
+                catch_var = pn.name
+                binds = []
+            }
+        }
+        syntax.PatKind.PatVariant => {
+            if pn.name != v.full_name && pn.name != v.name && pn.name != "." ++ v.name {
+                return AdtPatMatch.miss()
+            }
+            if pn.sub_pats.len() != v.field_tys.len() {
+                return AdtPatMatch.miss()
+            }
+            var binds List[AdtPatBind] = []
+            var si = 0
+            while si < pn.sub_pats.len() && si < v.field_tys.len() {
+                let bname = match adt_subpat_bind_name(arena, pn.sub_pats[si], enums) {
+                    Some(nm) => nm
+                    None => { return AdtPatMatch.miss() }
+                }
+                let is_rec = bname != "_" && adt_var_is_rec_pos(v, si)
+                binds.push(AdtPatBind {
+                        var_name = bname
+                        ty_name = v.field_tys[si]
+                        is_rec_subterm = is_rec
+                        field_idx = si
+                })
+                si = v_inc(si)
+            }
+            AdtPatMatch { matched = true, is_catchall = false, catch_var = "", binds = binds }
+        }
+        syntax.PatKind.PatRecord => {
+            if pn.name != v.full_name && pn.name != v.name && pn.name != "." ++ v.name {
+                return AdtPatMatch.miss()
+            }
+            var matched_fields = List.filled(v.field_tys.len(), false)
+            var binds List[AdtPatBind] = []
+            var si = 0
+            while si < pn.sub_pats.len() {
+                let sp = match arena_get_pat(arena, pn.sub_pats[si]) {
+                    Some(p) => p
+                    None => { return AdtPatMatch.miss() }
+                }
+                var fname = ""
+                var bname = ""
+                if sp.kind.tag() == syntax.PatKind.PatIdent.tag() {
+                    fname = sp.name
+                    bname = sp.name
+                } else if sp.kind.tag() == syntax.PatKind.PatBind.tag() && sp.sub_pats.len() == 1 {
+                    fname = sp.name
+                    bname = match adt_subpat_bind_name(arena, sp.sub_pats[0], enums) {
+                        Some(nm) => nm
+                        None => { return AdtPatMatch.miss() }
+                    }
+                } else {
+                    return AdtPatMatch.miss()
+                }
+                var fidx = -1
+                var fi = 0
+                while fi < v.field_names.len() {
+                    if v.field_names[fi] == fname {
+                        fidx = fi
+                        break
+                    }
+                    fi = v_inc(fi)
+                }
+                if fidx < 0 || fidx >= v.field_tys.len() || fidx >= matched_fields.len() {
+                    return AdtPatMatch.miss()
+                }
+                matched_fields[fidx] = true
+                let is_rec = bname != "_" && adt_var_is_rec_pos(v, fidx)
+                binds.push(AdtPatBind {
+                        var_name = bname
+                        ty_name = v.field_tys[fidx]
+                        is_rec_subterm = is_rec
+                        field_idx = fidx
+                })
+                si = v_inc(si)
+            }
+            if !pn.incl {
+                var fi = 0
+                while fi < matched_fields.len() {
+                    if !matched_fields[fi] {
+                        return AdtPatMatch.miss()
+                    }
+                    fi = v_inc(fi)
+                }
+            }
+            AdtPatMatch { matched = true, is_catchall = false, catch_var = "", binds = binds }
+        }
+        syntax.PatKind.PatInt | syntax.PatKind.PatBool | syntax.PatKind.PatStr | syntax.PatKind.PatRange
+            | syntax.PatKind.PatTuple | syntax.PatKind.PatOr | syntax.PatKind.PatBind
+            | syntax.PatKind.PatUnquote => AdtPatMatch.miss()
+    }
+}
+
+/// Checks if a `match` expression exhaustively covers every variant of `enum_spec` with zero guards.
+pure fn adt_match_is_exhaustive(
+    arena syntax.AstArena,
+    arms List[syntax.MatchArmNode],
+    enum_spec AdtEnumSpec,
+    enums AdtEnumTable
+) bool {
+    if arms.len() == 0 || enum_spec.variants.len() == 0 {
+        return false
+    }
+    var ai = 0
+    while ai < arms.len() {
+        if arms[ai].guard.is_some() {
+            return false
+        }
+        ai = v_inc(ai)
+    }
+    var vi = 0
+    while vi < enum_spec.variants.len() {
+        let v = enum_spec.variants[vi]
+        var covered = false
+        var aj = 0
+        while aj < arms.len() {
+            if adt_match_pat_for_variant(arena, arms[aj].pat, enum_spec, v, enums).matched {
+                covered = true
+                break
+            }
+            aj = v_inc(aj)
+        }
+        if !covered {
+            return false
+        }
+        vi = v_inc(vi)
+    }
+    true
+}
+
+/// Finds the first arm index and pattern match for variant `v` of `enum_spec`.
+pure fn adt_find_first_arm_for_variant(
+    arena syntax.AstArena,
+    arms List[syntax.MatchArmNode],
+    enum_spec AdtEnumSpec,
+    v AdtVariantSpec,
+    enums AdtEnumTable
+) Option[(int, AdtPatMatch)] {
+    var ai = 0
+    while ai < arms.len() {
+        if arms[ai].guard.is_some() {
+            return None
+        }
+        let pm = adt_match_pat_for_variant(arena, arms[ai].pat, enum_spec, v, enums)
+        if pm.matched {
+            return Some((ai, pm))
+        }
+        ai = v_inc(ai)
+    }
+    None
+}

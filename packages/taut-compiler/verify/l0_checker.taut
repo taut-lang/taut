@@ -999,19 +999,7 @@ impl L0Verifier {
             self.check_return_float_ag(arena, d.name, eff_tail_eid, ens_env, types, d.span)
             var ei = 0
             while ei < ens_clauses.len() {
-                let ecid = ens_clauses[ei]
-                self.check_ensures_clause(
-                    arena,
-                    ecid,
-                    d.name,
-                    d.body,
-                    ens_env,
-                    eff_tail_eid,
-                    res_iv,
-                    true,
-                    types,
-                    d.span
-                )
+                self.check_ensures_with_adt_ind(arena, d, ens_clauses[ei], ens_env, eff_tail_eid, res_iv, types)
                 ei = v_inc(ei)
             }
             self.in_ghost = prev_ghost_ens
