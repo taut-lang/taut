@@ -123,7 +123,7 @@ pure fn tpkg_is_kbc_precompile_std_pkg(mod_key Text) bool {
 }
 
 pure fn tpkg_is_verified_std_pkg(mod_key Text) bool {
-    mod_key == "std.math.bigint"
+    mod_key == "std.math.bigint" || mod_key == "std.regex"
 }
 
 pure fn tpkg_mod_slug(mod_key Text) Text {
@@ -139,6 +139,9 @@ pure fn tpkg_normalize_std_import_key(raw_key Text) Text {
     }
     if raw_key == "std.math.bigint" || raw_key.starts_with("std.math.bigint.") {
         return "std.math.bigint"
+    }
+    if raw_key == "std.regex" || raw_key.starts_with("std.regex.") {
+        return "std.regex"
     }
     raw_key
 }

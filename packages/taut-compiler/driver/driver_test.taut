@@ -3051,3 +3051,205 @@ fn test_windows_pal_shim_cc_target_and_stack_flags_ftdd() {
         Err(_) => { assert false }
     }
 }
+
+@test
+fn test_wave4_gantry_unblockers_d26_subpkg_selective_regex_and_dir_ffi_cov_ftdd() {
+    let tmp = match make_unique_temp_dir("tautc_w4_unblockers") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+
+    // 1. Blocker 1: D-26 subpackage single-file bundling (`runtime/exports.taut` under enclosing `taut.toml`,
+    //    no `runtime/taut.toml`, only `std.*` imports, calling sibling `runtime/helper.taut`)
+    let pkg = loader.PathUtil.join(tmp, "proj")
+    let rt_dir = loader.PathUtil.join(pkg, "runtime")
+    assert fs.mkdir_all(rt_dir)
+    assert fs.write(loader.PathUtil.join(pkg, "taut.toml"), "[package]\nname = \"proj\"\nversion = \"0.1.0\"\n").is_ok()
+    assert fs.write(
+        loader.PathUtil.join(rt_dir, "helper.taut"),
+        "pub pure fn rt_helper_add(a int, b int) int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result == a + b\n{\n    a + b\n}\n"
+    ).is_ok()
+    let rt_exp = loader.PathUtil.join(rt_dir, "exports.taut")
+    assert fs.write(
+        rt_exp,
+        "import std.ffi\n\n@ffi.export(\"proj_add\")\npub fn proj_add(a int, b int) int\n    requires a >= 0 && a <= 100 && b >= 0 && b <= 100\n    ensures result == a + b\n{\n    rt_helper_add(a, b)\n}\n"
+    ).is_ok()
+    match CompilerPipeline.bundle_entry_path(rt_exp, "", false) {
+        Ok(bp) => {
+            assert bp.files_bundled == 2
+            assert bp.source.contains("rt_helper_add") && bp.source.contains("proj_add")
+        }
+        Err(_) => { assert false }
+    }
+
+    // 2. Blocker 3: Bundled package hoisting `import std.core.{Display}` preserves selective form!
+    let sel_pkg = loader.PathUtil.join(tmp, "sel_pkg")
+    assert fs.mkdir_all(sel_pkg)
+    assert fs.write(loader.PathUtil.join(sel_pkg, "taut.toml"), "[package]\nname = \"sel_pkg\"\nversion = \"0.1.0\"\n").is_ok()
+    assert fs.write(
+        loader.PathUtil.join(sel_pkg, "main.taut"),
+        "import std.core.{Display}\npub fn main() int { let core = 7; core - 7 }\n"
+    ).is_ok()
+    match CompilerPipeline.bundle_package_dir(sel_pkg, "", false) {
+        Ok(bp) => {
+            assert bp.source.contains("import std.core.{Display}")
+            assert !bp.source.contains("import std.core\n")
+            assert mir.AstLowerer.lower_source("sel_pkg_mir", bp.source).is_ok()
+        }
+        Err(_) => { assert false }
+    }
+
+    // 3. Blocker 4: `import std.regex` inlined & lowered cleanly through `bundle_entry_path`!
+    let rx_file = loader.PathUtil.join(tmp, "rx_demo.taut")
+    assert fs.write(
+        rx_file,
+        "import std.regex\npub fn main() int {\n    let re = match regex.regex_compile(\"^foo[0-9]+$\") {\n        Ok(r) => r\n        Err(_) => { return 1 }\n    }\n    if regex.regex_is_match(re, \"foo42\") { 0 } else { 2 }\n}\n"
+    ).is_ok()
+    match CompilerPipeline.bundle_entry_path(rx_file, "std", false) {
+        Ok(bp) => {
+            assert bp.source.contains("fn regex_compile")
+            assert mir.AstLowerer.lower_source("rx_demo", bp.source).is_ok()
+        }
+        Err(_) => { assert false }
+    }
+
+    // 4. Blocker 5: `taut check <dir>` allows `unsafe_or_extern`-only FFI gaps by default (stamping PartialCoverage),
+    //    while `--require-full-coverage`, `--strict-coverage`, AND any safe `MissingEnsures` gap STILL fail closed!
+    let ffi_dir = loader.PathUtil.join(tmp, "ffi_only_dir")
+    assert fs.mkdir_all(ffi_dir)
+    assert fs.write(
+        loader.PathUtil.join(ffi_dir, "ffi_rt.taut"),
+        "extern \"C\" fn c_noop(x int) int\npub pure fn safe_id(x int) int\n    ensures result == x\n{\n    x\n}\n"
+    ).is_ok()
+    var def_opts = CompileOptions.default()
+    def_opts.no_cache = true
+    let dir_ok = VerifyFineCache.check_workspace_or_package_with_policy_and_profile(ffi_dir, def_opts)
+    assert dir_ok.summary.ok
+    assert dir_ok.summary.json_body.contains("\"PartialCoverage\"")
+    assert dir_ok.summary.json_body.contains("\"full_coverage_certified\":false")
+
+    var strict_opts = def_opts
+    strict_opts.strict_coverage = true
+    assert !VerifyFineCache.check_workspace_or_package_with_policy_and_profile(ffi_dir, strict_opts).summary.ok
+
+    var explicit_full = def_opts
+    explicit_full.explicit_require_full_coverage = true
+    assert !VerifyFineCache.check_workspace_or_package_with_policy_and_profile(ffi_dir, explicit_full).summary.ok
+
+    // Negative control: adding a safe `MissingEnsures` gap MUST STILL fail closed!
+    let mixed_dir = loader.PathUtil.join(tmp, "mixed_gap_dir")
+    assert fs.mkdir_all(mixed_dir)
+    assert fs.write(
+        loader.PathUtil.join(mixed_dir, "mixed.taut"),
+        "extern \"C\" fn c_noop(x int) int\npub fn unspec_safe(x int) int { x + 1 }\n"
+    ).is_ok()
+    assert !VerifyFineCache.check_workspace_or_package_with_policy_and_profile(mixed_dir, def_opts).summary.ok
+
+    remove_temp_dir_best_effort(tmp)
+}
+
+@test
+fn test_wave4_fstr_const_collision_and_workspace_d26_exclusion_ftdd() {
+    let tmp = match make_unique_temp_dir("tautc_w4_fstr_d26") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+
+    // 1. Colliding `pub const CORO_MAX_FRAME_BYTES` in two subpackages referenced BOTH bare AND
+    //    inside `{...}` f-string interpolations must alpha-rename consistently (no undefined ident)!
+    let col_pkg = loader.PathUtil.join(tmp, "col_pkg")
+    let mod_a = loader.PathUtil.join(col_pkg, "alpha")
+    let mod_b = loader.PathUtil.join(col_pkg, "beta")
+    assert fs.mkdir_all(mod_a)
+    assert fs.mkdir_all(mod_b)
+    assert fs.write(
+        loader.PathUtil.join(col_pkg, "taut.toml"),
+        "[package]\nname = \"col_pkg\"\nversion = \"0.1.0\"\n"
+    ).is_ok()
+    assert fs.write(
+        loader.PathUtil.join(mod_a, "a.taut"),
+        "extern \"C\" fn getpid() i32\npub const CORO_MAX_FRAME_BYTES int = 65536\npub fn alpha_lim() int { if unsafe { getpid() } >= 0i32 { CORO_MAX_FRAME_BYTES } else { 0 } }\n"
+    ).is_ok()
+    assert fs.write(
+        loader.PathUtil.join(mod_b, "b.taut"),
+        "extern \"C\" fn getpid() i32\npub const CORO_MAX_FRAME_BYTES int = 1000000000\npub fn beta_msg(sz int) Text {\n    let _p = unsafe { getpid() }\n    if sz > CORO_MAX_FRAME_BYTES { f\"overflow {CORO_MAX_FRAME_BYTES}B\" } else { f\"ok {CORO_MAX_FRAME_BYTES}B\" }\n}\n"
+    ).is_ok()
+    assert fs.write(
+        loader.PathUtil.join(col_pkg, "main.taut"),
+        "import col_pkg.alpha\nimport col_pkg.beta\npub fn main() int {\n    let m = col_pkg.beta.beta_msg(1)\n    if col_pkg.alpha.alpha_lim() == 65536 && beta.beta_msg(1).contains(\"1000000000\") && m.contains(\"1000000000\") { 0 } else { 1 }\n}\n"
+    ).is_ok()
+    match CompilerPipeline.bundle_package_dir(col_pkg, "", false) {
+        Ok(bp) => {
+            assert bp.source.contains("M__col_pkg_beta__CORO_MAX_FRAME_BYTES")
+            assert bp.source.contains("overflow {M__col_pkg_beta__CORO_MAX_FRAME_BYTES}B")
+            assert !bp.source.contains("__getpid")
+            match mir.AstLowerer.lower_source("col_pkg_mir", bp.source) {
+                Ok(mm) => {
+                    var pid_cnt = 0
+                    var fi = 0
+                    while fi < mm.funcs.len() {
+                        if mm.funcs[fi].name == "getpid" { pid_cnt += 1 }
+                        fi += 1
+                    }
+                    assert pid_cnt == 1
+                }
+                Err(_) => { assert false }
+            }
+        }
+        Err(_) => { assert false }
+    }
+
+    // 2. Negative control: sibling files inside `benchmarks/sub/` under a `[workspace]` manifest
+    //    MUST NOT trigger D-26 single-file sibling bundling!
+    let ws_root = loader.PathUtil.join(tmp, "ws_root")
+    let ws_bench = loader.PathUtil.join(loader.PathUtil.join(ws_root, "benchmarks"), "svcomp")
+    assert fs.mkdir_all(ws_bench)
+    assert fs.write(
+        loader.PathUtil.join(ws_root, "taut.toml"),
+        "[workspace]\nmembers = [\"pkg_m\"]\n"
+    ).is_ok()
+    let ws_a = loader.PathUtil.join(ws_bench, "a.taut")
+    assert fs.write(ws_a, "pub fn bench_a() int { 1 }\n").is_ok()
+    assert fs.write(loader.PathUtil.join(ws_bench, "b.taut"), "pub fn bench_b_bad() int { 2 }\n").is_ok()
+    match CompilerPipeline.bundle_entry_path(ws_a, "", false) {
+        Ok(bp) => {
+            assert bp.files_bundled == 1
+            assert !bp.source.contains("bench_b_bad")
+        }
+        Err(_) => { assert false }
+    }
+
+    // 3. Negative control: nested `benchmarks/sub/`, `tests/sub/`, and `fixtures/sub/` under a
+    //    `[package]` manifest MUST NOT bundle siblings, while `runtime/` STILL bundles siblings!
+    let pkg_root = loader.PathUtil.join(tmp, "pkg_root")
+    assert fs.mkdir_all(pkg_root)
+    assert fs.write(
+        loader.PathUtil.join(pkg_root, "taut.toml"),
+        "[package]\nname = \"pkg_root\"\nversion = \"0.1.0\"\n"
+    ).is_ok()
+    let excl_dirs = ["benchmarks/sub", "tests/sub", "fixtures/sub"]
+    var ei = 0
+    while ei < excl_dirs.len() {
+        let sub = loader.PathUtil.join(pkg_root, excl_dirs[ei])
+        assert fs.mkdir_all(sub)
+        let fa = loader.PathUtil.join(sub, "a.taut")
+        assert fs.write(fa, "pub fn only_a() int { 1 }\n").is_ok()
+        assert fs.write(loader.PathUtil.join(sub, "b.taut"), "pub fn sibling_b_leak() int { 2 }\n").is_ok()
+        match CompilerPipeline.bundle_entry_path(fa, "", false) {
+            Ok(bp) => {
+                assert bp.files_bundled == 1
+                assert !bp.source.contains("sibling_b_leak")
+            }
+            Err(_) => { assert false }
+        }
+        ei = ei + 1
+    }
+
+    remove_temp_dir_best_effort(tmp)
+}

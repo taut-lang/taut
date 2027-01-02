@@ -271,6 +271,7 @@ impl VerifyFineCache {
         var total_cr = 0
         var total_cu = 0
         var all_ok = true
+        var any_partial = false
         var all_msgs List[Text] = []
         let wb = text.TextBuilder.new()
         var has_warn = false
@@ -306,6 +307,9 @@ impl VerifyFineCache {
             total_cp = d_add(total_cp, msum.clauses_proved.raw())
             total_cr = d_add(total_cr, msum.clauses_refuted.raw())
             total_cu = d_add(total_cu, msum.clauses_unsupported.raw())
+            if msum.json_body.contains("\"PartialCoverage\"") {
+                any_partial = true
+            }
             if !msum.ok {
                 all_ok = false
                 var di = 0
@@ -316,10 +320,16 @@ impl VerifyFineCache {
             }
             mi = d_inc(mi)
         }
+        let out_cov_mode = if any_partial && eff_policy == CoveragePolicy.FullRequired {
+            "PartialCoverage"
+        } else {
+            eff_policy.receipt_mode_label()
+        }
+        let out_full_cert = all_ok && eff_policy == CoveragePolicy.FullRequired && !any_partial
         let jb = json.JsonValue.object()
         .set("ok", json.JBool(all_ok && all_msgs.len() == 0 && total_cr == 0 && total_cu == 0))
-        .set("coverage_mode", json.JStr(eff_policy.receipt_mode_label()))
-        .set("full_coverage_certified", json.JBool(all_ok && eff_policy == CoveragePolicy.FullRequired))
+        .set("coverage_mode", json.JStr(out_cov_mode))
+        .set("full_coverage_certified", json.JBool(out_full_cert))
         .set("files_checked", json.JInt(total_files))
         .set("modules", json.JInt(total_mods))
         .set("clauses_proved", json.JInt(total_cp))

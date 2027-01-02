@@ -780,6 +780,7 @@ impl AstLowerer {
                 li.imm_int = lens[ki]
                 lf.push_inst(hit_bb, li)
 
+                self.ensure_span_record_registered()
                 let sp_v = lf.alloc_val()
                 var ri = MirInst.make(sp_v, MirOpKind.OpAllocRecord, span_ty)
                 ri.imm_str = "__taut_builtin_span"
@@ -948,6 +949,9 @@ impl AstLowerer {
                             elem_name = AstLowerer.mir_type_key(lty)
                             err_name = ""
                         }
+                        if lty.kind.tag() == MirTypeKind.MtRecord.tag() {
+                            return Ok(Some(self.emit_ptr_of_record_local(lid, lty, tname, pty)))
+                        }
                         let dst = self.fresh_val(pty)
                         var la = MirInst.make(dst, MirOpKind.OpLocalAddr, pty)
                         la.local_id = MirLocalId.from(lid)
@@ -955,10 +959,9 @@ impl AstLowerer {
                         return Ok(Some(dst))
                     }
                 }
-                if an.kind.tag() == syntax.ExprKind.ExField.tag() {
+                if an.kind.match(syntax.ExprKind.ExField | syntax.ExprKind.ExIndex) {
                     let place_ty = self.infer_place_type(aeid, 0)
                     if place_ty.kind.tag() != MirTypeKind.MtUnit.tag() {
-                        let faddr = self.lower_inout_place_addr(aeid, mir_inc(depth))?
                         let pty = MirType {
                             kind = MirTypeKind.MtPtr
                             name = tname
@@ -966,29 +969,20 @@ impl AstLowerer {
                             elem_name = AstLowerer.mir_type_key(place_ty)
                             err_name = ""
                         }
-                        let vr = faddr.raw()
+                        if place_ty.kind.tag() == MirTypeKind.MtRecord.tag() {
+                            let rec_v = if tname == "MutPtr" {
+                                self.ensure_place_unique(aeid, mir_inc(depth))?
+                            } else {
+                                self.lower_expr(aeid, mir_inc(depth))?
+                            }
+                            return Ok(Some(self.emit_ptr_of_record_val(rec_v, pty)))
+                        }
+                        let paddr = self.lower_inout_place_addr(aeid, mir_inc(depth))?
+                        let vr = paddr.raw()
                         if vr >= 0 && vr < self.val_tys.len() {
                             self.val_tys[vr] = pty
                         }
-                        return Ok(Some(faddr))
-                    }
-                }
-                if an.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-                    let place_ty = self.infer_place_type(aeid, 0)
-                    if place_ty.kind.tag() != MirTypeKind.MtUnit.tag() {
-                        let eaddr = self.lower_inout_place_addr(aeid, mir_inc(depth))?
-                        let pty = MirType {
-                            kind = MirTypeKind.MtPtr
-                            name = tname
-                            word_len = 1
-                            elem_name = AstLowerer.mir_type_key(place_ty)
-                            err_name = ""
-                        }
-                        let vr = eaddr.raw()
-                        if vr >= 0 && vr < self.val_tys.len() {
-                            self.val_tys[vr] = pty
-                        }
-                        return Ok(Some(eaddr))
+                        return Ok(Some(paddr))
                     }
                 }
             }
@@ -1006,6 +1000,9 @@ impl AstLowerer {
                 elem_name = AstLowerer.mir_type_key(aty)
                 err_name = ""
             }
+            if aty.kind.tag() == MirTypeKind.MtRecord.tag() {
+                return Ok(Some(self.emit_ptr_of_record_local(tmp_lid.raw(), aty, tname, pty)))
+            }
             let dst = self.fresh_val(pty)
             var la = MirInst.make(dst, MirOpKind.OpLocalAddr, pty)
             la.local_id = tmp_lid
@@ -1015,23 +1012,39 @@ impl AstLowerer {
         Ok(None)
     }
 
-    /// Registers a `@static_global var g T = init` declaration as a writable `.bss` or `.data` `MirDataBlob`.
+    /// Registers a `@static_global var` or `@thread_local var` declaration as a writable `.bss`/`.data`/`.tls` `MirDataBlob`.
     pure fn register_static_var_decl(inout self, d syntax.DeclNode) Result[bool, Text] {
         if d.name.is_empty() {
-            return Err("MIR lower fail-closed: empty `@static_global` name")
+            return Err("MIR lower fail-closed: empty static/thread_local global name")
+        }
+        let is_tls = AstLowerer.attrs_contain(d.attrs, "thread_local")
+        let sty = if d.ret_ty.is_some() { self.resolve_type_id(d.ret_ty, 0) } else { MirType.int64() }
+        if self.find_static_var(d.name) < 0 {
+            self.static_vars.push(StaticVarBinding { name = d.name, ty = sty, is_tls = is_tls })
         }
         if self.module.find_data_blob(d.name).is_some() {
             return Ok(true)
         }
-        let sty = if d.ret_ty.is_some() { self.resolve_type_id(d.ret_ty, 0) } else { MirType.int64() }
         if sty.is_fixed_array() {
             let pb = if self.ptr_bits == 32 { 4 } else { 8 }
             if !mir_type_is_valid_fixed_array(self.module, sty, pb, 0) {
-                return Err("MIR lower fail-closed: invalid fixed-size array in `@static_global var " ++ d.name ++ "`")
+                return Err("MIR lower fail-closed: invalid fixed-size array in static var `" ++ d.name ++ "`")
             }
             let (atot, aal, _, _) = mir_fixed_array_layout(self.module, sty, pb)
             let sec = mir_extract_link_section_attr(self.arena, d.attrs)
-            discard self.module.add_data_blob(MirDataBlob.bss(d.name, atot, aal, sec))
+            if is_tls {
+                var zbs = Bytes.with_capacity(atot)
+                var zi = 0
+                while zi < atot
+                    invariant 0 <= zi && zi <= atot
+                {
+                    zbs.push(0u8)
+                    zi = zi + 1
+                }
+                discard self.module.add_data_blob(MirDataBlob.tls(d.name, zbs, aal, sec))
+            } else {
+                discard self.module.add_data_blob(MirDataBlob.bss(d.name, atot, aal, sec))
+            }
             return Ok(true)
         }
         var init_v = 0
@@ -1042,7 +1055,7 @@ impl AstLowerer {
                     Some(cv) => { init_v = cv.val }
                     None => {
                         return Err(
-                            "MIR lower fail-closed: unsupported non-constant initializer in `@static_global var "
+                            "MIR lower fail-closed: unsupported non-constant initializer in static var `"
                                 ++ d.name ++ "`"
                         )
                     }
@@ -1061,7 +1074,7 @@ impl AstLowerer {
         }
         let sz = if raw_sz.match(1 | 2 | 4 | 8) { raw_sz } else { 8 }
         let sec = mir_extract_link_section_attr(self.arena, d.attrs)
-        if init_v == 0 {
+        if !is_tls && init_v == 0 {
             discard self.module.add_data_blob(MirDataBlob.bss(d.name, sz, sz, sec))
         } else {
             var bs = Bytes.with_capacity(sz)
@@ -1074,7 +1087,11 @@ impl AstLowerer {
                 bs.push(((u >> sh) & 0xFFu64).as(u8))
                 bi = bi + 1
             }
-            discard self.module.add_data_blob(MirDataBlob.mut_data(d.name, bs, sz, sec))
+            if is_tls {
+                discard self.module.add_data_blob(MirDataBlob.tls(d.name, bs, sz, sec))
+            } else {
+                discard self.module.add_data_blob(MirDataBlob.mut_data(d.name, bs, sz, sec))
+            }
         }
         Ok(true)
     }

@@ -10779,3 +10779,63 @@ pub pure fn f() int {
     let r_hl = PureVerifier.check_source(bad_heap_list, false)
     testing.assert_true(!r_hl.ok && r_hl.has_code(DiagCode.E0701), "dynamic List in @mem.no_heap MUST still fail with E0701")
 }
+
+@test
+fn test_wave4_lean4_export_unmasked_pack_and_imported_consts_ftdd() {
+    let src = """
+pub const M__dep_coro__CF_HDR_BYTES int = 32
+pub const M__dep_coro__CORO_MAX_FRAME_BYTES int = 65536
+
+pub pure fn rt_coro_pack_meta(
+    state_id int where 0 <= self && self <= 65535,
+    queued int where 0 <= self && self <= 1,
+    frame_sz int where 0 <= self && self <= 65536
+) int
+    ensures (result & 65535) == state_id
+    ensures ((result >> 16) & 1) == queued
+    ensures ((result >> 32) & 131071) == frame_sz
+{
+    (frame_sz << 32) | (queued << 16) | state_id
+}
+
+pub pure fn coro_fused_frame_bytes(
+    parent_bytes int where M__dep_coro__CF_HDR_BYTES <= self && self <= M__dep_coro__CORO_MAX_FRAME_BYTES,
+    child_bytes int where 0 <= self && self <= M__dep_coro__CORO_MAX_FRAME_BYTES
+) int
+    ensures result >= parent_bytes + child_bytes && (result % 16) == 0 && result <= 131072
+{
+    let raw = parent_bytes + child_bytes
+    let rem = raw % 16
+    if rem == 0 { raw } else { raw + (16 - rem) }
+}
+
+pub pure fn reslice_safe_ptr_delta(
+    lo int where 0 <= self && self <= 1048576,
+    new_cap int where 0 <= self && self <= 1048576,
+    elem_sz int where 0 <= self && self <= 4096
+) int
+    ensures result >= 0
+{
+    if new_cap == 0 { 0 } else { lo * elem_sz }
+}
+"""
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            testing.assert_true(false, "parse failed")
+            return
+        }
+    }
+    let out = LeanBridgeExporter.export_parsed(parsed, src, "wave4_lean4_ftdd")
+    let ls = out.lean_source
+    testing.assert_true(!ls.contains("2147483647"), "unmasked pack_meta MUST NOT emit bogus 2147483647 rewrite")
+    testing.assert_true(ls.contains("taut_bv_extract_self queued 16 1"), "ensures_1 MUST synthesize taut_bv_extract_self for queued")
+    testing.assert_true(ls.contains("taut_bv_extract_self frame_sz 32 17"), "ensures_2 MUST synthesize taut_bv_extract_self for frame_sz")
+    testing.assert_true(ls.contains("taut_bv_disjoint_lo0 state_id"), "ensures_1/2 MUST synthesize taut_bv_disjoint_lo0 for state_id")
+    testing.assert_true(ls.contains("taut_bv_disjoint_lo queued"), "ensures_2 MUST synthesize taut_bv_disjoint_lo for queued")
+    testing.assert_true(
+        ls.contains("dsimp only [coro_fused_frame_bytes, M__dep_coro__CF_HDR_BYTES, M__dep_coro__CORO_MAX_FRAME_BYTES] at *"),
+        "coro_fused_frame_bytes MUST unfold imported M__* constants from param where refinements"
+    )
+    testing.assert_true(ls.contains("Int.mul_nonneg"), "Pattern 5 MUST include Int.mul_nonneg for lo * elem_sz >= 0")
+}

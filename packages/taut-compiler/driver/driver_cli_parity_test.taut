@@ -648,3 +648,42 @@ fn test_v090_next4_modelcheck_sibling_enum_dir_and_verify_proofs_report_json() {
 
     remove_temp_dir_best_effort(work)
 }
+
+@test
+fn test_wave4_fmt_empty_dir_and_verify_pins_root_ftdd() {
+    let work = match make_unique_temp_dir("tautc_w4_fmt_pins") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    // 1. Blocker 6: `taut fmt --check` on a directory with 0 `.taut` files (e.g. `proofs/`) succeeds with exit 0!
+    let proofs_dir = loader.PathUtil.join(work, "proofs")
+    let src_dir = loader.PathUtil.join(work, "kernels")
+    assert fs.mkdir_all(proofs_dir)
+    assert fs.mkdir_all(src_dir)
+    assert parity_write_file(loader.PathUtil.join(proofs_dir, "Spec.lean"), "theorem ok : True := trivial\n")
+    let k_file = loader.PathUtil.join(src_dir, "k.taut")
+    assert parity_write_file(
+        k_file,
+        "@verify.lean(\"proofs/Spec.lean#ok\")\npub pure fn k_id(x int) int\n    ensures result == x\n{\n    x\n}\n"
+    )
+    assert TautcDriver.run_argv(["fmt", "--check", proofs_dir]) == 0
+    assert TautcDriver.run_argv(["fmt", "--check", src_dir, proofs_dir]) == 0
+    // Negative control: nonexistent path STILL fails closed with exit 1!
+    assert TautcDriver.run_argv(["fmt", "--check", loader.PathUtil.join(work, "no_such_dir")]) == 1
+
+    // 2. Blocker 7: `taut verify-proofs --pins verify/taut_pins.txt` resolves root from `verify/` WITHOUT `--root`!
+    let pins_verify = loader.PathUtil.join(work, "verify/taut_pins.txt")
+    let dummy_sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert parity_write_file(
+        pins_verify,
+        "kernels/k.taut::k_id " ++ dummy_sha ++ " proofs/Spec.lean#ok\n"
+    )
+    assert TautcDriver.run_argv(["verify-proofs", "--pins", pins_verify, "--scan", "kernels", "--scan", "proofs"]) == 0
+    // Negative control: invalid `--scan` path among multiple `--scan` args MUST still fail closed!
+    assert TautcDriver.run_argv(["verify-proofs", "--pins", pins_verify, "--scan", "missing_dir", "--scan", "kernels"]) == 1
+
+    remove_temp_dir_best_effort(work)
+}

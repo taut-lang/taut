@@ -521,7 +521,7 @@ impl AstLowerer {
             if loc_i >= 0 && loc_i < self.cur_fn.locals.len() {
                 return self.cur_fn.locals[loc_i].ty
             }
-            return MirType.unit()
+            return self.infer_static_var_type(en.text)
         }
         if en.kind.tag() == syntax.ExprKind.ExField.tag() {
             let bty = self.infer_place_type(en.lhs, mir_inc(depth))
@@ -860,10 +860,10 @@ impl AstLowerer {
             self.emit_inst(fs)
             return Ok(true)
         }
-        // Local variable store: `x = rhs` or `x += rhs`
+        // Local variable store: `x = rhs` or `x += rhs` (fallback to `@thread_local`/`@static_global var`)
         let loc_i = self.find_local(lhs_node.text)
         if loc_i < 0 || loc_i >= self.cur_fn.locals.len() {
-            return Err("assignment to undefined local `" ++ lhs_node.text ++ "`")
+            return self.try_lower_static_var_assign(lhs_node.text, assign_op, rhs)
         }
         let lid = MirLocalId.from(loc_i)
         let lty = self.cur_fn.locals[loc_i].ty

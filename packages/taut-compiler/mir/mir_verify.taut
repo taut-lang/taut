@@ -1247,7 +1247,7 @@ impl MirModule {
                 var ii = 0
                 while ii < blk.insts.len() {
                     let ins = blk.insts[ii]
-                    let bad_sym = mir_freestanding_op_forbidden_sym(ins.op)
+                    let bad_sym = mir_freestanding_inst_forbidden_sym(ins)
                     if !bad_sym.is_empty() {
                         return Err(
                             "freestanding --no-runtime forbids heap/runtime call: " ++ bad_sym

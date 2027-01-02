@@ -611,11 +611,7 @@ impl ComptimeEvaluator {
                 let rres = if res_bits < 64 { wrap_signed_bits(r, res_bits) } else { r }
                 CtFlow.ok(self.heap.alloc_int_typed(rres, res_bits, false, is_ptr))
             }
-            BinConcat => {
-                let sa = if a.kind.tag() == CtValKind.CvText.tag() { a.text_val } else { self.heap.to_display(lv, 0) }
-                let sb = if b.kind.tag() == CtValKind.CvText.tag() { b.text_val } else { self.heap.to_display(rv, 0) }
-                CtFlow.ok(self.heap.alloc_text(sa ++ sb))
-            }
+            BinConcat => self.eval_concat_values(lv, rv, sp)
             BinBitAnd => {
                 let raw = a.int_val & b.int_val
                 let res = if is_uns { wrap_unsigned_bits(raw, res_bits) } else { wrap_signed_bits(raw, res_bits) }
@@ -1200,6 +1196,71 @@ impl ComptimeEvaluator {
             }
         }
         CtFlow.ok(self.heap.alloc_enum_in_pkg(ed.pkg_name, ed.name, member, []))
+    }
+
+    pure fn eval_concat_values(inout self, lv CtValId, rv CtValId, sp syntax.Span) CtFlow {
+        let a = self.heap.get(lv)
+        let b = self.heap.get(rv)
+        let ak = a.kind.tag()
+        let bk = b.kind.tag()
+        if ak == CtValKind.CvQuoteMatchArms.tag() && bk == CtValKind.CvQuoteMatchArms.tag() {
+            var arms = a.ast_arms
+            for arm in b.ast_arms { arms.push(arm) }
+            return CtFlow.ok(self.heap.alloc_quote_arms(arms))
+        }
+        if ak == CtValKind.CvQuoteItems.tag() && bk == CtValKind.CvQuoteItems.tag() {
+            var decls = a.ast_decls
+            for d in b.ast_decls { decls.push(d) }
+            return CtFlow.ok(self.heap.alloc_quote_items(decls))
+        }
+        if ak == CtValKind.CvQuoteArgs.tag() && bk == CtValKind.CvQuoteArgs.tag() {
+            var exprs = a.ast_exprs
+            var names = a.ast_arg_names
+            for i in 0..b.ast_exprs.len() {
+                exprs.push(b.ast_exprs[i])
+                names.push(if i < b.ast_arg_names.len() { b.ast_arg_names[i] } else { "" })
+            }
+            return CtFlow.ok(self.heap.alloc_quote_args_named(exprs, names))
+        }
+        if ak == CtValKind.CvQuoteFields.tag() && bk == CtValKind.CvQuoteFields.tag() {
+            var fs = a.ast_fields
+            for f in b.ast_fields { fs.push(f) }
+            return CtFlow.ok(self.heap.alloc_quote_fields(fs))
+        }
+        if ak == CtValKind.CvQuoteVariants.tag() && bk == CtValKind.CvQuoteVariants.tag() {
+            var vs = a.ast_variants
+            for v in b.ast_variants { vs.push(v) }
+            return CtFlow.ok(self.heap.alloc_quote_variants(vs))
+        }
+        if a.kind.match(
+            CtValKind.CvQuoteMatchArms | CtValKind.CvQuoteItems | CtValKind.CvQuoteArgs
+                | CtValKind.CvQuoteFields | CtValKind.CvQuoteVariants
+        ) || b.kind.match(
+            CtValKind.CvQuoteMatchArms | CtValKind.CvQuoteItems | CtValKind.CvQuoteArgs
+                | CtValKind.CvQuoteFields | CtValKind.CvQuoteVariants
+        ) {
+            return CtFlow.fail(ComptimeError.eval_err("cannot concatenate mismatched `quote` kinds with `++`", sp))
+        }
+        let sa = if ak == CtValKind.CvText.tag() { a.text_val } else { self.heap.to_display(lv, 0) }
+        let sb = if bk == CtValKind.CvText.tag() { b.text_val } else { self.heap.to_display(rv, 0) }
+        CtFlow.ok(self.heap.alloc_text(sa ++ sb))
+    }
+
+    pure fn splice_match_arms_val(
+        self,
+        val CtValId,
+        sp syntax.Span,
+        inout out List[syntax.MatchArmNode]
+    ) Result[bool, ComptimeError] {
+        let bn = self.heap.get(val)
+        if bn.kind.tag() == CtValKind.CvQuoteMatchArms.tag() {
+            for arm in bn.ast_arms { out.push(arm) }
+            return Ok(true)
+        }
+        if bn.kind.tag() == CtValKind.CvUnit.tag() {
+            return Ok(true)
+        }
+        Err(ComptimeError.eval_err("match-arm splice must evaluate to `quote match_arms`", sp))
     }
 }
 

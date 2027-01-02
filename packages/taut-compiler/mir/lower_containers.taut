@@ -817,17 +817,17 @@ impl AstLowerer {
             if lx.is_some() { return Ok(lx) }
         }
         if rty.name == "TextBuilder" {
-            if method_name == "push" && arg_vals.len() == 1 {
-                var ins = MirInst.make_guarded(
-                    MirValId.none(),
-                    MirOpKind.OpTbPushStr,
-                    MirType.unit(),
-                    MirCowGuard.CgUnique
-                )
+            if method_name.match("push" | "push_str" | "write_str") && arg_vals.len() == 1 {
+                var ins = MirInst.make_guarded(MirValId.none(), MirOpKind.OpTbPushStr, MirType.unit(), MirCowGuard.CgUnique)
                 ins.a0 = recv
                 ins.a1 = arg_vals[0]
                 self.emit_inst(ins)
-                return Ok(self.emit_const_unit())
+                if method_name == "push" { return Ok(self.emit_const_unit()) }
+                let ln = self.fresh_val(MirType.int64())
+                var li = MirInst.make(ln, MirOpKind.OpTextLen, MirType.int64())
+                li.a0 = arg_vals[0]
+                self.emit_inst(li)
+                return Ok(ln)
             }
             if method_name == "push_line" && arg_vals.len() == 1 {
                 var ins = MirInst.make_guarded(

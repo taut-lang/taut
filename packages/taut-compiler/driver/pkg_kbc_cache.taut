@@ -698,23 +698,10 @@ impl PkgKbcCache {
                                     sym_tbl.syms
                                 )?
                             } else if !imp.raw_path.contains(".*") {
-                                let q = if !imp.alias.is_empty() { imp.alias } else { module_key_default_alias(mk) }
-                                if !q.is_empty() {
-                                    let prev_t = ws_find_qual_target(qts, q)
-                                    if !prev_t.is_empty() && prev_t != eff_mk {
-                                        return Err("error[E0104]: ambiguous import qualifier `" ++ q ++ "` in `" ++ lf.path ++ "`")
-                                    }
-                                    if prev_t.is_empty() {
-                                        qts.push(QualTarget { qual = q, target_mod = eff_mk })
-                                    }
-                                }
+                                discard ws_register_qual_targets_for_import(qts, imp.raw_path, imp.alias, mk, eff_mk, lf.path)?
                             }
                         } else if !mk.starts_with("./") && !mk.starts_with("../") && !mk.ends_with(".taut") {
-                            let imp_stmt = if !imp.alias.is_empty() {
-                                "import " ++ mk ++ " as " ++ imp.alias
-                            } else {
-                                "import " ++ mk
-                            }
+                            let imp_stmt = ws_format_hoisted_import_stmt(imp.raw_path, imp.alias, mk)
                             if !ws_text_list_has(mod_imps, imp_stmt) { mod_imps.push(imp_stmt) }
                             if !ws_text_list_has(all_hoisted, imp_stmt) { all_hoisted.push(imp_stmt) }
                         }

@@ -551,33 +551,15 @@ impl ComptimeEvaluator {
                         }
                         if be.kind.tag() == syntax.ExprKind.ExUnquote.tag() {
                             let bf = self.eval_unquote_arg(arm.body, env, ct_step_inc(depth))
-                            if !bf.is_normal() {
-                                return Err(bf.err)
-                            }
-                            let bn = self.heap.get(bf.val)
-                            if bn.kind.tag() == CtValKind.CvQuoteMatchArms.tag() {
-                                var ai = 0
-                                while ai < bn.ast_arms.len() {
-                                    out.push(bn.ast_arms[ai])
-                                    ai = ct_step_inc(ai)
-                                }
-                            }
+                            if !bf.is_normal() { return Err(bf.err) }
+                            discard self.splice_match_arms_val(bf.val, be.span, out)?
                             i = ct_step_inc(i)
                             continue
                         }
                         if be.kind.tag() == syntax.ExprKind.ExComptime.tag() {
                             let bf = self.eval_expr(arm.body, env, ct_step_inc(depth))
-                            if !bf.is_normal() {
-                                return Err(bf.err)
-                            }
-                            let bn = self.heap.get(bf.val)
-                            if bn.kind.tag() == CtValKind.CvQuoteMatchArms.tag() {
-                                var ai = 0
-                                while ai < bn.ast_arms.len() {
-                                    out.push(bn.ast_arms[ai])
-                                    ai = ct_step_inc(ai)
-                                }
-                            }
+                            if !bf.is_normal() { return Err(bf.err) }
+                            discard self.splice_match_arms_val(bf.val, be.span, out)?
                             i = ct_step_inc(i)
                             continue
                         }

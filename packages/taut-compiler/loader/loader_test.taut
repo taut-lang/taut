@@ -435,3 +435,77 @@ fn test_loader_excludes_fixtures_dir_even_with_include_tests() {
     assert ProjectLoader.is_excluded_submodule_dir("target")
     assert !ProjectLoader.is_excluded_submodule_dir("spec")
 }
+
+@test
+fn test_wave4_transitive_dep_resolution_precedence_ftdd() {
+    let nonce = match crypto.random_bytes(6) {
+        Ok(rb) => crypto.crypto_bytes_to_hex(rb)
+        Err(_) => "w4trans"
+    }
+    let base = "/tmp/taut_w4_trans_dep_" ++ nonce
+    discard process.Process.spawn_capture("rm", ["-rf", base])
+
+    // Layout:
+    //   <base>/app          (root consumer; depends on `dep_a` only, does NOT declare `dep_b`)
+    //   <base>/dep_b        (undeclared monorepo sibling next to `app` — MUST NOT shadow `dep_a`'s `dep_b`!)
+    //   <base>/dep_a        (declared path dep of `app`; owns `.taut/deps/dep_b` AND declares `dep_c`)
+    //   <base>/dep_c_root   (shared diamond dep declared by `app`)
+    //   <base>/dep_c_alt    (older copy declared by `dep_a` — root's `dep_c` unifies diamond without E0104)
+    let app = base ++ "/app"
+    let sib_b = base ++ "/dep_b"
+    let dep_a = base ++ "/dep_a"
+    let dep_a_b = dep_a ++ "/.taut/deps/dep_b"
+    let dep_c_root = base ++ "/dep_c_root"
+    let dep_c_alt = base ++ "/dep_c_alt"
+    assert fs.mkdir_all(app)
+    assert fs.mkdir_all(sib_b)
+    assert fs.mkdir_all(dep_a_b)
+    assert fs.mkdir_all(dep_c_root)
+    assert fs.mkdir_all(dep_c_alt)
+
+    assert fs.write(sib_b ++ "/taut.toml", "[package]\nname = \"dep_b\"\nversion = \"0.1.0\"\n").is_ok()
+    assert fs.write(sib_b ++ "/lib.taut", "pub pure fn from_sibling_b() int { 999 }\n").is_ok()
+
+    assert fs.write(dep_a_b ++ "/taut.toml", "[package]\nname = \"dep_b\"\nversion = \"0.2.0\"\n").is_ok()
+    assert fs.write(dep_a_b ++ "/lib.taut", "pub pure fn from_dep_a_b() int { 111 }\n").is_ok()
+
+    assert fs.write(dep_c_root ++ "/taut.toml", "[package]\nname = \"dep_c\"\nversion = \"0.2.0\"\n").is_ok()
+    assert fs.write(dep_c_root ++ "/lib.taut", "pub pure fn diamond_c() int { 222 }\n").is_ok()
+
+    assert fs.write(dep_c_alt ++ "/taut.toml", "[package]\nname = \"dep_c\"\nversion = \"0.1.0\"\n").is_ok()
+    assert fs.write(dep_c_alt ++ "/lib.taut", "pub pure fn diamond_c() int { 111 }\n").is_ok()
+
+    assert fs.write(
+        dep_a ++ "/taut.toml",
+        "[package]\nname = \"dep_a\"\nversion = \"0.1.0\"\n\n[dependencies]\ndep_b = { path = \".taut/deps/dep_b\" }\ndep_c = { path = \"../dep_c_alt\" }\n"
+    ).is_ok()
+    assert fs.write(
+        dep_a ++ "/lib.taut",
+        "import dep_b\nimport dep_c\npub pure fn call_trans() int { dep_b.from_dep_a_b() + dep_c.diamond_c() }\n"
+    ).is_ok()
+
+    assert fs.write(
+        app ++ "/taut.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ndep_a = { path = \"../dep_a\" }\ndep_c = { path = \"../dep_c_root\" }\n"
+    ).is_ok()
+    assert fs.write(
+        app ++ "/main.taut",
+        "import dep_a\nimport dep_c\npub fn main() int { dep_a.call_trans() + dep_c.diamond_c() }\n"
+    ).is_ok()
+
+    let proj = ProjectLoader.load_project(app, "", false)
+    assert proj.is_ok()
+    var saw_dep_a_b = false
+    var saw_sib_b = false
+    var saw_c_root = false
+    var fi = 0
+    while fi < proj.files.len() {
+        let fp = proj.files[fi].path
+        if fp.contains("/dep_a/.taut/deps/dep_b/") { saw_dep_a_b = true }
+        if fp.contains("/dep_b/") && !fp.contains("/dep_a/") { saw_sib_b = true }
+        if fp.contains("/dep_c_root/") { saw_c_root = true }
+        fi = sat_inc(fi)
+    }
+    assert saw_dep_a_b && !saw_sib_b && saw_c_root
+    discard process.Process.spawn_capture("rm", ["-rf", base])
+}

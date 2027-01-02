@@ -235,6 +235,7 @@ impl AstLowerer {
         self.emit_inst(p_ins)
         let len_ty = MirType.usize_ty(self.ptr_bits)
         let len_v = self.emit_const_int_typed(bs.len(), len_ty)
+        self.ensure_span_record_registered()
         let span_ty = MirType {
             kind = MirTypeKind.MtRecord
             name = "Span"

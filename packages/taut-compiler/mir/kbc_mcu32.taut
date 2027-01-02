@@ -202,6 +202,21 @@ impl MirDataBlob {
             relocs = []
         }
     }
+
+    /// Creates a native thread-local (`.tdata` / Mach-O `__thread_vars` / PE `.tls$`) static blob.
+    pub pure fn tls(name Text, bytes Bytes, align int, section_name Text) MirDataBlob
+        ensures result.bss_size == 0 && result.align == align
+    {
+        MirDataBlob {
+            name = name
+            kind = MirDataKind.DkTls
+            align = align
+            bytes = bytes
+            bss_size = 0
+            section_name = section_name
+            relocs = []
+        }
+    }
 }
 
 impl MirModule {
@@ -742,10 +757,13 @@ impl MirModule {
     pure fn pod_slot_count(self, ty MirType) int {
         match ty.kind {
             MirTypeKind.MtRecord => {
-                if ty.name == "Span" && !ty.elem_name.is_empty() {
-                    return 2
+                var ridx = self.find_record(ty.name)
+                if ridx < 0 && ty.name.match("Span" | "MutSpan") && !ty.elem_name.is_empty() {
+                    ridx = self.find_record("__taut_builtin_span")
+                    if ridx < 0 {
+                        return 2
+                    }
                 }
-                let ridx = self.find_record(ty.name)
                 if ridx < 0 || ridx >= self.records.len() {
                     return 0
                 }

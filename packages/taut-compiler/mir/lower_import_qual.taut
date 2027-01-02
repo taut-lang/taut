@@ -61,13 +61,17 @@ pub pure fn mir_import_decl_alias(d syntax.DeclNode) Text
     if mp.is_empty() || mp.starts_with("./") || mp.starts_with("../") || mp.ends_with(".taut") {
         return ""
     }
-    if mp.contains("{") || mp.ends_with(".*") {
+    if mp.contains("{") || mp.contains("}") || mp.ends_with(".*") {
         return ""
     }
     if !d.target_name.is_empty() {
         return d.target_name
     }
-    mir_import_default_alias(mp)
+    let def_al = mir_import_default_alias(mp)
+    if def_al.len() > 0 && def_al.byte_at(0) >= b'A' && def_al.byte_at(0) <= b'Z' {
+        return ""
+    }
+    def_al
 }
 
 /// Canonical injective symbol mangling key (`mod_path::sym_name`) for cross-package resolution.
@@ -91,7 +95,7 @@ pub pure fn mir_is_builtin_std_qual(qual Text) bool {
     qual.match(
         "text" | "math" | "io" | "fs" | "env" | "process" | "vmem" | "json" | "crypto" | "os" | "testing" | "time"
             | "net" | "bytes" | "ffi" | "verify" | "simd" | "types" | "alloc" | "mem" | "sync" | "atomic"
-            | "path" | "collections"
+            | "path" | "collections" | "regex"
     )
 }
 
@@ -851,6 +855,160 @@ impl AstLowerer {
             }
         }
     }
+
+    pure fn find_static_var(self, name Text) int
+        ensures result >= -1 && result < self.static_vars.len()
+    {
+        var i = 0
+        while i < self.static_vars.len()
+            invariant i >= 0
+        {
+            if self.static_vars[i].name == name {
+                return i
+            }
+            i = mir_inc(i)
+        }
+        -1
+    }
+
+    pure fn infer_static_var_type(self, name Text) MirType {
+        let sv_i = self.find_static_var(name)
+        if sv_i >= 0 && sv_i < self.static_vars.len() {
+            return self.static_vars[sv_i].ty
+        }
+        MirType.unit()
+    }
+
+    pure fn static_var_io_spec(self, ty MirType) (Text, Text, MirType) {
+        match ty.kind {
+            MirTypeKind.MtBool | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 => (
+                "__mir_ptr_read8", "__mir_ptr_write8", MirType.uint8()
+            )
+            MirTypeKind.MtInt16 | MirTypeKind.MtUInt16 => (
+                "__mir_ptr_read16", "__mir_ptr_write16", MirType.uint16()
+            )
+            MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 => (
+                "__mir_ptr_read32", "__mir_ptr_write32", MirType.uint32()
+            )
+            MirTypeKind.MtPtr => if self.ptr_bits == 32 {
+                ("__mir_ptr_read32", "__mir_ptr_write32", MirType.uint32())
+            } else {
+                ("__mir_ptr_read64", "__mir_ptr_write64", MirType.uint64())
+            }
+            MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtUInt64 | MirTypeKind.MtFloat
+                | MirTypeKind.MtRecord | MirTypeKind.MtEnum | MirTypeKind.MtTuple | MirTypeKind.MtText
+                | MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtDyn | MirTypeKind.MtClosure
+                | MirTypeKind.MtArray => ("__mir_ptr_read64", "__mir_ptr_write64", MirType.uint64())
+        }
+    }
+
+    /// Lowers a direct identifier read of a `@thread_local var` or `@static_global var`
+    /// via `OpConstStr` (symbol address -> `K_OP_SYM_ADDR`) + inline `__mir_ptr_read{8,16,32,64}`.
+    pure fn emit_static_var_load(inout self, sv StaticVarBinding) Result[MirValId, Text] {
+        if self.module.find_data_blob(sv.name).is_none() {
+            return Err("MIR lower fail-closed: missing data blob for static var `" ++ sv.name ++ "`")
+        }
+        let u_ty = MirType.usize_ty(self.ptr_bits)
+        let (rname, _, w_ty) = self.static_var_io_spec(sv.ty)
+        let addr_v = self.fresh_val(MirType.ptr_ty())
+        var ains = MirInst.make(addr_v, MirOpKind.OpConstStr, MirType.ptr_ty())
+        ains.imm_int = -1
+        ains.imm_str = sv.name
+        self.emit_inst(ains)
+        let zoff = self.emit_const_int_typed(0, u_ty)
+        let fidx = self.ensure_derive_intrinsic(rname, [MirType.ptr_ty(), u_ty], w_ty)
+        let raw_v = self.fresh_val(w_ty)
+        var rcall = MirInst.make(raw_v, MirOpKind.OpCall, w_ty)
+        rcall.imm_str = rname
+        rcall.imm_int = fidx
+        rcall.args = [addr_v, zoff]
+        self.emit_inst(rcall)
+        if sv.ty.kind.is_int() {
+            return Ok(self.coerce_mir_int(raw_v, sv.ty))
+        }
+        if sv.ty.kind.tag() == MirTypeKind.MtBool.tag() {
+            let z8 = self.emit_const_int_typed(0, MirType.uint8())
+            let bv = self.fresh_val(MirType.bool_ty())
+            var cmp = MirInst.make_int_cmp(bv, MirOpKind.OpNe, MirType.uint8())
+            cmp.a0 = raw_v
+            cmp.a1 = z8
+            self.emit_inst(cmp)
+            return Ok(bv)
+        }
+        if sv.ty.kind.tag() == MirTypeKind.MtPtr.tag() {
+            let pv = self.fresh_val(sv.ty)
+            var pc = MirInst.make(pv, MirOpKind.OpIntCast, sv.ty)
+            pc.a0 = raw_v
+            self.emit_inst(pc)
+            return Ok(pv)
+        }
+        Ok(raw_v)
+    }
+
+    /// Lowers a direct identifier write to a `@thread_local var` or `@static_global var`
+    /// via `OpConstStr` (symbol address -> `K_OP_SYM_ADDR`) + inline `__mir_ptr_write{8,16,32,64}`.
+    pure fn emit_static_var_store(inout self, sv StaticVarBinding, val MirValId) Result[bool, Text] {
+        if self.module.find_data_blob(sv.name).is_none() {
+            return Err("MIR lower fail-closed: missing data blob for static var `" ++ sv.name ++ "`")
+        }
+        let u_ty = MirType.usize_ty(self.ptr_bits)
+        let (_, wname, w_ty) = self.static_var_io_spec(sv.ty)
+        let wval = if sv.ty.kind.is_int() {
+            self.coerce_mir_int(val, w_ty)
+        } else {
+            let cv = self.fresh_val(w_ty)
+            var ci = MirInst.make(cv, MirOpKind.OpIntCast, w_ty)
+            ci.a0 = val
+            self.emit_inst(ci)
+            cv
+        }
+        let addr_v = self.fresh_val(MirType.ptr_ty())
+        var ains = MirInst.make(addr_v, MirOpKind.OpConstStr, MirType.ptr_ty())
+        ains.imm_int = -1
+        ains.imm_str = sv.name
+        self.emit_inst(ains)
+        let zoff = self.emit_const_int_typed(0, u_ty)
+        let fidx = self.ensure_derive_intrinsic(wname, [MirType.ptr_ty(), u_ty, w_ty], MirType.unit())
+        var wcall = MirInst.make(MirValId.none(), MirOpKind.OpCall, MirType.unit())
+        wcall.imm_str = wname
+        wcall.imm_int = fidx
+        wcall.args = [addr_v, zoff, wval]
+        self.emit_inst(wcall)
+        Ok(true)
+    }
+
+    pure fn lower_static_var_or_unit_enum(inout self, name Text) Result[MirValId, Text] {
+        let sv_i = self.find_static_var(name)
+        if sv_i >= 0 && sv_i < self.static_vars.len() {
+            return self.emit_static_var_load(self.static_vars[sv_i])
+        }
+        self.lower_unqualified_unit_enum_or_err(name)
+    }
+
+    pure fn try_lower_static_var_assign(
+        inout self,
+        name Text,
+        assign_op syntax.AssignOpKind,
+        rhs MirValId
+    ) Result[bool, Text] {
+        let sv_i = self.find_static_var(name)
+        if sv_i < 0 || sv_i >= self.static_vars.len() {
+            return Err("assignment to undefined local `" ++ name ++ "`")
+        }
+        let sv = self.static_vars[sv_i]
+        var sv_val = if sv.ty.kind.is_int() {
+            self.coerce_mir_int(rhs, sv.ty)
+        } else if sv.ty.is_float() {
+            self.coerce_mir_float(rhs, sv.ty)
+        } else {
+            rhs
+        }
+        if assign_op.tag() != syntax.AssignOpKind.AssignEq.tag() {
+            let cur_sv = self.emit_static_var_load(sv)?
+            sv_val = self.emit_compound_binop(assign_op, cur_sv, rhs)
+        }
+        self.emit_static_var_store(sv, sv_val)
+    }
 }
 
 pure fn std_shim_sync_atomic_mem_consts_src() Text {
@@ -943,4 +1101,159 @@ pure fn std_shim_sync_atomic_mem_fns_src() Text {
             ++ "    }\n"
     )
     b.finish()
+}
+
+impl AstLowerer {
+    /// Emits a pointer to field 0 of a record local's C-ABI payload (`rec_p + 32` on 64-bit,
+    /// `rec_p + 16` on 32-bit). `MutPtr.of(rec)` detaches via `OpCowEnsureUnique`; `Ptr.of(rec)` loads.
+    pure fn emit_ptr_of_record_local(
+        inout self,
+        lid int,
+        lty MirType,
+        tname Text,
+        pty MirType
+    ) MirValId {
+        let safe_lid = if lid >= 0 { lid } else { 0 }
+        let rec_v = if tname == "MutPtr" {
+            let addr = self.fresh_val(MirType.ptr_ty())
+            var la = MirInst.make(addr, MirOpKind.OpLocalAddr, MirType.ptr_ty())
+            la.local_id = MirLocalId.from(safe_lid)
+            self.emit_inst(la)
+            let uniq = self.fresh_val(lty)
+            var cw = MirInst.make(uniq, MirOpKind.OpCowEnsureUnique, lty)
+            cw.a0 = addr
+            self.emit_inst(cw)
+            uniq
+        } else {
+            let ld = self.fresh_val(lty)
+            var li = MirInst.make(ld, MirOpKind.OpLocalLoad, lty)
+            li.local_id = MirLocalId.from(safe_lid)
+            self.emit_inst(li)
+            ld
+        }
+        self.emit_ptr_of_record_val(rec_v, pty)
+    }
+
+    /// Emits `OpFieldAddr(rec_v, 0)` typed as `pty` (`Ptr[R]` / `MutPtr[R]`) pointing directly at
+    /// field 0 of the record's C-ABI payload (skipping the RC object header).
+    pure fn emit_ptr_of_record_val(inout self, rec_v MirValId, pty MirType) MirValId {
+        let dst = self.fresh_val(pty)
+        var fa = MirInst.make(dst, MirOpKind.OpFieldAddr, pty)
+        fa.a0 = rec_v
+        fa.imm_int = 0
+        self.emit_inst(fa)
+        dst
+    }
+}
+
+pub record StaticVarBinding {
+    pub name   Text
+    pub ty     MirType
+    pub is_tls bool
+}
+
+impl MirModule {
+    /// Resolves in-module `@ffi.export("sym")` definitions that satisfy an `extern "C" fn sym`
+    /// declaration inside the same bundled MIR module (e.g. standalone `taut test` stub shims
+    /// providing runtime `extern "C"` hooks). Redirects all `OpCall`/`OpFnAddr`/`OpClosureNew`
+    /// references from the shadowed extern index to the defined function and removes the duplicate
+    /// extern declaration so KBC emission has unique function names.
+    pub pure fn resolve_ffi_export_shadowed_externs(inout self)
+        ensures self.records.len() == old(self.records.len())
+        ensures self.enums.len() == old(self.enums.len())
+    {
+        let nf = self.funcs.len()
+        if nf == 0 {
+            return
+        }
+        var redirect = List.filled(nf, -1)
+        var drop_ext = List.filled(nf, false)
+        var any_dropped = false
+        var ei = 0
+        while ei < nf && ei < self.funcs.len() && ei < redirect.len() && ei < drop_ext.len()
+            invariant 0 <= ei && ei <= nf
+        {
+            if self.funcs[ei].is_extern {
+                let enm = self.funcs[ei].name
+                var di = 0
+                while di < nf && di < self.funcs.len()
+                    invariant 0 <= di && di <= nf
+                {
+                    if !self.funcs[di].is_extern && self.funcs[di].name == enm {
+                        redirect[ei] = di
+                        drop_ext[ei] = true
+                        any_dropped = true
+                        break
+                    }
+                    di = di + 1
+                }
+            }
+            ei = ei + 1
+        }
+        if !any_dropped {
+            return
+        }
+        var fn_remap = List.filled(nf, -1)
+        var new_funcs List[MirFunc] = []
+        var fi = 0
+        while fi < nf && fi < self.funcs.len() && fi < drop_ext.len() && fi < fn_remap.len()
+            invariant 0 <= fi && fi <= nf && new_funcs.len() <= fi
+        {
+            if !drop_ext[fi] {
+                fn_remap[fi] = new_funcs.len()
+                var f = self.funcs[fi]
+                f.id = MirFuncId.from(new_funcs.len())
+                new_funcs.push(f)
+            }
+            fi = fi + 1
+        }
+        ei = 0
+        while ei < nf && ei < drop_ext.len() && ei < redirect.len() && ei < fn_remap.len()
+            invariant 0 <= ei && ei <= nf
+        {
+            if drop_ext[ei] {
+                let tgt = redirect[ei]
+                if tgt >= 0 && tgt < fn_remap.len() {
+                    fn_remap[ei] = fn_remap[tgt]
+                }
+            }
+            ei = ei + 1
+        }
+        fi = 0
+        while fi < new_funcs.len()
+            invariant fi >= 0
+        {
+            var f = new_funcs[fi]
+            var bi = 0
+            while bi < f.blocks.len()
+                invariant bi >= 0
+            {
+                var blk = f.blocks[bi]
+                var ii = 0
+                while ii < blk.insts.len()
+                    invariant ii >= 0
+                {
+                    var ins = blk.insts[ii]
+                    if ins.op.match(MirOpKind.OpCall | MirOpKind.OpFnAddr | MirOpKind.OpClosureNew)
+                        && ins.imm_int >= 0 && ins.imm_int < fn_remap.len() {
+                        let nidx = fn_remap[ins.imm_int]
+                        if nidx >= 0 && nidx < new_funcs.len() {
+                            ins.imm_int = nidx
+                            if ins.op.match(MirOpKind.OpCall | MirOpKind.OpFnAddr) {
+                                ins.imm_str = new_funcs[nidx].name
+                            }
+                            blk.insts[ii] = ins
+                        }
+                    }
+                    ii = mir_inc(ii)
+                }
+                f.blocks[bi] = blk
+                bi = mir_inc(bi)
+            }
+            new_funcs[fi] = f
+            fi = mir_inc(fi)
+        }
+        self.funcs = new_funcs
+        self.rebuild_indexes()
+    }
 }

@@ -36,6 +36,7 @@ pub record AstLowerer {
     pub scope_env       List[LocalScopeEntry]
     pub loops           List[LoopTargets]
     pub consts          List[ConstBinding]
+    pub static_vars     List[StaticVarBinding]
     pub embed_blobs        List[MirEmbedBlob]
     pub prune_roots        List[Text]
     pub extern_fn_names    List[Text]
@@ -138,6 +139,7 @@ impl AstLowerer {
             scope_env = []
             loops = []
             consts = []
+            static_vars = []
             embed_blobs = cfg.embed_blobs
             prune_roots = cfg.prune_roots
             extern_fn_names = cfg.extern_fn_names
@@ -1006,10 +1008,12 @@ impl AstLowerer {
                                     let midx = mdid.raw() - 1
                                     if midx >= 0 && midx < self.arena.decls.len() {
                                         let md = self.arena.decls[midx]
-                                        let new_efid = self.module.funcs.len()
-                                        match self.register_fn_sig(md, md.name, "", true) {
-                                            Ok(_) => { self.record_fn_decl_id(new_efid, mdid) }
-                                            Err(e) => { return Err(e) }
+                                        if self.module.find_func(md.name) < 0 {
+                                            let new_efid = self.module.funcs.len()
+                                            match self.register_fn_sig(md, md.name, "", true) {
+                                                Ok(_) => { self.record_fn_decl_id(new_efid, mdid) }
+                                                Err(e) => { return Err(e) }
+                                            }
                                         }
                                     }
                                 }
