@@ -259,7 +259,7 @@ fn test_scheme_a_smt_and_lean4_parity_all_five_container_types() {
             Ok(bp) => {
                 testing.assert_true(bd.spec_lean == bp.spec_lean, "[Int; 8] exact Lean4 parity")
                 testing.assert_true(
-                    bd.obligations.len() == 1
+                    bd.obligations.len() == 1 && bp.obligations.len() == 1
                         && bd.obligations[0].kernel_steps_json == bp.obligations[0].kernel_steps_json,
                     "[Int; 8] exact Farkas cert parity"
                 )
@@ -273,4 +273,92 @@ fn test_scheme_a_smt_and_lean4_parity_all_five_container_types() {
     let custom_bad = "pub record BadLen { pub x int }\nimpl BadLen { pub pure fn len(self) int { -1 } }\npub pure fn bad_use(b BadLen) int\n    ensures result >= 0\n{\n    b.len()\n}\n"
     testing.assert_true(!PureVerifier.check_source(custom_bad, false).ok, "Custom BadLen.len() MUST fail L0")
     testing.assert_true(SchemeALenCanon.emit_smtlib2_source(custom_bad).is_err(), "Custom BadLen.len() MUST fail SMT-LIB2 export")
+}
+
+@test
+fn test_is_empty_and_for_range_lockstep_multi_eq_len_l0() {
+    // 1. `if xs.is_empty()` proves `ensures xs.len() >= 1` AND guards `xs[0]`
+    let is_empty_ok = """pub pure fn ensure_nonempty(inout xs List[int])
+    ensures xs.len() >= 1
+{
+    if xs.is_empty() {
+        xs.push(0)
+    }
+}
+
+pub pure fn head_guarded(xs List[int]) int {
+    if !xs.is_empty() && xs[0] == 7 {
+        return xs[0]
+    }
+    0
+}
+"""
+    let r_ie = PureVerifier.check_source(is_empty_ok, false)
+    testing.assert_true(r_ie.ok && r_ie.all_clauses_proved(), "builtin is_empty() must refine len()==0 / len()>=1")
+
+    // 2. Fail-closed negative control: `if xs.is_empty() { xs[0] }` MUST fail E0410 (or unreachable/OOB)
+    let is_empty_bad = """pub pure fn bad_head(xs List[int]) int {
+    if xs.is_empty() {
+        return xs[0]
+    }
+    0
+}
+"""
+    let r_ieb = PureVerifier.check_source(is_empty_bad, false)
+    testing.assert_true(!r_ieb.ok && r_ieb.has_code(DiagCode.E0410), "xs.is_empty() true branch indexing xs[0] MUST fail E0410")
+
+    // 3. Fail-closed negative control: custom user record defining `fn is_empty(self)` MUST NOT assume len >= 1
+    let custom_ie = """pub record LyingBox { pub items List[int] }
+impl LyingBox {
+    pub pure fn is_empty(self) bool { false }
+}
+pub pure fn bad_custom_ie(b LyingBox) int {
+    if !b.is_empty() {
+        return b.items[0]
+    }
+    0
+}
+"""
+    let r_cie = PureVerifier.check_source(custom_ie, false)
+    testing.assert_true(!r_cie.ok && r_cie.has_code(DiagCode.E0410), "custom LyingBox.is_empty() MUST fail closed on items[0]")
+
+    // 4. `for _ in 0..n { done.push(false) }` + `for j in 0..n { done[j] && defs[j] }` multi-eq_len
+    let lockstep_ok = """pub pure fn lockstep_two_lists(defs List[int]) int {
+    let n = defs.len()
+    var done List[bool] = []
+    for _ in 0..n {
+        done.push(false)
+    }
+    var acc = 0
+    for j in 0..n {
+        if !done[j] {
+            acc = wrapping { acc + defs[j] }
+            done[j] = true
+        }
+    }
+    acc
+}
+"""
+    let r_ls = PureVerifier.check_source(lockstep_ok, false)
+    testing.assert_true(r_ls.ok && r_ls.all_clauses_proved(), "for-range lockstep push + multi-eq_len must prove both done[j] and defs[j]")
+
+    // 5. Negative control: lockstep with `done` NOT empty on entry (length n+1) or mutating `done.push` inside second loop MUST NOT falsely trust stale eq_len
+    let lockstep_mut_bad = """pub pure fn bad_pop_in_for(defs List[int]) int {
+    let n = defs.len()
+    var done List[bool] = []
+    for _ in 0..n {
+        done.push(false)
+    }
+    var acc = 0
+    for j in 0..n {
+        discard done.pop()
+        if !done[j] {
+            acc = wrapping { acc + defs[j] }
+        }
+    }
+    acc
+}
+"""
+    let r_lmb = PureVerifier.check_source(lockstep_mut_bad, false)
+    testing.assert_true(!r_lmb.ok && r_lmb.has_code(DiagCode.E0410), "pop inside for-range MUST invalidate done[j] eq_len and fail E0410")
 }

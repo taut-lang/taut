@@ -1167,6 +1167,15 @@ pure fn mir_txt_emit_rodata_str_blob(inout kbc Bytes, sname Text, sraw Bytes) Re
     Ok(true)
 }
 
+/// Materializes a hosted immortal `Text` payload pointer (`sym_addr(blob_idx) + 16`)
+/// for any `.rodata` string emitted by `mir_txt_emit_rodata_str_blob`, ensuring `[ptr - 16]`
+/// always reads the immortal `rc = -1` header instead of preceding `.rodata` bytes.
+pure fn mir_txt_emit_rodata_str_ptr(inout fb KbcFnBuf, blob_idx int) int {
+    let raw = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, blob_idx, 0, 0, MK_RAW)
+    let c16 = fb.const_int(K_TY_I64, 16)
+    fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, raw, c16, MK_A0_A1_VID)
+}
+
 /// Null-safe negative-offset reference-count increment for `MtText` (`rc += 1` at `ptr - 16`;
 /// immortal `.rodata` `rc <= 0` is an exact fixed-point no-op).
 pure fn mir_txt_build_rc_inc_helper() KbcFnBuf {
