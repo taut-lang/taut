@@ -578,7 +578,7 @@ impl AstLowerer {
                 return Ok(self.emit_mir_intrin(MirIntrinKind.MiSimdU8x16LoadBytes, MirType.u8x16(), arg_vals, bce, MirCowGuard.CgNone))
             }
         }
-        if type_name == "V128" {
+        if type_name == "V128" && self.module.find_record("V128") < 0 {
             if method_name == "load" && na == 1 {
                 return Ok(self.emit_mir_intrin(MirIntrinKind.MiV128LoadPtr, MirType.v128(), arg_vals, false, MirCowGuard.CgNone))
             }

@@ -312,6 +312,7 @@ pure fn kbc_emit_os_fs_posix_helper_for_target(
     if name == "__mir_os_renameat" { return Some(build_os_renameat(os_rt, is_wasi)) }
     if name == "__mir_os_ftruncate" { return Some(build_os_ftruncate(os_rt.ftruncate_idx, is_wasi)) }
     if name == "__mir_os_readdir_fd" { return Some(build_os_readdir_fd(rt, os_rt, is_wasi)) }
+    if name == "__mir_os_read_line" { return Some(build_os_read_line(rt, os_rt, is_wasi)) }
     None
 }
 
@@ -880,5 +881,115 @@ pure fn build_os_readdir_fd(rt KbcRtSyms, os_rt KbcOsSyms, is_wasi bool) KbcFnBu
     discard fb.emit_call(os_rt.closedir_idx, K_TY_I32, [d])
     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, 1, zero, MK_A0_A1_VID)
     fb.emit_ret([lst])
+    fb
+}
+
+/// Reads a single line from stdin (fd 0) stripping trailing `\n` or `\r\n`, setting `*eof_out = 1`
+/// on immediate EOF and returning a fresh negative-offset RC-managed `MtText`.
+pure fn build_os_read_line(rt KbcRtSyms, os_rt KbcOsSyms, is_wasi bool) KbcFnBuf {
+    var fb = KbcFnBuf.new_defined("__mir_os_read_line", [K_TY_PTR], [K_TY_PTR])
+    let zero = fb.const_int(K_TY_I64, 0)
+    let one = fb.const_int(K_TY_I64, 1)
+    let c16 = fb.const_int(K_TY_I64, 16)
+    let nul8 = fb.const_int(K_TY_I8, 0)
+    if is_wasi {
+        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, 0, one, MK_A0_A1_VID)
+        let emp = mir_txt_emit_alloc_hdr16(fb, rt.malloc_idx, rt.rc_stat_alloc_idx, one)
+        discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, emp, nul8, MK_A0_A1_VID)
+        fb.emit_ret([emp])
+        return fb
+    }
+    let bb_loop = fb.alloc_bb()
+    let bb_char = fb.alloc_bb()
+    let bb_append = fb.alloc_bb()
+    let bb_grow = fb.alloc_bb()
+    let bb_store = fb.alloc_bb()
+    let bb_eof = fb.alloc_bb()
+    let bb_chk_cr = fb.alloc_bb()
+    let bb_strip_cr = fb.alloc_bb()
+    let bb_done = fb.alloc_bb()
+    let bb_ret_eof = fb.alloc_bb()
+
+    let v_raw = fb.add_bb_param(bb_loop, K_TY_PTR)
+    let v_len = fb.add_bb_param(bb_loop, K_TY_I64)
+    let v_cap = fb.add_bb_param(bb_loop, K_TY_I64)
+    let s_raw = fb.add_bb_param(bb_store, K_TY_PTR)
+    let s_cap = fb.add_bb_param(bb_store, K_TY_I64)
+    let d_len = fb.add_bb_param(bb_done, K_TY_I64)
+
+    let ch_slot = fb.emit(K_OP_STACK_SLOT, K_FLAG_NONE, K_TY_PTR, 0, 8, 8, MK_RAW)
+    let fd0 = fb.const_int(K_TY_I32, 0)
+    let cap0 = fb.const_int(K_TY_I64, 64)
+    let tot0 = fb.const_int(K_TY_I64, 80)
+    let raw0 = fb.emit_call(rt.malloc_idx, K_TY_PTR, [tot0])
+    if rt.rc_stat_alloc_idx >= 0 {
+        discard fb.emit_call(rt.rc_stat_alloc_idx, K_TY_VOID, [])
+    }
+    let off8 = fb.const_int(K_TY_I64, 8)
+    let meta = fb.const_int(K_TY_I64, KBC_OBJ_META_TEXT)
+    let p_meta = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, raw0, off8, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, raw0, one, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_meta, meta, MK_A0_A1_VID)
+    fb.emit_jmp(bb_loop, [raw0, zero, cap0])
+
+    fb.switch_to(bb_loop)
+    let nread = fb.emit_call(os_rt.read_idx, K_TY_I64, [fd0, ch_slot, one])
+    let got_b = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, nread, zero, MK_A0_A1_VID)
+    fb.emit_br(got_b, bb_char, [], bb_eof, [])
+
+    fb.switch_to(bb_char)
+    let b8 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, ch_slot, 0, MK_A0_VID)
+    let nl8 = fb.const_int(K_TY_I8, 10)
+    let is_nl = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, b8, nl8, MK_A0_A1_VID)
+    fb.emit_br(is_nl, bb_chk_cr, [], bb_append, [])
+
+    fb.switch_to(bb_append)
+    let need_sz = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, v_len, one, MK_A0_A1_VID)
+    let need_grow = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGE, need_sz, v_cap, MK_A0_A1_VID)
+    fb.emit_br(need_grow, bb_grow, [], bb_store, [v_raw, v_cap])
+
+    fb.switch_to(bb_grow)
+    let two = fb.const_int(K_TY_I64, 2)
+    let ncap = fb.emit(K_OP_MUL, K_FLAG_NONE, K_TY_I64, 0, v_cap, two, MK_A0_A1_VID)
+    let ntot = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, ncap, c16, MK_A0_A1_VID)
+    let nraw = fb.emit_call(rt.realloc_idx, K_TY_PTR, [v_raw, ntot])
+    fb.emit_jmp(bb_store, [nraw, ncap])
+
+    fb.switch_to(bb_store)
+    let p_pay = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, s_raw, c16, MK_A0_A1_VID)
+    let p_dst = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, p_pay, v_len, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, p_dst, b8, MK_A0_A1_VID)
+    fb.emit_jmp(bb_loop, [s_raw, need_sz, s_cap])
+
+    fb.switch_to(bb_eof)
+    let is_empty = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, v_len, zero, MK_A0_A1_VID)
+    fb.emit_br(is_empty, bb_ret_eof, [], bb_chk_cr, [])
+
+    fb.switch_to(bb_chk_cr)
+    let has_ch = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_SGT, v_len, zero, MK_A0_A1_VID)
+    fb.emit_br(has_ch, bb_strip_cr, [], bb_done, [zero])
+
+    fb.switch_to(bb_strip_cr)
+    let lm1 = fb.emit(K_OP_SUB, K_FLAG_NONE, K_TY_I64, 0, v_len, one, MK_A0_A1_VID)
+    let pay_cr = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_raw, c16, MK_A0_A1_VID)
+    let p_last = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, pay_cr, lm1, MK_A0_A1_VID)
+    let last_b = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, p_last, 0, MK_A0_VID)
+    let cr8 = fb.const_int(K_TY_I8, 13)
+    let is_cr = fb.emit(K_OP_ICMP, K_FLAG_NONE, K_TY_I1, K_ICMP_EQ, last_b, cr8, MK_A0_A1_VID)
+    let adj_len = fb.emit_select(K_TY_I64, is_cr, lm1, v_len)
+    fb.emit_jmp(bb_done, [adj_len])
+
+    fb.switch_to(bb_done)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, 0, zero, MK_A0_A1_VID)
+    let pay_fin = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_raw, c16, MK_A0_A1_VID)
+    let p_nul = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, pay_fin, d_len, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, p_nul, nul8, MK_A0_A1_VID)
+    fb.emit_ret([pay_fin])
+
+    fb.switch_to(bb_ret_eof)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, 0, one, MK_A0_A1_VID)
+    let pay_eof = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, v_raw, c16, MK_A0_A1_VID)
+    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, pay_eof, nul8, MK_A0_A1_VID)
+    fb.emit_ret([pay_eof])
     fb
 }

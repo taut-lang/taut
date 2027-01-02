@@ -754,4 +754,42 @@ impl LoadedProject {
         }
         found
     }
+
+    pub pure fn format_graph_report(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("package: ")
+        b.push_line(self.manifest.name)
+        b.push("modules: ")
+        b.push_int(self.modules.len())
+        b.push(" | files: ")
+        b.push_int(self.files.len())
+        b.push(" | decls: ")
+        b.push_int(self.total_decls())
+        b.push(" | nodes: ")
+        b.push_int(self.total_nodes())
+        b.push(" | errors: ")
+        b.push_int(self.errors.len())
+        b.push_line("")
+        if self.topo_order.len() > 0 {
+            b.push("topo_order: ")
+            var i = 0
+            while i < self.topo_order.len() {
+                if i > 0 {
+                    b.push(" -> ")
+                }
+                let mid = self.topo_order[i].raw()
+                if mid >= 0 && mid < self.modules.len() {
+                    b.push(self.modules[mid].key)
+                }
+                i = sat_inc(i)
+            }
+            b.push_line("")
+        }
+        var ei = 0
+        while ei < self.errors.len() {
+            b.push_line(self.errors[ei].display())
+            ei = sat_inc(ei)
+        }
+        b.finish()
+    }
 }

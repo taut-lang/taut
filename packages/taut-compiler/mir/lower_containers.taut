@@ -564,13 +564,14 @@ impl AstLowerer {
         let didx = self.module.find_distinct(type_name)
         if didx >= 0 && didx < self.module.distincts.len() {
             let dd = self.module.distincts[didx]
+            let rbase = self.resolve_distinct_base_ty(dd.base_ty)
             if method_name == "from" && arg_vals.len() == 1 {
                 let dty = MirType {
-                    kind = dd.base_ty.kind
+                    kind = rbase.kind
                     name = dd.name
-                    word_len = distinct_erase_word_size(if dd.base_ty.word_len < 0 { 0 } else { dd.base_ty.word_len })
-                    elem_name = dd.base_ty.elem_name
-                    err_name = dd.base_ty.err_name
+                    word_len = distinct_erase_word_size(if rbase.word_len < 0 { 0 } else { rbase.word_len })
+                    elem_name = rbase.elem_name
+                    err_name = rbase.err_name
                 }
                 let dst = self.fresh_val(dty)
                 var cp = MirInst.make(dst, MirOpKind.OpCopy, dty)
@@ -700,7 +701,7 @@ impl AstLowerer {
         if method_name == "raw" && arg_vals.len() == 0 {
             let didx = self.module.find_distinct(rty.name)
             let target_ty = if didx >= 0 && didx < self.module.distincts.len() {
-                self.module.distincts[didx].base_ty
+                self.resolve_distinct_base_ty(self.module.distincts[didx].base_ty)
             } else {
                 MirType.int64()
             }

@@ -104,6 +104,161 @@ impl AstLowerer {
         })
     }
 
+    pure fn is_builtin_simd_static_target(self, name Text) bool {
+        name.match("Float32x4" | "Float64x2" | "Int32x4" | "Int64x2" | "UInt8x16")
+            || (name == "V128" && self.module.find_record("V128") < 0)
+    }
+
+    pure fn register_type_aliases_pass(inout self, decls List[syntax.DeclId]) {
+        var ti_ta = 0
+        while ti_ta < decls.len() {
+            let tdid = decls[ti_ta]
+            if tdid.is_some() {
+                let tidx = tdid.raw() - 1
+                if tidx >= 0 && tidx < self.arena.decls.len() {
+                    let td = self.arena.decls[tidx]
+                    if td.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() {
+                        self.register_type_alias(td)
+                    }
+                }
+            }
+            ti_ta = mir_inc(ti_ta)
+        }
+    }
+
+    pure fn coerce_ptr_write_val(
+        inout self,
+        v MirValId,
+        raw_load_ty MirType,
+        is_f32_elem bool,
+        is_f64_elem bool
+    ) MirValId {
+        if is_f32_elem {
+            let b64 = self.fresh_val(MirType.int64())
+            var f2b = MirInst.make(b64, MirOpKind.OpFloatToF32Bits, MirType.int64())
+            f2b.a0 = v
+            self.emit_inst(f2b)
+            return self.coerce_mir_int(b64, raw_load_ty)
+        }
+        if is_f64_elem {
+            let f64_v = if self.val_type(v).is_float32() {
+                let up = self.fresh_val(MirType.float64())
+                var ic = MirInst.make(up, MirOpKind.OpIntCast, MirType.float64())
+                ic.a0 = v
+                self.emit_inst(ic)
+                up
+            } else {
+                v
+            }
+            let b64 = self.fresh_val(MirType.int64())
+            var cp = MirInst.make(b64, MirOpKind.OpCopy, MirType.int64())
+            cp.a0 = f64_v
+            self.emit_inst(cp)
+            return b64
+        }
+        self.coerce_mir_int(v, raw_load_ty)
+    }
+
+    pure fn convert_ptr_read_val(
+        inout self,
+        dst MirValId,
+        is_f32_elem bool,
+        is_f64_elem bool,
+        is_ptr_elem bool
+    ) MirValId {
+        if is_f32_elem {
+            let f_res = self.fresh_val(MirType.float32())
+            var b2f = MirInst.make(f_res, MirOpKind.OpFloatFromF32Bits, MirType.float32())
+            b2f.a0 = dst
+            self.emit_inst(b2f)
+            return f_res
+        }
+        if is_f64_elem {
+            let f_res = self.fresh_val(MirType.float64())
+            var cp = MirInst.make(f_res, MirOpKind.OpCopy, MirType.float64())
+            cp.a0 = dst
+            self.emit_inst(cp)
+            return f_res
+        }
+        if is_ptr_elem {
+            let p_res = self.fresh_val(MirType.ptr_ty())
+            var ic = MirInst.make(p_res, MirOpKind.OpIntCast, MirType.ptr_ty())
+            ic.a0 = dst
+            self.emit_inst(ic)
+            return p_res
+        }
+        dst
+    }
+
+    /// Re-resolves a nominal `type`'s `base_ty` if it was recorded as `__TypeParam:<Name>`
+    /// or needs its multi-word `MtRecord` field count refreshed via `distinct_erase_word_size`.
+    pure fn resolve_distinct_base_ty(self, raw_base MirType) MirType {
+        var bty = raw_base
+        if bty.name.starts_with("__TypeParam:") && bty.name.len() > 12 {
+            bty = self.resolve_type_name(bty.name[12..bty.name.len()], 0)
+        }
+        if bty.kind.tag() == MirTypeKind.MtRecord.tag() {
+            let ridx = self.module.find_record(bty.name)
+            if ridx >= 0 && ridx < self.module.records.len() {
+                let nf = self.module.records[ridx].field_names.len()
+                let rw = distinct_erase_word_size(if nf < 1 { 1 } else { nf })
+                return MirType {
+                    kind = bty.kind
+                    name = bty.name
+                    word_len = rw
+                    elem_name = bty.elem_name
+                    err_name = bty.err_name
+                }
+            }
+        }
+        MirType {
+            kind = bty.kind
+            name = bty.name
+            word_len = distinct_erase_word_size(if bty.word_len < 0 { 0 } else { bty.word_len })
+            elem_name = bty.elem_name
+            err_name = bty.err_name
+        }
+    }
+
+    /// Post-registration fixup resolving forward/cross-module record/enum & chained nominal
+    /// `type` base types and preserving exact multi-word record sizes (`distinct_erase_word_size`).
+    pure fn fixup_distinct_base_types(inout self) {
+        if self.module.distincts.len() == 0 {
+            return
+        }
+        var pass = 0
+        while pass < 3 {
+            var di = 0
+            while di < self.module.distincts.len() {
+                let dd = self.module.distincts[di]
+                let nb = self.resolve_distinct_base_ty(dd.base_ty)
+                self.module.distincts[di].base_ty = nb
+                di = mir_inc(di)
+            }
+            pass = mir_inc(pass)
+        }
+        var ri = 0
+        while ri < self.module.records.len() {
+            var fi = 0
+            while fi < self.module.records[ri].field_tys.len() {
+                let ft = self.module.records[ri].field_tys[fi]
+                let didx = self.module.find_distinct(ft.name)
+                if didx >= 0 && didx < self.module.distincts.len() {
+                    let dd = self.module.distincts[didx]
+                    self.module.records[ri].field_tys[fi] = MirType {
+                        kind = dd.base_ty.kind
+                        name = dd.name
+                        word_len = dd.base_ty.word_len
+                        elem_name = dd.base_ty.elem_name
+                        err_name = dd.base_ty.err_name
+                    }
+                }
+                fi = mir_inc(fi)
+            }
+            ri = mir_inc(ri)
+        }
+    }
+
     /// Extracts `@layout.niche(<const_int>)` metadata from a declaration's attribute list.
     pure fn extract_layout_niche_attr(self, attrs List[syntax.AttrNode]) (bool, int)
         ensures !result.0 => result.1 == 0

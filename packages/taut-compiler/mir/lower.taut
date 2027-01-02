@@ -401,7 +401,7 @@ impl AstLowerer {
         if tname == "Text" { return MirType.text_ty() }
         if tname == "CStr" { return AstLowerer.cstr_mir_ty() }
         if self.is_ghost_record_name(tname) { return AstLowerer.ghost_erased_mir_ty_named(tname) }
-        if tname == "V128" { return MirType.v128() }
+        if tname == "V128" && self.module.find_record("V128") < 0 { return MirType.v128() }
         if tname == "Float32x4" { return MirType.f32x4() }
         if tname == "Float64x2" { return MirType.f64x2() }
         if tname == "Int32x4" { return MirType.i32x4() }
@@ -788,7 +788,7 @@ impl AstLowerer {
 
     /// Pass 1: Register `@distinct` aliases, records, enums, constants, externs, functions, and impl methods.
     pure fn register_decls(inout self, decls List[syntax.DeclId]) Result[bool, Text] {
-        // Sub-pass 0: register `@distinct` and type aliases first so record fields & fn sigs resolve them.
+        // Sub-pass 0: register imports first.
         var ti0 = 0
         while ti0 < decls.len() {
             let tdid = decls[ti0]
@@ -798,8 +798,6 @@ impl AstLowerer {
                     let td = self.arena.decls[tidx]
                     if td.kind.tag() == syntax.DeclKind.DkImport.tag() {
                         discard self.register_import_alias(td)?
-                    } else if td.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() {
-                        self.register_type_alias(td)
                     }
                 }
             }
@@ -849,6 +847,7 @@ impl AstLowerer {
             }
             ti1 = mir_inc(ti1)
         }
+        self.register_type_aliases_pass(decls)
         // Sub-pass 1b: populate record fields, enum variants, and integer constants.
         var i = 0
         while i < decls.len() {
@@ -966,6 +965,7 @@ impl AstLowerer {
             }
             i = mir_inc(i)
         }
+        self.fixup_distinct_base_types()
         // Second sub-pass: register function signatures after records & enums are known
         i = 0
         while i < decls.len() {
@@ -984,7 +984,7 @@ impl AstLowerer {
                                     }
                                 } else {
                                     let is_ext = mir_text_list_has(self.extern_fn_names, d.name)
-                                    if !is_ext && AstLowerer.decl_has_trait_bound_type_params(d) {
+                                    if !is_ext && self.decl_requires_mono(d) {
                                         self.mono_templates.push(MirMonoTemplate {
                                                 full_name = d.name
                                                 decl_id = did
@@ -1041,7 +1041,7 @@ impl AstLowerer {
                                             && (!is_ghost_owner || self.ghost_impl_method_has_runtime_body(md)) {
                                             let mfull = pfx ++ md.name
                                             let m_ext = mir_text_list_has(self.extern_fn_names, mfull)
-                                            if !m_ext && AstLowerer.decl_has_trait_bound_type_params(md) {
+                                            if !m_ext && self.decl_requires_mono(md) {
                                                 self.mono_templates.push(MirMonoTemplate {
                                                         full_name = mfull
                                                         decl_id = mdid
@@ -1139,7 +1139,7 @@ impl AstLowerer {
                     match d.kind {
                         syntax.DeclKind.DkFn => {
                             if !d.is_ghost && !d.is_proof
-                                && !AstLowerer.decl_has_trait_bound_type_params(d)
+                                && !self.decl_requires_mono(d)
                                 && !mir_text_list_has(self.extern_fn_names, d.name)
                                 && (!use_reach || mir_text_list_has(reach, d.name)) {
                                 if d.is_async {
@@ -1172,7 +1172,7 @@ impl AstLowerer {
                                         let md = self.arena.decls[midx]
                                         if md.kind.tag() == syntax.DeclKind.DkFn.tag() && !md.is_ghost && !md.is_proof
                                             && (!is_ghost_owner || self.ghost_impl_method_has_runtime_body(md))
-                                            && !AstLowerer.decl_has_trait_bound_type_params(md)
+                                            && !self.decl_requires_mono(md)
                                             && !mir_text_list_has(self.extern_fn_names, pfx ++ md.name)
                                             && (!use_reach || ((mir_text_list_has(reach, owner_ty) || owner_ty.match("Text" | "List" | "Bytes" | "Option" | "Result")) && mir_text_list_has(reach, md.name))) {
                                             match self.lower_fn_body(md, pfx ++ md.name, owner_ty) {

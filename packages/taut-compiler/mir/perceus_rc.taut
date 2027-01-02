@@ -151,6 +151,49 @@ impl PerceusPlanner {
         op.is_borrow_projection()
     }
 
+    pure fn propagate_ptr_arith_borrow_inst(
+        ins MirInst,
+        dv int,
+        cap int,
+        inout edges List[BorrowEdge],
+        inout carries_borrow List[bool]
+    ) bool {
+        if dv < 0 || dv >= cap || dv >= carries_borrow.len() {
+            return false
+        }
+        var changed = false
+        if ins.op.is_borrow_projection() && ins.a0.is_some() {
+            let avr = ins.a0.raw()
+            if avr >= 0 && avr < cap && avr < carries_borrow.len()
+                && carries_borrow[avr] && !carries_borrow[dv] {
+                carries_borrow[dv] = true
+                changed = true
+            }
+        }
+        if !ins.op.match(MirOpKind.OpIntCast | MirOpKind.OpAdd | MirOpKind.OpSub) {
+            return changed
+        }
+        let ops = [ins.a0, ins.a1]
+        var oi = 0
+        while oi < ops.len() {
+            let av = ops[oi]
+            if av.is_some() {
+                let ar = av.raw()
+                if ar >= 0 && ar < cap && ar < carries_borrow.len() && carries_borrow[ar] {
+                    let old_n = edges.len()
+                    mir_add_borrow_edge_uniq(edges, ins.dst, av)
+                    if edges.len() > old_n { changed = true }
+                    if !carries_borrow[dv] {
+                        carries_borrow[dv] = true
+                        changed = true
+                    }
+                }
+            }
+            oi = mir_inc(oi)
+        }
+        changed
+    }
+
     pure fn record_use(inout last_use List[int], v MirValId, pos int) {
         if !v.is_some() {
             return
@@ -709,7 +752,8 @@ impl PerceusPlanner {
                         def_blk[dv] = bi
                         def_inst[dv] = ii
                         if ins.op.tag() == MirOpKind.OpCopy.tag() && ins.a0.is_some()
-                            && ins.a0.raw() >= 0 && ins.a0.raw() < cap {
+                            && ins.a0.raw() >= 0 && ins.a0.raw() < cap
+                            && !(ins.ty.kind.tag() == MirTypeKind.MtPtr.tag() && !ins.ty.is_v128()) {
                             def_tys[dv] = def_tys[ins.a0.raw()]
                         } else {
                             def_tys[dv] = ins.ty

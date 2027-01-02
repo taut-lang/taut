@@ -934,3 +934,280 @@ pure fn seed_filled_list_len(arena syntax.AstArena, name Text, cap_eid syntax.Ex
         None => {}
     }
 }
+
+pure fn inout_ensures_const_int(arena syntax.AstArena, eid syntax.ExprId, depth int) Option[int] {
+    if depth > 8 || !eid.is_some() { return None }
+    let en = arena_get_expr(arena, eid) ?? return None
+    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+        return parse_int_lit(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+        let v = inout_ensures_const_int(arena, en.lhs, v_inc(depth)) ?? return None
+        if v == VERIFY_I64_MIN { return None }
+        return Some(0 - v)
+    }
+    None
+}
+
+pure fn inout_ensures_map_formal(key Text, formals List[Text], actuals List[Text]) Text {
+    var i = 0
+    while i < formals.len() && i < actuals.len() {
+        let fm = formals[i]
+        if key == fm { return actuals[i] }
+        let pfx = fm ++ "."
+        if key.starts_with(pfx) && key.len() > fm.len() {
+            return actuals[i] ++ key.slice(fm.len(), key.len())
+        }
+        i = v_inc(i)
+    }
+    ""
+}
+
+pure fn inout_ensures_apply_conjuncts(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    formals List[Text],
+    actuals List[Text],
+    inout env L0Env,
+    depth int
+) {
+    if depth > 16 || !eid.is_some() { return }
+    let en = arena_get_expr(arena, eid) ?? return
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() { return }
+    if en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+        inout_ensures_apply_conjuncts(arena, en.lhs, formals, actuals, env, v_inc(depth))
+        inout_ensures_apply_conjuncts(arena, en.rhs, formals, actuals, env, v_inc(depth))
+        return
+    }
+    if expr_contains_old_node(arena, eid, 0) || expr_mentions_ident(arena, eid, "result", 0) {
+        return
+    }
+    let op = en.bin_op
+    let is_cmp = op.match(
+        syntax.BinOpKind.BinGe | syntax.BinOpKind.BinGt
+            | syntax.BinOpKind.BinLe | syntax.BinOpKind.BinLt | syntax.BinOpKind.BinEq
+    )
+    if !is_cmp { return }
+    var var_eid = syntax.ExprId.none()
+    var cval = 0
+    var eff_op = op
+    match inout_ensures_const_int(arena, en.rhs, 0) {
+        Some(rc) => {
+            var_eid = en.lhs
+            cval = rc
+        }
+        None => {
+            let lc = inout_ensures_const_int(arena, en.lhs, 0) ?? return
+            var_eid = en.rhs
+            cval = lc
+            eff_op = if op.tag() == syntax.BinOpKind.BinGe.tag() {
+                syntax.BinOpKind.BinLe
+            } else if op.tag() == syntax.BinOpKind.BinGt.tag() {
+                syntax.BinOpKind.BinLt
+            } else if op.tag() == syntax.BinOpKind.BinLe.tag() {
+                syntax.BinOpKind.BinGe
+            } else if op.tag() == syntax.BinOpKind.BinLt.tag() {
+                syntax.BinOpKind.BinGt
+            } else {
+                syntax.BinOpKind.BinEq
+            }
+        }
+    }
+    let fkey = expr_arr_key(arena, var_eid) ?? return
+    let mapped = inout_ensures_map_formal(fkey, formals, actuals)
+    if mapped.is_empty() { return }
+    var has_b = false
+    var biv = Interval.top()
+    if eff_op.tag() == syntax.BinOpKind.BinGe.tag() {
+        biv = Interval.range(cval, VERIFY_I64_MAX)
+        has_b = true
+    } else if eff_op.tag() == syntax.BinOpKind.BinGt.tag() && cval < VERIFY_I64_MAX {
+        biv = Interval.range(cval + 1, VERIFY_I64_MAX)
+        has_b = true
+    } else if eff_op.tag() == syntax.BinOpKind.BinLe.tag() {
+        biv = Interval.range(VERIFY_I64_MIN, cval)
+        has_b = true
+    } else if eff_op.tag() == syntax.BinOpKind.BinLt.tag() && cval > VERIFY_I64_MIN {
+        biv = Interval.range(VERIFY_I64_MIN, cval - 1)
+        has_b = true
+    } else if eff_op.tag() == syntax.BinOpKind.BinEq.tag() {
+        biv = Interval.point(cval)
+        has_b = true
+    }
+    if !has_b { return }
+    let next_iv = env.get(mapped).intersect(biv)
+    if !next_iv.empty {
+        env.set(mapped, next_iv)
+    }
+}
+
+impl L0Verifier {
+    /// Soundly re-seeds verified unconditional `ensures` constant interval bounds on `inout`
+    /// arguments after callee frame invalidation (never assuming clauses mentioning `result`/`old`).
+    pure fn apply_callee_inout_ensures_bounds(
+        self,
+        arena syntax.AstArena,
+        callee_name Text,
+        clauses List[syntax.ExprId],
+        param_names List[Text],
+        param_inout List[bool],
+        ord_args List[syntax.ExprId],
+        param_offset int,
+        recv_eid syntax.ExprId,
+        inout env L0Env
+    ) {
+        if callee_name.is_empty() || clauses.len() == 0 || callee_name == self.active_fn_name {
+            return
+        }
+        if !self.has_verified_ensures(callee_name) || self.has_failed_ensures(callee_name) {
+            return
+        }
+        var formals List[Text] = []
+        var actuals List[Text] = []
+        if param_offset == 1 && param_names.len() > 0 && param_inout.len() > 0
+            && param_inout[0] && recv_eid.is_some() {
+            match expr_arr_key_in_env(arena, recv_eid, env) {
+                Some(rk) => {
+                    formals.push(param_names[0])
+                    actuals.push(rk)
+                }
+                None => {}
+            }
+        }
+        var ai = 0
+        while ai < ord_args.len() {
+            let pidx = param_offset + ai
+            if pidx >= 0 && pidx < param_names.len() && pidx < param_inout.len()
+                && param_inout[pidx] && ord_args[ai].is_some() {
+                match expr_arr_key_in_env(arena, ord_args[ai], env) {
+                    Some(ak) => {
+                        formals.push(param_names[pidx])
+                        actuals.push(ak)
+                    }
+                    None => {}
+                }
+            }
+            ai = v_inc(ai)
+        }
+        if formals.len() == 0 {
+            return
+        }
+        var ci = 0
+        while ci < clauses.len() {
+            let cid = clauses[ci]
+            if self.classify_clause(arena, cid).tag() == FnClauseKind.FnEnsures.tag() {
+                inout_ensures_apply_conjuncts(arena, cid, formals, actuals, env, 0)
+            }
+            ci = v_inc(ci)
+        }
+    }
+
+    pure fn apply_method_callee_inout_ensures_bounds(
+        self,
+        arena syntax.AstArena,
+        owner_tn Text,
+        method_name Text,
+        args List[syntax.ExprId],
+        arg_names List[Text],
+        param_offset int,
+        recv_eid syntax.ExprId,
+        types TypeTable,
+        inout env L0Env
+    ) {
+        if owner_tn.is_empty() || method_name.is_empty() { return }
+        let qname = owner_tn ++ "." ++ method_name
+        if !self.has_verified_ensures(qname) || self.has_failed_ensures(qname) {
+            return
+        }
+        let mi = types.find_method(owner_tn, method_name) ?? return
+        let md = arena_get_decl(arena, mi.decl_id) ?? return
+        if md.clauses.len() == 0 { return }
+        var pnames List[Text] = []
+        var pinouts List[bool] = []
+        var pi = 0
+        while pi < md.params.len() {
+            pnames.push(md.params[pi].name)
+            pinouts.push(md.params[pi].is_inout)
+            pi = v_inc(pi)
+        }
+        let ord_idxs = match order_call_arg_indices(args, arg_names, pnames, param_offset) {
+            Ok(oi) => oi
+            Err(_) => { return }
+        }
+        var ord_args List[syntax.ExprId] = []
+        var ai = 0
+        while ai < ord_idxs.len() {
+            let idx = ord_idxs[ai]
+            ord_args.push(if idx >= 0 && idx < args.len() { args[idx] } else { syntax.ExprId.none() })
+            ai = v_inc(ai)
+        }
+        self.apply_callee_inout_ensures_bounds(
+            arena, qname, md.clauses, pnames, pinouts, ord_args, param_offset, recv_eid, env
+        )
+    }
+
+    pure fn finish_method_call_inout_post(
+        self,
+        arena syntax.AstArena,
+        owner_tn Text,
+        method_name Text,
+        args List[syntax.ExprId],
+        arg_names List[Text],
+        param_offset int,
+        recv_eid syntax.ExprId,
+        req_ok bool,
+        types TypeTable,
+        inout env L0Env
+    ) {
+        self.mark_method_call_inout_wheres(
+            arena, owner_tn, method_name, args, arg_names, param_offset, types, env
+        )
+        if req_ok {
+            self.apply_method_callee_inout_ensures_bounds(
+                arena, owner_tn, method_name, args, arg_names, param_offset, recv_eid, types, env
+            )
+        }
+    }
+
+    pure fn finish_fn_call_inout_post(
+        self,
+        arena syntax.AstArena,
+        callee_name Text,
+        fs FnSigInfo,
+        ord_args List[syntax.ExprId],
+        req_ok bool,
+        types TypeTable,
+        inout env L0Env
+    ) {
+        if !self.callee_defers_checks(callee_name) {
+            match arena_get_decl(arena, fs.decl_id) {
+                Some(fd) => {
+                    if fd.kind.tag() == syntax.DeclKind.DkFn.tag() && !fd.is_unsafe {
+                        var wpi = 0
+                        while wpi < ord_args.len() && wpi < fs.param_inout.len()
+                            && wpi < fs.param_tys.len() {
+                            if fs.param_inout[wpi] && ord_args[wpi].is_some() {
+                                let p_rec = unwrap_underlying_int_head_name(
+                                    arena, types, types.get(fs.param_tys[wpi]).name, 0
+                                )
+                                if types.find_record(p_rec).is_some() {
+                                    self.mark_callee_where_preserved(
+                                        arena, types, p_rec, ord_args[wpi], env
+                                    )
+                                }
+                            }
+                            wpi = v_inc(wpi)
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        if req_ok {
+            self.apply_callee_inout_ensures_bounds(
+                arena, callee_name, fs.clauses, fs.param_names, fs.param_inout,
+                ord_args, 0, syntax.ExprId.none(), env
+            )
+        }
+    }
+}

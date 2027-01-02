@@ -3268,3 +3268,109 @@ fn test_wave4_fstr_const_collision_and_workspace_d26_exclusion_ftdd() {
 
     remove_temp_dir_best_effort(tmp)
 }
+
+@test
+fn test_next6_test_ffi_c_src_and_single_file_excludes_subdirs() {
+    let kova = CompilerPipeline.find_kova_bin()
+    if kova != "kova" && !fs.is_file(kova) {
+        return
+    }
+    let tmp = match make_unique_temp_dir("tautc_next6_bug6") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+
+    // 1. Bug #6A: `taut test` resolves `@ffi.c_src("wx_shim.c")` relative to the original source file
+    //    (NOT the temp harness dir) and links & executes cleanly!
+    let cdir = loader.PathUtil.join(tmp, "csrc_case")
+    assert fs.mkdir_all(cdir)
+    let c_shim = loader.PathUtil.join(cdir, "wx_shim.c")
+    assert fs.write(
+        c_shim,
+        "#include <stdint.h>\nint64_t wx_add42(int64_t x) { return x + 42; }\n"
+    ).is_ok()
+    let c_test = loader.PathUtil.join(cdir, "wx_test.taut")
+    assert fs.write(
+        c_test,
+        "@ffi.c_src(\"wx_shim.c\")\n"
+            ++ "extern \"C\" {\n"
+            ++ "    fn wx_add42(x int) int\n"
+            ++ "}\n"
+            ++ "@test\n"
+            ++ "fn test_wx_c_src() {\n"
+            ++ "    assert wx_add42(8) == 50\n"
+            ++ "}\n"
+    ).is_ok()
+    var topts = CompileOptions.default()
+    topts.skip_verify = true
+    topts.no_cache = true
+    topts.coverage_policy = CoveragePolicy.PartialAllowed
+    match PkgKbcCache.run_test_path_with_stats(c_test, topts) {
+        Ok((rc, cnt, sout, serr, _)) => {
+            if rc != 0 || cnt != 1 {
+                io.println("next6 #6A failed: rc=" ++ text.from_int(rc) ++ " out=" ++ sout ++ " err=" ++ serr)
+            }
+            assert rc == 0 && cnt == 1
+        }
+        Err(e) => {
+            io.println("next6 #6A error: " ++ e)
+            assert false
+        }
+    }
+
+    // 2. Bug #6B: Single-file `taut test tests/unit_test.taut` inside a package with nested
+    //    unrelated fixture subdirectories (`tests/taut_auto/auto_vec.taut`) MUST NOT bundle
+    //    the unimported subdirectory!
+    let pdir = loader.PathUtil.join(tmp, "pkg_sub_case")
+    let tdir = loader.PathUtil.join(pdir, "tests")
+    let auto_dir = loader.PathUtil.join(tdir, "taut_auto")
+    assert fs.mkdir_all(auto_dir)
+    assert fs.write(
+        loader.PathUtil.join(pdir, "taut.toml"),
+        "[package]\nname = \"pkg_sub_case\"\nversion = \"0.1.0\"\n"
+    ).is_ok()
+    assert fs.write(
+        loader.PathUtil.join(pdir, "lib.taut"),
+        "pub pure fn pkg_helper(x int) int { x + 1 }\n"
+    ).is_ok()
+    let unit_t = loader.PathUtil.join(tdir, "unit_test.taut")
+    assert fs.write(
+        unit_t,
+        "import pkg_sub_case\n"
+            ++ "@test\n"
+            ++ "fn test_unit_clean() {\n"
+            ++ "    assert pkg_sub_case.pkg_helper(41) == 42\n"
+            ++ "}\n"
+    ).is_ok()
+    assert fs.write(
+        loader.PathUtil.join(auto_dir, "auto_vec.taut"),
+        "pub fn unrelated_subdir_template_leak() int { @bogus_syntax_should_never_be_loaded }\n"
+    ).is_ok()
+
+    match CompilerPipeline.bundle_entry_path(unit_t, "", true) {
+        Ok(bp) => {
+            assert !bp.source.contains("unrelated_subdir_template_leak")
+        }
+        Err(e) => {
+            io.println("next6 #6B bundle error: " ++ e)
+            assert false
+        }
+    }
+    match PkgKbcCache.run_test_path_with_stats(unit_t, topts) {
+        Ok((rc, cnt, sout, serr, _)) => {
+            if rc != 0 || cnt != 1 {
+                io.println("next6 #6B run failed: rc=" ++ text.from_int(rc) ++ " out=" ++ sout ++ " err=" ++ serr)
+            }
+            assert rc == 0 && cnt == 1
+        }
+        Err(e) => {
+            io.println("next6 #6B run error: " ++ e)
+            assert false
+        }
+    }
+
+    remove_temp_dir_best_effort(tmp)
+}

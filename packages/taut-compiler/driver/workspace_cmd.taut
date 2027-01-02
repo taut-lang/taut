@@ -991,18 +991,23 @@ impl CompilerPipeline {
         }
         if needs_inlined_std {
             let proj = loader.ProjectLoader.load_single_file_project(norm_p, opts.std_override)
-            let bp = CompilerPipeline.bundle_from_loaded_project(proj, pdir, norm_p)?
+            var bp = CompilerPipeline.bundle_from_loaded_project(proj, pdir, norm_p)?
             if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
+            if !opts.lean_pin_base_path.is_empty() {
+                bp.c_srcs = []
+            }
             return Ok(bp)
         }
-        ws_collect_ffi_build_attrs(
-            norm_p,
-            solo_parsed.arena,
-            solo_parsed.program,
-            solo_c_srcs,
-            solo_link_libs,
-            solo_link_fws
-        )
+        if opts.lean_pin_base_path.is_empty() {
+            ws_collect_ffi_build_attrs(
+                norm_p,
+                solo_parsed.arena,
+                solo_parsed.program,
+                solo_c_srcs,
+                solo_link_libs,
+                solo_link_fws
+            )
+        }
         Ok(BundledPackage {
                 pkg_name = CompilerPipeline.module_name_from_path(path)
                 files_bundled = 1

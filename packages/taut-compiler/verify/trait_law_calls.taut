@@ -1253,10 +1253,17 @@ impl L0Verifier {
             self.check_call_params_ag(
                 arena, en.text, fs.decl_id, fs.param_names, fs.param_tys, 0, ord_args, ord_ivs, env, types, en.span
             )
+            let pre_req_diags = self.diagnostics.len()
             self.check_callee_requires_clauses(
                 arena, en.text, fs.clauses, fs.param_names, ord_args, ord_ivs,
                 syntax.ExprId.none(), Interval.top(), env, types, en.span
             )
+            if self.diagnostics.len() == pre_req_diags {
+                self.apply_callee_inout_ensures_bounds(
+                    arena, en.text, fs.clauses, fs.param_names, fs.param_inout,
+                    ord_args, 0, syntax.ExprId.none(), env
+                )
+            }
             return self.eval_callee_ensures_ret(arena, en.text, fs, ord_ivs, env, types, Interval.top(), false)
         }
         self.eval_callee_ensures_ret(arena, en.text, fs, arg_ivs, env, types, Interval.top(), false)

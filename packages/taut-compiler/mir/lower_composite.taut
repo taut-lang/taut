@@ -475,9 +475,17 @@ impl AstLowerer {
 
     pure fn lower_cast_expr(inout self, eid syntax.ExprId, e syntax.ExprNode, depth int) Result[MirValId, Text] {
         discard self.validate_type_id_supported(e.ty)?
-        let src_v = self.lower_expr(e.lhs, mir_inc(depth))?
+        var src_v = self.lower_expr(e.lhs, mir_inc(depth))?
         let dst_ty = self.resolve_type_id(e.ty, 0)
-        let src_ty = self.val_type(src_v)
+        var src_ty = self.val_type(src_v)
+        if src_ty.kind.tag() == MirTypeKind.MtEnum.tag() && dst_ty.kind.is_int() {
+            let tag_v = self.fresh_val(MirType.int64())
+            var tg = MirInst.make(tag_v, MirOpKind.OpEnumTag, MirType.int64())
+            tg.a0 = src_v
+            self.emit_inst(tg)
+            src_v = tag_v
+            src_ty = MirType.int64()
+        }
         let dst_is_scalar = dst_ty.kind.is_int()
             || dst_ty.kind.tag() == MirTypeKind.MtBool.tag()
             || dst_ty.kind.tag() == MirTypeKind.MtFloat.tag()

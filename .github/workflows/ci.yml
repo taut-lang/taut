@@ -119,23 +119,36 @@ jobs:
         id: stage0
         uses: ./.github/actions/setup-stage0
       - name: Setup Prebuilt Kova Backend
+        id: kova
         uses: ./.github/actions/setup-kova
-      - name: Compile single-object S1 `tautc_s1.o` (-O2) & self-test
+      - name: Restore cached S1 object (`tautc_s1.o`)
+        id: s1_obj_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/s1-artifact
+          key: s1-obj-v1-${{ steps.stage0.outputs.stage0-cache-key }}-${{ steps.kova.outputs.kova-sha }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+      - name: Compile or verify cached single-object S1 `tautc_s1.o` (-O2) & self-test
         id: s1
         shell: bash
         run: |
           set -euo pipefail
           ART_DIR="${RUNNER_TEMP}/s1-artifact"
           mkdir -p "${ART_DIR}"
-          ./target/release/taut build \
-            --allow-partial-coverage \
-            --skip-verify \
-            --no-tautpkg \
-            --backend kova \
-            --opt O2 \
-            --emit-obj "${ART_DIR}/tautc_s1.o" \
-            packages/taut-compiler/driver/cli.taut \
-            -o "${RUNNER_TEMP}/tautc_s1_host"
+          if [ "${{ steps.s1_obj_cache.outputs.cache-hit }}" = "true" ] && [ -f "${ART_DIR}/tautc_s1.o" ]; then
+            echo "Exact S1 object cache HIT — linking cached tautc_s1.o & running self-test"
+            CC_BIN="$(command -v clang || command -v cc || command -v gcc)"
+            "${CC_BIN}" -O2 "${ART_DIR}/tautc_s1.o" -lm -lpthread -ldl -o "${RUNNER_TEMP}/tautc_s1_host"
+          else
+            ./target/release/taut build \
+              --allow-partial-coverage \
+              --skip-verify \
+              --no-tautpkg \
+              --backend kova \
+              --opt O2 \
+              --emit-obj "${ART_DIR}/tautc_s1.o" \
+              packages/taut-compiler/driver/cli.taut \
+              -o "${RUNNER_TEMP}/tautc_s1_host"
+          fi
           "${RUNNER_TEMP}/tautc_s1_host" --version
           "${RUNNER_TEMP}/tautc_s1_host" --self-test
           (cd "${ART_DIR}" && sha256sum tautc_s1.o > tautc_s1.o.sha256)
@@ -240,7 +253,7 @@ jobs:
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.9.0-next.5-kova1.6.0-lean4.36.0
     timeout-minutes: 30
     env:
       TAUT_KOVA_JOBS: "4"
@@ -271,17 +284,18 @@ jobs:
           "${LEAN_BIN}" --version
           lake --version
           z3 --version
-      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut unit cache, S1 scoped)
+      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut unit cache, S1 scoped with cross-PR fallback)
         id: taut_cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v7-linux-pure-compiler-unit-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut', 'tools/**/*.taut') }}
+          key: taut-cache-v8-linux-pure-compiler-unit-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut', 'tools/**/*.taut') }}
           restore-keys: |
-            taut-cache-v7-linux-pure-compiler-unit-warm-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut', 'tools/**/*.taut') }}
-            taut-cache-v7-linux-pure-compiler-unit-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
-            taut-cache-v7-linux-pure-compiler-unit-warm-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
-      - name: Run Pure-Taut Compiler, Kernel & Tool Test Suites (S1, Kova, LPT 2-way parallel)
+            taut-cache-v8-linux-pure-compiler-unit-warm-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut', 'tools/**/*.taut') }}
+            taut-cache-v8-linux-pure-compiler-unit-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-unit-warm-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-unit-
+      - name: Run Pure-Taut Compiler, Kernel & Tool Test Suites (S1, Kova 1.6.0, LPT 2-way parallel)
         shell: bash
         run: |
           set -euo pipefail
@@ -334,7 +348,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v7-linux-pure-compiler-unit-warm-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut', 'tools/**/*.taut') }}
+          key: taut-cache-v8-linux-pure-compiler-unit-warm-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut', 'tools/**/*.taut') }}
       - name: Verify Pure-Taut Compiler & Kernel Lean 4 Metatheory Workspaces (0 sorry, LPT parallel)
         shell: bash
         run: |
@@ -358,16 +372,16 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v7-linux-pure-compiler-unit-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut', 'tools/**/*.taut') }}
+          key: taut-cache-v8-linux-pure-compiler-unit-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut', 'tools/**/*.taut') }}
 
   pure-taut-driver-unit-linux:
-    name: Pure-Taut Driver Gate C2/C3, PCC & Proof Coverage Suite (ubuntu-latest)
+    name: Pure-Taut Driver Core Suite (ubuntu-latest)
     needs: [changes, bootstrap-s1-linux]
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
-    timeout-minutes: 40
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.9.0-next.5-kova1.6.0-lean4.36.0
+    timeout-minutes: 30
     env:
       TAUT_KOVA_JOBS: "4"
       TAUT_STD_DIR: ""
@@ -397,48 +411,44 @@ jobs:
           "${LEAN_BIN}" --version
           "${TAUT_LEAN_BIN}" --help >/dev/null
           z3 --version
-      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut driver cache, S1 scoped)
+      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut driver cache, S1 scoped with cross-PR fallback)
         id: taut_cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-pure-compiler-driver-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+          key: taut-cache-v8-linux-pure-compiler-driver-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
           restore-keys: |
-            taut-cache-v6-linux-pure-compiler-driver-warm-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
-            taut-cache-v6-linux-pure-compiler-driver-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
-            taut-cache-v6-linux-pure-compiler-driver-warm-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-driver-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-driver-
       - name: Self-test S1 `tautc` & Verify Skill Examples
         shell: bash
         run: |
           set -euo pipefail
           ./target/release/taut --self-test
           ./target/release/taut skill --verify-examples
-      - name: Run Driver Core & Skill Suite (default -O2; avoids old kova 1.4.0 -O1->-O0 fallback)
+      - name: Run Driver Core Suite (Kova 1.6.0, default -O2)
         shell: bash
         run: |
           set -euo pipefail
           TAUT_PREBUILT_S2_BIN="${PWD}/target/release/taut" \
             ./target/release/taut test --skip-verify --backend kova \
-              packages/taut-compiler/driver/driver_test.taut \
-              packages/taut-compiler/driver/skill_cmd_test.taut \
-            | tee "$RUNNER_TEMP/driver_test.log"
-          grep -Fq "test_skill_gold_gate_all_embedded_examples_pass_pure_verifier ... ok" "$RUNNER_TEMP/driver_test.log"
+              packages/taut-compiler/driver/driver_test.taut
       - name: Save final `TAUT_CACHE_DIR`
         if: steps.taut_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-pure-compiler-driver-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+          key: taut-cache-v8-linux-pure-compiler-driver-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
 
-  pure-taut-driver-gates-linux:
-    name: Pure-Taut Driver Gates C2/C3 & Proof Coverage Suite (ubuntu-latest)
+  pure-taut-driver-skill-linux:
+    name: Pure-Taut Driver Skill Gold Gate Suite (ubuntu-latest)
     needs: [changes, bootstrap-s1-linux]
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
-    timeout-minutes: 45
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.9.0-next.5-kova1.6.0-lean4.36.0
+    timeout-minutes: 30
     env:
       TAUT_KOVA_JOBS: "4"
       TAUT_STD_DIR: ""
@@ -464,33 +474,152 @@ jobs:
           test -z "${TAUT_STD_META_DIR:-}"
           test -x "${KOVA_BIN}" && test -f "${TAUT_LIBKOVA}"
           test -x "${LEAN_BIN}" && test -x "${TAUT_LEAN_BIN}"
-      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut driver gates cache, S1 scoped)
+      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut driver skill cache, S1 scoped with cross-PR fallback)
         id: taut_cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-pure-compiler-driver-gates-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+          key: taut-cache-v8-linux-pure-compiler-driver-skill-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
           restore-keys: |
-            taut-cache-v6-linux-pure-compiler-driver-gates-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
-            taut-cache-v6-linux-pure-compiler-driver-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
-      - name: Run Driver Gates C2/C3 & Proof Coverage Suites (default -O2)
+            taut-cache-v8-linux-pure-compiler-driver-skill-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-driver-skill-
+            taut-cache-v8-linux-pure-compiler-driver-
+      - name: Run Driver Skill Suite (Kova 1.6.0, default -O2)
         shell: bash
         run: |
           set -euo pipefail
           TAUT_PREBUILT_S2_BIN="${PWD}/target/release/taut" \
             ./target/release/taut test --skip-verify --backend kova \
-              packages/taut-compiler/driver/driver_gates_test.taut \
-              packages/taut-compiler/driver/proof_coverage_test.taut \
-            | tee "$RUNNER_TEMP/driver_gates_test.log"
-          grep -Fq "test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed ... ok" "$RUNNER_TEMP/driver_gates_test.log"
-          grep -Fq "test_taut_kernel_all_19_modules_100pct_default_on_coverage ... ok" "$RUNNER_TEMP/driver_gates_test.log"
+              packages/taut-compiler/driver/skill_cmd_test.taut \
+            | tee "$RUNNER_TEMP/skill_cmd_test.log"
+          grep -Fq "test_skill_gold_gate_all_embedded_examples_pass_pure_verifier ... ok" "$RUNNER_TEMP/skill_cmd_test.log"
       - name: Save final `TAUT_CACHE_DIR`
         if: steps.taut_cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-pure-compiler-driver-gates-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+          key: taut-cache-v8-linux-pure-compiler-driver-skill-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+
+  pure-taut-driver-gates-linux:
+    name: Pure-Taut Driver Gates C2/C3 Suite (ubuntu-latest)
+    needs: [changes, bootstrap-s1-linux]
+    if: needs.changes.outputs.compiler == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.9.0-next.5-kova1.6.0-lean4.36.0
+    timeout-minutes: 30
+    env:
+      TAUT_KOVA_JOBS: "4"
+      TAUT_STD_DIR: ""
+      TAUT_STD_META_DIR: ""
+      LEAN_BIN: /opt/taut-ci-env/elan/bin/lean
+    steps:
+      - uses: actions/checkout@v4
+      - name: Link S1 Pure-Taut Compiler against container glibc 2.39
+        id: s1
+        uses: ./.github/actions/setup-s1-linux
+      - name: Configure `TAUT_CACHE_DIR` & verify `taut-ci-env` isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/taut-cache"
+          {
+            echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache"
+            echo "TAUT_STD_META_DIR="
+          } >> "$GITHUB_ENV"
+          test "$(readlink -f "$(command -v taut)")" = "$(readlink -f "${TAUT_BIN}")"
+          test "$(readlink -f "$(command -v taut)")" != "/opt/taut-ci-env/bin/taut"
+          test "$(readlink -f "${TAUT_STD_DIR}")" = "$(readlink -f "${GITHUB_WORKSPACE}/std")"
+          test -z "${TAUT_STD_META_DIR:-}"
+          test -x "${KOVA_BIN}" && test -f "${TAUT_LIBKOVA}"
+          test -x "${LEAN_BIN}" && test -x "${TAUT_LEAN_BIN}"
+      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut driver gates cache, S1 scoped with cross-PR fallback)
+        id: taut_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v8-linux-pure-compiler-driver-gates-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+          restore-keys: |
+            taut-cache-v8-linux-pure-compiler-driver-gates-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-driver-gates-
+            taut-cache-v8-linux-pure-compiler-driver-
+      - name: Run Driver Gates C2/C3 Suite (Kova 1.6.0, default -O2)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAUT_PREBUILT_S2_BIN="${PWD}/target/release/taut" \
+            ./target/release/taut test --skip-verify --backend kova \
+              packages/taut-compiler/driver/driver_gates_test.taut \
+            | tee "$RUNNER_TEMP/driver_gates_test.log"
+          grep -Fq "test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed ... ok" "$RUNNER_TEMP/driver_gates_test.log"
+      - name: Save final `TAUT_CACHE_DIR`
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v8-linux-pure-compiler-driver-gates-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+
+  pure-taut-driver-coverage-linux:
+    name: Pure-Taut Driver Proof Coverage Suite (ubuntu-latest)
+    needs: [changes, bootstrap-s1-linux]
+    if: needs.changes.outputs.compiler == 'true'
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.9.0-next.5-kova1.6.0-lean4.36.0
+    timeout-minutes: 30
+    env:
+      TAUT_KOVA_JOBS: "4"
+      TAUT_STD_DIR: ""
+      TAUT_STD_META_DIR: ""
+      LEAN_BIN: /opt/taut-ci-env/elan/bin/lean
+    steps:
+      - uses: actions/checkout@v4
+      - name: Link S1 Pure-Taut Compiler against container glibc 2.39
+        id: s1
+        uses: ./.github/actions/setup-s1-linux
+      - name: Configure `TAUT_CACHE_DIR` & verify `taut-ci-env` isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/taut-cache"
+          {
+            echo "TAUT_CACHE_DIR=${RUNNER_TEMP}/taut-cache"
+            echo "TAUT_STD_META_DIR="
+          } >> "$GITHUB_ENV"
+          test "$(readlink -f "$(command -v taut)")" = "$(readlink -f "${TAUT_BIN}")"
+          test "$(readlink -f "$(command -v taut)")" != "/opt/taut-ci-env/bin/taut"
+          test "$(readlink -f "${TAUT_STD_DIR}")" = "$(readlink -f "${GITHUB_WORKSPACE}/std")"
+          test -z "${TAUT_STD_META_DIR:-}"
+          test -x "${KOVA_BIN}" && test -f "${TAUT_LIBKOVA}"
+          test -x "${LEAN_BIN}" && test -x "${TAUT_LEAN_BIN}"
+      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut driver coverage cache, S1 scoped with cross-PR fallback)
+        id: taut_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v8-linux-pure-compiler-driver-coverage-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+          restore-keys: |
+            taut-cache-v8-linux-pure-compiler-driver-coverage-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-driver-coverage-
+            taut-cache-v8-linux-pure-compiler-driver-
+      - name: Run Driver Proof Coverage Suite (Kova 1.6.0, default -O2)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAUT_PREBUILT_S2_BIN="${PWD}/target/release/taut" \
+            ./target/release/taut test --skip-verify --backend kova \
+              packages/taut-compiler/driver/proof_coverage_test.taut \
+            | tee "$RUNNER_TEMP/proof_coverage_test.log"
+          grep -Fq "test_taut_kernel_all_19_modules_100pct_default_on_coverage ... ok" "$RUNNER_TEMP/proof_coverage_test.log"
+      - name: Save final `TAUT_CACHE_DIR`
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v8-linux-pure-compiler-driver-coverage-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
 
   pure-taut-driver-devloop-linux:
     name: Pure-Taut Driver DevLoop P1 Suite (ubuntu-latest)
@@ -498,7 +627,7 @@ jobs:
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.9.0-next.5-kova1.6.0-lean4.36.0
     timeout-minutes: 30
     env:
       TAUT_KOVA_JOBS: "4"
@@ -523,13 +652,30 @@ jobs:
           test "$(readlink -f "${TAUT_STD_DIR}")" = "$(readlink -f "${GITHUB_WORKSPACE}/std")"
           test -z "${TAUT_STD_META_DIR:-}"
           test -x "${KOVA_BIN}" && test -f "${TAUT_LIBKOVA}"
-      - name: Run Driver DevLoop P1 Suite (default -O2)
+      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut driver devloop cache, S1 scoped with cross-PR fallback)
+        id: taut_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v8-linux-pure-compiler-driver-devloop-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+          restore-keys: |
+            taut-cache-v8-linux-pure-compiler-driver-devloop-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-driver-devloop-
+            taut-cache-v8-linux-pure-compiler-driver-
+      - name: Run Driver DevLoop P1 Suite (Kova 1.6.0, default -O2)
         shell: bash
         run: |
           set -euo pipefail
           TAUT_PREBUILT_S2_BIN="${PWD}/target/release/taut" \
             ./target/release/taut test --skip-verify --backend kova \
               packages/taut-compiler/driver/devloop_p1_test.taut
+      - name: Save final `TAUT_CACHE_DIR`
+        if: steps.taut_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/taut-cache
+          key: taut-cache-v8-linux-pure-compiler-driver-devloop-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
 
   pure-taut-selfhost-gate-c1-linux:
     name: Pure-Taut 134-Mod Compiler Self-Host Gate C1 DDC Suite (ubuntu-latest)
@@ -537,7 +683,7 @@ jobs:
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.9.0-next.5-kova1.6.0-lean4.36.0
     timeout-minutes: 45
     env:
       TAUT_KOVA_JOBS: "4"
@@ -564,15 +710,16 @@ jobs:
           test -x "${KOVA_BIN}" && test -f "${TAUT_LIBKOVA}"
           "${KOVA_BIN}" --version
           z3 --version
-      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut selfhost Gate C1 cache, S1 scoped)
+      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut selfhost Gate C1 cache, S1 scoped with cross-PR fallback)
         id: taut_cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-pure-compiler-selfhost-c1-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+          key: taut-cache-v8-linux-pure-compiler-selfhost-c1-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
           restore-keys: |
-            taut-cache-v6-linux-pure-compiler-selfhost-c1-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
-            taut-cache-v6-linux-pure-compiler-selfhost-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-selfhost-c1-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-selfhost-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-selfhost-
       - name: Run 134-Mod Self-Host Gate C1 Comptime + DDC Witness (full 4 vCPU, zero `cli.taut` overhead)
         shell: bash
         run: |
@@ -591,7 +738,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-pure-compiler-selfhost-c1-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+          key: taut-cache-v8-linux-pure-compiler-selfhost-c1-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
 
   pure-taut-driver-selfhost-linux:
     name: Pure-Taut 134-Mod Compiler Self-Host S2->S3 Fixed-Point Suite (ubuntu-latest)
@@ -599,7 +746,7 @@ jobs:
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.9.0-next.5-kova1.6.0-lean4.36.0
     timeout-minutes: 35
     env:
       TAUT_KOVA_JOBS: "4"
@@ -626,14 +773,15 @@ jobs:
           test -x "${KOVA_BIN}" && test -f "${TAUT_LIBKOVA}"
           "${KOVA_BIN}" --version
           z3 --version
-      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut selfhost S2->S3 cache, S1 scoped)
+      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut selfhost S2->S3 cache, S1 scoped with cross-PR fallback)
         id: taut_cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-pure-compiler-selfhost-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+          key: taut-cache-v8-linux-pure-compiler-selfhost-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
           restore-keys: |
-            taut-cache-v6-linux-pure-compiler-selfhost-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-selfhost-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-selfhost-
       - name: Run 134-Mod Genuine `S2 -> S3` Bootstrap Fixed-Point Witness (full 4 vCPU)
         shell: bash
         run: |
@@ -649,7 +797,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-pure-compiler-selfhost-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+          key: taut-cache-v8-linux-pure-compiler-selfhost-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
 
   pure-taut-cli-selfhost-linux:
     name: True Production CLI (`cli.taut`) S1->S2->S3 Bit-Exact Self-Rebuild & Kernel Certification (ubuntu-latest)
@@ -657,8 +805,8 @@ jobs:
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
-    timeout-minutes: 50
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.9.0-next.5-kova1.6.0-lean4.36.0
+    timeout-minutes: 60
     env:
       TAUT_KOVA_JOBS: "4"
       TAUT_STD_DIR: ""
@@ -684,16 +832,17 @@ jobs:
           test -x "${KOVA_BIN}" && test -f "${TAUT_LIBKOVA}"
           "${KOVA_BIN}" --version
           z3 --version
-      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut CLI self-rebuild cache, S1 scoped)
+      - name: Restore `TAUT_CACHE_DIR` (Pure-Taut CLI self-rebuild cache, S1 scoped with cross-PR fallback)
         id: taut_cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-pure-compiler-cli-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+          key: taut-cache-v8-linux-pure-compiler-cli-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
           restore-keys: |
-            taut-cache-v6-linux-pure-compiler-cli-s2-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
-            taut-cache-v6-linux-pure-compiler-cli-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
-            taut-cache-v6-linux-pure-compiler-cli-s2-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-cli-s2-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+            taut-cache-v8-linux-pure-compiler-cli-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-cli-s2-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-cli-
       - name: True Production CLI (`cli.taut`) S1->S2 Build & Self-Test
         shell: bash
         run: |
@@ -710,31 +859,22 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-pure-compiler-cli-s2-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
-      - name: True Production CLI (`cli.taut`) S2->S3 Bit-Exact Self-Rebuild & File/Package Parity
+          key: taut-cache-v8-linux-pure-compiler-cli-s2-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+      - name: True Production CLI (`cli.taut`) S2->S3 Bit-Exact Self-Rebuild (full 4 vCPU)
         shell: bash
         run: |
           set -euo pipefail
-          (
-            TAUT_KOVA_JOBS=3 "$RUNNER_TEMP/tautc-s2" build --allow-partial-coverage --opt O2 \
-              --emit-kbc "$RUNNER_TEMP/cli_s3.kbc" --emit-obj "$RUNNER_TEMP/cli_s3.o" \
-              packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-s3"
-            "$RUNNER_TEMP/tautc-s3" --self-test
-            cmp "$RUNNER_TEMP/cli_s2.kbc" "$RUNNER_TEMP/cli_s3.kbc"
-            cmp "$RUNNER_TEMP/cli_s2.o" "$RUNNER_TEMP/cli_s3.o"
-          ) > "$RUNNER_TEMP/s3_build.log" 2>&1 &
-          pid_s3=$!
-          (
-            "$RUNNER_TEMP/tautc-s2" check --allow-partial-coverage packages/taut-compiler/driver
-          ) > "$RUNNER_TEMP/s2_pkg_check.log" 2>&1 &
-          pid_pkg=$!
-          rc_s3=0; wait "$pid_s3" || rc_s3=$?
-          rc_pkg=0; wait "$pid_pkg" || rc_pkg=$?
-          echo "=== S2 -> S3 cli.taut build + cmp (rc=$rc_s3) ==="
-          if [ "$rc_s3" -ne 0 ]; then cat "$RUNNER_TEMP/s3_build.log"; else tail -n 30 "$RUNNER_TEMP/s3_build.log"; fi
-          echo "=== S2 check packages/taut-compiler/driver (rc=$rc_pkg) ==="
-          if [ "$rc_pkg" -ne 0 ]; then cat "$RUNNER_TEMP/s2_pkg_check.log"; else tail -n 15 "$RUNNER_TEMP/s2_pkg_check.log"; fi
-          [ "$rc_s3" -eq 0 ] && [ "$rc_pkg" -eq 0 ]
+          TAUT_KOVA_JOBS=4 "$RUNNER_TEMP/tautc-s2" build --allow-partial-coverage --opt O2 \
+            --emit-kbc "$RUNNER_TEMP/cli_s3.kbc" --emit-obj "$RUNNER_TEMP/cli_s3.o" \
+            packages/taut-compiler/driver/cli.taut -o "$RUNNER_TEMP/tautc-s3"
+          "$RUNNER_TEMP/tautc-s3" --self-test
+          cmp "$RUNNER_TEMP/cli_s2.kbc" "$RUNNER_TEMP/cli_s3.kbc"
+          cmp "$RUNNER_TEMP/cli_s2.o" "$RUNNER_TEMP/cli_s3.o"
+      - name: Verify S2 File/Package Check Parity on `packages/taut-compiler/driver`
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/tautc-s2" check --allow-partial-coverage packages/taut-compiler/driver
       - name: Enforce 100% Default-ON Full Proof Coverage Across `packages/taut-kernel` & `packages/taut-audit` (via S3)
         shell: bash
         run: |
@@ -757,7 +897,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-pure-compiler-cli-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
+          key: taut-cache-v8-linux-pure-compiler-cli-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/taut-compiler/**/*.taut', 'packages/taut-kernel/**/*.taut', 'packages/taut-audit/**/*.taut') }}
 
   pure-taut-a12-ratchet-linux:
     name: Rule A-12 Per-Package 100% Proof-Coverage Lock & Shrink-Only Ratchet Live Gate (ubuntu-latest)
@@ -765,7 +905,7 @@ jobs:
     if: needs.changes.outputs.compiler == 'true' || needs.changes.outputs.apps_and_demo == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.8.0-kova1.4.0-lean4.36.0
+      image: ghcr.io/taut-lang/taut-ci-env:2026.12-taut0.9.0-next.5-kova1.6.0-lean4.36.0
     timeout-minutes: 40
     env:
       TAUT_KOVA_JOBS: "4"
@@ -792,15 +932,16 @@ jobs:
           test "$(readlink -f "${TAUT_STD_DIR}")" = "$(readlink -f "${GITHUB_WORKSPACE}/std")"
           test -z "${TAUT_STD_META_DIR:-}"
           test -x "${KOVA_BIN}" && test -f "${TAUT_LIBKOVA}"
-      - name: Restore `TAUT_CACHE_DIR` (Rule A-12 live ratchet cache, S1 scoped)
+      - name: Restore `TAUT_CACHE_DIR` (Rule A-12 live ratchet cache, S1 scoped with cross-PR fallback)
         id: taut_cache
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-a12-ratchet-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'verify/proof_coverage_allowlist.txt') }}
+          key: taut-cache-v8-linux-a12-ratchet-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'verify/proof_coverage_allowlist.txt') }}
           restore-keys: |
-            taut-cache-v6-linux-a12-ratchet-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
-            taut-cache-v6-linux-pure-compiler-cli-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-a12-ratchet-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-pure-compiler-cli-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-
+            taut-cache-v8-linux-a12-ratchet-
       - name: Enforce Rule A-12 Live Proof-Coverage Ratchet & Stage-3 D-85 Strict Proof Suite
         shell: bash
         run: |
@@ -847,7 +988,7 @@ jobs:
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/taut-cache
-          key: taut-cache-v6-linux-a12-ratchet-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'verify/proof_coverage_allowlist.txt') }}
+          key: taut-cache-v8-linux-a12-ratchet-${{ needs.bootstrap-s1-linux.outputs.s1-cache-key }}-${{ hashFiles('std/**/*.taut', 'packages/**/*.taut', 'verify/proof_coverage_allowlist.txt') }}
 
   gpu-and-targets-linux:
     name: GPU Shaders, Proofs, Cross-Targets & C-ABI Shims (ubuntu-latest)

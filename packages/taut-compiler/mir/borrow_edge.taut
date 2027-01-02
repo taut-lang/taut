@@ -304,14 +304,8 @@ impl PerceusPlanner {
                 ai = mir_inc(ai)
             }
         }
-        if ins.op.is_borrow_projection() && ins.a0.is_some() {
-            let avr = ins.a0.raw()
-            if dv >= 0 && dv < cap && avr >= 0 && avr < cap
-                && avr < carries_borrow.len() && dv < carries_borrow.len()
-                && carries_borrow[avr] && !carries_borrow[dv] {
-                carries_borrow[dv] = true
-                changed = true
-            }
+        if PerceusPlanner.propagate_ptr_arith_borrow_inst(ins, dv, cap, edges, carries_borrow) {
+            changed = true
         }
         changed
     }
@@ -425,7 +419,9 @@ impl PerceusPlanner {
                     mir_add_borrow_edge_uniq(edges, ins.dst, ins.a0)
                     let dv = ins.dst.raw()
                     let av = ins.a0.raw()
-                    if dv >= 0 && dv < cap && av >= 0 && av < cap && carries_borrow[av] {
+                    let is_ptr_borrow = ins.op.tag() == MirOpKind.OpCopy.tag()
+                        && ins.ty.kind.tag() == MirTypeKind.MtPtr.tag() && !ins.ty.is_v128()
+                    if dv >= 0 && dv < cap && av >= 0 && av < cap && (carries_borrow[av] || is_ptr_borrow) {
                         carries_borrow[dv] = true
                         is_borrow_parent[av] = true
                     }

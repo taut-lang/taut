@@ -888,12 +888,19 @@ impl ProjectLoader {
         }
 
         // Seed worklist: for standalone single-file entry, seed ONLY that exact file;
+        // for single-file `*_test.taut` entry, seed ONLY its containing module directory
+        // (non-recursive) so unrelated nested fixture/template subdirs are excluded unless imported;
         // for `[workspace]`, ONLY discover declared workspace members (never unlisted directories!).
         var seed_keys List[Text] = []
         var seed_dirs List[Text] = []
         if !single_entry_file.is_empty() {
             seed_keys.push(manifest.name.replace_all("-", "_"))
             seed_dirs.push(PathUtil.normalize(single_entry_file))
+        } else if !filter_entry_test_file.is_empty() {
+            let base_k = manifest.name.replace_all("-", "_")
+            let eff_k = if seed_rel_key.is_empty() { base_k } else { base_k ++ "." ++ seed_rel_key }
+            seed_keys.push(eff_k)
+            seed_dirs.push(norm_root)
         } else if manifest.members.len() > 0 {
             var mi_ws = 0
             while mi_ws < ws_manifests.len() {
@@ -1232,41 +1239,7 @@ impl ProjectLoader {
 
     /// Formats a deterministic human-readable report for `--check-graph`.
     pub pure fn format_report(proj LoadedProject) Text {
-        let b = text.TextBuilder.new()
-        b.push("package: ")
-        b.push_line(proj.manifest.name)
-        b.push("modules: ")
-        b.push_int(proj.modules.len())
-        b.push(" | files: ")
-        b.push_int(proj.files.len())
-        b.push(" | decls: ")
-        b.push_int(proj.total_decls())
-        b.push(" | nodes: ")
-        b.push_int(proj.total_nodes())
-        b.push(" | errors: ")
-        b.push_int(proj.errors.len())
-        b.push_line("")
-        if proj.topo_order.len() > 0 {
-            b.push("topo_order: ")
-            var i = 0
-            while i < proj.topo_order.len() {
-                if i > 0 {
-                    b.push(" -> ")
-                }
-                let mid = proj.topo_order[i].raw()
-                if mid >= 0 && mid < proj.modules.len() {
-                    b.push(proj.modules[mid].key)
-                }
-                i = sat_inc(i)
-            }
-            b.push_line("")
-        }
-        var ei = 0
-        while ei < proj.errors.len() {
-            b.push_line(proj.errors[ei].display())
-            ei = sat_inc(ei)
-        }
-        b.finish()
+        proj.format_graph_report()
     }
 
     pub fn load_project(root_dir Text, std_override Text, include_tests bool) LoadedProject
