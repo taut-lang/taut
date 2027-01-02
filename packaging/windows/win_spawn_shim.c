@@ -601,8 +601,122 @@ void *__mir_unit_enum_at(int64_t idx) {
     return NULL;
 }
 
-int64_t __mir_ptr_read32(const void *p) {
+int64_t __mir_ptr_read8(const void *p, int64_t off) {
     (void)p;
+    (void)off;
+    return 0;
+}
+
+int64_t __mir_ptr_read16(const void *p, int64_t off) {
+    (void)p;
+    (void)off;
+    return 0;
+}
+
+int64_t __mir_ptr_read32(const void *p, int64_t off) {
+    (void)p;
+    (void)off;
+    return 0;
+}
+
+int64_t __mir_ptr_read64(const void *p, int64_t off) {
+    (void)p;
+    (void)off;
+    return 0;
+}
+
+void __mir_ptr_write8(void *p, int64_t off, int64_t v) {
+    (void)p;
+    (void)off;
+    (void)v;
+}
+
+void __mir_ptr_write16(void *p, int64_t off, int64_t v) {
+    (void)p;
+    (void)off;
+    (void)v;
+}
+
+void __mir_ptr_write32(void *p, int64_t off, int64_t v) {
+    (void)p;
+    (void)off;
+    (void)v;
+}
+
+void __mir_ptr_write64(void *p, int64_t off, int64_t v) {
+    (void)p;
+    (void)off;
+    (void)v;
+}
+
+int64_t __mir_mmio_read8(const void *p) {
+    (void)p;
+    return 0;
+}
+
+int64_t __mir_mmio_read16(const void *p) {
+    (void)p;
+    return 0;
+}
+
+int64_t __mir_mmio_read32(const void *p) {
+    (void)p;
+    return 0;
+}
+
+int64_t __mir_mmio_read64(const void *p) {
+    (void)p;
+    return 0;
+}
+
+void __mir_mmio_write8(void *p, int64_t v) {
+    (void)p;
+    (void)v;
+}
+
+void __mir_mmio_write16(void *p, int64_t v) {
+    (void)p;
+    (void)v;
+}
+
+void __mir_mmio_write32(void *p, int64_t v) {
+    (void)p;
+    (void)v;
+}
+
+void __mir_mmio_write64(void *p, int64_t v) {
+    (void)p;
+    (void)v;
+}
+
+void __mir_atomic_fence(void) {}
+
+int64_t __mir_atomic_load64(const void *p) {
+    (void)p;
+    return 0;
+}
+
+void __mir_atomic_store64(void *p, int64_t v) {
+    (void)p;
+    (void)v;
+}
+
+int64_t __mir_atomic_xchg64(void *p, int64_t v) {
+    (void)p;
+    (void)v;
+    return 0;
+}
+
+int64_t __mir_atomic_add64(void *p, int64_t v) {
+    (void)p;
+    (void)v;
+    return 0;
+}
+
+int64_t __mir_atomic_cas64(void *p, int64_t expected, int64_t desired) {
+    (void)p;
+    (void)expected;
+    (void)desired;
     return 0;
 }
 

@@ -504,7 +504,7 @@ impl Resolver {
         } else if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
             discard self.check_expr(arena, owner, en.lhs, v_inc(depth))
             let target_ty = self.resolve_ast_type_in_resolver(arena, en.ty)
-            res = if en.text == ".as?" {
+            res = if en.text == ".as?" || en.text == ".trunc_as?" {
                 self.types.intern_compound(TyKind.TyOption, "Option", target_ty, self.types.ty_unknown())
             } else if en.text == "as?" {
                 self.types.intern_compound(TyKind.TyResult, "Result", target_ty, self.types.ty_text())

@@ -160,9 +160,14 @@ impl L0Verifier {
                                     a.span
                                 )
                             } else {
+                                let is_embed_dir = d.ret_ty.is_some()
+                                    && d.ret_ty.raw() > 0 && d.ret_ty.raw() <= arena.types.len()
+                                    && (arena.types[d.ret_ty.raw() - 1].name == "EmbedDir"
+                                        || arena.types[d.ret_ty.raw() - 1].name.ends_with(".EmbedDir"))
                                 match arena_get_expr(arena, a.args[0]) {
                                     Some(en) => if en.kind.tag() != syntax.ExprKind.ExStr.tag()
-                                        || !verify_embed_rel_path_safe(en.text) {
+                                        || !verify_embed_rel_path_safe(en.text)
+                                        || (en.text.ends_with("/") && !is_embed_dir) {
                                         self.add_diag(
                                             DiagCode.E0414,
                                             "unsafe or malformed `@" ++ a.path ++ "` path `" ++ en.text

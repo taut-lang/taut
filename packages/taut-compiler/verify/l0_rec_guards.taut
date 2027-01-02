@@ -700,33 +700,24 @@ pure fn resolve_repr_enum_variant_discr_d(
 /// Strict fail-closed `@embed("<rel_path>")` relative path safety check (rejects `..`, absolute, `\`, NUL).
 pure fn verify_embed_rel_path_safe(raw Text) bool {
     let n = raw.len()
-    if n == 0 || raw.starts_with("/") || raw.starts_with("\\") || raw.contains("\\") {
-        return false
-    }
+    if n == 0 || raw.starts_with("/") || raw.starts_with("\\") || raw.contains("\\") { return false }
     if n >= 2 && raw.byte_at(1) == b':' {
         let c0 = raw.byte_at(0)
-        if (c0 >= b'a' && c0 <= b'z') || (c0 >= b'A' && c0 <= b'Z') {
-            return false
-        }
+        if (c0 >= b'a' && c0 <= b'z') || (c0 >= b'A' && c0 <= b'Z') { return false }
     }
+    let check_n = if n > 1 && raw.byte_at(n - 1) == b'/' { n - 1 } else { n }
     var seg_start = 0
     var i = 0
-    while i <= n {
-        let at_end = i == n
+    while i <= check_n {
+        let at_end = i == check_n
         if !at_end {
             let b = raw.byte_at(i)
-            if b < 32 || b == 127 {
-                return false
-            }
+            if b < 32 || b == 127 { return false }
         }
         if at_end || raw.byte_at(i) == b'/' {
-            if i == seg_start {
-                return false
-            }
+            if i == seg_start { return false }
             let seg = raw[seg_start..i]
-            if seg == ".." {
-                return false
-            }
+            if seg == "." || seg == ".." { return false }
             seg_start = v_inc(i)
         }
         i = v_inc(i)
