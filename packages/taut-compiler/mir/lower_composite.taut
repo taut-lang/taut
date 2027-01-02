@@ -571,6 +571,89 @@ impl AstLowerer {
         self.emit_bool_and_val(ge_lo, lt_hi)
     }
 
+    /// Lowers `Float`/`Float32` checked-int conversions (`trunc_as_int`, `floor_as_int`,
+    /// `ceil_as_int`, `round_as_int`) returning `Option[int]` and `.to_text()` returning `Text`.
+    pure fn try_lower_float_to_int_or_text_method(
+        inout self,
+        recv MirValId,
+        rty MirType,
+        method_name Text
+    ) Result[MirValId, Text] {
+        if method_name == "to_text" {
+            let f64_v = self.coerce_mir_float(recv, MirType.float64())
+            let dst = self.fresh_val(MirType.text_ty())
+            var ins = MirInst.make(dst, MirOpKind.OpTextFromFloat, MirType.text_ty())
+            ins.a0 = f64_v
+            self.emit_inst(ins)
+            return Ok(dst)
+        }
+        if method_name == "trunc_as_int" {
+            let f64_v = self.coerce_mir_float(recv, MirType.float64())
+            return self.lower_try_cast_expr(f64_v, MirType.float64(), MirType.int64())
+        }
+        if !method_name.match("floor_as_int" | "ceil_as_int" | "round_as_int") {
+            return Ok(MirValId.none())
+        }
+        let f64_v = self.coerce_mir_float(recv, MirType.float64())
+        let opt_ty = MirType.enum_of("Option", "Int")
+        let ok_cond = self.lower_try_cast_float_bounds(f64_v, MirType.float64(), MirType.int64())
+        let ok_bb = self.fresh_block("fasint_some")
+        let none_bb = self.fresh_block("fasint_none")
+        let merge_bb = self.fresh_block("fasint_merge")
+        let res_p = self.cur_fn.add_block_param(merge_bb, opt_ty)
+        while self.val_tys.len() <= res_p.raw() {
+            self.val_tys.push(opt_ty)
+        }
+        self.val_tys[res_p.raw()] = opt_ty
+        self.emit_term(MirTerm.branch(ok_cond, ok_bb, [], none_bb, []))
+        self.cur_bb = ok_bb
+        let rnd_v = if method_name == "floor_as_int" {
+            self.emit_mir_intrin(MirIntrinKind.MiFfloor, MirType.float64(), [f64_v], false, MirCowGuard.CgNone)
+        } else if method_name == "ceil_as_int" {
+            self.emit_mir_intrin(MirIntrinKind.MiFceil, MirType.float64(), [f64_v], false, MirCowGuard.CgNone)
+        } else {
+            self.lower_float_round_inline(f64_v, MirType.float64())
+        }
+        let cv = self.fresh_val(MirType.int64())
+        var cins = MirInst.make(cv, MirOpKind.OpIntCast, MirType.int64())
+        cins.a0 = rnd_v
+        self.emit_inst(cins)
+        let sv = self.fresh_val(opt_ty)
+        var sins = MirInst.make(sv, MirOpKind.OpEnumNew, opt_ty)
+        sins.imm_int = 1
+        sins.imm_str = "Option"
+        sins.args = [cv]
+        self.emit_inst(sins)
+        self.emit_term(MirTerm.jump(merge_bb, [sv]))
+        self.cur_bb = none_bb
+        let nv = self.fresh_val(opt_ty)
+        var nins = MirInst.make(nv, MirOpKind.OpEnumNew, opt_ty)
+        nins.imm_int = 0
+        nins.imm_str = "Option"
+        self.emit_inst(nins)
+        self.emit_term(MirTerm.jump(merge_bb, [nv]))
+        self.cur_bb = merge_bb
+        Ok(res_p)
+    }
+
+    /// Combined dispatcher for built-in enum/float methods including `{trunc,floor,ceil,round}_as_int` and `.to_text()`.
+    pure fn try_lower_enum_or_float_ext_method(
+        inout self,
+        recv MirValId,
+        rty MirType,
+        method_name Text,
+        arg_vals List[MirValId]
+    ) Result[MirValId, Text] {
+        let fm_v = self.try_lower_enum_or_float_method(recv, rty, method_name, arg_vals)
+        if fm_v.is_some() {
+            return Ok(fm_v)
+        }
+        if rty.is_float() && arg_vals.len() == 0 {
+            return self.try_lower_float_to_int_or_text_method(recv, rty, method_name)
+        }
+        Ok(MirValId.none())
+    }
+
     /// Dispatches `Rng.shuffle(xs)` to `Rng__shuffle_t` (`Text`), `Rng__shuffle_p` (RC), or `Rng__shuffle` (scalar).
     pure fn resolve_rng_shuffle_method(
         self,

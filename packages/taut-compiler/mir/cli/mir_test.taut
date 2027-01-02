@@ -4216,3 +4216,138 @@ pub fn main() int {
         assert false
     }
 }
+
+@test
+pub fn test_pivot_tail_shims_float_as_int_enum_count_list_get_and_fstr_closure() {
+    let src = """
+import std.sync
+import std.text
+
+pub const FWD_COUNT int = comptime { PivotKbcType.COUNT }
+
+@ffi.repr(u8)
+pub enum PivotKbcType {
+    Void = 0
+    I1   = 1
+    I8   = 2
+    I16  = 3
+    I32  = 4
+    I64  = 5
+    F32  = 6
+    F64  = 7
+    Ptr  = 10
+}
+
+pub const KBC_TYPE_COUNT int = comptime { PivotKbcType.COUNT }
+pub const KBC_TYPE_DIRECT int = PivotKbcType.COUNT + 1
+
+@static_global var g_tail_at64 int = 0
+@static_global var g_tail_at32 int = 0
+
+pub fn run_closure(f fn() Text) Text { f() }
+
+pub fn main() int {
+    // 1. Float / Float32.{trunc,floor,ceil,round}_as_int + to_text + NaN/Inf/overflow negative controls
+    if (1.9.trunc_as_int() ?? -99) != 1 { return 1 }
+    if ((-2.7).trunc_as_int() ?? -99) != -2 { return 2 }
+    if (1.1.floor_as_int() ?? -99) != 1 || ((-1.1).floor_as_int() ?? -99) != -2 { return 3 }
+    if (1.1.ceil_as_int() ?? -99) != 2 || ((-1.9).ceil_as_int() ?? -99) != -1 { return 4 }
+    if (0.5.round_as_int() ?? -99) != 1 || ((-0.5).round_as_int() ?? -99) != -1 { return 5 }
+    if (0.49999999999999994.round_as_int() ?? -99) != 0 { return 6 }
+    let f32_v = -3.75f32
+    if (f32_v.trunc_as_int() ?? -99) != -3 { return 7 }
+    if (f32_v.floor_as_int() ?? -99) != -4 { return 8 }
+    if (f32_v.ceil_as_int() ?? -99) != -3 { return 9 }
+    if (f32_v.round_as_int() ?? -99) != -4 { return 10 }
+    let z = 0.0
+    let nan_v = z / z
+    let pos_inf = 1.0 / z
+    let neg_inf = -1.0 / z
+    if nan_v.trunc_as_int().is_some() || pos_inf.floor_as_int().is_some() { return 11 }
+    if neg_inf.ceil_as_int().is_some() || (1e30).round_as_int().is_some() { return 12 }
+    if (9223372036854775808.0).trunc_as_int().is_some() { return 13 }
+    if (-9223372036854775808.0).trunc_as_int().is_none() { return 14 }
+    if (2.5).to_text().is_empty() { return 15 }
+
+    // 2. `const N = comptime { Enum.COUNT }` (including non-contiguous discriminants & forward ref)
+    if KBC_TYPE_COUNT != 9 || FWD_COUNT != 9 || KBC_TYPE_DIRECT != 10 { return 16 }
+    let rt_cnt = comptime { PivotKbcType.COUNT }
+    if rt_cnt != 9 { return 17 }
+
+    // 3. `List[T].get(i)` returning `Option[T]` (in-bounds Some + negative/OOB/empty None)
+    let xs List[int] = [10, 20, 30]
+    let g1 = match xs.get(1) {
+        Some(v) => v
+        None => -1
+    }
+    if g1 != 20 { return 18 }
+    if xs.get(-1).is_some() || xs.get(3).is_some() || xs.get(99).is_some() { return 19 }
+    let empty_xs List[int] = []
+    if empty_xs.get(0).is_some() { return 20 }
+    let ts List[Text] = ["alpha", "beta"]
+    if (ts.get(0) ?? "") != "alpha" || ts.get(2).is_some() { return 21 }
+
+    // 4. Closure capturing free variables referenced ONLY inside `f"{var}"` f-strings
+    let p1_dir = "/tmp/pivot_run"
+    let tag_num = 7
+    let captured = run_closure(|| {
+        let idx = 3
+        f"{p1_dir}/m_{idx}_{tag_num}.txt"
+    })
+    if captured != "/tmp/pivot_run/m_3_7.txt" { return 22 }
+    var scope = sync.TaskScope.new()
+    let p2_dir = "work_dir"
+    let base = 10
+    scope.spawn(|| {
+        let q = 2
+        let s = f"{{lit}} {p2_dir}/r_{base + q}.txt"
+        if s == "{lit} work_dir/r_12.txt" { 1 } else { 0 }
+    })
+    let sres = scope.join_all()
+    if sres.len() != 1 || sres[0] != 1 { return 23 }
+
+    // 5. `sync.atomic_mem_{load,store,rmw,cas,fence}` + `sync.RMW_*` (64-bit & 32-bit)
+    let p64 = unsafe { static_addr(g_tail_at64) }.as(int)
+    let p32 = unsafe { static_addr(g_tail_at32) }.as(int)
+    unsafe { sync.atomic_mem_fence(sync.ORDER_SEQ_CST) }
+    unsafe { sync.atomic_mem_store(p64.as(MutPtr[u8]), 8, 100) }
+    if unsafe { sync.atomic_mem_load(p64.as(Ptr[u8]), 8) } != 100 { return 24 }
+    let old_add = unsafe { sync.atomic_mem_rmw(p64.as(MutPtr[u8]), 8, sync.RMW_ADD, 25) }
+    if old_add != 100 || unsafe { sync.atomic_mem_load(p64.as(Ptr[u8]), 8) } != 125 { return 25 }
+    let cas_hit = unsafe { sync.atomic_mem_cas(p64.as(MutPtr[u8]), 8, 125, 200) }
+    let cas_miss = unsafe { sync.atomic_mem_cas(p64.as(MutPtr[u8]), 8, 999, 300) }
+    if cas_hit != 125 || cas_miss != 200 || unsafe { sync.atomic_mem_load(p64.as(Ptr[u8]), 8) } != 200 { return 26 }
+    unsafe { sync.atomic_mem_store(p32.as(MutPtr[u8]), 4, 42) }
+    let cas32_hit = unsafe { sync.atomic_mem_cas(p32.as(MutPtr[u8]), 4, 42, 77) }
+    if cas32_hit != 42 || unsafe { sync.atomic_mem_load(p32.as(Ptr[u8]), 4) } != 77 { return 27 }
+
+    println("PIVOT_TAIL_SHIMS_OK")
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("pivot_tail_shims", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("pivot_tail_shims lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("pivot_tail_shims kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("pivot_tail_shims", kbc)
+    if rc != 0 || !out.contains("PIVOT_TAIL_SHIMS_OK") {
+        io.println("pivot_tail_shims failed rc=" ++ rc.to_text() ++ " out=" ++ out)
+        assert false
+    }
+}

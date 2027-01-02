@@ -121,9 +121,9 @@ impl AstLowerer {
             syntax.ExprKind.ExFStr => self.lower_fstr_expr(e.text, depth)
             syntax.ExprKind.ExPackBits => self.lower_pack_bits_expr(e, depth)
             syntax.ExprKind.ExArrayRepeat => self.lower_array_repeat_expr(eid, e, MirType.unit(), depth)
-            syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExMacroCall
-                | syntax.ExprKind.ExComptime | syntax.ExprKind.ExOld | syntax.ExprKind.ExQuote
-                | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
+            syntax.ExprKind.ExComptime => self.lower_comptime_expr(e, depth)
+            syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExOld
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall | syntax.ExprKind.ExExists
                 | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => Ok(self.emit_const_int(0))
         }
     }

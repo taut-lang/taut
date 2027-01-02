@@ -918,20 +918,7 @@ impl AstLowerer {
                     }
                 }
             }
-            syntax.ExprKind.ExField => {
-                if !en.lhs.is_some() { return None }
-                let lidx = en.lhs.raw() - 1
-                if lidx < 0 || lidx >= self.arena.exprs.len() { return None }
-                let ln = self.arena.exprs[lidx]
-                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag()
-                    && ln.text != "self"
-                    && self.find_local(ln.text) < 0
-                    && self.module.find_enum(ln.text) < 0
-                    && self.module.find_record(ln.text) < 0 {
-                    return self.const_val_from_binding(self.find_const(en.text))
-                }
-                None
-            }
+            syntax.ExprKind.ExField => self.eval_const_field_val(en)
             syntax.ExprKind.ExUnary => {
                 if !en.lhs.is_some() { return None }
                 let sub_i = en.lhs.raw() - 1

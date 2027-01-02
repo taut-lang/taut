@@ -1319,7 +1319,7 @@ impl ComptimeEvaluator {
                     }
                     match self.ctx.lookup_enum_in_scope("", le.text) {
                         Some(ed) => {
-                            return CtFlow.ok(self.heap.alloc_enum_in_pkg(ed.pkg_name, ed.name, e.text, []))
+                            return self.eval_enum_field_access(ed, e.text)
                         }
                         None => {}
                     }
@@ -1374,7 +1374,7 @@ impl ComptimeEvaluator {
             }
             match self.ctx.lookup_enum_in_scope(epkg, eleaf) {
                 Some(ed) => {
-                    return CtFlow.ok(self.heap.alloc_enum_in_pkg(ed.pkg_name, ed.name, e.text, []))
+                    return self.eval_enum_field_access(ed, e.text)
                 }
                 None => {}
             }

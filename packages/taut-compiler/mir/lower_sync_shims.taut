@@ -52,6 +52,7 @@ pure fn std_shim_sync_full_src() Text {
             ++ "pub const ORDER_RELEASE int = 2\n"
             ++ "pub const ORDER_ACQ_REL int = 3\n"
             ++ "pub const ORDER_SEQ_CST int = 4\n"
+            ++ std_shim_sync_atomic_mem_consts_src()
             ++ "pub record AtomicInt { pub cell List[int] }\n"
             ++ "impl AtomicInt {\n"
             ++ "    pub fn new(init int) AtomicInt { AtomicInt { cell = List.filled(1, init) } }\n"
@@ -205,6 +206,7 @@ pure fn std_shim_sync_full_src() Text {
             ++ "        var guard = 0\n"
             ++ "        while __mir_os_now_ns() < end_ns && guard < 100000000 { guard = guard + 1 }\n"
             ++ "    }\n"
+            ++ std_shim_sync_atomic_mem_fns_src()
             ++ "}\n"
     )
     b.finish()

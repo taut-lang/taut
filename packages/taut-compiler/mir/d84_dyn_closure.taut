@@ -209,6 +209,88 @@ pure fn d84_text_list_has(xs List[Text], target Text) bool {
     false
 }
 
+/// Walks interpolated `{expr[:spec]}` expressions inside `ExFStr` so closures capture variables
+/// referenced exclusively inside f-strings.
+pure fn d84_collect_free_vars_fstr(
+    raw Text,
+    bound List[Text],
+    inout out List[Text],
+    depth int
+) {
+    if depth > 32 {
+        return
+    }
+    let n = raw.len()
+    var i = 0
+    var steps = 0
+    while i < n && steps < n
+        invariant 0 <= i && 0 <= steps
+    {
+        steps = mir_inc(steps)
+        let ch = raw.byte_at(i)
+        if ch == b'{' && i + 1 < n && raw.byte_at(i + 1) == b'{' {
+            i = mir_inc(mir_inc(i))
+            continue
+        }
+        if ch == b'}' && i + 1 < n && raw.byte_at(i + 1) == b'}' {
+            i = mir_inc(mir_inc(i))
+            continue
+        }
+        if ch == b'{' {
+            let expr_start = mir_inc(i)
+            var br_depth = 1
+            var in_s = false
+            var j = expr_start
+            var expr_end = n
+            while j < n && br_depth > 0
+                invariant 0 <= j
+            {
+                let b = raw.byte_at(j)
+                if in_s {
+                    if b == b'\\' {
+                        j = mir_inc(mir_inc(j))
+                        continue
+                    }
+                    if b == b'"' { in_s = false }
+                } else {
+                    if b == b'"' {
+                        in_s = true
+                    } else if b == b'{' {
+                        br_depth = mir_inc(br_depth)
+                    } else if b == b'}' {
+                        br_depth = br_depth - 1
+                        if br_depth == 0 {
+                            if expr_end == n { expr_end = j }
+                            break
+                        }
+                    } else if b == b':' && br_depth == 1 && expr_end == n {
+                        expr_end = j
+                    }
+                }
+                j = mir_inc(j)
+            }
+            if expr_start >= 0 && expr_start < expr_end && expr_end <= n {
+                let sub_src = raw[expr_start..expr_end]
+                match syntax.Lexer.tokenize(sub_src) {
+                    Ok(sub_toks) => {
+                        var sub_p = syntax.Parser.new_with_source(sub_src, sub_toks, false)
+                        match sub_p.parse_expr() {
+                            Ok(sub_eid) => {
+                                d84_collect_free_vars_expr(sub_p.arena, sub_eid, bound, out, depth)
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+            i = mir_inc(j)
+            continue
+        }
+        i = mir_inc(i)
+    }
+}
+
 /// Exhaustive free-identifier collector over AST expressions for closure capture lifting (`H22` zero `_ =>`).
 pure fn d84_collect_free_vars_expr(
     arena syntax.AstArena,
@@ -230,6 +312,9 @@ pure fn d84_collect_free_vars_expr(
         syntax.ExprKind.ExInt | syntax.ExprKind.ExFloat | syntax.ExprKind.ExBool | syntax.ExprKind.ExStr
             | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr | syntax.ExprKind.ExBreak
             | syntax.ExprKind.ExContinue => {}
+        syntax.ExprKind.ExFStr => {
+            d84_collect_free_vars_fstr(en.text, bound, out, nd)
+        }
         syntax.ExprKind.ExIdent => {
             if !en.text.is_empty() && !d84_text_list_has(bound, en.text) && !d84_text_list_has(out, en.text) {
                 out.push(en.text)
@@ -244,7 +329,7 @@ pure fn d84_collect_free_vars_expr(
             }
             d84_collect_free_vars_expr(arena, en.lhs, ib, out, nd)
         }
-        syntax.ExprKind.ExFStr | syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
+        syntax.ExprKind.ExBinary | syntax.ExprKind.ExUnary | syntax.ExprKind.ExImplies
             | syntax.ExprKind.ExRange | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExCall
             | syntax.ExprKind.ExMethodCall | syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx
             | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry | syntax.ExprKind.ExAwait
