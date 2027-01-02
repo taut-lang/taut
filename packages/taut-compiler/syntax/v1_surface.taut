@@ -354,7 +354,12 @@ impl V1AnnotationRegistry {
     }
 
     /// Returns the Taut 1.0 namespace if `raw_path` is a canonical 33+7 core annotation, else `NsNone`.
-    pub pure fn namespace_of(raw_path Text) V1AttrNamespace {
+    pub pure fn namespace_of(raw_path Text) V1AttrNamespace
+        ensures raw_path.len() == 0 => result.tag() == V1AttrNamespace.NsNone.tag()
+    {
+        if raw_path.len() == 0 {
+            return V1AttrNamespace.NsNone
+        }
         let p = V1AnnotationRegistry.normalize_path(raw_path)
         if p.match("test" | "derive" | "target" | "embed" | "allow" | "deny" | "file") {
             return V1AttrNamespace.NsBare
@@ -547,7 +552,12 @@ impl V1AnnotationRegistry {
         V1AnnotationRegistry.namespace_of(raw_path).tag() == V1AttrNamespace.NsBare.tag()
     }
 
-    pub pure fn is_domain_core(raw_path Text) bool {
+    pub pure fn is_domain_core(raw_path Text) bool
+        ensures raw_path.len() == 0 => !result
+    {
+        if raw_path.len() == 0 {
+            return false
+        }
         V1AnnotationRegistry.namespace_of(raw_path).is_domain()
     }
 
@@ -680,7 +690,12 @@ impl V1KeywordRegistry {
     }
 
     /// Classifies `word` against the locked Taut 1.0 keyword surface (30 hard, 14 contextual, retired, or ident).
-    pub pure fn classify(word Text) V1KeywordClass {
+    pub pure fn classify(word Text) V1KeywordClass
+        ensures word.len() == 0 => result.tag() == V1KeywordClass.KwIdent.tag()
+    {
+        if word.len() == 0 {
+            return V1KeywordClass.KwIdent
+        }
         if word.match("import" | "pub" | "type" | "record" | "enum" | "trait" | "impl"
                 | "fn" | "pure" | "let" | "var" | "ref" | "own" | "const" | "if" | "else"
                 | "match" | "for" | "in" | "while" | "break" | "continue" | "return" | "defer"
@@ -699,7 +714,12 @@ impl V1KeywordRegistry {
     }
 
     /// Returns canonical Taut 1.0 migration target for retired keyword `word`, or `""` if none.
-    pub pure fn retired_replacement(word Text) Text {
+    pub pure fn retired_replacement(word Text) Text
+        ensures word.len() == 0 => result.len() == 0
+    {
+        if word.len() == 0 {
+            return ""
+        }
         if word == "inout" { return "ref" }
         if word == "union" { return "@ffi.union" }
         if word == "loop" { return "while true" }
