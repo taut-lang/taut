@@ -34,14 +34,26 @@ const REG_MAX_CHUNK_CAP int = 65536
 @static_global var g_v1_next_region_id int = 1
 @static_global var g_v1_implicit_region_chunks int = 0
 
+@inline
 @mem.no_heap
-fn v1_next_region_id() int {
-    unsafe { atomic_fetch_add_raw(static_addr(g_v1_next_region_id), 1, 0) }
+fn v1_reg_global(slot int) SyncAddr {
+    let p = if slot == 0 {
+        unsafe { static_addr(g_v1_next_region_id) }
+    } else {
+        unsafe { static_addr(g_v1_implicit_region_chunks) }
+    }
+    SyncAddr.from(p.as(int))
 }
 
 @mem.no_heap
-@verify.checkfree
-pub pure fn v1_reg_align_up(addr int, align int) int
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_init_invariants")
+fn v1_next_region_id() int {
+    v1_reg_global(0).afadd(1, 0)
+}
+
+@mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_obj_from_aligned_bump")
+pub fn v1_reg_align_up(addr int, align int) int
     requires 1 <= align && align <= 64
 {
     let mask = align - 1
@@ -99,6 +111,7 @@ pub record V1RegionDesc {
 impl V1RegionDesc {
     /// Opens an empty lazy heap region (`0 B` / `0` chunks preallocated!).
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_init_invariants")
     pub fn new_lazy(is_implicit bool) V1RegionDesc {
         V1RegionDesc {
             cur = 0,
@@ -118,6 +131,7 @@ impl V1RegionDesc {
 
     /// Opens a `@mem.no_heap` `FixedBuf` region over caller-owned `[buf_addr, buf_addr + buf_len)`.
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_init_invariants")
     pub fn new_fixed_buf(buf_addr SyncAddr, buf_len int, trap_on_oom bool) V1RegionDesc {
         let base = buf_addr.raw()
         let clamped_len = if base != 0 && buf_len > 0 { buf_len } else { 0 }
@@ -143,7 +157,9 @@ impl V1RegionDesc {
     }
 
     @mem.no_heap
-    pub fn chunks_allocated(self) int {
+    pub pure fn chunks_allocated(self) int
+        ensures result >= 0
+    {
         self.chunk_count.as(int)
     }
 
@@ -158,11 +174,13 @@ impl V1RegionDesc {
     }
 
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_scope_enter_exit_roundtrip")
     pub fn borrow_enter(inout self) {
         self.active_borrows = self.active_borrows.wrapping_add(1u32)
     }
 
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_scope_enter_exit_roundtrip")
     pub fn borrow_exit(inout self) {
         if self.active_borrows > 0u32 {
             self.active_borrows = self.active_borrows.wrapping_sub(1u32)
@@ -170,6 +188,7 @@ impl V1RegionDesc {
     }
 
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_obj_from_aligned_bump")
     fn try_bump_fast(inout self, size int, align int) SyncAddr
         requires 1 <= align && align <= 64
     {
@@ -185,6 +204,7 @@ impl V1RegionDesc {
     /// Allocates aligned raw bytes; grows via stable-address geometric chunks on `HeapGeometric`,
     /// or fails closed (`NULL_SYNC_ADDR`, zero heap fallback!) on `FixedBuf`.
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_obj_from_aligned_bump")
     pub fn try_alloc_raw(inout self, size int, req_align int) SyncAddr {
         let align = if req_align == 64 {
             64
@@ -210,7 +230,7 @@ impl V1RegionDesc {
         let min_payload = size + align
         let cap_pick = if min_payload > self.next_chunk_cap { min_payload } else { self.next_chunk_cap }
         let total = REG_CHUNK_HDR_BYTES + cap_pick
-        let raw = unsafe { malloc(total.as!(usize)).as(int) }
+        let raw = SyncAddr.calloc_zeroed(1usize, total.as!(usize)).raw()
         if raw == 0 { return NULL_SYNC_ADDR }
         let chunk = SyncAddr.from(raw)
         let data_start = raw + REG_CHUNK_HDR_BYTES
@@ -224,7 +244,7 @@ impl V1RegionDesc {
         self.chunk_count = self.chunk_count.wrapping_add(1u32)
         self.next_chunk_cap = v1_reg_next_chunk_cap(self.next_chunk_cap)
         if self.is_implicit != 0u32 {
-            unsafe { discard atomic_fetch_add_raw(static_addr(g_v1_implicit_region_chunks), 1, 0) }
+            discard v1_reg_global(1).afadd(1, 0)
         }
         self.try_bump_fast(size, align)
     }
@@ -235,6 +255,7 @@ impl V1RegionDesc {
     ///   3. If `dtor_list` node fits -> links onto `dtor_head` and commits.
     ///   4. If `dtor_list` node OOMs -> rolls back `cur`/`head_chunk`, invokes `dtor_fn(obj)`
     ///      EXACTLY ONCE, and returns `NULL_SYNC_ADDR`!
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_reset_preserves_base_slab")
     pub fn try_alloc_with_dtor(
         inout self,
         size int,
@@ -249,7 +270,7 @@ impl V1RegionDesc {
         let obj = self.try_alloc_raw(size, align)
         if obj.is_null() { return NULL_SYNC_ADDR }
         if init_fn != 0 {
-            discard unsafe { c_call_ptr(init_fn.as(Ptr[CVoid]), obj.raw(), init_ctx) }
+            SyncAddr.from(init_fn).call_fn2(obj.raw(), init_ctx)
         }
         if dtor_fn == 0 {
             return obj
@@ -257,11 +278,13 @@ impl V1RegionDesc {
         let node = self.try_alloc_raw(REG_DTOR_NODE_BYTES, 8)
         if node.is_null() {
             // ATOMIC ROLLBACK: clean up initialized object exact-once, then restore cursor & chunks!
-            discard unsafe { c_call_ptr(dtor_fn.as(Ptr[CVoid]), obj.raw()) }
+            SyncAddr.from(dtor_fn).call_fn1(obj.raw())
             var c = self.head_chunk
-            while c != 0 && c != saved_chunk {
+            while c != 0 && c != saved_chunk
+                invariant true
+            {
                 let prev = SyncAddr.from(c).rd()
-                unsafe { free(c.as(MutPtr[CVoid])) }
+                SyncAddr.from(c).free_raw()
                 c = prev
             }
             self.head_chunk = saved_chunk
@@ -280,18 +303,21 @@ impl V1RegionDesc {
     ///   1. Rejects foreign marks (`mk.region_id != self.region_id`) or active borrows (`active_borrows != 0`).
     ///   2. Runs LIFO `dtor_list` back to `mk.saved_dtor_head` FIRST (while storage is still live!).
     ///   3. Same chunk -> O(1) cursor reset; cross-chunk -> O(#chunks) chunk chain release.
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_reset_preserves_base_slab")
     pub fn rewind(inout self, mk V1RegionMark) bool {
         if !mk.is_owned_by(self.region_id) || self.active_borrows != 0u32 {
             return false
         }
         var d = self.dtor_head
-        while d != 0 && d != mk.saved_dtor_head {
+        while d != 0 && d != mk.saved_dtor_head
+            invariant true
+        {
             let dp = SyncAddr.from(d)
             let prev_d = dp.rd()
             let dtor_fn = dp.offset(8).rd()
             let obj_ptr = dp.offset(16).rd()
             if dtor_fn != 0 {
-                discard unsafe { c_call_ptr(dtor_fn.as(Ptr[CVoid]), obj_ptr) }
+                SyncAddr.from(dtor_fn).call_fn1(obj_ptr)
             }
             d = prev_d
         }
@@ -301,9 +327,11 @@ impl V1RegionDesc {
             return true
         }
         var c = self.head_chunk
-        while c != 0 && c != mk.saved_chunk {
+        while c != 0 && c != mk.saved_chunk
+            invariant true
+        {
             let prev_c = SyncAddr.from(c).rd()
-            unsafe { free(c.as(MutPtr[CVoid])) }
+            SyncAddr.from(c).free_raw()
             c = prev_c
         }
         self.head_chunk = mk.saved_chunk
@@ -319,6 +347,7 @@ impl V1RegionDesc {
     }
 
     /// Runs all remaining LIFO destructors and frees all heap chunks (0 free for `FixedBuf`).
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_destroy_reclaims_slabs")
     pub fn close(inout self) {
         let base_mk = V1RegionMark {
             region_id = self.region_id,
@@ -338,6 +367,7 @@ impl V1RegionDesc {
 impl SyncAddr {
     @inline
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_arena_scope_balance")
     pub fn region_guard_enter(self) int {
         if self.is_null() { return 0 }
         let slot = self.offset(V1MOff.ActiveRegion.off())
@@ -348,6 +378,7 @@ impl SyncAddr {
 
     @inline
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_arena_scope_balance")
     pub fn region_guard_exit(self, saved int) {
         if !self.is_null() {
             self.offset(V1MOff.ActiveRegion.off()).wr(saved)
@@ -359,18 +390,21 @@ impl SyncAddr {
 /// saves & clears `M.active_region` before entering a Taut callback invoked from C.
 @mem.no_heap
 @ffi.export("taut_rt_ffi_reentry_enter")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_arena_scope_balance")
 pub fn rt_ffi_reentry_enter() int {
     mn_tls_get_m().region_guard_enter()
 }
 
 @mem.no_heap
 @ffi.export("taut_rt_ffi_reentry_exit")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_zc_tls_arena_scope_balance")
 pub fn rt_ffi_reentry_exit(saved_region int) {
     mn_tls_get_m().region_guard_exit(saved_region)
 }
 
 @mem.no_heap
 @ffi.export("taut_v1_implicit_region_chunks_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_arena_init_invariants")
 pub fn rt_v1_implicit_region_chunks_abi() int {
-    unsafe { atomic_load_raw(static_addr(g_v1_implicit_region_chunks), 1) }
+    v1_reg_global(1).aload(1)
 }

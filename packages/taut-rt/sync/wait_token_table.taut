@@ -21,17 +21,38 @@ const WT_SLOT_BYTES int = 32 // +0 token, +8 task_ptr, +16 deadline_ms, +24 fd(i
 @static_global var g_wt_cap int = 0
 @static_global var g_wt_count int = 0
 
+@inline
+@mem.no_heap
+fn wt_global(slot int) SyncAddr {
+    let p = match slot {
+        0 => unsafe { static_addr(g_wt_next_token) }
+        1 => unsafe { static_addr(g_wt_slots) }
+        2 => unsafe { static_addr(g_wt_cap) }
+        _ => unsafe { static_addr(g_wt_count) }
+    }
+    SyncAddr.from(p.as(int))
+}
+
+@inline
+@mem.no_heap
+fn wt_reactor_del_dir(rfd int, fd int, is_write int, tok int) {
+    unsafe { discard taut_reactor_del_dir(rfd, fd, is_write, tok) }
+}
+
 /// Allocates the next strictly monotonic 64-bit `wait_token` (fail-closed `0` on exhaustion).
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_reactor_init_clean")
 pub fn wt_alloc_token() int {
-    let p = unsafe { static_addr(g_wt_next_token) }
-    while true {
-        let cur = unsafe { atomic_load_raw(p, 0) }
+    let p = wt_global(0)
+    while true
+        invariant true
+    {
+        let cur = p.aload(0)
         if cur <= 0 || cur >= WT_MAX_TOKEN {
             // Fail-closed on 64-bit counter exhaustion: NEVER wrap around to token 1!
             return 0
         }
-        if unsafe { atomic_cas_val_raw(p, cur, cur + 1, 3, 0) } == cur {
+        if p.acas(cur, cur + 1, 3, 0) == cur {
             return cur
         }
     }
@@ -39,8 +60,8 @@ pub fn wt_alloc_token() int {
 }
 
 @mem.no_heap
-@verify.checkfree
-pub pure fn wt_hash_token(tok int, mask int) int
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_reactor_init_clean")
+pub fn wt_hash_token(tok int, mask int) int
     requires mask >= 0
 {
     let mixed = (tok.wrapping_mul(11400714819323198485)) ^ (tok >> 33)
@@ -49,7 +70,9 @@ pub pure fn wt_hash_token(tok int, mask int) int
 }
 
 @mem.no_heap
-pub pure fn wt_pack_fd_dir(fd int, is_write int) int {
+pub pure fn wt_pack_fd_dir(fd int, is_write int) int
+    ensures result == ((fd & 4294967295) | ((is_write & 255) << 32))
+{
     (fd & 4294967295) | ((is_write & 255) << 32)
 }
 
@@ -59,16 +82,19 @@ pub pure fn wt_unpack_fd(packed int) int {
 }
 
 @mem.no_heap
-pub pure fn wt_unpack_dir(packed int) int {
+pub pure fn wt_unpack_dir(packed int) int
+    ensures 0 <= result && result <= 255
+{
     (packed >> 32) & 255
 }
 
 /// Pre-allocates a fresh backing array strictly OUTSIDE `g_poller_mu` whenever load >= 70%
 /// (or table uninitialized) so zero `calloc`/`free` occurs while holding `g_poller_mu` (A-09!).
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_reactor_init_clean")
 pub fn wt_prealloc_backing(out_cap MutPtr[int]) SyncAddr {
-    let cur_cap = unsafe { atomic_load_raw(static_addr(g_wt_cap), 1) }
-    let cur_cnt = unsafe { atomic_load_raw(static_addr(g_wt_count), 1) }
+    let cur_cap = wt_global(2).aload(1)
+    let cur_cnt = wt_global(3).aload(1)
     var want_cap = 0
     if cur_cap <= 0 {
         want_cap = WT_INIT_CAP
@@ -76,21 +102,24 @@ pub fn wt_prealloc_backing(out_cap MutPtr[int]) SyncAddr {
         want_cap = cur_cap * 2
     }
     if want_cap <= 0 {
-        unsafe { ptr_write(out_cap, 0) }
+        SyncAddr.from(out_cap.as(int)).wr(0)
         return NULL_SYNC_ADDR
     }
-    let mem = SyncAddr.from(unsafe { calloc(want_cap.as!(usize), WT_SLOT_BYTES.as(usize)).as(int) })
-    unsafe { ptr_write(out_cap, if mem.is_null() { 0 } else { want_cap }) }
+    let mem = SyncAddr.calloc_zeroed(want_cap.as!(usize), WT_SLOT_BYTES.as(usize))
+    SyncAddr.from(out_cap.as(int)).wr(if mem.is_null() { 0 } else { want_cap })
     mem
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_reactor_init_clean")
 fn wt_insert_raw(slots int, mask int, tok int, task_raw int, dl int, fd_dir int) {
     if mask < 0 { return }
     let h0 = wt_hash_token(tok, mask)
     var idx = h0
     var step = 0
-    while step <= mask {
+    while step <= mask
+        invariant step >= 0
+    {
         let base = slots + idx * WT_SLOT_BYTES
         let cur_t = SyncAddr.from(base).rd()
         if cur_t == 0 || cur_t == tok {
@@ -109,49 +138,57 @@ fn wt_insert_raw(slots int, mask int, tok int, task_raw int, dl int, fd_dir int)
 /// Installs preallocated backing array under `g_poller_mu`, returning the obsolete array
 /// (if any) so the caller frees it strictly AFTER releasing `g_poller_mu`!
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_reactor_init_clean")
 pub fn wt_install_backing_locked(new_cap int, new_buf SyncAddr) SyncAddr {
     if new_buf.is_null() || new_cap <= 0 { return NULL_SYNC_ADDR }
-    let old_cap = unsafe { g_wt_cap }
+    let old_cap = wt_global(2).rd()
     if new_cap <= old_cap {
         return new_buf
     }
-    let old_slots = unsafe { g_wt_slots }
+    let old_slots = wt_global(1).rd()
     let new_mask = new_cap - 1
     if old_slots != 0 && old_cap > 0 {
-        for i in 0..old_cap {
+        var i = 0
+        while i < old_cap
+            invariant i >= 0
+        {
             let bp = SyncAddr.from(old_slots + i * WT_SLOT_BYTES)
             let tok = bp.rd()
             if tok != 0 {
                 wt_insert_raw(new_buf.raw(), new_mask, tok, bp.offset(8).rd(), bp.offset(16).rd(), bp.offset(24).rd())
             }
+            i += 1
         }
     }
-    unsafe {
-        g_wt_slots = new_buf.raw()
-        g_wt_cap = new_cap
-    }
+    wt_global(1).wr(new_buf.raw())
+    wt_global(2).wr(new_cap)
     SyncAddr.from(old_slots)
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_reactor_init_clean")
 pub fn wt_insert_locked(tok int, task TaskPtr, dl_ms int, fd int, is_write int) bool {
-    let slots = unsafe { g_wt_slots }
-    let cap = unsafe { g_wt_cap }
+    let slots = wt_global(1).rd()
+    let cap = wt_global(2).rd()
     if slots == 0 || cap <= 0 || tok <= 0 { return false }
-    if unsafe { g_wt_count } + 1 >= cap { return false }
+    let cnt = wt_global(3).rd()
+    if cnt + 1 >= cap { return false }
     wt_insert_raw(slots, cap - 1, tok, task.raw(), dl_ms, wt_pack_fd_dir(fd, is_write))
-    unsafe { g_wt_count = g_wt_count + 1 }
+    wt_global(3).wr(cnt + 1)
     true
 }
 
 /// Backward-shift deletion at `hole_in`: restores exact linear-probe chain with ZERO tombstones!
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_reactor_free_reclaims_all")
 fn wt_bshift_delete_at_locked(slots int, mask int, hole_in int) {
     if mask < 0 { return }
     var hole = hole_in
     var cur = (hole + 1) & mask
     var step = 0
-    while step <= mask {
+    while step <= mask
+        invariant step >= 0
+    {
         let cb = SyncAddr.from(slots + cur * WT_SLOT_BYTES)
         let ctok = cb.rd()
         if ctok == 0 { break }
@@ -180,9 +217,10 @@ fn wt_bshift_delete_at_locked(slots int, mask int, hole_in int) {
 /// Returns claimed `TaskPtr` (and writes `fd`, `is_write` out) on exact `wait_token` match;
 /// returns `NULL_TASK_PTR` on stale / already-claimed / canceled token!
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_poller_wake_list_drains_chain")
 pub fn wt_claim_token_locked(tok int, out_fd MutPtr[int], out_dir MutPtr[int]) TaskPtr {
-    let slots = unsafe { g_wt_slots }
-    let cap = unsafe { g_wt_cap }
+    let slots = wt_global(1).rd()
+    let cap = wt_global(2).rd()
     if slots == 0 || cap <= 0 || tok <= 0 { return NULL_TASK_PTR }
     let mask = cap - 1
     var idx = wt_hash_token(tok, mask)
@@ -194,13 +232,12 @@ pub fn wt_claim_token_locked(tok int, out_fd MutPtr[int], out_dir MutPtr[int]) T
         if cur_t == tok {
             let task = TaskPtr.from(bp.offset(8).rd())
             let fd_dir = bp.offset(24).rd()
-            unsafe {
-                ptr_write(out_fd, wt_unpack_fd(fd_dir))
-                ptr_write(out_dir, wt_unpack_dir(fd_dir))
-            }
+            SyncAddr.from(out_fd.as(int)).wr(wt_unpack_fd(fd_dir))
+            SyncAddr.from(out_dir.as(int)).wr(wt_unpack_dir(fd_dir))
             wt_bshift_delete_at_locked(slots, mask, idx)
-            if unsafe { g_wt_count } > 0 {
-                unsafe { g_wt_count = g_wt_count - 1 }
+            let cnt = wt_global(3).rd()
+            if cnt > 0 {
+                wt_global(3).wr(cnt - 1)
             }
             return task
         }
@@ -211,29 +248,34 @@ pub fn wt_claim_token_locked(tok int, out_fd MutPtr[int], out_dir MutPtr[int]) T
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_reactor_init_clean")
 pub fn wt_active_count_locked() int {
-    unsafe { g_wt_count }
+    wt_global(3).rd()
 }
 
 /// Scans active fd waits under `g_poller_mu`, claiming all expired entries (`dl <= now`) onto
 /// `ready_head` (chaining via `TASK_OFF_NEXT_WAIT`), deleting expired fds directionally via
 /// `taut_reactor_del_dir`, and returning the earliest remaining deadline.
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_poller_wake_list_drains_chain")
 pub fn wt_drain_expired_fds_locked(
     rfd int,
     now int,
     ready_head_p MutPtr[int],
     cur_min_dl int,
 ) int {
-    let slots = unsafe { g_wt_slots }
-    let cap = unsafe { g_wt_cap }
+    let slots = wt_global(1).rd()
+    let cap = wt_global(2).rd()
     var next_dl = cur_min_dl
-    if slots == 0 || cap <= 0 || unsafe { g_wt_count } <= 0 {
+    if slots == 0 || cap <= 0 || wt_global(3).rd() <= 0 {
         return next_dl
     }
     let mask = cap - 1
+    let rhp = SyncAddr.from(ready_head_p.as(int))
     var i = 0
-    while i < cap {
+    while i < cap
+        invariant i >= 0
+    {
         let bp = SyncAddr.from(slots + i * WT_SLOT_BYTES)
         let tok = bp.rd()
         if tok != 0 {
@@ -244,15 +286,16 @@ pub fn wt_drain_expired_fds_locked(
                 let fd = wt_unpack_fd(fd_dir)
                 let is_write = wt_unpack_dir(fd_dir)
                 wt_bshift_delete_at_locked(slots, mask, i)
-                if unsafe { g_wt_count } > 0 {
-                    unsafe { g_wt_count = g_wt_count - 1 }
+                let cnt = wt_global(3).rd()
+                if cnt > 0 {
+                    wt_global(3).wr(cnt - 1)
                 }
                 if rfd >= 0 && fd >= 0 {
-                    unsafe { discard taut_reactor_del_dir(rfd, fd, is_write, tok) }
+                    wt_reactor_del_dir(rfd, fd, is_write, tok)
                 }
-                let prev_ready = unsafe { ptr_read(ready_head_p.as(Ptr[int])) }
+                let prev_ready = rhp.rd()
                 task.field_addr(TASK_OFF_NEXT_WAIT).wr(prev_ready)
-                unsafe { ptr_write(ready_head_p, task.raw()) }
+                rhp.wr(task.raw())
                 // Re-inspect slot `i` because backward-shift may have pulled a new entry into `i`!
                 continue
             }

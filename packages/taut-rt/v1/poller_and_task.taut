@@ -485,9 +485,9 @@ impl V1Poller {
         let mu = v1_mu_new()
         let lbuf = if max_samples > 0 { v1_alloc_zeroed(max_samples * 8) } else { V1_NULL }
         let wbuf = if max_samples > 0 { v1_alloc_zeroed(max_samples * 8) } else { V1_NULL }
-        st.add_off(PollerOff.Kq.off()).write_i32(kq)
-        st.add_off(PollerOff.WakeR.off()).write_i32(wr)
-        st.add_off(PollerOff.WakeW.off()).write_i32(ww)
+        st.add_off(PollerOff.Kq.off()).write_i32(kq.wrapping_as(i32))
+        st.add_off(PollerOff.WakeR.off()).write_i32(wr.wrapping_as(i32))
+        st.add_off(PollerOff.WakeW.off()).write_i32(ww.wrapping_as(i32))
         st.add_off(PollerOff.Mu.off()).write_i64(mu.raw().wrapping_as(int))
         st.add_off(PollerOff.Slots.off()).write_i64(tbl.slots.raw().wrapping_as(int))
         st.add_off(PollerOff.Cap.off()).write_i64(tbl.cap)

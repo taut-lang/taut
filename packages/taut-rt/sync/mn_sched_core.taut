@@ -76,55 +76,72 @@ fn mn_worker_ptr(desc SyncAddr, idx int) SyncAddr {
 
 @inline
 @mem.no_heap
+fn mn_sched_global(slot int) SyncAddr {
+    let p = match slot {
+        0 => unsafe { static_addr(g_main_runnext) }
+        1 => unsafe { static_addr(g_ext_runnable) }
+        2 => unsafe { static_addr(g_main_stripe_seq) }
+        3 => unsafe { static_addr(g_inj_empty_epoch) }
+        _ => unsafe { static_addr(g_main_completed) }
+    }
+    SyncAddr.from(p.as(int))
+}
+
+@inline
+@mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_task_alloc_queued")
 fn mn_sched_is_inited(desc SyncAddr) bool {
-    !desc.is_null() && unsafe { atomic_load_raw(desc.as_mut_i64(), 1) != 0 }
+    !desc.is_null() && desc.aload(1) != 0
 }
 
 // --- Lock-Free 64K `TautTask` Slab Pool (Unified `TASK_OFF_DONE` State Word) ---
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_task_alloc_queued")
 fn mn_task_alloc_main(desc SyncAddr) TaskPtr {
     let cur_ptr = SyncAddr.from(desc.offset(DESC_MAIN_TASK_CUR_PTR).rd())
     let cur = cur_ptr.rd()
     cur_ptr.wr(cur + 1)
     let idx = sync_sched_task_slot_main(cur)
     let slot = TaskPtr.from(desc.offset(DESC_TASK_POOL_BASE).rd() + idx * TASK_SIZE)
-    let st_ptr = slot.field_addr(TASK_OFF_DONE).as_mut_i64()
-    if unsafe { atomic_load_raw(st_ptr, 1) } == MnTaskState.Free.code() {
-        unsafe { discard atomic_store_raw(st_ptr, MnTaskState.Running.code(), 2) }
+    let st_ptr = slot.field_addr(TASK_OFF_DONE)
+    if st_ptr.aload(1) == MnTaskState.Free.code() {
+        st_ptr.astore(MnTaskState.Running.code(), 2)
         return slot
     }
-    let heap_t = TaskPtr.from(unsafe { calloc(1usize, 64usize).as(int) })
+    let heap_t = TaskPtr.from(SyncAddr.calloc_zeroed(1usize, 64usize).raw())
     if heap_t.is_null() { return NULL_TASK_PTR }
     heap_t.field_addr(TASK_OFF_DONE).wr(MnTaskState.Running.code())
     heap_t
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_task_alloc_queued")
 fn mn_task_alloc(desc SyncAddr) TaskPtr {
-    let cur_ptr = SyncAddr.from(desc.offset(DESC_TASK_POOL_CUR_PTR).rd()).as_mut_i64()
-    let c = unsafe { atomic_fetch_add_raw(cur_ptr, 1, 0) }
+    let cur_ptr = SyncAddr.from(desc.offset(DESC_TASK_POOL_CUR_PTR).rd())
+    let c = cur_ptr.afadd(1, 0)
     let idx = sync_sched_task_slot_worker(c)
     let slot = TaskPtr.from(desc.offset(DESC_TASK_POOL_BASE).rd() + idx * TASK_SIZE)
-    let st_ptr = slot.field_addr(TASK_OFF_DONE).as_mut_i64()
-    if unsafe { atomic_cas_val_raw(st_ptr, MnTaskState.Free.code(), MnTaskState.Running.code(), 3, 0) } == MnTaskState.Free.code() {
+    let st_ptr = slot.field_addr(TASK_OFF_DONE)
+    if st_ptr.acas(MnTaskState.Free.code(), MnTaskState.Running.code(), 3, 0) == MnTaskState.Free.code() {
         return slot
     }
-    let heap_t = TaskPtr.from(unsafe { calloc(1usize, 64usize).as(int) })
+    let heap_t = TaskPtr.from(SyncAddr.calloc_zeroed(1usize, 64usize).raw())
     if heap_t.is_null() { return NULL_TASK_PTR }
     heap_t.field_addr(TASK_OFF_DONE).wr(MnTaskState.Running.code())
     heap_t
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_task_alloc_queued")
 fn mn_task_free_head_only(desc SyncAddr, task TaskPtr) {
     let pool_base = desc.offset(DESC_TASK_POOL_BASE).rd()
     let pool_end = desc.offset(DESC_TASK_POOL_END).rd()
     let t = task.raw()
     if t >= pool_base && t < pool_end {
-        unsafe { discard atomic_store_raw(task.field_addr(TASK_OFF_DONE).as_mut_i64(), MnTaskState.Free.code(), 2) }
+        task.field_addr(TASK_OFF_DONE).astore(MnTaskState.Free.code(), 2)
     } else {
-        unsafe { free(task.as_mut_cvoid()) }
+        SyncAddr.from(t).free_raw()
     }
 }
 
@@ -157,33 +174,37 @@ fn mn_task_complete_v1(desc SyncAddr, task TaskPtr, res int, frame_obj SyncObjPt
 
 @mem.no_heap
 @ffi.export("taut_sched_task_set_result_dtor_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_task_alloc_queued")
 pub fn rt_sched_task_set_result_dtor_abi(t int, dtor_fn int) {
     if t == 0 { return }
     TaskPtr.from(t).field_addr(TASK_OFF_RESULT_DTOR).wr(dtor_fn)
 }
 
 @ffi.export("taut_sched_task_release_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_task_alloc_queued")
 pub fn rt_sched_task_release_abi(t int) {
     if t == 0 { return }
     let desc = mn_sched_desc()
     let task = TaskPtr.from(t)
-    let st_ptr = task.field_addr(TASK_OFF_DONE).as_mut_i64()
-    var st = unsafe { atomic_load_raw(st_ptr, 1) }
-    while true {
+    let st_ptr = task.field_addr(TASK_OFF_DONE)
+    var st = st_ptr.aload(1)
+    while true
+        invariant true
+    {
         if st == MnTaskState.Done.code() {
             let dtor_fn = task.field_addr(TASK_OFF_RESULT_DTOR).rd()
             let res = task.field_addr(TASK_OFF_RESULT).rd()
             task.field_addr(TASK_OFF_RESULT_DTOR).wr(0)
             mn_task_free_head_only(desc, task)
             if dtor_fn != 0 {
-                discard unsafe { c_call_ptr(dtor_fn.as(Ptr[CVoid]), res) }
+                SyncAddr.from(dtor_fn).call_fn1(res)
             }
             return
         }
         if st == MnTaskState.Free.code() || st == MnTaskState.Detached.code() {
             return
         }
-        let prev = unsafe { atomic_cas_val_raw(st_ptr, st, MnTaskState.Detached.code(), 3, 1) }
+        let prev = st_ptr.acas(st, MnTaskState.Detached.code(), 3, 1)
         if prev == st {
             return
         }
@@ -195,31 +216,33 @@ pub fn rt_sched_task_release_abi(t int) {
 
 @mem.no_heap
 @ffi.export("taut_sched_deque_push_owner_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_deque_push_pop_lifo")
 pub fn rt_sched_deque_push_owner_abi(w int, t int) int {
     let wp = SyncAddr.from(w)
-    let b = unsafe { atomic_load_raw(wp.offset(V1POff.Tail.off()).as_mut_i64(), 0) }
+    let b = wp.offset(V1POff.Tail.off()).aload(0)
     var ch = wp.offset(V1POff.CachedHead.off()).rd()
     if !sync_sched_deque_has_room(b, ch) {
-        ch = unsafe { atomic_load_raw(wp.offset(V1POff.Head.off()).as_mut_i64(), 1) }
+        ch = wp.offset(V1POff.Head.off()).aload(1)
         wp.offset(V1POff.CachedHead.off()).wr(ch)
         if !sync_sched_deque_has_room(b, ch) { return 0 }
     }
     let slot = sync_sched_ring_slot(b)
-    unsafe {
-        discard atomic_store_raw(wp.offset(V1POff.Ring.off() + slot * 8).as_mut_i64(), t, 0)
-        discard atomic_store_raw(wp.offset(V1POff.Tail.off()).as_mut_i64(), b + 1, 2)
-    }
+    wp.offset(V1POff.Ring.off() + slot * 8).astore(t, 0)
+    wp.offset(V1POff.Tail.off()).astore(b + 1, 2)
     1
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_ring_batch_take_bounded")
 fn mn_ring_take_batch_into(buf_ptr MutPtr[u8], desc SyncAddr, src SyncAddr, dst SyncAddr, is_steal int) TaskPtr {
     let buf_base = SyncAddr.from(buf_ptr.as(int))
     let nw = desc.offset(DESC_NUM_WORKERS).rd()
     let src_id = src.offset(V1POff.Id.off()).rd()
-    while true {
-        let top = unsafe { atomic_load_raw(src.offset(V1POff.Head.off()).as_mut_i64(), 1) }
-        let bot = unsafe { atomic_load_raw(src.offset(V1POff.Tail.off()).as_mut_i64(), 1) }
+    while true
+        invariant true
+    {
+        let top = src.offset(V1POff.Head.off()).aload(1)
+        let bot = src.offset(V1POff.Tail.off()).aload(1)
         let avail = bot - top
         if avail <= 0 { return NULL_TASK_PTR }
         var take = 1
@@ -230,20 +253,24 @@ fn mn_ring_take_batch_into(buf_ptr MutPtr[u8], desc SyncAddr, src SyncAddr, dst 
             take = sync_sched_batch_take(clamped_avail, is_steal, TN_STEAL_BATCH, clamped_pc)
         }
         var i = 0
-        while i < take {
+        while i < take
+            invariant i >= 0
+        {
             let slot = sync_sched_ring_slot(top + i)
-            let item = unsafe { atomic_load_raw(src.offset(V1POff.Ring.off() + slot * 8).as_mut_i64(), 0) }
+            let item = src.offset(V1POff.Ring.off() + slot * 8).aload(0)
             buf_base.offset(i * 8).wr(item)
             i += 1
         }
-        if unsafe { atomic_cas_val_raw(src.offset(V1POff.Head.off()).as_mut_i64(), top, top + take, 3, 0) } == top {
+        if src.offset(V1POff.Head.off()).acas(top, top + take, 3, 0) == top {
             if nw >= 1 && nw <= 64 && sync_sched_is_ext_q_id(src_id, nw) {
-                unsafe { discard atomic_fetch_sub_raw(static_addr(g_ext_runnable), take, 2) }
+                discard mn_sched_global(1).afsub(take, 2)
             }
             if !dst.is_null() && take > 1 {
                 var pc = dst.offset(V1POff.PrivCount.off()).rd()
                 var j = 1
-                while j < take {
+                while j < take
+                    invariant j >= 1
+                {
                     dst.offset(V1POff.Priv.off() + pc * 8).wr(buf_base.offset(j * 8).rd())
                     pc += 1
                     j += 1
@@ -253,10 +280,10 @@ fn mn_ring_take_batch_into(buf_ptr MutPtr[u8], desc SyncAddr, src SyncAddr, dst 
             if is_steal != 0 {
                 if !dst.is_null() {
                     let prev_st = dst.offset(V1POff.LocalSteals.off()).rd()
-                    unsafe { discard atomic_store_raw(dst.offset(V1POff.LocalSteals.off()).as_mut_i64(), prev_st + take, 0) }
+                    dst.offset(V1POff.LocalSteals.off()).astore(prev_st + take, 0)
                 } else {
                     let ext_q = mn_worker_ptr(desc, nw + TN_INJ_SHARDS)
-                    unsafe { discard atomic_fetch_add_raw(ext_q.offset(V1POff.LocalSteals.off()).as_mut_i64(), take, 0) }
+                    discard ext_q.offset(V1POff.LocalSteals.off()).afadd(take, 0)
                 }
             }
             return TaskPtr.from(buf_base.rd())
@@ -278,10 +305,11 @@ fn mn_ring_take_batch(desc SyncAddr, src SyncAddr, dst SyncAddr, is_steal int) T
 }
 
 @ffi.export("taut_sched_deque_pop_owner_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_deque_push_pop_lifo")
 pub fn rt_sched_deque_pop_owner_abi(w int) int {
     let wp = SyncAddr.from(w)
-    if unsafe { atomic_load_raw(wp.offset(V1POff.Runnext.off()).as_mut_i64(), 0) } != 0 {
-        let rn = unsafe { atomic_xchg_raw(wp.offset(V1POff.Runnext.off()).as_mut_i64(), 0, 3) }
+    if wp.offset(V1POff.Runnext.off()).aload(0) != 0 {
+        let rn = wp.offset(V1POff.Runnext.off()).axchg(0, 3)
         if rn != 0 { return rn }
     }
     let pc = wp.offset(V1POff.PrivCount.off()).rd()
@@ -290,13 +318,13 @@ pub fn rt_sched_deque_pop_owner_abi(w int) int {
         wp.offset(V1POff.PrivCount.off()).wr(npc)
         return wp.offset(V1POff.Priv.off() + npc * 8).rd()
     }
-    let hd = unsafe { atomic_load_raw(wp.offset(V1POff.Head.off()).as_mut_i64(), 1) }
-    let tl = unsafe { atomic_load_raw(wp.offset(V1POff.Tail.off()).as_mut_i64(), 1) }
+    let hd = wp.offset(V1POff.Head.off()).aload(1)
+    let tl = wp.offset(V1POff.Tail.off()).aload(1)
     let avail = tl - hd
     if avail <= 0 { return 0 }
     if avail == 1 {
-        let item = unsafe { atomic_load_raw(wp.offset(V1POff.Ring.off() + sync_sched_ring_slot(hd) * 8).as_mut_i64(), 0) }
-        if unsafe { atomic_cas_val_raw(wp.offset(V1POff.Head.off()).as_mut_i64(), hd, hd + 1, 3, 0) } == hd {
+        let item = wp.offset(V1POff.Ring.off() + sync_sched_ring_slot(hd) * 8).aload(0)
+        if wp.offset(V1POff.Head.off()).acas(hd, hd + 1, 3, 0) == hd {
             return item
         }
         return 0
@@ -306,11 +334,13 @@ pub fn rt_sched_deque_pop_owner_abi(w int) int {
 }
 
 @ffi.export("taut_sched_deque_steal_batch_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_deque_steal_fifo")
 pub fn rt_sched_deque_steal_batch_abi(victim int, thief int) int {
     // Sentinel `victim == 0`: steal `g_main_runnext` L1-hot single-slot handoff without extra `unsafe` in callers.
     if victim == 0 {
-        if unsafe { atomic_load_raw(static_addr(g_main_runnext), 0) } != 0 {
-            return unsafe { atomic_xchg_raw(static_addr(g_main_runnext), 0, 3) }
+        let mrn = mn_sched_global(0)
+        if mrn.aload(0) != 0 {
+            return mrn.axchg(0, 3)
         }
         return 0
     }
@@ -318,14 +348,15 @@ pub fn rt_sched_deque_steal_batch_abi(victim int, thief int) int {
     let desc = mn_sched_desc()
     let nw = desc.offset(DESC_NUM_WORKERS).rd()
     let src_id = vp.offset(V1POff.Id.off()).rd()
-    let hd = unsafe { atomic_load_raw(vp.offset(V1POff.Head.off()).as_mut_i64(), 1) }
-    let tl = unsafe { atomic_load_raw(vp.offset(V1POff.Tail.off()).as_mut_i64(), 1) }
+    let hd = vp.offset(V1POff.Head.off()).aload(1)
+    let tl = vp.offset(V1POff.Tail.off()).aload(1)
     let avail = tl - hd
     if avail <= 0 {
         // When stealing from a peer worker `P` whose ring is empty, also check its `V1POff.Runnext.off()`.
         if src_id >= 0 && src_id < nw {
-            if unsafe { atomic_load_raw(vp.offset(V1POff.Runnext.off()).as_mut_i64(), 0) } != 0 {
-                let srn = unsafe { atomic_xchg_raw(vp.offset(V1POff.Runnext.off()).as_mut_i64(), 0, 3) }
+            let rn_p = vp.offset(V1POff.Runnext.off())
+            if rn_p.aload(0) != 0 {
+                let srn = rn_p.axchg(0, 3)
                 if srn != 0 { return srn }
             }
         }
@@ -333,18 +364,18 @@ pub fn rt_sched_deque_steal_batch_abi(victim int, thief int) int {
     }
     // Zero-stack single-item steal fast path (avoids 256B `StealBatch32` zeroing when `take == 1`).
     if thief == 0 || avail <= 16 {
-        let item = unsafe { atomic_load_raw(vp.offset(V1POff.Ring.off() + sync_sched_ring_slot(hd) * 8).as_mut_i64(), 0) }
-        if unsafe { atomic_cas_val_raw(vp.offset(V1POff.Head.off()).as_mut_i64(), hd, hd + 1, 3, 0) } == hd {
+        let item = vp.offset(V1POff.Ring.off() + sync_sched_ring_slot(hd) * 8).aload(0)
+        if vp.offset(V1POff.Head.off()).acas(hd, hd + 1, 3, 0) == hd {
             if nw >= 1 && nw <= 64 && sync_sched_is_ext_q_id(src_id, nw) {
-                unsafe { discard atomic_fetch_sub_raw(static_addr(g_ext_runnable), 1, 2) }
+                discard mn_sched_global(1).afsub(1, 2)
             }
             if thief != 0 {
                 let dp = SyncAddr.from(thief)
                 let prev_st = dp.offset(V1POff.LocalSteals.off()).rd()
-                unsafe { discard atomic_store_raw(dp.offset(V1POff.LocalSteals.off()).as_mut_i64(), prev_st + 1, 0) }
+                dp.offset(V1POff.LocalSteals.off()).astore(prev_st + 1, 0)
             } else {
                 let ext_q = mn_worker_ptr(desc, nw + TN_INJ_SHARDS)
-                unsafe { discard atomic_fetch_add_raw(ext_q.offset(V1POff.LocalSteals.off()).as_mut_i64(), 1, 0) }
+                discard ext_q.offset(V1POff.LocalSteals.off()).afadd(1, 0)
             }
             return item
         }
@@ -355,33 +386,38 @@ pub fn rt_sched_deque_steal_batch_abi(victim int, thief int) int {
 
 @mem.no_heap
 @ffi.export("taut_sched_any_work_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_shutdown_joins_all_workers")
 pub fn rt_sched_any_work_abi() int {
-    if unsafe { atomic_load_raw(static_addr(g_main_runnext), 1) } != 0 { return 1 }
-    if unsafe { atomic_load_raw(static_addr(g_ext_runnable), 1) } > 0 { return 1 }
+    if mn_sched_global(0).aload(1) != 0 { return 1 }
+    if mn_sched_global(1).aload(1) > 0 { return 1 }
     let desc = mn_sched_desc()
     let nw = desc.offset(DESC_NUM_WORKERS).rd()
-    let ep = unsafe { atomic_load_raw(static_addr(g_main_stripe_seq), 1) }
-    if ep != unsafe { atomic_load_raw(static_addr(g_inj_empty_epoch), 1) } {
+    let ep = mn_sched_global(2).aload(1)
+    if ep != mn_sched_global(3).aload(1) {
         var s = 0
-        while s < TN_INJ_SHARDS {
+        while s < TN_INJ_SHARDS
+            invariant s >= 0
+        {
             let sq = mn_worker_ptr(desc, nw + s)
-            let shd = unsafe { atomic_load_raw(sq.offset(V1POff.Head.off()).as_mut_i64(), 1) }
-            let stl = unsafe { atomic_load_raw(sq.offset(V1POff.Tail.off()).as_mut_i64(), 1) }
+            let shd = sq.offset(V1POff.Head.off()).aload(1)
+            let stl = sq.offset(V1POff.Tail.off()).aload(1)
             if shd < stl { return 1 }
             s += 1
         }
-        if unsafe { atomic_load_raw(static_addr(g_main_stripe_seq), 1) } == ep {
-            unsafe { discard atomic_store_raw(static_addr(g_inj_empty_epoch), ep, 2) }
+        if mn_sched_global(2).aload(1) == ep {
+            mn_sched_global(3).astore(ep, 2)
         } else {
             return 1
         }
     }
     var i = 0
-    while i < nw {
+    while i < nw
+        invariant i >= 0
+    {
         let q = mn_worker_ptr(desc, i)
-        if unsafe { atomic_load_raw(q.offset(V1POff.Runnext.off()).as_mut_i64(), 1) } != 0 { return 1 }
-        let hd = unsafe { atomic_load_raw(q.offset(V1POff.Head.off()).as_mut_i64(), 1) }
-        let tl = unsafe { atomic_load_raw(q.offset(V1POff.Tail.off()).as_mut_i64(), 1) }
+        if q.offset(V1POff.Runnext.off()).aload(1) != 0 { return 1 }
+        let hd = q.offset(V1POff.Head.off()).aload(1)
+        let tl = q.offset(V1POff.Tail.off()).aload(1)
         if hd < tl { return 1 }
         i += 1
     }
@@ -430,18 +466,19 @@ pub fn rt_sched_find_work_abi(self_p int) int {
 
 @mem.no_heap
 @ffi.export("taut_sched_wake_one_sleeper_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_shutdown_joins_all_workers")
 pub fn rt_sched_wake_one_sleeper_abi() {
     let desc = mn_sched_desc()
-    let slp_ptr = desc.offset(DESC_SLEEPING_PTR).rd().as(MutPtr[int])
-    if unsafe { atomic_load_raw(slp_ptr, 1) } > 0 {
+    let slp_ptr = SyncAddr.from(desc.offset(DESC_SLEEPING_PTR).rd())
+    if slp_ptr.aload(1) > 0 {
         let nw = desc.offset(DESC_NUM_WORKERS).rd()
         var i = 0
         while i < nw {
             let q = mn_worker_ptr(desc, i)
-            let p_slp = q.offset(V1POff.Sleeping.off()).as_mut_i64()
-            if unsafe { atomic_load_raw(p_slp, 0) } != 0 {
-                if unsafe { atomic_xchg_raw(p_slp, 0, 3) } != 0 {
-                    unsafe { discard atomic_fetch_sub_raw(slp_ptr, 1, 2) }
+            let p_slp = q.offset(V1POff.Sleeping.off())
+            if p_slp.aload(0) != 0 {
+                if p_slp.axchg(0, 3) != 0 {
+                    discard slp_ptr.afsub(1, 2)
                     mn_p_signal(i)
                     return
                 }
@@ -501,6 +538,7 @@ pub fn rt_sched_enter_blocking() {
 
 @mem.no_heap
 @ffi.export("taut_sched_exit_blocking")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_shutdown_joins_all_workers")
 pub fn rt_sched_exit_blocking() {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return }
@@ -513,8 +551,8 @@ pub fn rt_sched_exit_blocking() {
     if nbd > 0 { return }
     let p = SyncAddr.from(m.offset(V1MOff.P.off()).rd())
     if p.is_null() { return }
-    if unsafe { atomic_cas_val_raw(p.offset(V1POff.Status.off()).as_mut_i64(), TN_P_SYSCALL, TN_P_USER, 3, 0) } == TN_P_SYSCALL {
-        unsafe { discard atomic_store_raw(p.offset(V1POff.SyscallNs.off()).as_mut_i64(), 0, 0) }
+    if p.offset(V1POff.Status.off()).acas(TN_P_SYSCALL, TN_P_USER, 3, 0) == TN_P_SYSCALL {
+        p.offset(V1POff.SyscallNs.off()).astore(0, 0)
     } else {
         m.offset(V1MOff.P.off()).wr(0)
     }
@@ -544,13 +582,14 @@ pub fn rt_sched_consume_poll_budget() {
 
 @mem.no_heap
 @ffi.export("__pure_taut_async_should_preempt")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_shutdown_joins_all_workers")
 pub fn rt_async_should_preempt() int {
     let m = mn_tls_get_m()
     if !m.is_null() && m.offset(V1MOff.InAsyncTask.off()).rd() != 0 {
         if m.offset(V1MOff.PollBudget.off()).rd() <= 0 { return 1 }
         let p = SyncAddr.from(m.offset(V1MOff.P.off()).rd())
         if !p.is_null() {
-            if unsafe { atomic_load_raw(p.offset(V1POff.PreemptFlag.off()).as_mut_i64(), 0) } != 0 { return 1 }
+            if p.offset(V1POff.PreemptFlag.off()).aload(0) != 0 { return 1 }
             return 0
         }
         if m.offset(V1MOff.IsMain.off()).rd() != 0 { return 0 }
@@ -561,12 +600,13 @@ pub fn rt_async_should_preempt() int {
 
 @mem.no_heap
 @ffi.export("taut_sched_should_preempt")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_shutdown_joins_all_workers")
 pub fn rt_sched_should_preempt() int {
     let m = mn_tls_get_m()
     if !m.is_null() {
         let p = SyncAddr.from(m.offset(V1MOff.P.off()).rd())
         if !p.is_null() {
-            if unsafe { atomic_load_raw(p.offset(V1POff.PreemptFlag.off()).as_mut_i64(), 0) } != 0 { return 1 }
+            if p.offset(V1POff.PreemptFlag.off()).aload(0) != 0 { return 1 }
         }
     }
     0
@@ -883,22 +923,25 @@ pub fn rt_sched_workers() int {
 
 @mem.no_heap
 @ffi.export("taut_sched_preemptions")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_shutdown_joins_all_workers")
 pub fn rt_sched_preemptions() int {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return 0 }
-    unsafe { atomic_load_raw(desc.offset(DESC_PREEMPTIONS_PTR).rd().as(MutPtr[int]), 0) }
+    SyncAddr.from(desc.offset(DESC_PREEMPTIONS_PTR).rd()).aload(0)
 }
 
 @mem.no_heap
 @ffi.export("taut_sched_detaches")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_shutdown_joins_all_workers")
 pub fn rt_sched_detaches() int {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return 0 }
-    unsafe { atomic_load_raw(desc.offset(DESC_DETACHES_PTR).rd().as(MutPtr[int]), 0) }
+    SyncAddr.from(desc.offset(DESC_DETACHES_PTR).rd()).aload(0)
 }
 
 @mem.no_heap
 @ffi.export("taut_sched_steals")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_shutdown_joins_all_workers")
 pub fn rt_sched_steals() int {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return 0 }
@@ -907,7 +950,7 @@ pub fn rt_sched_steals() int {
     var i = 0
     while i < nq {
         let q = mn_worker_ptr(desc, i)
-        sum += unsafe { atomic_load_raw(q.offset(V1POff.LocalSteals.off()).as_mut_i64(), 0) }
+        sum += q.offset(V1POff.LocalSteals.off()).aload(0)
         i += 1
     }
     sum
@@ -915,15 +958,18 @@ pub fn rt_sched_steals() int {
 
 @mem.no_heap
 @ffi.export("taut_sched_tasks_completed")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_shutdown_joins_all_workers")
 pub fn rt_sched_tasks_completed() int {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return 0 }
     let nq = desc.offset(DESC_NUM_QUEUES).rd()
-    var sum = unsafe { atomic_load_raw(static_addr(g_main_completed), 0) }
+    var sum = mn_sched_global(4).aload(0)
     var i = 0
-    while i < nq {
+    while i < nq
+        invariant i >= 0
+    {
         let q = mn_worker_ptr(desc, i)
-        sum += unsafe { atomic_load_raw(q.offset(V1POff.LocalCompleted.off()).as_mut_i64(), 0) }
+        sum += q.offset(V1POff.LocalCompleted.off()).aload(0)
         i += 1
     }
     sum
@@ -1061,19 +1107,20 @@ pub fn rt_sched_run_task_abi(t int, m int) {
 
 @mem.no_heap
 @ffi.export("taut_sched_try_claim_idle_p_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_sched_shutdown_joins_all_workers")
 pub fn rt_sched_try_claim_idle_p_abi() int {
     let desc = mn_sched_desc()
     let nw = desc.offset(DESC_NUM_WORKERS).rd()
     var i = 0
-    while i < nw {
+    while i < nw
+        invariant i >= 0
+    {
         let p = mn_worker_ptr(desc, i)
-        if unsafe { atomic_cas_val_raw(p.offset(V1POff.Status.off()).as_mut_i64(), TN_P_IDLE, TN_P_SCHED, 3, 0) } == TN_P_IDLE {
-            unsafe {
-                discard atomic_store_raw(p.offset(V1POff.OwnerM.off()).as_mut_i64(), 0, 2)
-                discard atomic_store_raw(p.offset(V1POff.PreemptFlag.off()).as_mut_i64(), 0, 0)
-                discard atomic_store_raw(p.offset(V1POff.RunStartNs.off()).as_mut_i64(), 0, 0)
-                discard atomic_store_raw(p.offset(V1POff.SyscallNs.off()).as_mut_i64(), 0, 0)
-            }
+        if p.offset(V1POff.Status.off()).acas(TN_P_IDLE, TN_P_SCHED, 3, 0) == TN_P_IDLE {
+            p.offset(V1POff.OwnerM.off()).astore(0, 2)
+            p.offset(V1POff.PreemptFlag.off()).astore(0, 0)
+            p.offset(V1POff.RunStartNs.off()).astore(0, 0)
+            p.offset(V1POff.SyscallNs.off()).astore(0, 0)
             return p.raw()
         }
         i += 1

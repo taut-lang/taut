@@ -158,6 +158,76 @@ impl SyncAddr {
     pub fn wr(self, val int) {
         unsafe { ptr_write(self.raw().as(MutPtr[int]), val) }
     }
+
+    @inline
+    @mem.no_heap
+    pub fn rd_u32(self) u32 {
+        unsafe { ptr_read(self.raw().as(Ptr[u32])) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn wr_u32(self, val u32) {
+        unsafe { ptr_write(self.raw().as(MutPtr[u32]), val) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn aload(self, order int) int {
+        unsafe { atomic_load_raw(self.as_mut_i64(), order) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn astore(self, val int, order int) {
+        unsafe { discard atomic_store_raw(self.as_mut_i64(), val, order) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn acas(self, expected int, desired int, succ int, fail int) int {
+        unsafe { atomic_cas_val_raw(self.as_mut_i64(), expected, desired, succ, fail) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn axchg(self, val int, order int) int {
+        unsafe { atomic_xchg_raw(self.as_mut_i64(), val, order) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn afadd(self, delta int, order int) int {
+        unsafe { atomic_fetch_add_raw(self.as_mut_i64(), delta, order) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn afsub(self, delta int, order int) int {
+        unsafe { atomic_fetch_sub_raw(self.as_mut_i64(), delta, order) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn calloc_zeroed(count usize, elem usize) SyncAddr {
+        SyncAddr.from(unsafe { calloc(count, elem).as(int) })
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn free_raw(self) {
+        unsafe { free(self.as_mut_cvoid()) }
+    }
+
+    @inline
+    pub fn call_fn1(self, arg int) {
+        discard unsafe { c_call_ptr(self.raw().as(Ptr[CVoid]), arg) }
+    }
+
+    @inline
+    pub fn call_fn2(self, a int, b int) {
+        discard unsafe { c_call_ptr(self.raw().as(Ptr[CVoid]), a, b) }
+    }
 }
 
 impl SyncObjPtr {

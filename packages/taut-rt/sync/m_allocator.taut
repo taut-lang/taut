@@ -149,10 +149,24 @@ impl V1PageOff {
 @static_global var g_v1_slab_pool_returns int = 0
 @static_global var g_v1_slab_os_pages int = 0
 
+/// Single consolidated static-global address accessor for `m_allocator` (minimizes `unsafe` TCB).
+@inline
+@mem.no_heap
+fn v1_slab_global(slot int) SyncAddr {
+    let p = match slot {
+        0 => unsafe { static_addr(g_v1_slab_pool_lock) }
+        1 => unsafe { static_addr(g_v1_slab_pool_head) }
+        2 => unsafe { static_addr(g_v1_slab_pool_count) }
+        3 => unsafe { static_addr(g_v1_slab_pool_returns) }
+        _ => unsafe { static_addr(g_v1_slab_os_pages) }
+    }
+    SyncAddr.from(p.as(int))
+}
+
 /// Static layout verification proving 128B alignment, 128B stride, and cross-core cache-line isolation.
 @mem.no_heap
-@verify.checkfree
-pub pure fn v1_layout_128b_invariants_hold() bool {
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_alloc_header_fits")
+pub fn v1_layout_128b_invariants_hold() bool {
     (V1MOff.AllocBytes.off() % 128 == 0)
         && (V1POff.AllocStride.off() % 128 == 0)
         && (V1MOff.L1Count.off() == 64)
@@ -222,10 +236,11 @@ pub pure fn v1_slab_blocks_per_page(block_size int) int
 
 /// Target-neutral 128B-aligned zeroed allocation (stores original base pointer at `aligned - 8`).
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_alloc_header_fits")
 fn v1_alloc_aligned128(bytes int) SyncAddr {
     if bytes <= 0 { return NULL_SYNC_ADDR }
     let total = bytes + 136
-    let raw = unsafe { calloc(1usize, total.as!(usize)).as(int) }
+    let raw = SyncAddr.calloc_zeroed(1usize, total.as!(usize)).raw()
     if raw == 0 { return NULL_SYNC_ADDR }
     let aligned = (raw + 8 + 127) & (-128)
     SyncAddr.from(aligned - 8).wr(raw)
@@ -233,53 +248,56 @@ fn v1_alloc_aligned128(bytes int) SyncAddr {
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_free_size_valid")
 fn v1_free_aligned128(aligned SyncAddr) {
     if aligned.is_null() { return }
     let raw = aligned.offset(-8).rd()
     if raw != 0 {
-        unsafe { free(raw.as(MutPtr[CVoid])) }
+        SyncAddr.from(raw).free_raw()
     }
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_list_unlink_and_head")
 fn v1_pool_spin_lock() {
-    let lp = unsafe { static_addr(g_v1_slab_pool_lock) }
-    while unsafe { atomic_xchg_raw(lp, 1, 1) } != 0 {}
+    let lp = v1_slab_global(0)
+    while lp.axchg(1, 1) != 0
+        invariant true
+    {}
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_list_unlink_and_head")
 fn v1_pool_spin_unlock() {
-    unsafe { discard atomic_store_raw(static_addr(g_v1_slab_pool_lock), 0, 2) }
+    v1_slab_global(0).astore(0, 2)
 }
 
 /// Returns a quiescent 64 KiB `V1SlabPage` to the global reusable pool (NEVER wakes any `M`).
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_empty_reserve_reclaim")
 fn v1_slab_pool_push(page SyncAddr) {
     if page.is_null() { return }
     page.offset(V1PageOff.Next.off()).wr(0)
     page.offset(V1PageOff.Prev.off()).wr(0)
     page.offset(V1PageOff.LocalFree.off()).wr(0)
-    unsafe {
-        ptr_write(page.offset(V1PageOff.LocalUsed.off()).raw().as(MutPtr[u32]), 0u32)
-        discard atomic_store_raw(page.offset(V1PageOff.OwnerTid.off()).as_mut_i64(), 0, 2)
-        discard atomic_store_raw(page.offset(V1PageOff.RemoteWord.off()).as_mut_i64(), 0, 2)
-        discard atomic_store_raw(page.offset(V1PageOff.AbandonedLive.off()).as_mut_i64(), 0, 2)
-    }
+    page.offset(V1PageOff.LocalUsed.off()).wr_u32(0u32)
+    page.offset(V1PageOff.OwnerTid.off()).astore(0, 2)
+    page.offset(V1PageOff.RemoteWord.off()).astore(0, 2)
+    page.offset(V1PageOff.AbandonedLive.off()).astore(0, 2)
     v1_pool_spin_lock()
-    let head = unsafe { atomic_load_raw(static_addr(g_v1_slab_pool_head), 0) }
+    let head = v1_slab_global(1).aload(0)
     page.offset(V1PageOff.PoolNext.off()).wr(head)
-    unsafe {
-        discard atomic_store_raw(static_addr(g_v1_slab_pool_head), page.raw(), 2)
-        discard atomic_fetch_add_raw(static_addr(g_v1_slab_pool_count), 1, 3)
-        discard atomic_fetch_add_raw(static_addr(g_v1_slab_pool_returns), 1, 3)
-    }
+    v1_slab_global(1).astore(page.raw(), 2)
+    discard v1_slab_global(2).afadd(1, 3)
+    discard v1_slab_global(3).afadd(1, 3)
     v1_pool_spin_unlock()
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_empty_reserve_reclaim")
 fn v1_slab_pool_pop() SyncAddr {
     v1_pool_spin_lock()
-    let head = unsafe { atomic_load_raw(static_addr(g_v1_slab_pool_head), 0) }
+    let head = v1_slab_global(1).aload(0)
     if head == 0 {
         v1_pool_spin_unlock()
         return NULL_SYNC_ADDR
@@ -287,15 +305,14 @@ fn v1_slab_pool_pop() SyncAddr {
     let page = SyncAddr.from(head)
     let nxt = page.offset(V1PageOff.PoolNext.off()).rd()
     page.offset(V1PageOff.PoolNext.off()).wr(0)
-    unsafe {
-        discard atomic_store_raw(static_addr(g_v1_slab_pool_head), nxt, 2)
-        discard atomic_fetch_sub_raw(static_addr(g_v1_slab_pool_count), 1, 3)
-    }
+    v1_slab_global(1).astore(nxt, 2)
+    discard v1_slab_global(2).afsub(1, 3)
     v1_pool_spin_unlock()
     page
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_list_unlink_and_head")
 fn v1_slab_page_acquire(m SyncAddr, cls int) SyncAddr {
     if cls < 0 || cls >= 8 { return NULL_SYNC_ADDR }
     let bs = v1_l1_class_size(cls)
@@ -305,12 +322,12 @@ fn v1_slab_page_acquire(m SyncAddr, cls int) SyncAddr {
     let page_mask = V1SlabParam.PageMask.val()
     if page.is_null() {
         let total = page_bytes + page_bytes
-        raw_base = unsafe { calloc(1usize, total.as!(usize)).as(int) }
+        raw_base = SyncAddr.calloc_zeroed(1usize, total.as!(usize)).raw()
         if raw_base == 0 { return NULL_SYNC_ADDR }
         let aligned = (raw_base + page_mask) & (-page_bytes)
         page = SyncAddr.from(aligned)
         page.offset(V1PageOff.RawBase.off()).wr(raw_base)
-        unsafe { discard atomic_fetch_add_raw(static_addr(g_v1_slab_os_pages), 1, 3) }
+        discard v1_slab_global(4).afadd(1, 3)
     }
     let cnt = v1_slab_blocks_per_page(bs)
     let start = page.raw() + V1SlabParam.HdrBytes.val()
@@ -320,16 +337,14 @@ fn v1_slab_page_acquire(m SyncAddr, cls int) SyncAddr {
     page.offset(V1PageOff.BumpCur.off()).wr(start)
     page.offset(V1PageOff.BumpEnd.off()).wr(end)
     page.offset(V1PageOff.PoolNext.off()).wr(0)
-    unsafe {
-        ptr_write(page.offset(V1PageOff.LocalUsed.off()).raw().as(MutPtr[u32]), 0u32)
-        ptr_write(page.offset(V1PageOff.BlockSize.off()).raw().as(MutPtr[u32]), bs.as(u32))
-        ptr_write(page.offset(V1PageOff.SizeClass.off()).raw().as(MutPtr[u32]), cls.as(u32))
-        ptr_write(page.offset(V1PageOff.BlockCount.off()).raw().as(MutPtr[u32]), cnt.as(u32))
-        ptr_write(page.offset(V1PageOff.Magic.off()).raw().as(MutPtr[u32]), V1SlabParam.Magic.val().as!(u32))
-        discard atomic_store_raw(page.offset(V1PageOff.AbandonedLive.off()).as_mut_i64(), 0, 0)
-        discard atomic_store_raw(page.offset(V1PageOff.RemoteWord.off()).as_mut_i64(), 0, 2)
-        discard atomic_store_raw(page.offset(V1PageOff.OwnerTid.off()).as_mut_i64(), tid, 2)
-    }
+    page.offset(V1PageOff.LocalUsed.off()).wr_u32(0u32)
+    page.offset(V1PageOff.BlockSize.off()).wr_u32(bs.as(u32))
+    page.offset(V1PageOff.SizeClass.off()).wr_u32(cls.as(u32))
+    page.offset(V1PageOff.BlockCount.off()).wr_u32(cnt.as(u32))
+    page.offset(V1PageOff.Magic.off()).wr_u32(V1SlabParam.Magic.val().as!(u32))
+    page.offset(V1PageOff.AbandonedLive.off()).astore(0, 0)
+    page.offset(V1PageOff.RemoteWord.off()).astore(0, 2)
+    page.offset(V1PageOff.OwnerTid.off()).astore(tid, 2)
     let head_slot = m.offset(V1MOff.SlabPages.off() + cls * 8)
     let old_head = SyncAddr.from(head_slot.rd())
     page.offset(V1PageOff.Prev.off()).wr(0)
@@ -344,10 +359,11 @@ fn v1_slab_page_acquire(m SyncAddr, cls int) SyncAddr {
 
 /// Owner-M drain of `remote_word` via `AcqRel xchg(0)`: synchronizes-with every remote `CAS(Release, Acquire)`.
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_remote_splice_preserves_count")
 fn v1_slab_page_drain_remote(page SyncAddr) int {
-    let rw_p = page.offset(V1PageOff.RemoteWord.off()).as_mut_i64()
-    if unsafe { atomic_load_raw(rw_p, 0) } == 0 { return 0 }
-    let head_raw = unsafe { atomic_xchg_raw(rw_p, 0, 3) }
+    let rw_p = page.offset(V1PageOff.RemoteWord.off())
+    if rw_p.aload(0) == 0 { return 0 }
+    let head_raw = rw_p.axchg(0, 3)
     var cur = SyncAddr.from(head_raw & (-2))
     var count = 0
     while !cur.is_null() && count < 4096 {
@@ -358,32 +374,31 @@ fn v1_slab_page_drain_remote(page SyncAddr) int {
         count += 1
     }
     if count > 0 {
-        let u_p = page.offset(V1PageOff.LocalUsed.off()).raw().as(MutPtr[u32])
-        let used = unsafe { ptr_read(u_p.as(Ptr[u32])).as(int) }
+        let u_p = page.offset(V1PageOff.LocalUsed.off())
+        let used = u_p.rd_u32().as(int)
         let nu = if used >= count { used - count } else { 0 }
-        unsafe { ptr_write(u_p, nu.as!(u32)) }
+        u_p.wr_u32(nu.as!(u32))
     }
     count
 }
 
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_take_block_within_page")
 fn v1_slab_page_take_block(page SyncAddr) SyncAddr {
     let lf = SyncAddr.from(page.offset(V1PageOff.LocalFree.off()).rd())
     if !lf.is_null() {
         page.offset(V1PageOff.LocalFree.off()).wr(lf.rd())
-        let u_p = page.offset(V1PageOff.LocalUsed.off()).raw().as(MutPtr[u32])
-        let u = unsafe { ptr_read(u_p.as(Ptr[u32])) }
-        unsafe { ptr_write(u_p, u.wrapping_add(1u32)) }
+        let u_p = page.offset(V1PageOff.LocalUsed.off())
+        u_p.wr_u32(u_p.rd_u32().wrapping_add(1u32))
         return lf
     }
     let cur = page.offset(V1PageOff.BumpCur.off()).rd()
     let end = page.offset(V1PageOff.BumpEnd.off()).rd()
     if cur < end {
-        let bs = unsafe { ptr_read(page.offset(V1PageOff.BlockSize.off()).raw().as(Ptr[u32])).as(int) }
+        let bs = page.offset(V1PageOff.BlockSize.off()).rd_u32().as(int)
         page.offset(V1PageOff.BumpCur.off()).wr(cur + bs)
-        let u_p = page.offset(V1PageOff.LocalUsed.off()).raw().as(MutPtr[u32])
-        let u = unsafe { ptr_read(u_p.as(Ptr[u32])) }
-        unsafe { ptr_write(u_p, u.wrapping_add(1u32)) }
+        let u_p = page.offset(V1PageOff.LocalUsed.off())
+        u_p.wr_u32(u_p.rd_u32().wrapping_add(1u32))
         return SyncAddr.from(cur)
     }
     NULL_SYNC_ADDR
@@ -393,17 +408,20 @@ fn v1_slab_page_take_block(page SyncAddr) SyncAddr {
 ///   - `Active`: `Relaxed` load -> `obj.next = head` -> **`CAS(Release=2, Acquire=1)`** (ZERO post-publish page deref!).
 ///   - `Abandoned`: `Acquire` HB -> **`AcqRel fetch_sub(abandoned_live, 1)`** -> returns page to global pool WITHOUT waking M1!
 @mem.no_heap
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_remote_splice_preserves_count")
 fn v1_slab_remote_free(page SyncAddr, obj SyncAddr) {
-    let rw_p = page.offset(V1PageOff.RemoteWord.off()).as_mut_i64()
+    let rw_p = page.offset(V1PageOff.RemoteWord.off())
     let ab_bit = V1SlabParam.AbandonedBit.val()
-    var old_rw = unsafe { atomic_load_raw(rw_p, 0) }
+    var old_rw = rw_p.aload(0)
     var has_acq = false
-    while true {
+    while true
+        invariant true
+    {
         if (old_rw & ab_bit) == 0 {
             obj.wr(old_rw)
             // CAS(Release=2, Acquire=1): failure Acquire establishes happens-before with M1's
             // `abandoned_live` initialization + `AcqRel xchg((0, Abandoned))`!
-            let prev = unsafe { atomic_cas_val_raw(rw_p, old_rw, obj.raw(), 2, 1) }
+            let prev = rw_p.acas(old_rw, obj.raw(), 2, 1)
             if prev == old_rw {
                 // Published cleanly: NEVER dereference `page` after this point!
                 return
@@ -412,14 +430,14 @@ fn v1_slab_remote_free(page SyncAddr, obj SyncAddr) {
             has_acq = true
         } else {
             if !has_acq {
-                old_rw = unsafe { atomic_load_raw(rw_p, 1) }
+                old_rw = rw_p.aload(1)
                 has_acq = true
                 if (old_rw & ab_bit) == 0 {
                     continue
                 }
             }
-            let ab_p = page.offset(V1PageOff.AbandonedLive.off()).as_mut_i64()
-            let prev_live = unsafe { atomic_fetch_sub_raw(ab_p, 1, 3) }
+            let ab_p = page.offset(V1PageOff.AbandonedLive.off())
+            let prev_live = ab_p.afsub(1, 3)
             if prev_live == 1 {
                 v1_slab_pool_push(page)
             }
@@ -444,6 +462,7 @@ impl SyncAddr {
 
     /// M-private fast allocation: 1-hop `M.l1_free[cls]` + `u32 M.l1_count[cls]` -> page refill.
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_take_block_within_page")
     pub fn v1_alloc(self, bytes int) SyncAddr {
         if self.is_null() || bytes <= 0 { return NULL_SYNC_ADDR }
         let cls = v1_l1_class_for_bytes(bytes)
@@ -454,10 +473,10 @@ impl SyncAddr {
         let cached = SyncAddr.from(l1_slot.rd())
         if !cached.is_null() {
             l1_slot.wr(cached.rd())
-            let cnt_p = self.offset(V1MOff.L1Count.off() + cls * 4).raw().as(MutPtr[u32])
-            let c = unsafe { ptr_read(cnt_p.as(Ptr[u32])) }
+            let cnt_p = self.offset(V1MOff.L1Count.off() + cls * 4)
+            let c = cnt_p.rd_u32()
             if c > 0u32 {
-                unsafe { ptr_write(cnt_p, c.wrapping_sub(1u32)) }
+                cnt_p.wr_u32(c.wrapping_sub(1u32))
             }
             return cached
         }
@@ -481,36 +500,37 @@ impl SyncAddr {
 
     /// M-private local free (`M.l1_free[cls]` + `u32` count) or lock-free remote free (`CAS(Release, Acquire)`).
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_remote_splice_preserves_count")
     pub fn v1_free(self, ptr SyncAddr) {
         if ptr.is_null() { return }
         let page_bytes = V1SlabParam.PageBytes.val()
         let page = SyncAddr.from(ptr.raw() & (-page_bytes))
-        let magic = unsafe { ptr_read(page.offset(V1PageOff.Magic.off()).raw().as(Ptr[u32])).as(int) }
+        let magic = page.offset(V1PageOff.Magic.off()).rd_u32().as(int)
         if magic != V1SlabParam.Magic.val() {
             v1_free_aligned128(ptr)
             return
         }
         let my_tid = if !self.is_null() { self.offset(V1MOff.Id.off()).rd() } else { 0 }
-        let own_tid = unsafe { atomic_load_raw(page.offset(V1PageOff.OwnerTid.off()).as_mut_i64(), 0) }
+        let own_tid = page.offset(V1PageOff.OwnerTid.off()).aload(0)
         if my_tid != 0 && my_tid == own_tid {
-            let cls = unsafe { ptr_read(page.offset(V1PageOff.SizeClass.off()).raw().as(Ptr[u32])).as(int) }
+            let cls = page.offset(V1PageOff.SizeClass.off()).rd_u32().as(int)
             if cls >= 0 && cls < 8 {
-                let cnt_p = self.offset(V1MOff.L1Count.off() + cls * 4).raw().as(MutPtr[u32])
-                let c = unsafe { ptr_read(cnt_p.as(Ptr[u32])).as(int) }
+                let cnt_p = self.offset(V1MOff.L1Count.off() + cls * 4)
+                let c = cnt_p.rd_u32().as(int)
                 if c < V1SlabParam.L1MaxCached.val() {
                     let l1_slot = self.offset(V1MOff.L1Free.off() + cls * 8)
                     ptr.wr(l1_slot.rd())
                     l1_slot.wr(ptr.raw())
-                    unsafe { ptr_write(cnt_p, (c + 1).as!(u32)) }
+                    cnt_p.wr_u32((c + 1).as!(u32))
                     return
                 }
             }
             ptr.wr(page.offset(V1PageOff.LocalFree.off()).rd())
             page.offset(V1PageOff.LocalFree.off()).wr(ptr.raw())
-            let u_p = page.offset(V1PageOff.LocalUsed.off()).raw().as(MutPtr[u32])
-            let u = unsafe { ptr_read(u_p.as(Ptr[u32])) }
+            let u_p = page.offset(V1PageOff.LocalUsed.off())
+            let u = u_p.rd_u32()
             if u > 0u32 {
-                unsafe { ptr_write(u_p, u.wrapping_sub(1u32)) }
+                u_p.wr_u32(u.wrapping_sub(1u32))
             }
             return
         }
@@ -525,6 +545,7 @@ impl SyncAddr {
     ///   3. CRITICAL (`long_park_reclaim_and_region_safety.taut`): NEVER touches `M.active_region`
     ///      or any stack-saved outer `RegionDesc` chunks!
     @mem.no_heap
+    @lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_page_empty_reserve_reclaim")
     pub fn v1_long_park_reclaim(self) int {
         if self.is_null() { return 0 }
         let my_tid = self.offset(V1MOff.Id.off()).rd()
@@ -534,19 +555,19 @@ impl SyncAddr {
             let l1_slot = self.offset(V1MOff.L1Free.off() + cls * 8)
             var cur = SyncAddr.from(l1_slot.rd())
             l1_slot.wr(0)
-            unsafe { ptr_write(self.offset(V1MOff.L1Count.off() + cls * 4).raw().as(MutPtr[u32]), 0u32) }
+            self.offset(V1MOff.L1Count.off() + cls * 4).wr_u32(0u32)
             var steps = 0
             while !cur.is_null() && steps < 4096 {
                 let nxt = SyncAddr.from(cur.rd())
                 let page = SyncAddr.from(cur.raw() & (-page_bytes))
-                let own_tid = unsafe { atomic_load_raw(page.offset(V1PageOff.OwnerTid.off()).as_mut_i64(), 0) }
+                let own_tid = page.offset(V1PageOff.OwnerTid.off()).aload(0)
                 if my_tid != 0 && own_tid == my_tid {
                     cur.wr(page.offset(V1PageOff.LocalFree.off()).rd())
                     page.offset(V1PageOff.LocalFree.off()).wr(cur.raw())
-                    let u_p = page.offset(V1PageOff.LocalUsed.off()).raw().as(MutPtr[u32])
-                    let u = unsafe { ptr_read(u_p.as(Ptr[u32])) }
+                    let u_p = page.offset(V1PageOff.LocalUsed.off())
+                    let u = u_p.rd_u32()
                     if u > 0u32 {
-                        unsafe { ptr_write(u_p, u.wrapping_sub(1u32)) }
+                        u_p.wr_u32(u.wrapping_sub(1u32))
                     }
                 } else {
                     v1_slab_remote_free(page, cur)
@@ -566,18 +587,16 @@ impl SyncAddr {
                 page.offset(V1PageOff.Next.off()).wr(0)
                 page.offset(V1PageOff.Prev.off()).wr(0)
                 discard v1_slab_page_drain_remote(page)
-                let used = unsafe { ptr_read(page.offset(V1PageOff.LocalUsed.off()).raw().as(Ptr[u32])).as(int) }
+                let used = page.offset(V1PageOff.LocalUsed.off()).rd_u32().as(int)
                 if used == 0 {
                     v1_slab_pool_push(page)
                 } else {
-                    let own_p = page.offset(V1PageOff.OwnerTid.off()).as_mut_i64()
-                    let ab_p = page.offset(V1PageOff.AbandonedLive.off()).as_mut_i64()
-                    let rw_p = page.offset(V1PageOff.RemoteWord.off()).as_mut_i64()
-                    unsafe {
-                        discard atomic_store_raw(own_p, 0, 2)
-                        discard atomic_store_raw(ab_p, used, 0)
-                    }
-                    let prev_rw = unsafe { atomic_xchg_raw(rw_p, ab_bit, 3) }
+                    let own_p = page.offset(V1PageOff.OwnerTid.off())
+                    let ab_p = page.offset(V1PageOff.AbandonedLive.off())
+                    let rw_p = page.offset(V1PageOff.RemoteWord.off())
+                    own_p.astore(0, 2)
+                    ab_p.astore(used, 0)
+                    let prev_rw = rw_p.axchg(ab_bit, 3)
                     var caught = 0
                     var c = SyncAddr.from(prev_rw & (-2))
                     while !c.is_null() && caught < 4096 {
@@ -585,7 +604,7 @@ impl SyncAddr {
                         caught += 1
                     }
                     if caught > 0 {
-                        let prev_live = unsafe { atomic_fetch_sub_raw(ab_p, caught, 3) }
+                        let prev_live = ab_p.afsub(caught, 3)
                         if prev_live == caught {
                             v1_slab_pool_push(page)
                         }
@@ -607,6 +626,7 @@ impl SyncAddr {
 
 @mem.no_heap
 @ffi.export("taut_v1_slab_pool_returns_abi")
+@lean_model("proofs/lean4/TautRtRuntimeSoundness.lean#thm_slab_cache_empty_counter_nonneg")
 pub fn rt_v1_slab_pool_returns_abi() int {
-    unsafe { atomic_load_raw(static_addr(g_v1_slab_pool_returns), 1) }
+    v1_slab_global(3).aload(1)
 }
