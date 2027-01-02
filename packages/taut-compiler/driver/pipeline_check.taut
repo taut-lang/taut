@@ -126,7 +126,7 @@ impl CompilerPipeline {
         let bundled = bp.source
         let (expanded, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(path, bundled, opts.target_override)?
         let is_std_proof = LeanDepDiskLoader.is_defining_std_proof_target(path, opts.std_override)
-        let rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
+        var rep = taut_verify_pure.PureVerifier.check_parsed_with_options(
             parsed, expanded,
             LeanDepDiskLoader.attach_lean_pkgs(
                 CompilerPipeline.verify_options_with_embeds(opts, bp.embeds).with_defining_std_proof_pkg(is_std_proof),
@@ -134,6 +134,7 @@ impl CompilerPipeline {
                 expanded
             )
         )
+        rep = SmtFallbackVerifier.discharge_report(parsed, rep, opts)
         var summary = CompilerPipeline.summary_from_report(rep)
         let lean_cert = !summary.ok && verify_report_certified_by_lean_pins(path, parsed, rep)
         if lean_cert {

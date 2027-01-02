@@ -963,7 +963,7 @@ impl VerifyParallelRunner {
         .with_max_z3_per_fn(opts.max_z3_per_fn)
         .with_ptr_width_bits(eff_ptr)
         .with_embed_lens(EmbedAssetResolver.to_verify_lens(embeds))
-        .with_no_runtime(opts.no_runtime)
+        .with_no_runtime(SmtFallbackVerifier.is_no_runtime_target(opts))
 
         let cache_dir = VerifyFineCache.resolve_cache_dir(opts)
         let has_std_proof = syntax.CursorContextExtractor.program_imports_std_proof(norm_p.arena, norm_p.program)
@@ -1015,7 +1015,7 @@ impl VerifyParallelRunner {
                 let core = VerifyParallelRunner.verify_parsed_with_dep_prefix_core(
                     norm_p, exp_src, vopts, opts, dep_verified_ensures, dep_may_trap, dep_frames, dep_prefix_end_line
                 )
-                let rep = core.report
+                let rep = SmtFallbackVerifier.discharge_report(norm_p, core.report, opts)
                 if can_tm && !tm_dir.is_empty() && !entry_key.is_empty()
                     && rep.ok && !rep.sorry_taint.has_any_taint() && rep.dep_kernel_certs == 0
                     && rep.proof_step_replayed == 0 && rep.proof_step_certs.len() == 0
@@ -1211,15 +1211,24 @@ impl VerifyParallelRunner {
             Err(_) => 1
         }
         if n_vjobs > 1 && !has_std_proof && !has_lean_import {
-            let r = VerifyParallelRunner.verify_parsed_with_dep_prefix_core(
+            let r0 = VerifyParallelRunner.verify_parsed_with_dep_prefix_core(
                 parsed, exp_src, vo_fast, opts, [], [], [], 0
             ).report
+            let r = SmtFallbackVerifier.discharge_report(parsed, r0, opts)
             if !r.ok {
                 return r
             }
             if r.diagnostics.len() == 0 {
                 return r
             }
+        }
+        let base_rep = tv.PureVerifier.check_parsed_with_options(parsed, exp_src, vo_fast)
+        let smt_rep = SmtFallbackVerifier.discharge_report(parsed, base_rep, opts)
+        if !smt_rep.ok {
+            return smt_rep
+        }
+        if smt_rep.diagnostics.len() == 0 {
+            return smt_rep
         }
         tv.PureVerifier.check_parsed_with_options(parsed, exp_src, vo_fast)
     }

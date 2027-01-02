@@ -428,16 +428,13 @@ impl L0Verifier {
             }
             syntax.ExprKind.ExBinary => {
                 let op = en.bin_op.tag()
-                if op == syntax.BinOpKind.BinBitAnd.tag() {
+                if op == syntax.BinOpKind.BinBitAnd.tag() || op == syntax.BinOpKind.BinBitOr.tag()
+                    || op == syntax.BinOpKind.BinBitXor.tag() {
                     let lk = self.eval_expr_known_bits(arena, en.lhs, env, types, v_inc(depth))
                     let rk = self.eval_expr_known_bits(arena, en.rhs, env, types, v_inc(depth))
-                    let res = lk.bit_and(rk)
-                    return if res.fits_nonneg_bits(ebits) { res } else { KnownBits.invalid() }
-                }
-                if op == syntax.BinOpKind.BinBitOr.tag() {
-                    let lk = self.eval_expr_known_bits(arena, en.lhs, env, types, v_inc(depth))
-                    let rk = self.eval_expr_known_bits(arena, en.rhs, env, types, v_inc(depth))
-                    let res = lk.bit_or(rk)
+                    let res = if op == syntax.BinOpKind.BinBitAnd.tag() { lk.bit_and(rk) }
+                    else if op == syntax.BinOpKind.BinBitOr.tag() { lk.bit_or(rk) }
+                    else { known_bits_bit_xor(lk, rk) }
                     return if res.fits_nonneg_bits(ebits) { res } else { KnownBits.invalid() }
                 }
                 if op == syntax.BinOpKind.BinShl.tag() {

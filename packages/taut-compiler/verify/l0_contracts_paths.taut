@@ -486,7 +486,7 @@ impl L0Verifier {
         if env.is_unreachable() {
             return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
         }
-        if split_depth > 6 {
+        if split_depth > 8 {
             return AtomicCheckRes.unsupported("path split depth limit exceeded")
         }
         let n = stmts.len()
@@ -606,7 +606,7 @@ impl L0Verifier {
                             None => {}
                         }
                     }
-                    if st_has_ret {
+                    if st_has_ret && !self.verify_while_early_returns_satisfy_ensures(arena, ecid, st, cur_env, types) {
                         return AtomicCheckRes.unsupported("early return inside unsplit compound statement")
                     }
                     let prev = self.suppress_diags
@@ -735,6 +735,7 @@ impl L0Verifier {
                     benv.add_rel_le(sk, bname, 0)
                     benv.add_local_rel_le(bname, sk, 0)
                     benv.add_local_rel_le(sk, bname, 0)
+                    l0_seed_if_src_rel_copy(bname, sk, benv)
                 }
                 None => {}
             }
@@ -750,28 +751,6 @@ impl L0Verifier {
         }
     }
 
-    pure fn eval_branch_block_for_split(
-        inout self,
-        arena syntax.AstArena,
-        stmts List[syntax.StmtId],
-        base_env L0Env,
-        types TypeTable
-    ) (bool, L0Env) {
-        let locals = collect_block_local_decls(arena, stmts)
-        let writes = collect_outer_write_paths_stmts(arena, stmts, [], 0)
-        var child = base_env.clone_env()
-        let prev = self.suppress_diags
-        self.suppress_diags = true
-        discard self.eval_stmt_list(arena, stmts, child, types, 0)
-        self.suppress_diags = prev
-        if stmt_list_diverges_all_paths(arena, stmts, 0) || child.is_unreachable() {
-            return (true, base_env)
-        }
-        var out = base_env.clone_env()
-        out.commit_block_scope(child, locals, writes)
-        (false, out)
-    }
-
     pure fn verify_ensures_on_if_stmt_inner(
         inout self,
         arena syntax.AstArena,
@@ -782,7 +761,7 @@ impl L0Verifier {
         types TypeTable,
         split_depth int
     ) AtomicCheckRes {
-        if split_depth >= 6 {
+        if split_depth >= 8 {
             return AtomicCheckRes.unsupported("if-statement path split depth exceeded")
         }
         var cond_env = cur_env.clone_env()
@@ -793,7 +772,8 @@ impl L0Verifier {
         let s_then = if then_env.is_unreachable() {
             AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable then path", false)
         } else if stmt_list_returns_all_paths(arena, if_ex.stmts, 0) {
-            self.verify_ensures_on_stmt_list(arena, ecid, if_ex.stmts, then_env, types, v_inc(split_depth))
+            let then_d = if if_ex.stmts.len() == 1 { split_depth } else { v_inc(split_depth) }
+            self.verify_ensures_on_stmt_list(arena, ecid, if_ex.stmts, then_env, types, then_d)
         } else if summarize_stmts_effects_indexed(arena, if_ex.stmts, self.frame_index, [], []).has_return {
             AtomicCheckRes.unsupported("partial early return inside if branch")
         } else {
@@ -810,7 +790,8 @@ impl L0Verifier {
         let s_else = if else_env.is_unreachable() {
             AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable else path", false)
         } else if !if_ex.rhs.is_some() {
-            self.verify_ensures_on_stmt_list(arena, ecid, rest, else_env, types, v_inc(split_depth))
+            let else_d = linear_if_else_split_depth(arena, if_ex, then_env, split_depth)
+            self.verify_ensures_on_stmt_list(arena, ecid, rest, else_env, types, else_d)
         } else {
             match arena_get_expr(arena, if_ex.rhs) {
                 Some(er) => {

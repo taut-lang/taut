@@ -235,11 +235,9 @@ impl L0Verifier {
                 }
             }
         }
-        // Strictly-checked coupled-counter inductive invariant (NEVER in wrapping contexts, ZERO unaccounted
-        // calls/control-flow/side-effects, proved non-overflowing, AND re-verified via `F(trial2) ⊆ trial2`!).
-        if self.in_wrapping {
-            return
-        }
+        // Strictly-checked coupled-counter & guarded-sum inductive invariants (`F(trial) ⊆ trial`).
+        if self.in_wrapping { return }
+        self.try_narrow_guarded_sum_bounds(arena, st, entry_env, loop_env, body_locals, body_writes, types, depth)
         var wi = 0
         while wi < body_writes.len() {
             let v = body_writes[wi]

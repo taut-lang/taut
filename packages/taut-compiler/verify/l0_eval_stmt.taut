@@ -588,6 +588,7 @@ impl L0Verifier {
                                             env,
                                             0
                                         )
+                                        self.refine_env_from_pure_call_cond(arena, exn.cond, false, env, 0)
                                     }
                                 }
                                 None => {}
@@ -778,7 +779,7 @@ impl L0Verifier {
                             )
                             discard self.eval_stmt_list(arena, st.body, verify_env, types, v_inc(depth))
                             var post_env = loop_env.clone_env()
-                            let has_ast_brk = stmt_list_has_outer_break(arena, st.body, 0)
+                            let has_ast_brk = stmts_have_outer_break_ast(arena, st.body, 0, 0)
                             refine_env_from_cond_subst(
                                 arena,
                                 st.expr,

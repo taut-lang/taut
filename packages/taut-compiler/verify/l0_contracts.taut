@@ -839,13 +839,9 @@ impl L0Verifier {
                                 bi = v_inc(bi)
                             }
                             merge_old_env_refinements(self.active_entry_env, lin_env, env_with_res)
-                            var cli = 0
-                            while cli < lin_env.len_map.len() {
-                                let cl = lin_env.len_map[cli]
-                                env_with_res.set("#len:" ++ cl.name, lin_env.get_len(cl.name))
-                                cli = v_inc(cli)
-                            }
-                            env_with_res.set("$result", ret_iv)
+                            seed_env_with_res_lens_and_ret_alias(
+                                arena, ret_eid, ret_iv, env, lin_env, self.active_all_params, env_with_res
+                            )
                         } else {
                             var cli2 = 0
                             while cli2 < lin_env.len_map.len() {

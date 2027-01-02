@@ -350,9 +350,11 @@ pub record CompileOptions {
     pub show_spans            bool
     pub warn_redundant_checks bool
     pub check_include_tests   bool
-    pub trust_report          bool
-    pub audit_ffi_boundary    bool
-    pub diff_spec_guard_base  Text
+    pub trust_report           bool
+    pub audit_ffi_boundary     bool
+    pub audit_specs            bool
+    pub require_unique_or_spec bool
+    pub diff_spec_guard_base   Text
     pub pins_path             Text
     pub pins_root             Text
     pub pins_scan             Text
@@ -466,6 +468,8 @@ impl CompileOptions {
             check_include_tests = false
             trust_report = false
             audit_ffi_boundary = false
+            audit_specs = false
+            require_unique_or_spec = false
             diff_spec_guard_base = ""
             pins_path = ""
             pins_root = ""
@@ -588,6 +592,8 @@ impl CompileOptions {
             check_include_tests = self.check_include_tests
             trust_report = self.trust_report
             audit_ffi_boundary = self.audit_ffi_boundary
+            audit_specs = self.audit_specs
+            require_unique_or_spec = self.require_unique_or_spec
             diff_spec_guard_base = self.diff_spec_guard_base
             pins_path = self.pins_path
             pins_root = self.pins_root

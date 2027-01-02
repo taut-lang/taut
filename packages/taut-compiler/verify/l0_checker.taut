@@ -104,6 +104,7 @@ pub record L0Verifier {
     pub fn_metrics          List[FnVerifyMetric]
     pub embed_lens          List[EmbedLenEntry]
     pub eval_rec_depth      int
+    pub no_runtime          bool
     pub proof_state         ProofStepState
     pub lean_import_env     LeanImportEnv
 }
@@ -210,7 +211,9 @@ impl L0Verifier {
             fn_metrics = []
             embed_lens = []
             eval_rec_depth = 0
-            proof_state = ProofStepState.new(), lean_import_env = LeanImportEnv.empty()
+            no_runtime = false
+            proof_state = ProofStepState.new()
+            lean_import_env = LeanImportEnv.empty()
         }
     }
     pure fn with_frames(inout self, frames List[FnFrameSummary]) {
@@ -869,7 +872,7 @@ impl L0Verifier {
                 ens_clauses.push(cid)
             } else if ckind.tag() == FnClauseKind.FnRequires.tag() {
                 req_clauses.push(cid)
-                refine_env_from_cond_subst(arena, cid, true, [], [], all_params, [], env, 0)
+                self.refine_req_clause_into_env(arena, cid, all_params, env)
             }
             ci = v_inc(ci)
         }
@@ -1282,21 +1285,7 @@ impl L0Verifier {
             return a.bitor(b).iv
         }
         if op.tag() == syntax.BinOpKind.BinShl.tag() {
-            let r = a.shl(b)
-            if !self.in_wrapping && !r.overflow_ok {
-                if !self.in_ghost {
-                    self.active_may_trap = true
-                }
-                if self.strict_overflow {
-                    self.add_diag(
-                        DiagCode.E0412,
-                        "potential overflow in `<<` (" ++ a.format() ++ " << " ++ b.format() ++ ")",
-                        "bound shift amount to 0..63 and value",
-                        sp
-                    )
-                }
-            }
-            return r.iv
+            return self.eval_shl_binop(a, b, sp)
         }
         if op.tag() == syntax.BinOpKind.BinShr.tag() {
             if !self.in_wrapping && (b.empty || b.lo < 0 || b.hi >= 64) {

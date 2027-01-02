@@ -479,7 +479,8 @@ impl L0Verifier {
                     }
                 } else if in_e.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && in_e.text == "from"
                     && in_e.args.len() == 1 && env.allows_nominal_from_identity(arena, in_e.lhs) {
-                    // Unoverridden nominal `T.from(arg)`: propagate `lt_len` / `le_len` onto `name` (for `name.raw()`)!
+                    // Unoverridden nominal `T.from(arg)`: propagate `lt_len` / `le_len` / `mod_zero` onto `name` (for `name.raw()`)!
+                    copy_expr_mod_zero_in_env(arena, in_e.args[0], name, env)
                     match extract_ident_or_raw_in_env(arena, in_e.args[0], env) {
                         Some(src_v) => {
                             var li = 0

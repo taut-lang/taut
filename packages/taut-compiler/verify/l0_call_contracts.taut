@@ -230,10 +230,14 @@ pure fn eval_subst_const_int(
     if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
         return parse_int_lit(en.text)
     }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && en.args.len() == 0 {
-        match resolve_repr_enum_variant_discr(arena, en.lhs, env) {
-            Some((_, dv)) => { return Some(dv) }
-            None => {}
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.args.len() == 0 {
+        if en.text == "tag" {
+            match resolve_repr_enum_variant_discr(arena, en.lhs, env) {
+                Some((_, dv)) => { return Some(dv) }
+                None => {}
+            }
+        } else if en.text == "raw" {
+            return eval_subst_const_int(arena, en.lhs, snames, sexprs, env, v_inc(depth))
         }
     }
     if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
@@ -296,6 +300,9 @@ pure fn eval_subst_lin(
             }
             i = v_inc(i)
         }
+        if en.text == "result" {
+            return Some(LinExpr.var_term("result"))
+        }
         if env.has_const_name(en.text) {
             let iv = env.get(en.text)
             if iv.is_point() { return Some(LinExpr.constant(iv.lo)) }
@@ -307,6 +314,9 @@ pure fn eval_subst_lin(
             Some(k) => { return Some(env.field_key_to_subst_lin(k)) }
             None => { return None }
         }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && en.args.len() == 0 {
+        return eval_subst_raw_method_lin(arena, en.lhs, snames, sexprs, env, v_inc(depth))
     }
     if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
         match eval_subst_lin(arena, en.lhs, snames, sexprs, env, v_inc(depth)) {
@@ -403,8 +413,14 @@ pure fn subst_expr_is_proven_int(
         return subst_expr_is_proven_int(arena, en.lhs, snames, sexprs, env, v_inc(depth))
             && subst_expr_is_proven_int(arena, en.rhs, snames, sexprs, env, v_inc(depth))
     }
-    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "tag" && en.args.len() == 0 {
-        return subst_expr_is_proven_int(arena, en.lhs, snames, sexprs, env, v_inc(depth))
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.args.len() == 0 {
+        if en.text == "tag" {
+            return subst_expr_is_proven_int(arena, en.lhs, snames, sexprs, env, v_inc(depth))
+        }
+        if en.text == "raw" {
+            return subst_expr_is_proven_int(arena, en.lhs, snames, sexprs, env, v_inc(depth))
+                || subst_raw_recv_allows_raw_int(arena, en.lhs, snames, sexprs, env)
+        }
     }
     if en.kind.tag() == syntax.ExprKind.ExCast.tag() && !en.flag && en.text != ".as?" && en.ty.is_some() {
         let tidx = en.ty.raw() - 1
@@ -477,42 +493,6 @@ pure fn expr_is_pure_subst_arg(
     }
 }
 
-/// Orders arguments for a pure Bool helper call via canonical `order_call_arg_indices`,
-/// returning `None` on invalid/reordered named arg errors or arity mismatch.
-pure fn order_pure_helper_call_args(
-    pd syntax.DeclNode,
-    en syntax.ExprNode
-) Option[(List[Text], List[syntax.ExprId])] {
-    if pd.params.len() != en.args.len() {
-        return None
-    }
-    var pnames List[Text] = []
-    var pi = 0
-    while pi < pd.params.len() {
-        if pd.params[pi].is_inout { return None }
-        pnames.push(pd.params[pi].name)
-        pi = v_inc(pi)
-    }
-    if !call_has_named_args(en.arg_names) {
-        return Some((pnames, en.args))
-    }
-    match order_call_arg_indices(en.args, en.arg_names, pnames, 0) {
-        Ok(perm) => {
-            if perm.len() != pnames.len() { return None }
-            var ord List[syntax.ExprId] = []
-            var k = 0
-            while k < perm.len() {
-                let ci = perm[k]
-                if ci < 0 || ci >= en.args.len() { return None }
-                ord.push(en.args[ci])
-                k = v_inc(k)
-            }
-            Some((pnames, ord))
-        }
-        Err(_) => None
-    }
-}
-
 /// Evaluates a pure substituted integer expression to a conservative `Interval` (fail-closed `Top`).
 pure fn eval_subst_interval_pure(
     arena syntax.AstArena,
@@ -552,9 +532,14 @@ pure fn eval_subst_interval_pure(
                 }
                 return Interval.top()
             }
-            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "len" && en.args.len() == 0
-                && subst_allows_builtin_len(arena, en.lhs, snames, sexprs, is_callee_expr, env) {
-                return Interval.alloc_len()
+            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.args.len() == 0 {
+                if en.text == "raw" {
+                    return eval_subst_interval_pure(arena, en.lhs, snames, sexprs, is_callee_expr, env, v_inc(depth))
+                }
+                if en.text == "len"
+                    && subst_allows_builtin_len(arena, en.lhs, snames, sexprs, is_callee_expr, env) {
+                    return Interval.alloc_len()
+                }
             }
             if en.kind.tag() == syntax.ExprKind.ExCall.tag() && en.args.len() == 1
                 && expr_is_ident_named(arena, en.lhs, "len") {
@@ -1193,6 +1178,7 @@ impl L0Verifier {
                 let a_is_flt = self.is_float_expr(arena, ord_args[pi], types, 0)
                 call_env.record_var_type_tags(pn, a_is_int, a_is_i64, false, a_is_flt)
                 self.seed_call_arg_float_fact(arena, pn, ord_args[pi], env, call_env, types)
+                seed_call_arg_bool_fact(arena, ord_args[pi], pn, env, call_env)
                 match expr_arr_key_in_env(arena, ord_args[pi], env) {
                     Some(k) => {
                         ak = k

@@ -544,7 +544,8 @@ impl L0Env {
         body_eff AstEffectSummary,
         inout loop_env L0Env
     ) {
-        if self.ext.lin_le_facts.len() == 0 || body_eff.has_unknown_node { return }
+        if self.ext.lin_le_facts.len() == 0 { return }
+        let strict_scalar_only = body_eff.has_unknown_node
         var i = 0
         while i < self.ext.lin_le_facts.len() {
             let f = self.ext.lin_le_facts[i].lin
@@ -552,7 +553,17 @@ impl L0Env {
             var ti = 0
             while ti < f.terms.len() {
                 let raw_t = f.terms[ti].name
-                if !raw_t.starts_with("#old_len:") {
+                if strict_scalar_only {
+                    if raw_t.starts_with("#") || raw_t.contains(".") || raw_t.contains("[")
+                        || raw_t.contains("*") || raw_t.starts_with("old(")
+                        || !self.is_int_scalar_var(raw_t)
+                        || self.is_mutated(raw_t) || loop_env.is_mutated(raw_t)
+                        || list_has_text(body_writes, raw_t) || list_has_text(body_eff.writes, raw_t)
+                        || list_has_text(body_eff.call_arg_roots, raw_t) {
+                        untouched = false
+                        break
+                    }
+                } else if !raw_t.starts_with("#old_len:") {
                     let (is_mul, ma, mb) = split_mul_sym_key(raw_t)
                     if is_mul {
                         let rta = key_root_ident(strip_old_wrapper(ma))

@@ -1,0 +1,452 @@
+// packages/taut-compiler/verify/smt_ensures_query.taut
+// Pure-Taut SMT-LIB2 Obligation Builder & Result Applicator for Stage-3 L1 Z3 Fallback.
+// Encodes L0-`Unsupported` `ensures` clauses on pure functions into sound SMT-LIB2 queries
+// (choosing `QF_BV` 64-bit bitvectors for bitwise/fixed-width kernels and `Int` for mathematical integer specs),
+// and applies Z3 verdicts fail-closed: `unsat` -> `Proved`, `sat` -> `Refuted` (`E0414`), `unknown` -> unchanged.
+
+import std.text
+import taut_compiler.syntax
+
+/// One L0-unsupported `ensures` obligation queued for L1 Z3 SMT verification.
+pub record SmtEnsuresObligation {
+    pub outcome_idx int
+    pub fn_name     Text
+    pub line        int
+    pub smt_query   Text
+    pub uses_tdiv   bool
+    pub uses_bitops bool
+}
+
+/// Pure-Taut L1 SMT query builder & fail-closed report upgrader (zero OS/process deps, `H25`-clean).
+pub record SmtEnsuresBuilder {}
+
+impl SmtEnsuresBuilder {
+    pure fn fn_has_overflow_diag(rep VerifyReport, start_ln int, end_ln int) bool {
+        var i = 0
+        while i < rep.diagnostics.len() {
+            let dg = rep.diagnostics[i]
+            if dg.code.tag() == DiagCode.E0412.tag() && dg.line >= start_ln && dg.line <= end_ln {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pure fn find_fn_decl_by_name(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        fn_name Text
+    ) Option[(syntax.DeclNode, Text)] {
+        var i = 0
+        while i < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[i]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fn_name {
+                        return Some((d, ""))
+                    }
+                    if d.kind.tag() == syntax.DeclKind.DkImpl.tag()
+                        && d.type_params.len() == 0 && d.target_name.is_empty() {
+                        let owner = match lb_get_type(arena, d.ret_ty) {
+                            Some(tn) => tn.name
+                            None => d.name
+                        }
+                        var mi = 0
+                        while mi < d.methods.len() {
+                            match arena_get_decl(arena, d.methods[mi]) {
+                                Some(md) => {
+                                    if md.kind.tag() == syntax.DeclKind.DkFn.tag()
+                                        && (md.name == fn_name || (owner ++ "." ++ md.name) == fn_name
+                                            || (owner ++ "::" ++ md.name) == fn_name) {
+                                        return Some((md, owner))
+                                    }
+                                }
+                                None => {}
+                            }
+                            mi = v_inc(mi)
+                        }
+                    }
+                }
+                None => {}
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    /// Builds SMT-LIB2 queries for all L0-`Unsupported` `ClauseEnsures` outcomes in `rep`.
+    pub pure fn collect_unsupported_ensures(
+        parsed syntax.ParseOutput,
+        rep VerifyReport
+    ) List[SmtEnsuresObligation]
+        ensures rep.clauses_unsupported <= 0 => result.len() == 0
+    {
+        var out List[SmtEnsuresObligation] = []
+        if rep.clauses_unsupported <= 0 || rep.clauses_refuted > 0 {
+            return out
+        }
+        let arena = parsed.arena
+        let prog = parsed.program
+        var const_inits List[ConstInitEntry] = []
+        var ci = 0
+        while ci < prog.decls.len() {
+            match arena_get_decl(arena, prog.decls[ci]) {
+                Some(d) => {
+                    if d.kind.tag() == syntax.DeclKind.DkConst.tag() && !d.name.is_empty() {
+                        const_inits.push(ConstInitEntry { name = d.name, expr = d.expr })
+                    }
+                }
+                None => {}
+            }
+            ci = v_inc(ci)
+        }
+        let ctbl = L0ConstTable.build(arena, const_inits)
+        let smt_idx = SmtProgIndex.build(arena, prog, ctbl)
+
+        // Track per-function ensures clause ordinal matching `ClauseOutcome` order
+        var fn_ens_seen_k List[Text] = []
+        var fn_ens_seen_v List[int] = []
+        var oi = 0
+        while oi < rep.clause_outcomes.len() {
+            let co = rep.clause_outcomes[oi]
+            if co.kind.tag() == ClauseKind.ClauseEnsures.tag() {
+                var ord = 0
+                var si = 0
+                var found_ord = false
+                while si < fn_ens_seen_k.len() && si < fn_ens_seen_v.len() {
+                    if fn_ens_seen_k[si] == co.fn_name {
+                        ord = fn_ens_seen_v[si]
+                        fn_ens_seen_v[si] = v_inc(ord)
+                        found_ord = true
+                        break
+                    }
+                    si = v_inc(si)
+                }
+                if !found_ord {
+                    fn_ens_seen_k.push(co.fn_name)
+                    fn_ens_seen_v.push(1)
+                }
+                if co.status.tag() == ClauseStatus.Unsupported.tag() {
+                    match SmtEnsuresBuilder.find_fn_decl_by_name(arena, prog, co.fn_name) {
+                        Some((d, owner)) => {
+                            let end_ln = v_checked_add(d.span.line, 80) ?? VERIFY_I64_MAX
+                            if d.is_pure && d.type_params.len() == 0 && d.body.len() > 0
+                                && !SmtEnsuresBuilder.fn_has_overflow_diag(rep, d.span.line, end_ln) {
+                                match SmtEnsuresBuilder.build_one_ensures_query(
+                                    arena, smt_idx, d, co.fn_name, owner, ord, oi, co.line
+                                ) {
+                                    Some(obl) => { out.push(obl) }
+                                    None => {}
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+            oi = v_inc(oi)
+        }
+        out
+    }
+
+    pure fn build_one_ensures_query(
+        arena syntax.AstArena,
+        smt_idx SmtProgIndex,
+        d syntax.DeclNode,
+        fn_name Text,
+        owner Text,
+        ens_ord int,
+        outcome_idx int,
+        line int
+    ) Option[SmtEnsuresObligation] {
+        var reqs List[syntax.ExprId] = []
+        var enss List[syntax.ExprId] = []
+        var ci = 0
+        while ci < d.clauses.len() && ci < d.clause_kinds.len() {
+            if d.clause_kinds[ci] == "requires" { reqs.push(d.clauses[ci]) }
+            else if d.clause_kinds[ci] == "ensures" { enss.push(d.clauses[ci]) }
+            ci = v_inc(ci)
+        }
+        if ens_ord < 0 || ens_ord >= enss.len() {
+            return None
+        }
+        let target_ens = enss[ens_ord]
+        let ret_info = smt_idx.resolve_type_info(arena, d.ret_ty, owner, 0)
+        if ret_info.sort.tag() == SmtValSort.SmtSortUnsup.tag()
+            || ret_info.sort.tag() == SmtValSort.SmtSortUnit.tag()
+            || ret_info.sort.tag() == SmtValSort.SmtSortIntList.tag() {
+            return None
+        }
+        var root_exprs List[syntax.ExprId] = [target_ens]
+        var has_bit = smt_expr_has_bitops(arena, target_ens, 0)
+        var ri = 0
+        while ri < reqs.len() {
+            root_exprs.push(reqs[ri])
+            if smt_expr_has_bitops(arena, reqs[ri], 0) { has_bit = true }
+            ri = v_inc(ri)
+        }
+        var bi = 0
+        while bi < d.body.len() {
+            match arena_get_stmt(arena, d.body[bi]) {
+                Some(st) => {
+                    if smt_expr_has_bitops(arena, st.expr, 0) { has_bit = true }
+                }
+                None => {}
+            }
+            bi = v_inc(bi)
+        }
+        let mode = if has_bit { SmtMode.SmtModeBv64 } else { SmtMode.SmtModeInt }
+        let (hdefs, active_h, h_bitops, h_tdiv) = smt_idx.emit_helper_defs(
+            arena, root_exprs, d.body, mode, fn_name
+        )
+
+        let b = text.TextBuilder.new()
+        if !hdefs.is_empty() {
+            b.push(hdefs)
+        }
+        var env = SmtEncEnv.new(mode)
+        env.owner_type = owner
+        env.active_helpers = active_h
+        var dom_asserts List[Text] = []
+        var pi = 0
+        while pi < d.params.len() {
+            let p = d.params[pi]
+            if p.is_inout { return None }
+            let pinfo = if p.name == "self" && !p.ty.is_some() && !owner.is_empty() {
+                let ai = smt_idx.alias_idx.get(owner)
+                if ai >= 0 && ai < smt_idx.aliases.len() {
+                    smt_idx.resolve_type_info(arena, smt_idx.aliases[ai].base_ty, owner, 0)
+                } else {
+                    SmtScalarInfo.unsup()
+                }
+            } else {
+                smt_idx.resolve_type_info(arena, p.ty, owner, 0)
+            }
+            if pinfo.sort.tag() == SmtValSort.SmtSortUnsup.tag()
+                || pinfo.sort.tag() == SmtValSort.SmtSortUnit.tag()
+                || pinfo.sort.tag() == SmtValSort.SmtSortIntList.tag() {
+                return None
+            }
+            let psym = smt_sanitize_sym("p_", p.name)
+            b.push_line("(declare-const " ++ psym ++ " " ++ pinfo.smt_sort_str(mode) ++ ")")
+            env.bind(p.name, psym, pinfo.sort, pinfo.is_unsigned)
+            smt_idx.emit_scalar_domain_asserts(arena, psym, pinfo, mode, dom_asserts)
+            if p.where_expr.is_some() {
+                var wenv = env
+                wenv.bind("self", psym, pinfo.sort, pinfo.is_unsigned)
+                let (ws, _) = smt_idx.encode_expr(arena, p.where_expr, wenv, 0)?
+                if wenv.uses_bitops { env.uses_bitops = true }
+                if wenv.uses_tdiv { env.uses_tdiv = true }
+                dom_asserts.push(ws)
+            }
+            pi = v_inc(pi)
+        }
+        let (body_s, _) = smt_idx.encode_stmts(arena, d.body, env, 0)?
+        b.push_line("(define-fun __taut_res () " ++ ret_info.smt_sort_str(mode) ++ " " ++ body_s ++ ")")
+        env.result_smt = "__taut_res"
+        env.result_sort = ret_info.sort
+        env.result_unsigned = ret_info.is_unsigned
+        var di = 0
+        while di < dom_asserts.len() {
+            b.push_line("(assert " ++ dom_asserts[di] ++ ")")
+            di = v_inc(di)
+        }
+        ri = 0
+        while ri < reqs.len() {
+            let (rs, _) = smt_idx.encode_expr(arena, reqs[ri], env, 0)?
+            b.push_line("(assert " ++ rs ++ ")")
+            ri = v_inc(ri)
+        }
+        let (es, _) = smt_idx.encode_expr(arena, target_ens, env, 0)?
+        b.push_line("(assert (not " ++ es ++ "))")
+
+        Some(SmtEnsuresObligation {
+                outcome_idx = outcome_idx
+                fn_name = fn_name
+                line = line
+                smt_query = b.finish()
+                uses_tdiv = h_tdiv || env.uses_tdiv
+                uses_bitops = h_bitops || env.uses_bitops
+        })
+    }
+
+    /// Applies batched Z3 SMT verdicts fail-closed onto `rep`:
+    /// - `"unsat"` -> upgrades `ClauseOutcome` to `Proved`, removes its matching `E0411` diagnostic
+    /// - `"sat"` -> upgrades `ClauseOutcome` to `Refuted`, upgrades diagnostic to `E0414`
+    /// - `"unknown"` -> leaves `Unsupported` & `E0411` untouched (fail-closed)
+    pub pure fn apply_smt_results_to_report(
+        rep VerifyReport,
+        obls List[SmtEnsuresObligation],
+        verdicts List[Text]
+    ) VerifyReport
+        ensures result.clauses_proved >= 0 && result.clauses_refuted >= 0 && result.clauses_unsupported >= 0
+    {
+        if obls.len() == 0 && rep.clauses_proved >= 0 && rep.clauses_refuted >= 0 && rep.clauses_unsupported >= 0 {
+            return rep
+        }
+        var out_cos = rep.clause_outcomes
+        var out_diags = rep.diagnostics
+        var discharged_fns List[Text] = []
+        var cp = if rep.clauses_proved >= 0 { rep.clauses_proved } else { 0 }
+        var cr = if rep.clauses_refuted >= 0 { rep.clauses_refuted } else { 0 }
+        var cu = if rep.clauses_unsupported >= 0 { rep.clauses_unsupported } else { 0 }
+        var oi = 0
+        while oi < obls.len() && oi < verdicts.len()
+            invariant cp >= 0 && cr >= 0 && cu >= 0
+        {
+            let ob = obls[oi]
+            let vd = verdicts[oi]
+            if ob.outcome_idx >= 0 && ob.outcome_idx < out_cos.len() {
+                let co = out_cos[ob.outcome_idx]
+                if vd == "unsat" && co.status.tag() == ClauseStatus.Unsupported.tag() {
+                    out_cos[ob.outcome_idx] = ClauseOutcome {
+                        fn_name = co.fn_name
+                        kind = co.kind
+                        status = ClauseStatus.Proved
+                        detail = "proved by Stage-3 L1 Z3 SMT"
+                        line = co.line
+                    }
+                    cp = v_inc(cp)
+                    if cu > 0 { cu = v_dec(cu) }
+                    discharged_fns.push(co.fn_name)
+                    // Remove exactly ONE matching `E0411` ensures diagnostic for `(co.fn_name, co.line)`
+                    var next_d List[Diag] = []
+                    var removed = false
+                    var di = 0
+                    while di < out_diags.len() {
+                        let dg = out_diags[di]
+                        let is_match = !removed && dg.code.tag() == DiagCode.E0411.tag()
+                            && dg.line == co.line
+                            && dg.message.contains("`" ++ co.fn_name ++ "`")
+                            && dg.message.contains("`ensures`")
+                        if is_match {
+                            removed = true
+                        } else {
+                            next_d.push(dg)
+                        }
+                        di = v_inc(di)
+                    }
+                    out_diags = next_d
+                } else if vd == "sat" && co.status.tag() == ClauseStatus.Unsupported.tag() {
+                    out_cos[ob.outcome_idx] = ClauseOutcome {
+                        fn_name = co.fn_name
+                        kind = co.kind
+                        status = ClauseStatus.Refuted
+                        detail = "refuted by Stage-3 L1 Z3 SMT"
+                        line = co.line
+                    }
+                    cr = v_inc(cr)
+                    if cu > 0 { cu = v_dec(cu) }
+                    var di = 0
+                    while di < out_diags.len() {
+                        let dg = out_diags[di]
+                        if dg.code.tag() == DiagCode.E0411.tag() && dg.line == co.line
+                            && dg.message.contains("`" ++ co.fn_name ++ "`")
+                            && dg.message.contains("`ensures`") {
+                            out_diags[di] = Diag {
+                                code = DiagCode.E0414
+                                message = "`ensures` postcondition on `" ++ co.fn_name ++ "` refuted by L1 Z3 SMT"
+                                hint = "strengthen `requires` or fix function implementation"
+                                line = dg.line
+                                col = dg.col
+                            }
+                            break
+                        }
+                        di = v_inc(di)
+                    }
+                }
+            }
+            oi = v_inc(oi)
+        }
+        let all_ok = out_diags.len() == 0 && cr == 0 && cu == 0
+        var out_hir = rep.hir
+        if discharged_fns.len() > 0 && out_hir.fn_safety.len() > 0 {
+            let only_e0411_left = all_ok || !smt_diags_have_non_e0411(out_diags)
+            var next_fs List[FnSafetySummary] = []
+            var fsi = 0
+            while fsi < out_hir.fn_safety.len() {
+                let fs = out_hir.fn_safety[fsi]
+                let clear_diag = fs.has_diag && !fs.has_safety_diag
+                    && only_e0411_left
+                    && smt_fn_in_list(discharged_fns, fs.fn_name)
+                    && !smt_fn_has_bad_clause(out_cos, fs.fn_name)
+                    && (all_ok || !smt_diags_mention_fn(out_diags, fs.fn_name))
+                if clear_diag {
+                    next_fs.push(FnSafetySummary {
+                            fn_name = fs.fn_name
+                            has_safety_proof = fs.has_safety_proof
+                            best_tier = fs.best_tier
+                            has_diag = false
+                            has_safety_diag = false
+                    })
+                } else {
+                    next_fs.push(fs)
+                }
+                fsi = v_inc(fsi)
+            }
+            out_hir.fn_safety = next_fs
+        }
+        VerifyReport {
+            ok = all_ok
+            diagnostics = out_diags
+            warnings = rep.warnings
+            proofs = rep.proofs
+            clause_outcomes = out_cos
+            l0_proofs = rep.l0_proofs
+            farkas_certified = rep.farkas_certified
+            bv_certified = rep.bv_certified
+            dep_kernel_certs = rep.dep_kernel_certs
+            dep_kernel_theorems = rep.dep_kernel_theorems
+            dep_certs = rep.dep_certs
+            dep_arm_failures = rep.dep_arm_failures
+            proof_step_certs = rep.proof_step_certs
+            proof_step_replayed = rep.proof_step_replayed
+            sorry_taint = rep.sorry_taint
+            p3 = rep.p3
+            lean_imports = rep.lean_imports
+            clauses_proved = cp
+            clauses_refuted = cr
+            clauses_unsupported = cu
+            hir = out_hir
+        }
+    }
+}
+
+pure fn smt_fn_in_list(fns List[Text], name Text) bool {
+    var i = 0
+    while i < fns.len() {
+        if fns[i] == name { return true }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn smt_fn_has_bad_clause(cos List[ClauseOutcome], name Text) bool {
+    var i = 0
+    while i < cos.len() {
+        if cos[i].fn_name == name && cos[i].status.tag() != ClauseStatus.Proved.tag() {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn smt_diags_mention_fn(diags List[Diag], name Text) bool {
+    let needle = "`" ++ name ++ "`"
+    var i = 0
+    while i < diags.len() {
+        if diags[i].message.contains(needle) { return true }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn smt_diags_have_non_e0411(diags List[Diag]) bool {
+    var i = 0
+    while i < diags.len() {
+        if diags[i].code.tag() != DiagCode.E0411.tag() { return true }
+        i = v_inc(i)
+    }
+    false
+}

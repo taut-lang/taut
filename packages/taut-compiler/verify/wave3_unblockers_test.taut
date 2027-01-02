@@ -1,0 +1,237 @@
+// packages/taut-compiler/verify/wave3_unblockers_test.taut
+// FTDD positive & negative regression tests for Wave 3 compiler unblockers (`p9ir`, `pivot`, `keel`):
+//   1. Multi-disjunctive `h_req_*` + Bool `==` vs `decide` Lean 4 bridge synthesis (`p9ir` 77/77 parity)
+//   2. `@verify.unique_result` + `List[int]` range quantifier `"k in"` SMT encoding (`pivot` 368/368 parity)
+//   3. Freestanding `no_runtime` `@mem.no_heap` (`E0701`) + nominal distinct `.add_bytes` + `Ptr[u8]` I/O +
+//      `unsafe` loop `break`-free invariant retention + guarded `u64` accumulator + callee linear `ensures` (`keel` parity).
+
+import std.testing
+import taut_compiler.syntax
+
+@test
+pub fn test_wave3_p9ir_lean_bridge_multi_disj_and_bool_prop() {
+    let src = "pub pure fn evex_reg_is_low(reg_lo int, rex_r int, evex_rp int) bool\n"
+        ++ "    requires reg_lo >= 0 && reg_lo <= 7\n"
+        ++ "    requires rex_r == 0 || rex_r == 1\n"
+        ++ "    requires evex_rp == 0 || evex_rp == 1\n"
+        ++ "    ensures result == (reg_lo + rex_r * 8 + evex_rp * 16 <= 15)\n"
+        ++ "{\n"
+        ++ "    evex_rp == 0\n"
+        ++ "}\n"
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(_) => {
+            testing.assert_true(false, "parse must succeed")
+            return
+        }
+    }
+    let exp = LeanBridgeExporter.export_parsed(parsed, src, "evex_test")
+    testing.assert_true(exp.obligations.len() >= 1, "must export at least 1 Lean 4 obligation")
+    testing.assert_true(!exp.lean_source.contains("sorry"), "exported Lean 4 bridge must contain 0 sorry")
+    testing.assert_true(
+        exp.lean_source.contains("rcases h_req_1") && exp.lean_source.contains("rcases h_req_2"),
+        "multi-disjunctive requires must split BOTH h_req_1 and h_req_2"
+    )
+    testing.assert_true(
+        exp.lean_source.contains("Bool.eq_iff_iff"),
+        "Bool equality vs decide postcondition must synthesize Bool.eq_iff_iff bridge"
+    )
+}
+
+@test
+pub fn test_wave3_pivot_unique_result_auditor_and_range_forall() {
+    // Positive: range quantifier `forall k in 0..len(epochs)` produces clean binder `q_k` (not `q_k_in`)
+    let pos_src = "import std.verify\n\n"
+        ++ "@verify.unique_result\n"
+        ++ "pub pure fn min_epoch(epochs List[int], fallback int) int\n"
+        ++ "    requires fallback >= 0\n"
+        ++ "    ensures len(epochs) == 0 => result == fallback\n"
+        ++ "    ensures len(epochs) > 0 => (forall k in 0..len(epochs) { result <= epochs[k] })\n"
+        ++ "    ensures len(epochs) > 0 => (exists k in 0..len(epochs) { result == epochs[k] })\n"
+        ++ "{\n"
+        ++ "    fallback\n"
+        ++ "}\n"
+    let p_pos = match syntax.Parser.parse_source(pos_src) {
+        Ok(p) => p
+        Err(_) => {
+            testing.assert_true(false, "pos parse must succeed")
+            return
+        }
+    }
+    var a_pos = UniqueResultAuditor.analyze_parsed("min_epoch.taut", p_pos, true, false)
+    testing.assert_eq_int(a_pos.pending_items.len(), 1, "min_epoch must queue 1 SMT uniqueness query")
+    testing.assert_eq_int(a_pos.unknown, 0, "range quantifier binder must encode without unknown")
+    if a_pos.pending_items.len() == 1 {
+        let q = a_pos.pending_items[0].smt_query
+        testing.assert_true(q.contains("(forall ((q_k Int))"), "range binder must strip trailing ` in`")
+        testing.assert_true(!q.contains("q_k_in"), "raw parser `k in` suffix must never leak into SMT-LIB2")
+    }
+    a_pos.apply_smt_verdict(0, "unsat", "")
+    testing.assert_eq_int(a_pos.unique_result_proved, 1, "unsat verdict must credit unique_result proved")
+    testing.assert_true(!a_pos.has_hard_error, "clean unique_result audit must have no hard error")
+
+    // Negative controls: non-unique `@verify.unique_result` -> E0461; under-specified non-attr -> W0466; Unit -> E0462
+    let neg_src = "import std.verify\n\n"
+        ++ "@verify.unique_result\n"
+        ++ "pub pure fn bad_non_unique(x int) int\n"
+        ++ "    requires x >= 0\n"
+        ++ "    ensures result >= x\n"
+        ++ "{\n"
+        ++ "    x + 1\n"
+        ++ "}\n\n"
+        ++ "pub pure fn bad_underspec(x int) int\n"
+        ++ "    requires x >= 0\n"
+        ++ "    ensures result >= 0\n"
+        ++ "{\n"
+        ++ "    x + 1\n"
+        ++ "}\n\n"
+        ++ "@verify.unique_result\n"
+        ++ "pub pure fn bad_unit(x int) {\n"
+        ++ "    discard x\n"
+        ++ "}\n"
+    let p_neg = match syntax.Parser.parse_source(neg_src) {
+        Ok(p) => p
+        Err(_) => {
+            testing.assert_true(false, "neg parse must succeed")
+            return
+        }
+    }
+    var a_neg = UniqueResultAuditor.analyze_parsed("neg.taut", p_neg, true, false)
+    testing.assert_eq_int(a_neg.pending_items.len(), 2, "two int fns must queue SMT queries")
+    testing.assert_eq_int(a_neg.unknown, 1, "Unit @verify.unique_result must record immediate unknown/E0462")
+    a_neg.apply_smt_verdict(0, "sat", "((p_x 0) (__uniq_res_a 0) (__uniq_res_b 1))")
+    a_neg.apply_smt_verdict(1, "sat", "((p_x 0) (__uniq_res_a 0) (__uniq_res_b 1))")
+    testing.assert_eq_int(a_neg.non_unique_results, 1, "sat on @verify.unique_result must increment non_unique_results")
+    testing.assert_eq_int(a_neg.under_specified_results, 1, "sat on unannotated fn under --require-unique-or-spec must emit W0466")
+    testing.assert_true(a_neg.has_hard_error, "E0461 must set has_hard_error")
+    let tbl = a_neg.render_table()
+    testing.assert_true(tbl.contains("[E0461 | non_unique_result]"), "must render E0461 non_unique_result")
+    testing.assert_true(tbl.contains("[W0466 | under_specified_result]"), "must render W0466 under_specified_result")
+}
+
+@test
+pub fn test_wave3_keel_freestanding_no_heap_pos_and_neg_controls() {
+    let ext_src = "extern \"C\" {\n"
+        ++ "    fn keel_arch_pause()\n"
+        ++ "}\n"
+        ++ "@mem.no_heap\n"
+        ++ "pub fn spin_once() {\n"
+        ++ "    unsafe { keel_arch_pause() }\n"
+        ++ "}\n"
+    let parsed_ext = match syntax.Parser.parse_source(ext_src) {
+        Ok(p) => p
+        Err(_) => {
+            testing.assert_true(false, "ext parse must succeed")
+            return
+        }
+    }
+    // Positive: freestanding `no_runtime=true` allows bare-metal `extern "C"` inside `@mem.no_heap`
+    var opts_fs = VerifyOptions.default()
+    opts_fs.no_runtime = true
+    let r_fs = PureVerifier.check_parsed_with_options(parsed_ext, ext_src, opts_fs)
+    testing.assert_true(!r_fs.has_code(DiagCode.E0701), "freestanding extern C in @mem.no_heap must pass without E0701")
+
+    // Negative control 1: hosted (`no_runtime=false`) extern C in `@mem.no_heap` MUST still fail closed with E0701!
+    let r_hosted = PureVerifier.check_parsed_with_options(parsed_ext, ext_src, VerifyOptions.default())
+    testing.assert_true(!r_hosted.ok && r_hosted.has_code(DiagCode.E0701), "hosted extern C in @mem.no_heap must still fail with E0701")
+
+    // Negative control 2: freestanding (`no_runtime=true`) heap allocation inside `@mem.no_heap` MUST still fail with E0701!
+    let heap_src = "@mem.no_heap\n"
+        ++ "pub fn bad_heap_alloc(n int) List[int]\n"
+        ++ "    requires n >= 0 && n <= 16\n"
+        ++ "{\n"
+        ++ "    List.filled(n, 0)\n"
+        ++ "}\n"
+    let parsed_heap = match syntax.Parser.parse_source(heap_src) {
+        Ok(p) => p
+        Err(_) => {
+            testing.assert_true(false, "heap parse must succeed")
+            return
+        }
+    }
+    let r_heap = PureVerifier.check_parsed_with_options(parsed_heap, heap_src, opts_fs)
+    testing.assert_true(!r_heap.ok && r_heap.has_code(DiagCode.E0701), "freestanding heap alloc in @mem.no_heap must still fail with E0701")
+}
+
+@test
+pub fn test_wave3_keel_l0_nominal_unsafe_loop_and_guarded_sum() {
+    // Positive: nominal `PhysAddr.add_bytes` alignment+UB, `unsafe` loop invariant retention,
+    // guarded `u64` accumulator, and callee linear `ensures` proving `.as(u64)`.
+    let ok_src = "pub const CANON_MAX usize = 0x00FF_FFFF_FFFF_FFFFusize\n"
+        ++ "pub const PA_MAX u64 = 0x0000_FFFF_FFFF_FFFFu64\n"
+        ++ "pub type PhysAddr = usize\n"
+        ++ "impl PhysAddr {\n"
+        ++ "    pub pure fn is_page_aligned(self) bool\n"
+        ++ "        ensures result == ((self.raw() & 4095usize) == 0usize)\n"
+        ++ "    { (self.raw() & 4095usize) == 0usize }\n"
+        ++ "    pub pure fn add_bytes(self, delta usize) PhysAddr\n"
+        ++ "        requires self.raw() <= CANON_MAX\n"
+        ++ "        requires delta <= CANON_MAX - self.raw()\n"
+        ++ "        ensures result.raw() == self.raw() + delta\n"
+        ++ "    { PhysAddr.from(self.raw() + delta) }\n"
+        ++ "}\n"
+        ++ "pub pure fn is_page_aligned(addr u64) bool\n"
+        ++ "    ensures result == ((addr & 4095u64) == 0u64)\n"
+        ++ "{ (addr & 4095u64) == 0u64 }\n"
+        ++ "pub pure fn make_tbl(next_pa u64) u64\n"
+        ++ "    requires (next_pa & 4095u64) == 0u64\n"
+        ++ "    requires next_pa <= PA_MAX\n"
+        ++ "{ next_pa | 3u64 }\n"
+        ++ "pub fn build_tbl(raw u64) u64 {\n"
+        ++ "    if raw == 0u64 || !is_page_aligned(raw) || raw > PA_MAX - 24576u64 { return 0u64 }\n"
+        ++ "    let base = PhysAddr.from(raw.as(usize))\n"
+        ++ "    let l2 = base.add_bytes(4096usize)\n"
+        ++ "    make_tbl(l2.raw().as(u64))\n"
+        ++ "}\n"
+        ++ "pub pure fn copy_unsafe_loop(max_len u64, body_len u64) u64\n"
+        ++ "    requires max_len <= 512u64 && body_len <= 512u64\n"
+        ++ "    ensures result <= max_len\n"
+        ++ "{\n"
+        ++ "    let to_copy = if body_len < max_len { body_len } else { max_len }\n"
+        ++ "    var i u64 = 0u64\n"
+        ++ "    while i < to_copy && i < 512u64\n"
+        ++ "        invariant i <= to_copy && i <= 512u64\n"
+        ++ "        decreases 512 - i.as(int)\n"
+        ++ "    {\n"
+        ++ "        var ch u8 = 0u8\n"
+        ++ "        unsafe { ch = 1u8 }\n"
+        ++ "        discard ch\n"
+        ++ "        i = i + 1u64\n"
+        ++ "    }\n"
+        ++ "    i\n"
+        ++ "}\n"
+        ++ "pub pure fn guarded_u64_sum(n u64, c u64) u64\n"
+        ++ "    requires n >= 1u64 && n <= 8u64\n"
+        ++ "{\n"
+        ++ "    var acc u64 = 0u64\n"
+        ++ "    var ic u64 = 1u64\n"
+        ++ "    while ic < n\n"
+        ++ "        invariant ic >= 1u64 && ic <= n\n"
+        ++ "        decreases n.as(int) - ic.as(int)\n"
+        ++ "    {\n"
+        ++ "        if c <= 0x7FFFFFFFu64 - acc { acc = acc + c }\n"
+        ++ "        ic = ic + 1u64\n"
+        ++ "    }\n"
+        ++ "    acc\n"
+        ++ "}\n"
+    let r_ok = PureVerifier.check_source(ok_src, false)
+    testing.assert_true(r_ok.ok, "Wave 3 Keel L0 patterns (nominal add_bytes, unsafe loop, guarded sum) must pass")
+
+    // Negative control: unguarded u64 accumulator MUST still fail with E0412 on `0x7FFFFFFFu64 - acc`!
+    let bad_acc = "pub pure fn unguarded_u64_sum(n u64, c u64) u64\n"
+        ++ "    requires n >= 1u64 && n <= 8u64\n"
+        ++ "{\n"
+        ++ "    var acc u64 = 0u64\n"
+        ++ "    var ic u64 = 1u64\n"
+        ++ "    while ic < n\n"
+        ++ "        invariant ic >= 1u64 && ic <= n\n"
+        ++ "        decreases n.as(int) - ic.as(int)\n"
+        ++ "    {\n"
+        ++ "        acc = acc + c\n"
+        ++ "        ic = ic + 1u64\n"
+        ++ "    }\n"
+        ++ "    0x7FFFFFFFu64 - acc\n"
+        ++ "}\n"
+    let r_bad = PureVerifier.check_source(bad_acc, false)
+    testing.assert_true(!r_bad.ok && r_bad.has_code(DiagCode.E0412), "unguarded u64 accumulator must still fail with E0412")
+}

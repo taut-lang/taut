@@ -166,8 +166,12 @@ pure fn effect_short_trait_name(name Text) Text {
 }
 
 impl EffectAnalyzer {
+    pure fn set_freestanding(inout self, is_fs bool) {
+        self.is_freestanding = is_fs
+    }
+
     pure fn apply_extern_call_effect(self, cname Text, inout mask EffectMask) {
-        if list_has_text(self.extern_no_heap, cname) {
+        if list_has_text(self.extern_no_heap, cname) || self.is_freestanding {
             mask.io = true
             mask.may_trap = true
         } else {

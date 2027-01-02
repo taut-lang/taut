@@ -586,6 +586,7 @@ impl L0Verifier {
             }
             self.mark_shadowed_if_inout(env, st.name)
             env.set(st.name, iv)
+            copy_expr_mod_zero_to_var(arena, st.expr, st.name, pre_bind_env, env)
             record_assign_bool_facts(arena, st.name, st.expr, pre_bind_env, env, false)
             self.apply_last_call_rels_to_target(st.expr, st.name, env)
             self.seed_binding_lengths(arena, st.name, st.expr, env)
@@ -612,13 +613,26 @@ impl L0Verifier {
                     env.set_sym_len_lin(st.name, LinExpr.constant(ann_ty.fixed_array_len()))
                 }
             } else if st.expr.is_some() {
-                let narrow_inf = self.infer_narrow_int_head(arena, st.expr, types, 0)
+                let raw_inf_tid = self.infer_l0_ty_id(arena, st.expr, types, 0)
+                let raw_inf_ty = types.get(raw_inf_tid)
+                let is_nom_distinct = raw_inf_ty.kind.tag() == TyKind.TyDistinct.tag()
+                    || (!raw_inf_ty.name.is_empty() && types.find_distinct(raw_inf_ty.name).is_some())
+                    || match arena_get_expr(arena, st.expr) {
+                    Some(ie) => ie.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                        && ie.text == "from" && ie.args.len() == 1
+                        && env.allows_nominal_from_identity(arena, ie.lhs)
+                    None => false
+                }
+                let narrow_inf = if is_nom_distinct {
+                    ""
+                } else {
+                    self.infer_narrow_int_head(arena, st.expr, types, 0)
+                }
                 if is_narrow_int_type_head(narrow_inf) {
                     bound_ty_name = narrow_inf
                     self.set_active_var_ty(st.name, narrow_inf)
                 } else {
-                    let raw_inf_tid = self.infer_l0_ty_id(arena, st.expr, types, 0)
-                    let inf_tid = if raw_inf_tid.raw() > 0 && types.get(raw_inf_tid).name != "Any" {
+                    let inf_tid = if raw_inf_tid.raw() > 0 && raw_inf_ty.name != "Any" {
                         raw_inf_tid
                     } else {
                         self.infer_match_expr_ty_id(arena, st.expr, types)

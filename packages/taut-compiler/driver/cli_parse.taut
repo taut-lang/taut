@@ -446,6 +446,11 @@ impl DriverCliParser {
             opts.trust_report = true
         } else if a == "--audit-ffi-boundary" {
             opts.audit_ffi_boundary = true
+        } else if a == "--audit-specs" {
+            opts.audit_specs = true
+        } else if a == "--require-unique-or-spec" {
+            opts.audit_specs = true
+            opts.require_unique_or_spec = true
         } else if a == "--strict-wired" {
             opts.strict_wired = true
         } else if a == "--exact" {
