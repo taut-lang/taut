@@ -2029,3 +2029,65 @@ pub const INT_MISS bool = comptime { 98.match(NEG_TAG) }
     testing.assert_true(out.contains("INT_HIT bool = true"), "99.match(NEG_TAG) MUST evaluate to true")
     testing.assert_true(out.contains("INT_MISS bool = false"), "98.match(NEG_TAG) MUST evaluate to false")
 }
+
+@test
+fn test_wave4_quote_concat_match_arms_items_and_fail_closed_splice_ftdd() {
+    let src = """
+comptime fn gen_arms() Any {
+    var out = quote match_arms {}
+    out = out ++ quote match_arms { "a" => 10 }
+    out = out ++ quote match_arms { "b" => 20 }
+    out
+}
+
+comptime fn gen_items() Any {
+    quote items { pub const K1 int = 1 } ++ quote items { pub const K2 int = 2 }
+}
+
+comptime { gen_items() }
+
+pub pure fn lookup(s Text) int {
+    match s {
+        comptime { gen_arms() }
+        _ => 0
+    }
+}
+"""
+    let out = match expand_program_to_source_with_opts(src, ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "quote ++ concat failed: " ++ e.format("quote_concat.taut"))
+            ""
+        }
+    }
+    testing.assert_true(out.contains("\"a\" => 10"), "concatenated quote match_arms MUST preserve arm \"a\"")
+    testing.assert_true(out.contains("\"b\" => 20"), "concatenated quote match_arms MUST preserve arm \"b\"")
+    testing.assert_true(out.contains("K1 int = 1"), "concatenated quote items MUST preserve K1")
+    testing.assert_true(out.contains("K2 int = 2"), "concatenated quote items MUST preserve K2")
+
+    // Negative control 1: non-quote value in match-arm splice MUST fail closed instead of dropping arms!
+    assert_expand_err_kind(
+        """
+pub fn bad_splice(s Text) int {
+    match s {
+        comptime { "not_arms" }
+        _ => 0
+    }
+}
+""",
+        ComptimeErrKind.ErrEval,
+        "non-quote match-arm splice must fail closed"
+    )
+
+    // Negative control 2: mismatched quote kinds with `++` MUST fail closed!
+    assert_expand_err_kind(
+        """
+comptime fn bad_concat() Any {
+    quote match_arms { "a" => 1 } ++ quote items { pub const X int = 1 }
+}
+comptime { bad_concat() }
+""",
+        ComptimeErrKind.ErrEval,
+        "mismatched quote kinds in ++ must fail closed"
+    )
+}

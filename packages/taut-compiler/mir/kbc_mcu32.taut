@@ -757,14 +757,12 @@ impl MirModule {
     pure fn pod_slot_count(self, ty MirType) int {
         match ty.kind {
             MirTypeKind.MtRecord => {
-                let raw_ridx = self.find_record(ty.name)
-                let ridx = if raw_ridx >= 0 {
-                    raw_ridx
-                } else if ty.name.match("Span" | "MutSpan") && !ty.elem_name.is_empty() {
-                    let bi = self.find_record("__taut_builtin_span")
-                    if bi >= 0 { bi } else { return 2 }
-                } else {
-                    -1
+                var ridx = self.find_record(ty.name)
+                if ridx < 0 && ty.name.match("Span" | "MutSpan") && !ty.elem_name.is_empty() {
+                    ridx = self.find_record("__taut_builtin_span")
+                    if ridx < 0 {
+                        return 2
+                    }
                 }
                 if ridx < 0 || ridx >= self.records.len() {
                     return 0
