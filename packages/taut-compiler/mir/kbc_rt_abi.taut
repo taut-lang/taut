@@ -5,7 +5,7 @@
 
 import std.ffi
 
-pub const KBC_RT_HELPER_COUNT int = 47
+pub const KBC_RT_HELPER_COUNT int = 48
 pub const KBC_LIST_FLAG_PACKED_F32 int = 2
 pub const KBC_LIST_FLAG_ELEM_TEXT int = 4
 
@@ -74,6 +74,7 @@ pub record KbcRtSyms {
     pub rc_stat_cow_idx   int
     pub rc_stat_free_idx  int
     pub print_stats_idx   int
+    pub bytes_eq_idx      int
     pub save_args_idx     int
     pub saved_argc_idx    int
     pub saved_argv_idx    int
@@ -83,7 +84,7 @@ pub record KbcRtSyms {
 
 impl KbcRtSyms {
     pure fn extra_helper_count(user_save int, user_argc int, user_argv int) int {
-        var n = 44
+        var n = 45
         if user_save < 0 { n = mir_inc(n) }
         if user_argc < 0 { n = mir_inc(n) }
         if user_argv < 0 { n = mir_inc(n) }
@@ -95,7 +96,7 @@ impl KbcRtSyms {
     }
 
     pure fn allocate_for_module(base_idx int, user_save int, user_argc int, user_argv int) KbcRtSyms {
-        var next_idx = base_idx + 44
+        var next_idx = base_idx + 45
         var save_i = user_save
         if save_i < 0 {
             save_i = next_idx
@@ -156,6 +157,7 @@ impl KbcRtSyms {
             rc_stat_cow_idx = base_idx + 41
             rc_stat_free_idx = base_idx + 42
             print_stats_idx = base_idx + 43
+            bytes_eq_idx = base_idx + 44
             save_args_idx = save_i
             saved_argc_idx = argc_i
             saved_argv_idx = argv_i
@@ -283,6 +285,7 @@ impl KbcRtSyms {
         fbs.push(build_maybe_print_stats_helper(
                 self.cli_args_blob, self.getenv_idx, self.putchar_idx, self.print_int_idx, is_wasi
         ))
+        fbs.push(build_bytes_eq_helper())
         if emit_save { fbs.push(build_rt_save_args_abi(self.cli_args_blob)) }
         if emit_argc { fbs.push(build_rt_saved_argc_abi(self.cli_args_blob)) }
         if emit_argv { fbs.push(build_rt_saved_argv_abi(self.cli_args_blob)) }
@@ -741,32 +744,6 @@ pure fn build_bytes_push_helper(realloc_idx int) KbcFnBuf {
     let one = fb.const_int(K_TY_I64, 1)
     let next_len = fb.emit(K_OP_ADD, K_FLAG_NONE, K_TY_I64, 0, cur_len, one, MK_A0_A1_VID)
     discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 8, p_len, next_len, MK_A0_A1_VID)
-    fb.emit_ret([])
-    fb
-}
-
-/// Reads `bytes[idx]` zero-extended to `i64` from a 40-byte Bytes header.
-pure fn build_bytes_get_helper() KbcFnBuf {
-    var fb = KbcFnBuf.new_defined("__mir_bytes_get", [K_TY_PTR, K_TY_I64], [K_TY_I64])
-    let off32 = fb.const_int(K_TY_I64, 32)
-    let p_dat = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, 0, off32, MK_A0_A1_VID)
-    let dat = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
-    let bptr = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, 1, MK_A0_A1_VID)
-    let b8 = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_I8, 1, bptr, 0, MK_A0_VID)
-    let v64 = fb.emit(K_OP_ZEXT, K_FLAG_NONE, K_TY_I64, 0, b8, 0, MK_A0_VID)
-    fb.emit_ret([v64])
-    fb
-}
-
-/// Writes `bytes[idx] = val` (low 8 bits) into a 40-byte Bytes header.
-pure fn build_bytes_set_helper() KbcFnBuf {
-    var fb = KbcFnBuf.new_defined("__mir_bytes_set", [K_TY_PTR, K_TY_I64, K_TY_I64], [])
-    let off32 = fb.const_int(K_TY_I64, 32)
-    let p_dat = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, 0, off32, MK_A0_A1_VID)
-    let dat = fb.emit(K_OP_LOAD, K_FLAG_NONE, K_TY_PTR, 8, p_dat, 0, MK_A0_VID)
-    let bptr = fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, dat, 1, MK_A0_A1_VID)
-    let b8 = fb.emit(K_OP_TRUNC, K_FLAG_NONE, K_TY_I8, 0, 2, 0, MK_A0_VID)
-    discard fb.emit(K_OP_STORE, K_FLAG_NONE, K_TY_VOID, 1, bptr, b8, MK_A0_A1_VID)
     fb.emit_ret([])
     fb
 }

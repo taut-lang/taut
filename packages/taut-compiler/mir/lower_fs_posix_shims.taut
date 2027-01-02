@@ -1,0 +1,476 @@
+// packages/taut-compiler/mir/lower_fs_posix_shims.taut
+// Complete Pure-Taut `std.os.fs` POSIX `*at`, `Fd`/`RawFd`/`FileHandle`, `File`,
+// `PosixStat`, `PosixError`, and `AT_*`/`O_*`/`SEEK_*`/`UTIME_*`/`ERR_*` MIR shims
+// matching `std/os/fs/fs.taut` signatures and cross-OS error semantics.
+
+import std.text
+import taut_compiler.syntax
+
+impl AstLowerer {
+    /// Emits value-equality `OpEq`/`OpNe` on `Bytes` tagged for `__mir_bytes_eq`.
+    pure fn emit_bytes_eq_inst(inout self, lv MirValId, rv MirValId, is_ne bool) MirValId {
+        let mop = if is_ne { MirOpKind.OpNe } else { MirOpKind.OpEq }
+        let dst = self.fresh_val(MirType.bool_ty())
+        var ins = MirInst.make(dst, mop, MirType.bool_ty())
+        ins.a0 = lv
+        ins.a1 = rv
+        ins.imm_str = "__mir_bytes_eq"
+        self.emit_inst(ins)
+        dst
+    }
+
+    /// Lowers `Bytes.{equals,is_empty}` predicate methods without bloating `lower_containers.taut`.
+    pure fn try_lower_bytes_pred_method(
+        inout self,
+        recv MirValId,
+        method_name Text,
+        arg_vals List[MirValId]
+    ) Option[MirValId] {
+        if method_name == "equals" && arg_vals.len() == 1 {
+            return Some(self.emit_bytes_eq_inst(recv, arg_vals[0], false))
+        }
+        if method_name == "is_empty" && arg_vals.len() == 0 {
+            let lv = self.fresh_val(MirType.int64())
+            var ins = MirInst.make(lv, MirOpKind.OpBytesLen, MirType.int64())
+            ins.a0 = recv
+            self.emit_inst(ins)
+            let z = self.emit_const_int(0)
+            let dst = self.fresh_val(MirType.bool_ty())
+            var cmp = MirInst.make(dst, MirOpKind.OpEq, MirType.bool_ty())
+            cmp.a0 = lv
+            cmp.a1 = z
+            self.emit_inst(cmp)
+            return Some(dst)
+        }
+        None
+    }
+
+    /// Lowers `Text == / !=` and `Bytes == / !=` value comparisons in `lower_binary_expr`.
+    pure fn try_lower_text_or_bytes_eq_binop(
+        inout self,
+        op syntax.BinOpKind,
+        lv MirValId,
+        rv MirValId
+    ) Option[MirValId] {
+        let is_eq = op.tag() == syntax.BinOpKind.BinEq.tag()
+        let is_ne = op.tag() == syntax.BinOpKind.BinNe.tag()
+        if !is_eq && !is_ne {
+            return None
+        }
+        let lt_tag = self.val_type(lv).kind.tag()
+        let rt_tag = self.val_type(rv).kind.tag()
+        if lt_tag == MirTypeKind.MtText.tag() || rt_tag == MirTypeKind.MtText.tag() {
+            let eq_v = self.fresh_val(MirType.bool_ty())
+            var eq_ins = MirInst.make(eq_v, MirOpKind.OpTextEq, MirType.bool_ty())
+            eq_ins.a0 = lv
+            eq_ins.a1 = rv
+            self.emit_inst(eq_ins)
+            if is_eq {
+                return Some(eq_v)
+            }
+            let ne_v = self.fresh_val(MirType.bool_ty())
+            var ne_ins = MirInst.make(ne_v, MirOpKind.OpNot, MirType.bool_ty())
+            ne_ins.a0 = eq_v
+            self.emit_inst(ne_ins)
+            return Some(ne_v)
+        }
+        if lt_tag == MirTypeKind.MtBytes.tag() || rt_tag == MirTypeKind.MtBytes.tag() {
+            return Some(self.emit_bytes_eq_inst(lv, rv, is_ne))
+        }
+        None
+    }
+}
+
+pure fn std_shim_fs_posix_externs_src() Text {
+    "    fn __mir_os_last_errno() int\n"
+        ++ "    fn __mir_os_openat(dir_fd int, path Text, flags int, mode int) int\n"
+        ++ "    fn __mir_os_read_fd_bytes(fd int, max_len int, inout err_out int) Bytes\n"
+        ++ "    fn __mir_os_lseek_fd(fd int, offset int, whence int) int\n"
+        ++ "    fn __mir_os_fstat_raw(fd int, inout err_out int) List[int]\n"
+        ++ "    fn __mir_os_fstatat_raw(dir_fd int, path Text, flags int, inout err_out int) List[int]\n"
+        ++ "    fn __mir_os_symlinkat(target Text, dir_fd int, linkpath Text) int\n"
+        ++ "    fn __mir_os_readlinkat(dir_fd int, path Text, inout err_out int) Text\n"
+        ++ "    fn __mir_os_linkat(old_dir_fd int, old_path Text, new_dir_fd int, new_path Text, flags int) int\n"
+        ++ "    fn __mir_os_unlinkat(dir_fd int, path Text, flags int) int\n"
+        ++ "    fn __mir_os_mkdirat(dir_fd int, path Text, mode int) int\n"
+        ++ "    fn __mir_os_renameat(old_dir_fd int, old_path Text, new_dir_fd int, new_path Text) int\n"
+        ++ "    fn __mir_os_ftruncate(fd int, size int) int\n"
+        ++ "    fn __mir_os_readdir_fd(dir_fd int, inout err_out int) List[Text]\n"
+}
+
+pure fn std_shim_fs_posix_consts_src() Text {
+    "pub const SEEK_START int = 0\n"
+        ++ "pub const SEEK_CURRENT int = 1\n"
+        ++ "pub const SEEK_END int = 2\n"
+        ++ "pub const AT_FDCWD int = -100\n"
+        ++ "pub const AT_SYMLINK_NOFOLLOW int = 1\n"
+        ++ "pub const AT_REMOVEDIR int = 2\n"
+        ++ "pub const AT_SYMLINK_FOLLOW int = 4\n"
+        ++ "pub const O_RDONLY int = 0\n"
+        ++ "pub const O_WRONLY int = 1\n"
+        ++ "pub const O_RDWR int = 2\n"
+        ++ "pub const O_CREAT int = 4\n"
+        ++ "pub const O_TRUNC int = 8\n"
+        ++ "pub const O_APPEND int = 16\n"
+        ++ "pub const O_EXCL int = 32\n"
+        ++ "pub const O_DIRECTORY int = 64\n"
+        ++ "pub const O_NOFOLLOW int = 128\n"
+        ++ "pub const O_NONBLOCK int = 256\n"
+        ++ "pub const UTIME_OMIT int = -1\n"
+        ++ "pub const UTIME_NOW int = -2\n"
+        ++ "pub const ERR_OK int = 0\n"
+        ++ "pub const ERR_ENOENT int = 1\n"
+        ++ "pub const ERR_EACCES int = 2\n"
+        ++ "pub const ERR_EEXIST int = 3\n"
+        ++ "pub const ERR_EISDIR int = 4\n"
+        ++ "pub const ERR_ENOTDIR int = 5\n"
+        ++ "pub const ERR_ENOTEMPTY int = 6\n"
+        ++ "pub const ERR_ELOOP int = 7\n"
+        ++ "pub const ERR_EINVAL int = 8\n"
+        ++ "pub const ERR_EBADF int = 9\n"
+        ++ "pub const ERR_EPERM int = 10\n"
+        ++ "pub const ERR_ENOSYS int = 11\n"
+        ++ "pub const ERR_ENAMETOOLONG int = 12\n"
+        ++ "pub const ERR_EXDEV int = 13\n"
+        ++ "pub const ERR_EROFS int = 14\n"
+        ++ "pub const ERR_ESPIPE int = 15\n"
+        ++ "pub const ERR_EIO int = 16\n"
+}
+
+pure fn std_shim_fs_posix_types_src() Text
+    ensures result.len() >= 0
+{
+    let b = text.TextBuilder.new()
+    b.push(std_shim_fs_posix_consts_src())
+    b.push(
+        "pub type Fd = int where self >= 0\n"
+            ++ "pub type RawFd = int\n"
+            ++ "pub type FileHandle = int where self >= 0\n"
+            ++ "impl Fd {\n"
+            ++ "    pub pure fn to_raw(self) RawFd { RawFd.from(self.raw()) }\n"
+            ++ "    pub pure fn to_handle(self) FileHandle { FileHandle.from(self.raw()) }\n"
+            ++ "}\n"
+            ++ "impl RawFd {\n"
+            ++ "    pub pure fn is_valid(self) bool { self.raw() >= 0 }\n"
+            ++ "    pub pure fn to_fd(self) Option[Fd] {\n"
+            ++ "        let v = self.raw()\n"
+            ++ "        if v >= 0 { Some(Fd.from(v)) } else { None }\n"
+            ++ "    }\n"
+            ++ "}\n"
+            ++ "impl FileHandle {\n"
+            ++ "    pub pure fn to_fd(self) Fd { Fd.from(self.raw()) }\n"
+            ++ "}\n"
+            ++ "pub record FileMeta {\n"
+            ++ "    pub exists bool\n"
+            ++ "    pub is_dir bool\n"
+            ++ "    pub is_file bool\n"
+            ++ "    pub size int\n"
+            ++ "    pub mtime_ms int\n"
+            ++ "}\n"
+            ++ "pub record PosixError {\n"
+            ++ "    pub errno int\n"
+            ++ "    pub kind int\n"
+            ++ "}\n"
+            ++ "impl PosixError {\n"
+            ++ "    pub pure fn message(self) Text { \"posix error errno=\" ++ self.errno.to_text() }\n"
+            ++ "}\n"
+            ++ "pub record PosixStat {\n"
+            ++ "    pub dev int\n"
+            ++ "    pub ino int\n"
+            ++ "    pub nlink int\n"
+            ++ "    pub mode int\n"
+            ++ "    pub size int\n"
+            ++ "    pub atime_ns int\n"
+            ++ "    pub mtime_ns int\n"
+            ++ "    pub ctime_ns int\n"
+            ++ "    pub is_file bool\n"
+            ++ "    pub is_dir bool\n"
+            ++ "    pub is_symlink bool\n"
+            ++ "}\n"
+    )
+    b.push(
+        "pure fn __fs_errno_kind(err int) int {\n"
+            ++ "    if err == 0 { return 0 }\n"
+            ++ "    if err == 2 { return 1 }\n"
+            ++ "    if err == 13 { return 2 }\n"
+            ++ "    if err == 17 { return 3 }\n"
+            ++ "    if err == 21 { return 4 }\n"
+            ++ "    if err == 20 { return 5 }\n"
+            ++ "    if err == 39 || err == 66 || err == 41 { return 6 }\n"
+            ++ "    if err == 40 || err == 62 { return 7 }\n"
+            ++ "    if err == 22 { return 8 }\n"
+            ++ "    if err == 9 { return 9 }\n"
+            ++ "    if err == 1 { return 10 }\n"
+            ++ "    if err == 38 || err == 78 { return 11 }\n"
+            ++ "    if err == 36 || err == 63 { return 12 }\n"
+            ++ "    if err == 18 { return 13 }\n"
+            ++ "    if err == 30 { return 14 }\n"
+            ++ "    if err == 29 { return 15 }\n"
+            ++ "    16\n"
+            ++ "}\n"
+            ++ "pure fn __fs_posix_err_from(raw_e int) PosixError {\n"
+            ++ "    let e = if raw_e > 0 { raw_e } else { 5 }\n"
+            ++ "    PosixError { errno = e, kind = __fs_errno_kind(e) }\n"
+            ++ "}\n"
+            ++ "fn __fs_last_posix_error() PosixError {\n"
+            ++ "    __fs_posix_err_from(__mir_os_last_errno())\n"
+            ++ "}\n"
+            ++ "pure fn __fs_decode_posix_stat(raw List[int], err_code int) Result[PosixStat, PosixError] {\n"
+            ++ "    if raw.len() < 10 || raw[0] == 0 { return Err(__fs_posix_err_from(err_code)) }\n"
+            ++ "    let ftype = raw[9]\n"
+            ++ "    Ok(PosixStat {\n"
+            ++ "        dev = raw[1], ino = raw[2], nlink = raw[3], mode = raw[4], size = raw[5],\n"
+            ++ "        atime_ns = raw[6], mtime_ns = raw[7], ctime_ns = raw[8],\n"
+            ++ "        is_file = ftype == 1, is_dir = ftype == 2, is_symlink = ftype == 3\n"
+            ++ "    })\n"
+            ++ "}\n"
+            ++ "pure fn __fs_mode_access_flags(mode Text) int {\n"
+            ++ "    let n = mode.len()\n"
+            ++ "    if n == 0 { return 3 }\n"
+            ++ "    var i = 0\n"
+            ++ "    while i < n {\n"
+            ++ "        if mode.byte_at(i) == 43 { return 3 }\n"
+            ++ "        i = i + 1\n"
+            ++ "    }\n"
+            ++ "    let first = mode.byte_at(0)\n"
+            ++ "    if first == 114 { 1 } else if first == 119 || first == 97 || first == 120 { 2 } else { 3 }\n"
+            ++ "}\n"
+            ++ "pure fn __fs_mode_open_flags(mode Text) int {\n"
+            ++ "    let n = mode.len()\n"
+            ++ "    if n == 0 { return 0 }\n"
+            ++ "    var has_plus = false\n"
+            ++ "    var i = 0\n"
+            ++ "    while i < n {\n"
+            ++ "        if mode.byte_at(i) == 43 { has_plus = true }\n"
+            ++ "        i = i + 1\n"
+            ++ "    }\n"
+            ++ "    let first = mode.byte_at(0)\n"
+            ++ "    if first == 114 { return if has_plus { 2 } else { 0 } }\n"
+            ++ "    if first == 119 { return (if has_plus { 2 } else { 1 }) | 4 | 8 }\n"
+            ++ "    if first == 97 { return (if has_plus { 2 } else { 1 }) | 4 | 16 }\n"
+            ++ "    if first == 120 { return (if has_plus { 2 } else { 1 }) | 4 | 32 }\n"
+            ++ "    0\n"
+            ++ "}\n"
+    )
+    b.push(
+        "pub record File {\n"
+            ++ "    fd         Fd\n"
+            ++ "    open_state List[int]\n"
+            ++ "}\n"
+            ++ "impl File {\n"
+            ++ "    pub fn open(path Text, mode Text = \"r\") Result[File, FsError] {\n"
+            ++ "        if path.is_empty() { return Err(FsError.IoFailure(\"file path must not be empty\")) }\n"
+            ++ "        let fd = __mir_os_openat(-100, path, __fs_mode_open_flags(mode), 420)\n"
+            ++ "        if fd >= 0 {\n"
+            ++ "            Ok(File { fd = Fd.from(fd), open_state = [__fs_mode_access_flags(mode)] })\n"
+            ++ "        } else {\n"
+            ++ "            Err(FsError.IoFailure(\"failed to open `\" ++ path ++ \"` with mode `\" ++ mode ++ \"`\"))\n"
+            ++ "        }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn descriptor(self) Fd { self.fd }\n"
+            ++ "    pub pure fn handle(self) FileHandle { self.fd.to_handle() }\n"
+            ++ "    pub fn is_open(self) bool {\n"
+            ++ "        if self.fd.raw() < 0 { return false }\n"
+            ++ "        __mir_os_cell_rmw(self.open_state, 0, 0, 0, 0) != 0\n"
+            ++ "    }\n"
+            ++ "    pub fn read(self, max_bytes int) Bytes {\n"
+            ++ "        if !self.is_open() || max_bytes <= 0 { return Bytes.new(0) }\n"
+            ++ "        var err_c = 0\n"
+            ++ "        __mir_os_read_fd_bytes(self.fd.raw(), max_bytes, err_c)\n"
+            ++ "    }\n"
+            ++ "    pub fn write(self, data Bytes) Result[int, FsError] {\n"
+            ++ "        if !self.is_open() { return Err(FsError.IoFailure(\"file handle is closed\")) }\n"
+            ++ "        let n = __mir_os_write_fd_bytes(self.fd.raw(), data)\n"
+            ++ "        if n >= 0 { Ok(n) } else { Err(FsError.IoFailure(\"file write failed\")) }\n"
+            ++ "    }\n"
+            ++ "    pub fn seek(self, offset int, whence int) Result[int, FsError] {\n"
+            ++ "        if !self.is_open() { return Err(FsError.IoFailure(\"file handle is closed\")) }\n"
+            ++ "        if whence < 0 || whence > 2 { return Err(FsError.IoFailure(\"invalid seek whence\")) }\n"
+            ++ "        let pos = __mir_os_lseek_fd(self.fd.raw(), offset, whence)\n"
+            ++ "        if pos >= 0 { Ok(pos) } else { Err(FsError.IoFailure(\"file seek failed\")) }\n"
+            ++ "    }\n"
+            ++ "    pub fn seek_checked(self, offset int, whence int) Result[int, FsError] { self.seek(offset, whence) }\n"
+            ++ "    pub fn flush(self) bool { self.is_open() }\n"
+            ++ "    pub fn close(self) bool {\n"
+            ++ "        if self.fd.raw() >= 0 && __mir_os_cell_rmw(self.open_state, 0, 4, 0, 0) != 0 {\n"
+            ++ "            return __mir_os_close_fd(self.fd.raw()) == 0\n"
+            ++ "        }\n"
+            ++ "        false\n"
+            ++ "    }\n"
+            ++ "}\n"
+            ++ "fn __fs_remove_dir_all_rec(path Text, depth int) bool {\n"
+            ++ "    if path.is_empty() || path == \"/\" || depth > 256 { return false }\n"
+            ++ "    var err_c = 0\n"
+            ++ "    let st = match __fs_decode_posix_stat(__mir_os_fstatat_raw(-100, path, 1, err_c), err_c) {\n"
+            ++ "        Ok(s) => s\n"
+            ++ "        Err(_) => { return false }\n"
+            ++ "    }\n"
+            ++ "    if !st.is_dir || st.is_symlink {\n"
+            ++ "        return __mir_os_unlinkat(-100, path, 0) == 0\n"
+            ++ "    }\n"
+            ++ "    let ents = __mir_os_read_dir(path)\n"
+            ++ "    var i = 0\n"
+            ++ "    while i < ents.len() {\n"
+            ++ "        let child = if path.ends_with(\"/\") { path ++ ents[i] } else { path ++ \"/\" ++ ents[i] }\n"
+            ++ "        discard __fs_remove_dir_all_rec(child, depth + 1)\n"
+            ++ "        i = i + 1\n"
+            ++ "    }\n"
+            ++ "    __mir_os_unlinkat(-100, path, 2) == 0\n"
+            ++ "}\n"
+    )
+    b.finish()
+}
+
+pure fn std_shim_fs_posix_methods_src() Text {
+    let b = text.TextBuilder.new()
+    b.push(
+        "    pub fn open(path Text, mode Text = \"r\") Result[File, FsError] { File.open(path, mode) }\n"
+            ++ "    pub fn last_errno() int {\n"
+            ++ "        let e = __mir_os_last_errno()\n"
+            ++ "        if e < 0 { 0 } else { e }\n"
+            ++ "    }\n"
+            ++ "    pub pure fn errno_kind(err int) int { __fs_errno_kind(err) }\n"
+            ++ "    pub fn stat(path Text) FileMeta {\n"
+            ++ "        let is_d = __mir_os_is_dir(path)\n"
+            ++ "        let is_f = __mir_os_is_file(path)\n"
+            ++ "        var sz = 0\n"
+            ++ "        if is_f {\n"
+            ++ "            var err_s = 0\n"
+            ++ "            let sr = __mir_os_fstatat_raw(-100, path, 0, err_s)\n"
+            ++ "            if sr.len() >= 10 && sr[0] != 0 { sz = sr[5] }\n"
+            ++ "        }\n"
+            ++ "        let mt_ns = if is_d || is_f { __mir_os_lstat_mtime_ns(path) } else { 0 }\n"
+            ++ "        FileMeta { exists = is_d || is_f, is_dir = is_d, is_file = is_f, size = sz, mtime_ms = mt_ns / 1000000 }\n"
+            ++ "    }\n"
+            ++ "    pub fn fstat(fd int) Result[PosixStat, PosixError] {\n"
+            ++ "        if fd < 0 { return Err(PosixError { errno = 9, kind = 9 }) }\n"
+            ++ "        var err_c = 0\n"
+            ++ "        __fs_decode_posix_stat(__mir_os_fstat_raw(fd, err_c), err_c)\n"
+            ++ "    }\n"
+            ++ "    pub fn fstatat(dir_fd int, path Text, flags int = 0) Result[PosixStat, PosixError] {\n"
+            ++ "        if path.is_empty() { return Err(PosixError { errno = 2, kind = 1 }) }\n"
+            ++ "        var err_c = 0\n"
+            ++ "        __fs_decode_posix_stat(__mir_os_fstatat_raw(dir_fd, path, flags, err_c), err_c)\n"
+            ++ "    }\n"
+            ++ "    pub fn lstat(path Text) Result[PosixStat, PosixError] { fs.fstatat(-100, path, 1) }\n"
+            ++ "    pub fn stat_posix(path Text) Result[PosixStat, PosixError] { fs.fstatat(-100, path, 0) }\n"
+            ++ "    pub fn rename(src Text, dst Text) bool { __mir_os_rename(src, dst) }\n"
+            ++ "    pub fn openat(dir_fd int, path Text, flags int, mode int = 420) Result[int, PosixError] {\n"
+            ++ "        let fd = __mir_os_openat(dir_fd, path, flags, mode)\n"
+            ++ "        if fd < 0 { Err(__fs_last_posix_error()) } else { Ok(fd) }\n"
+            ++ "    }\n"
+            ++ "    pub fn close_fd(fd int) Result[int, PosixError] {\n"
+            ++ "        if __mir_os_close_fd(fd) < 0 { Err(__fs_last_posix_error()) } else { Ok(0) }\n"
+            ++ "    }\n"
+    )
+    b.push(
+        "    pub fn read_fd(fd int, max_bytes int) Result[Bytes, PosixError] {\n"
+            ++ "        var err_c = 0\n"
+            ++ "        let data = __mir_os_read_fd_bytes(fd, max_bytes, err_c)\n"
+            ++ "        if err_c != 0 { Err(__fs_posix_err_from(err_c)) } else { Ok(data) }\n"
+            ++ "    }\n"
+            ++ "    pub fn write_fd(fd int, data Bytes) Result[int, PosixError] {\n"
+            ++ "        let n = __mir_os_write_fd_bytes(fd, data)\n"
+            ++ "        if n < 0 { Err(__fs_last_posix_error()) } else { Ok(n) }\n"
+            ++ "    }\n"
+            ++ "    pub fn lseek_fd(fd int, offset int, whence int) Result[int, PosixError] {\n"
+            ++ "        let pos = __mir_os_lseek_fd(fd, offset, whence)\n"
+            ++ "        if pos < 0 { Err(__fs_last_posix_error()) } else { Ok(pos) }\n"
+            ++ "    }\n"
+            ++ "    pub fn symlinkat(target Text, dir_fd int, linkpath Text) Result[int, PosixError] {\n"
+            ++ "        if __mir_os_symlinkat(target, dir_fd, linkpath) < 0 { Err(__fs_last_posix_error()) } else { Ok(0) }\n"
+            ++ "    }\n"
+            ++ "    pub fn symlink(target Text, linkpath Text) Result[int, PosixError] {\n"
+            ++ "        fs.symlinkat(target, -100, linkpath)\n"
+            ++ "    }\n"
+            ++ "    pub fn readlinkat(dir_fd int, path Text) Result[Text, PosixError] {\n"
+            ++ "        var err_c = 0\n"
+            ++ "        let out = __mir_os_readlinkat(dir_fd, path, err_c)\n"
+            ++ "        if err_c != 0 { Err(__fs_posix_err_from(err_c)) } else { Ok(out) }\n"
+            ++ "    }\n"
+            ++ "    pub fn readlink(path Text) Result[Text, PosixError] { fs.readlinkat(-100, path) }\n"
+            ++ "    pub fn linkat(old_dir_fd int, old_path Text, new_dir_fd int, new_path Text, flags int = 0) Result[int, PosixError] {\n"
+            ++ "        if __mir_os_linkat(old_dir_fd, old_path, new_dir_fd, new_path, flags) < 0 { Err(__fs_last_posix_error()) } else { Ok(0) }\n"
+            ++ "    }\n"
+            ++ "    pub fn hard_link(src Text, dst Text) Result[int, PosixError] { fs.linkat(-100, src, -100, dst, 0) }\n"
+            ++ "    pub fn unlinkat(dir_fd int, path Text, flags int = 0) Result[int, PosixError] {\n"
+            ++ "        if __mir_os_unlinkat(dir_fd, path, flags) < 0 { Err(__fs_last_posix_error()) } else { Ok(0) }\n"
+            ++ "    }\n"
+            ++ "    pub fn mkdirat(dir_fd int, path Text, mode int = 493) Result[int, PosixError] {\n"
+            ++ "        if __mir_os_mkdirat(dir_fd, path, mode) < 0 { Err(__fs_last_posix_error()) } else { Ok(0) }\n"
+            ++ "    }\n"
+            ++ "    pub fn renameat(old_dir_fd int, old_path Text, new_dir_fd int, new_path Text) Result[int, PosixError] {\n"
+            ++ "        if __mir_os_renameat(old_dir_fd, old_path, new_dir_fd, new_path) < 0 { Err(__fs_last_posix_error()) } else { Ok(0) }\n"
+            ++ "    }\n"
+            ++ "    pub fn utimensat(dir_fd int, path Text, atime_ns int, mtime_ns int, flags int = 0) Result[int, PosixError] {\n"
+            ++ "        if __mir_os_utimensat(dir_fd, path, atime_ns, mtime_ns, flags) < 0 { Err(__fs_last_posix_error()) } else { Ok(0) }\n"
+            ++ "    }\n"
+            ++ "    pub fn ftruncate(fd int, size int) Result[int, PosixError] {\n"
+            ++ "        if __mir_os_ftruncate(fd, size) < 0 { Err(__fs_last_posix_error()) } else { Ok(0) }\n"
+            ++ "    }\n"
+            ++ "    pub fn readdir_fd(dir_fd int) Result[List[Text], PosixError] {\n"
+            ++ "        var err_c = 0\n"
+            ++ "        let ents = __mir_os_readdir_fd(dir_fd, err_c)\n"
+            ++ "        if err_c != 0 { Err(__fs_posix_err_from(err_c)) } else { Ok(ents) }\n"
+            ++ "    }\n"
+            ++ "    pub fn remove_dir_all(path Text) bool { __fs_remove_dir_all_rec(path, 0) }\n"
+    )
+    b.finish()
+}
+
+/// Clears temporary shim-arena `where_expr_raw` IDs on newly registered nominal types
+/// (`Fd`/`FileHandle`) so `T.try_from` never indexes the wrong AST arena.
+pure fn clear_distinct_where_exprs_from(inout module MirModule, prev_distincts int)
+    ensures module.distincts.len() == old(module.distincts.len())
+{
+    var di = prev_distincts
+    while di >= 0 && di < module.distincts.len()
+        invariant di >= 0 || di == prev_distincts
+        invariant module.distincts.len() == old(module.distincts.len())
+    {
+        module.distincts[di].where_expr_raw = 0
+        di = mir_inc(di)
+    }
+}
+
+/// Single source of truth for built-in `std.*` shim sources shared identically by
+/// `--no-tautpkg` source lowering and Perf-1A precompiled `.tautpkg` exports.
+pub pure fn std_shim_source_for_mod(mod_key Text) Text
+    ensures mod_key.len() == 0 => result.len() == 0
+{
+    if mod_key.len() == 0 { return mod_key }
+    if mod_key == "std.text" { return builtin_text_helpers_src() }
+    if mod_key == "std.collections" { return std_shim_collections_fast_src() }
+    if mod_key == "std.encoding.json" { return std_shim_json_src() }
+    if mod_key == "std.random" { return std_shim_random_src() }
+    if mod_key == "std.crypto" { return std_shim_crypto_src() }
+    if mod_key == "std.os.io" {
+        return "extern \"C\" { fn __mir_os_write_fd(fd int, s Text) int }\n" ++ std_shim_io_src()
+    }
+    if mod_key == "std.os.args" { return std_shim_args_src() }
+    if mod_key == "std.os.env" { return std_shim_env_src() }
+    if mod_key == "std.os.fs" {
+        return "extern \"C\" { fn __mir_os_write_fd(fd int, s Text) int }\n"
+            ++ "extern \"C\" { fn __mir_os_spawn_capture(prog Text, args List[Text], inout out_s Text, inout err_s Text) int }\n"
+            ++ "extern \"C\" { fn __mir_os_cell_rmw(cell List[int], idx int, op int, expected int, val int) int }\n"
+            ++ std_shim_fs_src()
+    }
+    if mod_key == "std.os.process" {
+        return "extern \"C\" { fn __mir_os_spawn_capture(prog Text, args List[Text], inout out_s Text, inout err_s Text) int }\n"
+            ++ std_shim_process_src()
+    }
+    if mod_key == "std.time" { return "extern \"C\" { fn __mir_os_now_ns() int }\n" ++ std_shim_time_src() }
+    if mod_key == "std.sync" {
+        return "extern \"C\" { fn __mir_os_now_ns() int }\n"
+            ++ "extern \"C\" { fn __mir_os_cell_rmw(cell List[int], idx int, op int, expected int, val int) int }\n"
+            ++ std_shim_sync_src()
+    }
+    if mod_key == "std.math" { return std_shim_math_src(true, false) }
+    if mod_key == "std.os.path" { return std_shim_path_src() }
+    if mod_key == "std.core" { return std_shim_core_src() }
+    if mod_key == "std.os.net" { return std_shim_net_src() }
+    if mod_key == "std.testing" {
+        return "extern \"C\" { fn __mir_os_write_fd(fd int, s Text) int }\n" ++ std_shim_testing_src()
+    }
+    ""
+}

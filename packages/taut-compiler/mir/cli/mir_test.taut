@@ -4351,3 +4351,267 @@ pub fn main() int {
         assert false
     }
 }
+
+@test
+fn test_bytes_value_equality_and_inequality_no_std_text() {
+    let src = """
+@derive(Eq)
+record Packet {
+    pub id      int
+    pub payload Bytes
+}
+
+fn make_pair(x u8, y u8) Bytes {
+    var b = Bytes.new(0)
+    b.push(x)
+    b.push(y)
+    b
+}
+
+pub fn main() int {
+    let a = make_pair(1u8, 2u8)
+    let b = make_pair(1u8, 2u8)
+    let c = make_pair(1u8, 3u8)
+    if !(a == b) { return 1 }
+    if a != b { return 2 }
+    if !a.equals(b) { return 3 }
+    if a == c { return 4 }
+    if !(a != c) { return 5 }
+    if a.equals(c) { return 6 }
+
+    // Same-pointer fast path
+    let alias_a = a
+    if !(a == alias_a) || (a != alias_a) { return 7 }
+
+    // Empty Bytes equality and length mismatch
+    let e1 = Bytes.new(0)
+    let e2 = Bytes.new(0)
+    if !(e1 == e2) || (e1 != e2) { return 8 }
+    if (e1 == a) || !(e1 != a) { return 9 }
+    var longer = make_pair(1u8, 2u8)
+    longer.push(3u8)
+    if (a == longer) || !(a != longer) { return 10 }
+
+    // Embedded NUL bytes (must compare full length, not stop at 0u8)
+    let n1 = make_pair(0u8, 1u8)
+    let n2 = make_pair(0u8, 1u8)
+    let n3 = make_pair(0u8, 2u8)
+    if !(n1 == n2) || (n1 != n2) { return 11 }
+    if (n1 == n3) || !(n1 != n3) { return 12 }
+
+    // Derived Eq on record containing Bytes field
+    let p1 = Packet { id = 7, payload = make_pair(9u8, 10u8) }
+    let p2 = Packet { id = 7, payload = make_pair(9u8, 10u8) }
+    let p3 = Packet { id = 7, payload = make_pair(9u8, 11u8) }
+    if !(p1 == p2) || (p1 != p2) { return 13 }
+    if (p1 == p3) || !(p1 != p3) { return 14 }
+
+    println("BYTES_VALUE_EQ_OK")
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("bytes_value_eq_test", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("bytes_value_eq_test lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module(m) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("bytes_value_eq_test emit err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("bytes_value_eq_test", kbc)
+    assert rc == 0 && out.contains("BYTES_VALUE_EQ_OK")
+}
+
+@test
+fn test_std_os_fs_posix_shims_e2e_native_and_cross_target() {
+    let src = """
+import std.os.fs
+
+fn list_has(xs List[Text], target Text) bool {
+    var i = 0
+    while i < xs.len() {
+        if xs[i] == target { return true }
+        i = i + 1
+    }
+    false
+}
+
+pub fn main() int {
+    let root = "/tmp/taut_mir_fs_posix_e2e_v090"
+    discard fs.remove_dir_all(root)
+
+    if fs.mkdirat(fs.AT_FDCWD, root, 493).is_err() { return 1 }
+    match fs.mkdirat(fs.AT_FDCWD, root, 493) {
+        Ok(_) => { return 2 }
+        Err(e) => { if e.kind != fs.ERR_EEXIST { return 3 } }
+    }
+
+    let dfd = match fs.openat(fs.AT_FDCWD, root, fs.O_RDONLY | fs.O_DIRECTORY, 0) {
+        Ok(d) => d
+        Err(_) => { return 4 }
+    }
+    let fd = match fs.openat(dfd, "data.bin", fs.O_RDWR | fs.O_CREAT | fs.O_EXCL, 420) {
+        Ok(f) => f
+        Err(_) => { return 5 }
+    }
+    match fs.openat(dfd, "data.bin", fs.O_RDWR | fs.O_CREAT | fs.O_EXCL, 420) {
+        Ok(_) => { return 6 }
+        Err(e) => { if e.kind != fs.ERR_EEXIST { return 7 } }
+    }
+
+    var payload = Bytes.new(0)
+    payload.push(65u8)
+    payload.push(0u8)
+    payload.push(66u8)
+    payload.push(0u8)
+    payload.push(67u8)
+    match fs.write_fd(fd, payload) {
+        Ok(n) => { if n != 5 { return 8 } }
+        Err(_) => { return 9 }
+    }
+    match fs.lseek_fd(fd, 0, fs.SEEK_START) {
+        Ok(p) => { if p != 0 { return 10 } }
+        Err(_) => { return 11 }
+    }
+    match fs.lseek_fd(fd, 2, fs.SEEK_CURRENT) {
+        Ok(p) => { if p != 2 { return 12 } }
+        Err(_) => { return 13 }
+    }
+    match fs.lseek_fd(fd, 0, fs.SEEK_END) {
+        Ok(p) => { if p != 5 { return 14 } }
+        Err(_) => { return 15 }
+    }
+    if fs.lseek_fd(fd, 0, fs.SEEK_START).is_err() { return 16 }
+
+    match fs.read_fd(fd, 16) {
+        Ok(got) => { if got != payload { return 17 } }
+        Err(_) => { return 18 }
+    }
+    let st0 = match fs.fstat(fd) {
+        Ok(s) => s
+        Err(_) => { return 19 }
+    }
+    if !st0.is_file || st0.is_dir || st0.is_symlink || st0.size != 5 || st0.ino <= 0 { return 20 }
+
+    if fs.ftruncate(fd, 3).is_err() { return 21 }
+    let st1 = match fs.fstat(fd) {
+        Ok(s) => s
+        Err(_) => { return 22 }
+    }
+    if st1.size != 3 { return 23 }
+    if fs.close_fd(fd).is_err() { return 24 }
+    match fs.fstat(fd) {
+        Ok(_) => { return 25 }
+        Err(e) => { if e.kind != fs.ERR_EBADF { return 26 } }
+    }
+
+    let lnk = root ++ "/link.bin"
+    if fs.symlink("data.bin", lnk).is_err() { return 27 }
+    match fs.readlink(lnk) {
+        Ok(tgt) => { if tgt != "data.bin" { return 28 } }
+        Err(_) => { return 29 }
+    }
+    let lst = match fs.fstatat(dfd, "link.bin", fs.AT_SYMLINK_NOFOLLOW) {
+        Ok(s) => s
+        Err(_) => { return 30 }
+    }
+    if !lst.is_symlink || lst.is_file { return 31 }
+    let fst = match fs.fstatat(dfd, "link.bin", 0) {
+        Ok(s) => s
+        Err(_) => { return 32 }
+    }
+    if !fst.is_file || fst.is_symlink || fst.size != 3 { return 33 }
+    let ls2 = match fs.lstat(lnk) { Ok(s) => s, Err(_) => { return 34 } }
+    let sp2 = match fs.stat_posix(lnk) { Ok(s) => s, Err(_) => { return 35 } }
+    if !ls2.is_symlink || !sp2.is_file || sp2.size != 3 { return 36 }
+
+    if fs.linkat(dfd, "data.bin", dfd, "hard.bin", 0).is_err() { return 37 }
+    let hst = match fs.fstatat(dfd, "hard.bin", 0) { Ok(s) => s, Err(_) => { return 38 } }
+    if hst.ino != st0.ino || hst.nlink < 2 { return 39 }
+    if fs.renameat(dfd, "hard.bin", dfd, "moved.bin").is_err() { return 40 }
+    match fs.fstatat(dfd, "hard.bin", 0) {
+        Ok(_) => { return 41 }
+        Err(e) => { if e.kind != fs.ERR_ENOENT { return 42 } }
+    }
+
+    let ents1 = match fs.readdir_fd(dfd) { Ok(es) => es, Err(_) => { return 43 } }
+    if !list_has(ents1, "data.bin") || !list_has(ents1, "link.bin") || !list_has(ents1, "moved.bin") { return 44 }
+    let ents2 = match fs.readdir_fd(dfd) { Ok(es) => es, Err(_) => { return 45 } }
+    if ents2.len() != ents1.len() { return 46 }
+
+    if fs.mkdirat(dfd, "sub", 493).is_err() { return 47 }
+    if fs.unlinkat(dfd, "sub", fs.AT_REMOVEDIR).is_err() { return 48 }
+    if fs.unlinkat(dfd, "moved.bin", 0).is_err() { return 49 }
+    if fs.close_fd(dfd).is_err() { return 50 }
+
+    // Nominal Fd / try_from positive & negative controls
+    match fs.Fd.try_from(7) { Some(h) => { if h.raw() != 7 { return 51 } }, None => { return 52 } }
+    if fs.Fd.try_from(-1).is_some() { return 53 }
+
+    // File open / write / seek / read / is_open / double-close
+    let fpath = root ++ "/file_api.bin"
+    let fh = match fs.File.open(fpath, "w+") {
+        Ok(f) => f
+        Err(_) => { return 54 }
+    }
+    if !fh.is_open() || fh.descriptor().raw() < 0 { return 55 }
+    var fdata = Bytes.new(0)
+    fdata.push(10u8)
+    fdata.push(0u8)
+    fdata.push(20u8)
+    if fh.write(fdata).is_err() { return 56 }
+    if fh.seek(0, fs.SEEK_START).is_err() { return 57 }
+    let frd = fh.read(16)
+    if frd != fdata { return 58 }
+    if !fh.close() { return 59 }
+    if fh.is_open() || fh.close() { return 60 }
+
+    if !fs.remove_dir_all(root) { return 61 }
+    if fs.exists(root) { return 62 }
+    println("FS_POSIX_SHIMS_E2E_OK")
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("fs_posix_shims_e2e", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("fs_posix_shims_e2e lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    let emitter = mir.KbcEmitter.new()
+    let target = detect_kova_target_for_mir_test()
+    let kbc = match emitter.emit_module_for_target(m, target) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("fs_posix_shims_e2e emit err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert emitter.emit_module_for_target(m, "x86_64-linux").is_ok()
+    assert emitter.emit_module_for_target(m, "aarch64-linux").is_ok()
+    assert emitter.emit_module_for_target(m, "x86_64-macos").is_ok()
+    assert emitter.emit_module_for_target(m, "aarch64-macos").is_ok()
+    assert emitter.emit_module_for_target(m, "x86_64-windows").is_ok()
+    assert emitter.emit_module_for_target(m, "aarch64-windows").is_ok()
+    assert emitter.emit_module_for_target(m, "wasm32-wasi").is_ok()
+    let (rc, out) = run_kbc_native_for_test("fs_posix_shims_e2e", kbc)
+    assert rc == 0 && out.contains("FS_POSIX_SHIMS_E2E_OK")
+}

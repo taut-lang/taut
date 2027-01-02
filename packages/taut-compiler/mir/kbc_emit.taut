@@ -840,6 +840,9 @@ impl KbcEmitter {
                 || a0_ty == K_TY_F32 || a0_ty == K_TY_F64 || a1_ty == K_TY_F32 || a1_ty == K_TY_F64 {
                 let is_f32 = a0_mty.is_float32() && a1_mty.is_float32()
                 kbc_emit_float_cmp(fb, is_f32, KbcFcmpPred.Oeq, false, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty)
+            } else if ins.imm_str == "__mir_bytes_eq"
+                || a0_mty.kind.tag() == MirTypeKind.MtBytes.tag() || a1_mty.kind.tag() == MirTypeKind.MtBytes.tag() {
+                kbc_emit_bytes_eq(fb, rt, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, false)?
             } else {
                 let v0 = KbcEmitter.coerce_to_i64_mir(fb, a0, a0_ty, a0_mty)
                 let v1 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)
@@ -849,6 +852,9 @@ impl KbcEmitter {
                 || a0_ty == K_TY_F32 || a0_ty == K_TY_F64 || a1_ty == K_TY_F32 || a1_ty == K_TY_F64 {
                 let is_f32 = a0_mty.is_float32() && a1_mty.is_float32()
                 kbc_emit_float_cmp(fb, is_f32, KbcFcmpPred.Oeq, true, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty)
+            } else if ins.imm_str == "__mir_bytes_eq"
+                || a0_mty.kind.tag() == MirTypeKind.MtBytes.tag() || a1_mty.kind.tag() == MirTypeKind.MtBytes.tag() {
+                kbc_emit_bytes_eq(fb, rt, a0, a0_ty, a0_mty, a1, a1_ty, a1_mty, true)?
             } else {
                 let v0 = KbcEmitter.coerce_to_i64_mir(fb, a0, a0_ty, a0_mty)
                 let v1 = KbcEmitter.coerce_to_i64_mir(fb, a1, a1_ty, a1_mty)

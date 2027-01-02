@@ -87,6 +87,7 @@ impl AstLowerer {
             Ok(stub) => {
                 let saved_arena = self.arena
                 let saved_hir = self.has_hir
+                let prev_distincts = self.module.distincts.len()
                 self.arena = stub.arena
                 self.has_hir = false
                 match self.register_decls(stub.program.decls) {
@@ -97,49 +98,13 @@ impl AstLowerer {
                     }
                     Ok(_) => {}
                 }
+                clear_distinct_where_exprs_from(self.module, prev_distincts)
                 self.arena = saved_arena
                 self.has_hir = saved_hir
                 Ok(true)
             }
         }
     }
-}
-
-/// Single source of truth for built-in `std.*` shim sources shared identically by
-/// `--no-tautpkg` source lowering and Perf-1A precompiled `.tautpkg` exports.
-pub pure fn std_shim_source_for_mod(mod_key Text) Text
-    ensures mod_key.len() == 0 => result.len() == 0
-{
-    if mod_key.len() == 0 { return mod_key }
-    if mod_key == "std.text" { return builtin_text_helpers_src() }
-    if mod_key == "std.collections" { return std_shim_collections_fast_src() }
-    if mod_key == "std.encoding.json" { return std_shim_json_src() }
-    if mod_key == "std.random" { return std_shim_random_src() }
-    if mod_key == "std.crypto" { return std_shim_crypto_src() }
-    if mod_key == "std.os.io" {
-        return "extern \"C\" { fn __mir_os_write_fd(fd int, s Text) int }\n" ++ std_shim_io_src()
-    }
-    if mod_key == "std.os.args" { return std_shim_args_src() }
-    if mod_key == "std.os.env" { return std_shim_env_src() }
-    if mod_key == "std.os.fs" {
-        return "extern \"C\" { fn __mir_os_write_fd(fd int, s Text) int }\n"
-            ++ "extern \"C\" { fn __mir_os_spawn_capture(prog Text, args List[Text], inout out_s Text, inout err_s Text) int }\n"
-            ++ std_shim_fs_src()
-    }
-    if mod_key == "std.os.process" {
-        return "extern \"C\" { fn __mir_os_spawn_capture(prog Text, args List[Text], inout out_s Text, inout err_s Text) int }\n"
-            ++ std_shim_process_src()
-    }
-    if mod_key == "std.time" { return "extern \"C\" { fn __mir_os_now_ns() int }\n" ++ std_shim_time_src() }
-    if mod_key == "std.sync" { return "extern \"C\" { fn __mir_os_now_ns() int }\n" ++ std_shim_sync_src() }
-    if mod_key == "std.math" { return std_shim_math_src(true, false) }
-    if mod_key == "std.os.path" { return std_shim_path_src() }
-    if mod_key == "std.core" { return std_shim_core_src() }
-    if mod_key == "std.os.net" { return std_shim_net_src() }
-    if mod_key == "std.testing" {
-        return "extern \"C\" { fn __mir_os_write_fd(fd int, s Text) int }\n" ++ std_shim_testing_src()
-    }
-    ""
 }
 
 /// O(1) open-addressing HashMap (`Map`) + `algo.sort` / `algo.lower_bound` for `std.collections`.

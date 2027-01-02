@@ -434,24 +434,7 @@ impl AstLowerer {
         let rv = self.lower_expr(e.rhs, mir_inc(depth))?
         match self.try_lower_alg_binary(eid, e.bin_op, lv, rv)? { Some(v) => { return Ok(v) }, None => {} }
         match self.try_lower_simd_binary(e.bin_op, lv, rv)? { Some(v) => { return Ok(v) }, None => {} }
-        let is_text_cmp = self.val_type(lv).kind.tag() == MirTypeKind.MtText.tag()
-            || self.val_type(rv).kind.tag() == MirTypeKind.MtText.tag()
-        if is_text_cmp
-            && (e.bin_op.tag() == syntax.BinOpKind.BinEq.tag() || e.bin_op.tag() == syntax.BinOpKind.BinNe.tag()) {
-            let eq_v = self.fresh_val(MirType.bool_ty())
-            var eq_ins = MirInst.make(eq_v, MirOpKind.OpTextEq, MirType.bool_ty())
-            eq_ins.a0 = lv
-            eq_ins.a1 = rv
-            self.emit_inst(eq_ins)
-            if e.bin_op.tag() == syntax.BinOpKind.BinEq.tag() {
-                return Ok(eq_v)
-            }
-            let ne_v = self.fresh_val(MirType.bool_ty())
-            var ne_ins = MirInst.make(ne_v, MirOpKind.OpNot, MirType.bool_ty())
-            ne_ins.a0 = eq_v
-            self.emit_inst(ne_ins)
-            return Ok(ne_v)
-        }
+        match self.try_lower_text_or_bytes_eq_binop(e.bin_op, lv, rv) { Some(v) => { return Ok(v) }, None => {} }
         match self.try_lower_enum_or_derived_rec_binop(e.bin_op, lv, rv) {
             Some(r) => { return r }
             None => {}

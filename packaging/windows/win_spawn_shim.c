@@ -32,6 +32,7 @@
 #include <windows.h>
 #include <direct.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <io.h>
 #include <limits.h>
 #include <stddef.h>
@@ -722,6 +723,195 @@ int64_t __mir_atomic_cas64(void *p, int64_t expected, int64_t desired) {
 
 void *__mir_ptr_add(void *p, int64_t off) {
     return (char *)p + off;
+}
+
+/* Native Windows PAL implementations / fail-closed stubs for `std.os.fs` POSIX `*at` ABI. */
+static void taut_win_fill_stat_from_attrs(
+    void *buf,
+    DWORD attrs,
+    uint64_t size,
+    uint64_t nlink,
+    uint64_t ino,
+    FILETIME atime,
+    FILETIME mtime,
+    FILETIME ctime
+) {
+    memset(buf, 0, 256);
+    uint16_t mode = 0100644;
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        mode = 0120777;
+    } else if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        mode = 0040755;
+    }
+    const uint64_t epoch_delta = 116444736000000000ULL;
+    uint64_t a100 = ((uint64_t)atime.dwHighDateTime << 32) | (uint64_t)atime.dwLowDateTime;
+    uint64_t m100 = ((uint64_t)mtime.dwHighDateTime << 32) | (uint64_t)mtime.dwLowDateTime;
+    uint64_t c100 = ((uint64_t)ctime.dwHighDateTime << 32) | (uint64_t)ctime.dwLowDateTime;
+    uint64_t au = (a100 >= epoch_delta) ? (a100 - epoch_delta) : 0ULL;
+    uint64_t mu = (m100 >= epoch_delta) ? (m100 - epoch_delta) : 0ULL;
+    uint64_t cu = (c100 >= epoch_delta) ? (c100 - epoch_delta) : 0ULL;
+    /* Matches `kbc_os_fs_abi.taut` non-Linux 144-byte `struct stat` layout. */
+    *(uint16_t *)((char *)buf + 4) = mode;
+    *(uint16_t *)((char *)buf + 6) = (uint16_t)(nlink > 65535ULL ? 65535ULL : (nlink ? nlink : 1ULL));
+    *(uint64_t *)((char *)buf + 8) = ino;
+    *(int64_t *)((char *)buf + 32) = (int64_t)(au / 10000000ULL);
+    *(int64_t *)((char *)buf + 40) = (int64_t)((au % 10000000ULL) * 100ULL);
+    *(int64_t *)((char *)buf + 48) = (int64_t)(mu / 10000000ULL);
+    *(int64_t *)((char *)buf + 56) = (int64_t)((mu % 10000000ULL) * 100ULL);
+    *(int64_t *)((char *)buf + 64) = (int64_t)(cu / 10000000ULL);
+    *(int64_t *)((char *)buf + 72) = (int64_t)((cu % 10000000ULL) * 100ULL);
+    *(int64_t *)((char *)buf + 96) = (int64_t)size;
+}
+
+int taut_win_openat(int dirfd, const char *path, int flags, int mode) {
+    (void)mode;
+    if (dirfd != -100 || !path || !path[0]) {
+        errno = (dirfd != -100) ? ENOSYS : ENOENT;
+        return -1;
+    }
+    int acc = flags & 3;
+    int of = _O_BINARY | ((acc == 1) ? _O_WRONLY : (acc == 2 ? _O_RDWR : _O_RDONLY));
+    if (flags & 4) of |= _O_CREAT;
+    if (flags & 8) of |= _O_TRUNC;
+    if (flags & 16) of |= _O_APPEND;
+    if (flags & 32) of |= _O_EXCL;
+    return _open(path, of, 0600);
+}
+
+int taut_win_fstat(int fd, void *buf) {
+    if (fd < 0 || !buf) {
+        errno = EBADF;
+        return -1;
+    }
+    intptr_t osfh = _get_osfhandle(fd);
+    if (osfh == -1) {
+        errno = EBADF;
+        return -1;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    if (!GetFileInformationByHandle((HANDLE)osfh, &info)) {
+        errno = EBADF;
+        return -1;
+    }
+    uint64_t sz = ((uint64_t)info.nFileSizeHigh << 32) | (uint64_t)info.nFileSizeLow;
+    uint64_t ino = ((uint64_t)info.nFileIndexHigh << 32) | (uint64_t)info.nFileIndexLow;
+    taut_win_fill_stat_from_attrs(
+        buf, info.dwFileAttributes, sz, (uint64_t)info.nNumberOfLinks, ino,
+        info.ftLastAccessTime, info.ftLastWriteTime, info.ftCreationTime
+    );
+    return 0;
+}
+
+int taut_win_fstatat(int dirfd, const char *path, void *buf, int flags) {
+    (void)flags;
+    if (dirfd != -100 || !path || !path[0] || !buf) {
+        errno = (dirfd != -100) ? ENOSYS : ENOENT;
+        return -1;
+    }
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &fad)) {
+        errno = ENOENT;
+        return -1;
+    }
+    uint64_t sz = ((uint64_t)fad.nFileSizeHigh << 32) | (uint64_t)fad.nFileSizeLow;
+    taut_win_fill_stat_from_attrs(
+        buf, fad.dwFileAttributes, sz, 1ULL, 0ULL,
+        fad.ftLastAccessTime, fad.ftLastWriteTime, fad.ftCreationTime
+    );
+    return 0;
+}
+
+int64_t taut_win_lseek(int fd, int64_t offset, int whence) {
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
+    return _lseeki64(fd, offset, whence);
+}
+
+int taut_win_linkat(int old_dirfd, const char *old_path, int new_dirfd, const char *new_path, int flags) {
+    (void)old_dirfd;
+    (void)old_path;
+    (void)new_dirfd;
+    (void)new_path;
+    (void)flags;
+    errno = ENOSYS;
+    return -1;
+}
+
+int taut_win_mkdirat(int dirfd, const char *path, int mode) {
+    (void)mode;
+    if (dirfd != -100 || !path || !path[0]) {
+        errno = (dirfd != -100) ? ENOSYS : ENOENT;
+        return -1;
+    }
+    return _mkdir(path);
+}
+
+int taut_win_symlinkat(const char *target, int dirfd, const char *linkpath) {
+    (void)target;
+    (void)dirfd;
+    (void)linkpath;
+    errno = ENOSYS;
+    return -1;
+}
+
+int64_t taut_win_readlinkat(int dirfd, const char *path, void *buf, int64_t bufsiz) {
+    (void)dirfd;
+    (void)path;
+    (void)buf;
+    (void)bufsiz;
+    errno = ENOSYS;
+    return -1;
+}
+
+int taut_win_renameat(int old_dirfd, const char *old_path, int new_dirfd, const char *new_path) {
+    if (old_dirfd != -100 || new_dirfd != -100 || !old_path || !new_path) {
+        errno = (old_dirfd != -100 || new_dirfd != -100) ? ENOSYS : EINVAL;
+        return -1;
+    }
+    if (MoveFileExA(old_path, new_path, MOVEFILE_REPLACE_EXISTING)) {
+        return 0;
+    }
+    errno = ENOENT;
+    return -1;
+}
+
+int taut_win_unlinkat(int dirfd, const char *path, int flags) {
+    if (dirfd != -100 || !path || !path[0]) {
+        errno = (dirfd != -100) ? ENOSYS : ENOENT;
+        return -1;
+    }
+    if ((flags & 2) != 0) {
+        return _rmdir(path);
+    }
+    return _unlink(path);
+}
+
+int taut_win_ftruncate(int fd, int64_t size) {
+    if (fd < 0 || size < 0) {
+        errno = (fd < 0) ? EBADF : EINVAL;
+        return -1;
+    }
+    return (_chsize_s(fd, size) == 0) ? 0 : -1;
+}
+
+int taut_win_dup(int fd) {
+    if (fd < 0) {
+        errno = EBADF;
+        return -1;
+    }
+    return _dup(fd);
+}
+
+void *taut_win_fdopendir(int fd) {
+    (void)fd;
+    errno = ENOSYS;
+    return NULL;
+}
+
+void taut_win_rewinddir(void *d) {
+    (void)d;
 }
 
 #endif /* _WIN32 */

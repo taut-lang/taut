@@ -219,6 +219,9 @@ impl AstLowerer {
             b.push("extern \"C\" { fn __mir_os_spawn_capture(prog Text, args List[Text], inout out_s Text, inout err_s Text) int }\n")
         }
         if needs.time || needs.sync { b.push("extern \"C\" { fn __mir_os_now_ns() int }\n") }
+        if needs.fs || needs.sync {
+            b.push("extern \"C\" { fn __mir_os_cell_rmw(cell List[int], idx int, op int, expected int, val int) int }\n")
+        }
         if needs.io { b.push(std_shim_io_src()) }
         if needs.args { b.push(std_shim_args_src()) }
         if needs.env { b.push(std_shim_env_src()) }
@@ -263,6 +266,7 @@ impl AstLowerer {
             Ok(shim) => {
                 let saved_arena = self.arena
                 let saved_hir = self.has_hir
+                let prev_distincts = self.module.distincts.len()
                 self.arena = shim.arena
                 self.has_hir = false
                 match self.register_decls(shim.program.decls) {
@@ -272,6 +276,15 @@ impl AstLowerer {
                         return Err(e)
                     }
                     Ok(_) => {}
+                }
+                // Clear shim-arena `where_expr_raw` IDs before restoring user `self.arena` so `T.try_from`
+                // uses constant range bounds `[lo, hi]` and never indexes into the wrong AST arena.
+                var di = prev_distincts
+                while di < self.module.distincts.len()
+                    invariant di >= 0
+                {
+                    self.module.distincts[di].where_expr_raw = 0
+                    di = mir_inc(di)
                 }
                 self.arena = saved_arena
                 self.has_hir = saved_hir
@@ -632,7 +645,9 @@ pure fn builtin_text_helpers_src() Text
     b.finish()
 }
 
-pure fn std_shim_fs_src() Text {
+pure fn std_shim_fs_src() Text
+    ensures result.len() >= 0
+{
     let b = text.TextBuilder.new()
     b.push(
         "extern \"C\" {\n"
@@ -645,12 +660,11 @@ pure fn std_shim_fs_src() Text {
             ++ "    fn __mir_os_write_file_text(path Text, content Text) bool\n"
             ++ "    fn __mir_os_write_file_bytes(path Text, data Bytes) bool\n"
             ++ "    fn __mir_os_read_dir(path Text) List[Text]\n"
-            ++ "    fn __mir_os_open_fd(path Text, flags int, mode int) int\n"
             ++ "    fn __mir_os_close_fd(fd int) int\n"
             ++ "    fn __mir_os_write_fd_bytes(fd int, data Bytes) int\n"
-            ++ "    fn __mir_os_lstat_mode(path Text) int\n"
             ++ "    fn __mir_os_lstat_mtime_ns(path Text) int\n"
             ++ "    fn __mir_os_utimensat(dir_fd int, path Text, atime_ns int, mtime_ns int, flags int) int\n"
+            ++ std_shim_fs_posix_externs_src()
     )
     b.push(
         "}\n"
@@ -672,15 +686,6 @@ pure fn std_shim_fs_src() Text {
             ++ "    pub fn is_file(path Text) bool { __mir_os_is_file(path) }\n"
             ++ "    pub fn remove_file(path Text) bool { __mir_os_unlink(path) }\n"
             ++ "    pub fn read_dir(path Text) List[Text] { __mir_os_read_dir(path) }\n"
-            ++ "    pub fn read_fd(fd int, max_len int) Result[Bytes, FsError] {\n"
-            ++ "        Ok(__mir_os_read_fd(fd, max_len).to_bytes())\n"
-    )
-    b.push(
-        "    }\n"
-            ++ "    pub fn write_fd(fd int, data Bytes) Result[int, PosixError] {\n"
-            ++ "        let n = __mir_os_write_fd_bytes(fd, data)\n"
-            ++ "        if n < 0 { Err(PosixError { errno = 5, kind = 1 }) } else { Ok(n) }\n"
-            ++ "    }\n"
             ++ "    pub fn mkdir_all(path Text) bool {\n"
             ++ "        if path.is_empty() { return false }\n"
             ++ "        if __mir_os_is_dir(path) { return true }\n"
@@ -727,20 +732,9 @@ pure fn std_shim_fs_src() Text {
         "        }\n"
             ++ "        Ok(data.len())\n"
             ++ "    }\n"
-            ++ "    pub fn mkdirat(dirfd int, path Text, mode int) Result[int, FsError] {\n"
-            ++ "        if __mir_os_mkdir(path) { Ok(0) } else { Err(FsError.IoFailure(\"mkdirat failed: \" ++ path)) }\n"
-            ++ "    }\n"
-            ++ "    pub fn remove_dir_all(path Text) bool {\n"
-            ++ "        if path.is_empty() || path == \"/\" { return false }\n"
-            ++ "        var out_s = \"\"\n"
-            ++ "        var err_s = \"\"\n"
-    )
-    b.push(
-        "        __mir_os_spawn_capture(\"rm\", [\"-rf\", path], out_s, err_s) == 0\n    }\n"
-            ++ "    pub fn readlink(path Text) Result[Text, FsError] {\n        var out_s = \"\"\n        var err_s = \"\"\n        if __mir_os_spawn_capture(\"readlink\", [path], out_s, err_s) == 0 { Ok(out_s) } else { Err(FsError.IoFailure(\"not a symlink\")) }\n    }\n"
-            ++ "    pub fn symlink(target Text, linkpath Text) Result[int, PosixError] {\n        var out_s = \"\"\n        var err_s = \"\"\n        if __mir_os_spawn_capture(\"ln\", [\"-s\", target, linkpath], out_s, err_s) == 0 { Ok(0) } else { Err(PosixError { errno = 5, kind = 1 }) }\n    }\n"
             ++ std_shim_fs_posix_methods_src() ++ "}\n"
-            ++ "pub const AT_FDCWD int = -100\npub record OsFs { dummy int }\nimpl OsFs {\n"
+            ++ "pub record OsFs { dummy int }\nimpl OsFs {\n"
+            ++ "    pub pure fn new() OsFs { OsFs { dummy = 0 } }\n"
             ++ "    pub fn read(path Text) Result[Text, FsError] { fs.read(path) }\n    pub fn read_bytes(path Text) Result[Bytes, FsError] { fs.read_bytes(path) }\n"
             ++ "    pub fn write(path Text, content Text) Result[int, FsError] { fs.write(path, content) }\n    pub fn write_bytes(path Text, data Bytes) Result[int, FsError] { fs.write_bytes(path, data) }\n"
             ++ "    pub fn is_file(path Text) bool { fs.is_file(path) }\n    pub fn is_dir(path Text) bool { fs.is_dir(path) }\n}\n"
