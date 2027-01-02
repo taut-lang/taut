@@ -709,9 +709,7 @@ impl KbcEmitter {
                 }
                 fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, m.strings.len() + bidx, 0, 0, MK_RAW)
             } else {
-                let raw_p = fb.emit(K_OP_SYM_ADDR, K_FLAG_NONE, K_TY_PTR, ins.imm_int, 0, 0, MK_RAW)
-                let c16 = fb.const_int(K_TY_I64, 16)
-                fb.emit(K_OP_PTR_ADD, K_FLAG_NONE, K_TY_PTR, 0, raw_p, c16, MK_A0_A1_VID)
+                mir_txt_emit_rodata_str_ptr(fb, ins.imm_int)
             }
             MirOpKind.OpConstUnit => fb.const_int(K_TY_I64, 0)
             MirOpKind.OpCopy => if ins.ty.is_float() || a0_ty == K_TY_F32 || a0_ty == K_TY_F64 {
