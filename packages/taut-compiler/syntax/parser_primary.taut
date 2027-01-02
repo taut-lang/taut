@@ -307,6 +307,12 @@ impl Parser {
         ensures self.tokens.len() == old(self.tokens.len())
     {
         let sp = tok.span
+        if tok.text == "region" {
+            let rf = self.detect_region_block_form()
+            if rf.is_region() {
+                return self.parse_region_expr(sp, rf)
+            }
+        }
         if tok.text == "wrapping" && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
             discard self.bump()
             self.skip_newlines()
@@ -387,18 +393,19 @@ impl Parser {
                     pb.push("\n")
                 }
                 first_p = false
-                let has_inout = self.eat(TokKind.KwInout)
+                let (pmode, is_leg_io) = self.parse_lambda_param_mode()?
                 let ptok = self.expect_ident()?
                 param_names.push(ptok.text)
-                if has_inout {
-                    pb.push("inout")
+                let pkw = pmode.keyword_text(is_leg_io)
+                if !pkw.is_empty() {
+                    pb.push(pkw)
                 }
                 var parsed_pty = TypeId.none()
                 if !self.at(TokKind.Comma) && !self.at(TokKind.Pipe) && !self.at(TokKind.Newline) {
                     discard self.eat(TokKind.Colon)
                     let pty = self.parse_type_expr()?
                     parsed_pty = pty
-                    if has_inout {
+                    if !pkw.is_empty() {
                         pb.push(" ")
                     }
                     SyntaxFmt.fmt_type(self.arena, pty, pb, 0)

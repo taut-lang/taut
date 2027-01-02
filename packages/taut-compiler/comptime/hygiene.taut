@@ -555,7 +555,17 @@ impl Hygienizer {
             }
             ExBlock | ExUnsafe | ExWrapping => {
                 self.hygienize_expr(arena, e.lhs, ct_step_inc(depth))
-                self.hygienize_stmts(arena, e.stmts, ct_step_inc(depth))
+                if e.is_region_block() && !e.raw_body.is_empty() {
+                    let saved_len = self.renames.len()
+                    e.raw_body = self.rename_binder(e.raw_body)
+                    if idx < arena.exprs.len() {
+                        arena.exprs[idx] = e
+                    }
+                    self.hygienize_stmts(arena, e.stmts, ct_step_inc(depth))
+                    self.restore_renames(saved_len)
+                } else {
+                    self.hygienize_stmts(arena, e.stmts, ct_step_inc(depth))
+                }
             }
             ExComptime => {
                 // For `comptime for`/`if`/`match` splices inside macro quotes:

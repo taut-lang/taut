@@ -406,6 +406,8 @@ impl ComptimeEvaluator {
                         doc = p.doc
                         comptime_expr = syntax.ExprId.none()
                         span = p.span
+                        mode = p.mode
+                        is_legacy_inout = p.is_legacy_inout
                 })
             }
             i = ct_step_inc(i)
@@ -978,16 +980,7 @@ impl ComptimeEvaluator {
                 }
                 Ok(eid)
             }
-            ExBlock | ExUnsafe | ExWrapping => {
-                let nstmts = self.instantiate_stmts(e.stmts, env, ct_step_inc(depth))?
-                let idx = eid.raw() - 1
-                if idx >= 0 && idx < self.ctx.arena.exprs.len() {
-                    var ne = self.ctx.arena.exprs[idx]
-                    ne.stmts = nstmts
-                    self.ctx.arena.exprs[idx] = ne
-                }
-                Ok(eid)
-            }
+            ExBlock | ExUnsafe | ExWrapping => self.instantiate_block_like_expr(eid, e, env, depth)
             ExCast => {
                 let nlhs = self.instantiate_expr(e.lhs, env, ct_step_inc(depth))?
                 let nty = self.instantiate_type(e.ty, env, ct_step_inc(depth))?

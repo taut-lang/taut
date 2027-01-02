@@ -89,6 +89,8 @@ impl AstCloner {
         nt.args = new_args
         nt.generic_args = new_gargs
         nt.param_inout = t.param_inout
+        nt.param_modes = t.param_modes
+        nt.param_legacy_inout = t.param_legacy_inout
         nt.ret_ty = new_ret
         nt.arr_len = new_len
         nt.effects = t.effects
@@ -254,11 +256,14 @@ impl AstCloner {
         ne.pat = npat
         ne.args = nargs
         ne.arg_names = e.arg_names
+        ne.arg_modes = e.arg_modes
+        ne.arg_legacy_inout = e.arg_legacy_inout
         ne.param_types = nptys
         ne.type_args = ntargs
         ne.generic_args = ngargs
         ne.stmts = nstmts
         ne.arms = narms
+        ne.region_form = e.region_form
         ne.flag = e.flag
         dst.alloc_expr(ne)
     }
@@ -307,6 +312,7 @@ impl AstCloner {
         let ndec = self.clone_expr_m(src, dst, s.decreases, ct_step_inc(depth))
         let ndid = self.clone_decl_m(src, dst, s.decl_id, ct_step_inc(depth))
         var ns = syntax.StmtNode.make(dst.alloc_node_id(), s.kind, s.name, s.span)
+        ns.binding_mode = s.binding_mode
         ns.assign_op = s.assign_op
         ns.ty = nty
         ns.pat = npat
@@ -340,6 +346,8 @@ impl AstCloner {
             doc = p.doc
             comptime_expr = self.clone_expr_m(src, dst, p.comptime_expr, ct_step_inc(depth))
             span = p.span
+            mode = p.mode
+            is_legacy_inout = p.is_legacy_inout
         }
     }
 

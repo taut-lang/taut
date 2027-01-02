@@ -248,9 +248,7 @@ impl ExpandFmt {
                     if i > 0 {
                         b.push(", ")
                     }
-                    if i < len(t.param_inout) && t.param_inout[i] {
-                        b.push("inout ")
-                    }
+                    ExpandFmt.fmt_param_mode(t.effective_param_mode(i), t.is_param_legacy_inout(i), b)
                     ExpandFmt.fmt_type(arena, t.args[i], b, ct_step_inc(depth))
                     i = ct_step_inc(i)
                 }
@@ -371,5 +369,91 @@ impl ExpandFmt {
                 ExpandFmt.fmt_expr(arena, p.bound_lo, b, 0, ct_step_inc(depth))
             }
         }
+    }
+
+    pure fn fmt_param_mode(mode syntax.ParamMode, is_legacy_inout bool, b text.TextBuilder) {
+        let kw = mode.keyword_text(is_legacy_inout)
+        if !kw.is_empty() {
+            b.push(kw)
+            b.push(" ")
+        }
+    }
+
+    pure fn fmt_call_arg_mode(e syntax.ExprNode, idx int, b text.TextBuilder) {
+        ExpandFmt.fmt_param_mode(e.call_arg_mode(idx), e.call_arg_is_legacy_inout(idx), b)
+    }
+
+    pure fn fmt_lambda_param_mode_prefix(spec Text, b text.TextBuilder) Text {
+        if spec == "inout" {
+            b.push("inout ")
+            return ""
+        }
+        if spec.starts_with("inout ") {
+            b.push("inout ")
+            return spec[6..spec.len()].trim()
+        }
+        if spec == "ref" {
+            b.push("ref ")
+            return ""
+        }
+        if spec.starts_with("ref ") {
+            b.push("ref ")
+            return spec[4..spec.len()].trim()
+        }
+        if spec == "own" {
+            b.push("own ")
+            return ""
+        }
+        if spec.starts_with("own ") {
+            b.push("own ")
+            return spec[4..spec.len()].trim()
+        }
+        spec
+    }
+
+    pure fn fmt_region_block_head(
+        arena syntax.AstArena,
+        e syntax.ExprNode,
+        b text.TextBuilder,
+        indent int,
+        depth int
+    ) {
+        b.push("region")
+        match e.region_form {
+            syntax.RegionForm.RfNone | syntax.RegionForm.RfAnonymous => {}
+            syntax.RegionForm.RfNamed => {
+                b.push(" ")
+                b.push(e.raw_body)
+            }
+            syntax.RegionForm.RfCallAlloc => {
+                if !e.raw_body.is_empty() {
+                    b.push(" ")
+                    b.push(e.raw_body)
+                }
+                b.push("(")
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+                b.push(")")
+            }
+            syntax.RegionForm.RfAssignAlloc => {
+                b.push(" ")
+                b.push(e.raw_body)
+                b.push(" = ")
+                ExpandFmt.fmt_expr(arena, e.lhs, b, indent, ct_step_inc(depth))
+            }
+        }
+    }
+
+    pure fn fmt_region_block(
+        arena syntax.AstArena,
+        e syntax.ExprNode,
+        b text.TextBuilder,
+        indent int,
+        depth int
+    ) {
+        ExpandFmt.fmt_region_block_head(arena, e, b, indent, depth)
+        b.push(" {\n")
+        ExpandFmt.fmt_stmts(arena, e.stmts, b, ct_step_inc(indent), ct_step_inc(depth))
+        ExpandFmt.push_indent(b, indent)
+        b.push("}")
     }
 }

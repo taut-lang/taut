@@ -372,7 +372,7 @@ impl Parser {
         if tok.text == "loop" && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
             return Err(SyntaxError.new("E0018", "retired `loop { ... }` syntax; use `while true { ... }` instead", tok.span))
         }
-        Ok(None)
+        self.try_parse_v1_stmt_contextual(tok)
     }
 
     pure fn parse_labeled_loop_stmt(inout self, start_sp Span) Result[StmtId, SyntaxError]

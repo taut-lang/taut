@@ -190,7 +190,14 @@ impl Parser {
                 return Err(SyntaxError.new("E0019", "duplicate variadic parameter", start_sp))
             }
             discard self.eat(TokKind.KwComptime)
-            let is_inout = self.eat(TokKind.KwInout)
+            let (pmode, is_leg_io) = match self.parse_param_mode_modifier() {
+                Ok(p) => p
+                Err(e) => {
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(e)
+                }
+            }
+            let is_inout = pmode.is_ref()
             discard self.eat_ident("ghost")
             let name_tok = match self.expect_name_or_unquote(false) {
                 Ok(t) => t
@@ -258,6 +265,8 @@ impl Parser {
                     doc = full_pdoc
                     comptime_expr = ExprId.none()
                     span = start_sp.merge(end_sp)
+                    mode = pmode
+                    is_legacy_inout = is_leg_io
             })
             if is_variadic {
                 saw_variadic = true
@@ -311,7 +320,8 @@ impl Parser {
                 break
             }
             let psp = self.peek().span
-            let is_io = self.eat(TokKind.KwInout)
+            let (pmode, is_leg_io) = self.parse_param_mode_modifier()?
+            let is_io = pmode.is_ref()
             let nm = self.expect_name_or_unquote(false)?
             let ty = self.parse_type_expr()?
             var has_def = false
@@ -336,6 +346,8 @@ impl Parser {
                     doc = pdoc
                     comptime_expr = ExprId.none()
                     span = psp.merge(nm.span)
+                    mode = pmode
+                    is_legacy_inout = is_leg_io
             })
             discard self.eat(TokKind.Comma)
             discard self.eat(TokKind.Semi)

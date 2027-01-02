@@ -54,15 +54,25 @@ impl Parser {
             self.skip_newlines()
             var param_tys List[TypeId] = []
             var param_inout List[bool] = []
+            var param_modes List[ParamMode] = []
+            var param_legacy_inout List[bool] = []
             while !self.at(TokKind.RParen) && !self.at_eof()
                 invariant self.tokens.len() == old(self.tokens.len())
             {
-                // Record optional `inout` modifier in fn type parameters
-                let is_io = self.eat(TokKind.KwInout)
+                // Record optional `inout` / `ref` / `own` modifier in fn type parameters
+                let (pmode, is_leg_io) = match self.parse_fn_type_param_mode() {
+                    Ok(p) => p
+                    Err(e) => {
+                        self.paren_depth = step_dec(self.paren_depth)
+                        return Err(e)
+                    }
+                }
                 match self.parse_type_expr() {
                     Ok(tid) => {
                         param_tys.push(tid)
-                        param_inout.push(is_io)
+                        param_inout.push(pmode.is_ref())
+                        param_modes.push(pmode)
+                        param_legacy_inout.push(is_leg_io)
                     }
                     Err(e) => {
                         self.paren_depth = step_dec(self.paren_depth)
@@ -105,6 +115,8 @@ impl Parser {
             var node = TypeNode.make(nid, TypeKind.TyFn, "fn", tok.span.merge(end_sp))
             node.args = param_tys
             node.param_inout = param_inout
+            node.param_modes = param_modes
+            node.param_legacy_inout = param_legacy_inout
             node.ret_ty = ret_ty
             node.effects = effects
             return Ok(self.arena.alloc_type(node))

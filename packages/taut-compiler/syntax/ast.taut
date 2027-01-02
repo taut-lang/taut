@@ -693,23 +693,109 @@ pub record ParsedTypeParams {
     pub generic_params     List[GenericParamNode]
 }
 
+/// Parameter & call-site passing mode (`D-91` / Taut 1.0 orthogonal 4-word ownership):
+///   - `PmDefault` (0): borrowed read-only (`x T`, default)
+///   - `PmRef`     (1): exclusive mutable borrow (`ref x T`, or legacy `inout x T` during bootstrap bridge)
+///   - `PmOwn`     (2): explicit move / ownership transfer (`own x T`)
+@ffi.repr(u8)
+@derive(Eq, EnumName)
+pub enum ParamMode {
+    PmDefault = 0
+    PmRef     = 1
+    PmOwn     = 2
+}
+
+/// Local binding mode (`D-91` / Taut 1.0): `let` (read-only), `var` (owned mutable),
+/// `ref` (in-place exclusive mutable borrow / projection).
+@ffi.repr(u8)
+@derive(Eq, EnumName)
+pub enum BindingMode {
+    BmLet = 0
+    BmVar = 1
+    BmRef = 2
+}
+
+/// Lexical `region` block syntactic form (`D-91` / Taut 1.0 scoped memory regions).
+/// Carried on `ExprNode` (`ExprKind.ExBlock`) so downstream `verify/` and `mir/` compile cleanly
+/// with zero exhaustiveness breaks during Stage A1 bootstrap bridge.
+@ffi.repr(u8)
+@derive(Eq, EnumName)
+pub enum RegionForm {
+    RfNone        = 0
+    RfAnonymous   = 1
+    RfNamed       = 2
+    RfCallAlloc   = 3
+    RfAssignAlloc = 4
+}
+
 pub record ParsedCallArgs {
-    pub args      List[ExprId]
-    pub arg_names List[Text]
+    pub args             List[ExprId]
+    pub arg_names        List[Text]
+    pub arg_modes        List[ParamMode]
+    pub arg_legacy_inout List[bool]
 }
 
 pub record ParamNode {
-    pub name          Text
-    pub ty            TypeId
-    pub is_inout      bool
-    pub is_var        bool
-    pub named_only    bool
-    pub has_def       bool
-    pub def_expr      ExprId
-    pub where_expr    ExprId
-    pub doc           Text
-    pub comptime_expr ExprId
-    pub span          Span
+    pub name            Text
+    pub ty              TypeId
+    pub is_inout        bool
+    pub is_var          bool
+    pub named_only      bool
+    pub has_def         bool
+    pub def_expr        ExprId
+    pub where_expr      ExprId
+    pub doc             Text
+    pub comptime_expr   ExprId
+    pub span            Span
+    pub mode            ParamMode = ParamMode.PmDefault
+    pub is_legacy_inout bool = false
+}
+
+impl ParamNode {
+    pub pure fn effective_mode(self) ParamMode
+        ensures result.tag() <= 2u8
+    {
+        match self.mode {
+            ParamMode.PmRef => ParamMode.PmRef
+            ParamMode.PmOwn => ParamMode.PmOwn
+            ParamMode.PmDefault => if self.is_inout { ParamMode.PmRef } else { ParamMode.PmDefault }
+        }
+    }
+
+    pub pure fn is_ref(self) bool {
+        match self.mode {
+            ParamMode.PmRef => true
+            ParamMode.PmOwn => false
+            ParamMode.PmDefault => self.is_inout
+        }
+    }
+
+    pub pure fn is_own(self) bool {
+        match self.mode {
+            ParamMode.PmOwn => true
+            ParamMode.PmRef | ParamMode.PmDefault => false
+        }
+    }
+
+    pub pure fn is_borrowed(self) bool
+        ensures self.is_inout => !result
+    {
+        if self.is_inout {
+            false
+        } else {
+            match self.mode {
+                ParamMode.PmDefault => true
+                ParamMode.PmRef | ParamMode.PmOwn => false
+            }
+        }
+    }
+
+    pub pure fn is_legacy_inout_mode(self) bool {
+        match self.mode {
+            ParamMode.PmDefault => self.is_inout
+            ParamMode.PmRef | ParamMode.PmOwn => self.is_legacy_inout
+        }
+    }
 }
 
 pub record FieldNode {
@@ -748,16 +834,18 @@ pub record MatchArmNode {
 }
 
 pub record TypeNode {
-    pub id           NodeId
-    pub kind         TypeKind
-    pub name         Text
-    pub args         List[TypeId]
-    pub generic_args List[GenericArgNode]
-    pub param_inout  List[bool]
-    pub ret_ty       TypeId
-    pub arr_len      ExprId
-    pub effects      List[Text]
-    pub span         Span
+    pub id                 NodeId
+    pub kind               TypeKind
+    pub name               Text
+    pub args               List[TypeId]
+    pub generic_args       List[GenericArgNode]
+    pub param_inout        List[bool]
+    pub param_modes        List[ParamMode] = []
+    pub param_legacy_inout List[bool] = []
+    pub ret_ty             TypeId
+    pub arr_len            ExprId
+    pub effects            List[Text]
+    pub span               Span
 }
 
 pub record PatNode {
@@ -772,44 +860,48 @@ pub record PatNode {
 }
 
 pub record ExprNode {
-    pub id        NodeId
-    pub kind      ExprKind
-    pub text      Text
-    pub raw_body  Text
-    pub bin_op    BinOpKind
-    pub un_op     UnOpKind
-    pub lhs       ExprId
-    pub rhs       ExprId
-    pub cond      ExprId
-    pub ty        TypeId
-    pub pat       PatId
-    pub args         List[ExprId]
-    pub arg_names    List[Text]
-    pub param_types  List[TypeId]
-    pub type_args    List[TypeId]
-    pub generic_args List[GenericArgNode]
-    pub stmts        List[StmtId]
-    pub arms      List[MatchArmNode]
-    pub flag      bool
-    pub span      Span
+    pub id               NodeId
+    pub kind             ExprKind
+    pub text             Text
+    pub raw_body         Text
+    pub bin_op           BinOpKind
+    pub un_op            UnOpKind
+    pub lhs              ExprId
+    pub rhs              ExprId
+    pub cond             ExprId
+    pub ty               TypeId
+    pub pat              PatId
+    pub args             List[ExprId]
+    pub arg_names        List[Text]
+    pub arg_modes        List[ParamMode]
+    pub arg_legacy_inout List[bool]
+    pub param_types      List[TypeId]
+    pub type_args        List[TypeId]
+    pub generic_args     List[GenericArgNode]
+    pub stmts            List[StmtId]
+    pub arms             List[MatchArmNode]
+    pub region_form      RegionForm
+    pub flag             bool
+    pub span             Span
 }
 
 pub record StmtNode {
-    pub id         NodeId
-    pub kind       StmtKind
-    pub name       Text
-    pub assign_op  AssignOpKind
-    pub ty         TypeId
-    pub pat        PatId
-    pub lhs        ExprId
-    pub expr       ExprId
-    pub body       List[StmtId]
-    pub else_body  List[StmtId]
-    pub invariants List[ExprId]
-    pub decreases  ExprId
-    pub decl_id    DeclId
-    pub label      Text
-    pub span       Span
+    pub id           NodeId
+    pub kind         StmtKind
+    pub name         Text
+    pub binding_mode BindingMode
+    pub assign_op    AssignOpKind
+    pub ty           TypeId
+    pub pat          PatId
+    pub lhs          ExprId
+    pub expr         ExprId
+    pub body         List[StmtId]
+    pub else_body    List[StmtId]
+    pub invariants   List[ExprId]
+    pub decreases    ExprId
+    pub decl_id      DeclId
+    pub label        Text
+    pub span         Span
 }
 
 pub record DeclNode {
@@ -960,23 +1052,56 @@ impl ExprNode {
             pat = PatId.none()
             args = []
             arg_names = []
+            arg_modes = []
+            arg_legacy_inout = []
             param_types = []
             type_args = []
             generic_args = []
             stmts = []
             arms = []
+            region_form = RegionForm.RfNone
             flag = false
             span = span
+        }
+    }
+
+    pub pure fn is_region_block(self) bool {
+        self.kind.tag() == ExprKind.ExBlock.tag() && self.region_form.is_region()
+    }
+
+    pub pure fn region_name(self) Text {
+        if self.is_region_block() { self.raw_body } else { "" }
+    }
+
+    pub pure fn region_alloc_expr(self) ExprId {
+        if self.is_region_block() { self.lhs } else { ExprId.none() }
+    }
+
+    pub pure fn call_arg_mode(self, idx int) ParamMode {
+        if idx >= 0 && idx < self.arg_modes.len() {
+            self.arg_modes[idx]
+        } else {
+            ParamMode.PmDefault
+        }
+    }
+
+    pub pure fn call_arg_is_legacy_inout(self, idx int) bool {
+        if idx >= 0 && idx < self.arg_legacy_inout.len() {
+            self.arg_legacy_inout[idx]
+        } else {
+            false
         }
     }
 }
 
 impl StmtNode {
     pub pure fn make(id NodeId, kind StmtKind, name Text, span Span) StmtNode {
+        let bm = if kind.tag() == StmtKind.StVar.tag() { BindingMode.BmVar } else { BindingMode.BmLet }
         StmtNode {
             id = id
             kind = kind
             name = name
+            binding_mode = bm
             assign_op = AssignOpKind.AssignEq
             ty = TypeId.none()
             pat = PatId.none()
@@ -991,6 +1116,26 @@ impl StmtNode {
             span = span
         }
     }
+
+    pub pure fn effective_binding_mode(self) BindingMode
+        ensures self.binding_mode.tag() == BindingMode.BmRef.tag() => result.tag() == BindingMode.BmRef.tag()
+        ensures self.binding_mode.tag() != BindingMode.BmRef.tag() && self.kind.tag() == StmtKind.StVar.tag() => result.tag() == BindingMode.BmVar.tag()
+        ensures self.binding_mode.tag() != BindingMode.BmRef.tag() && self.kind.tag() != StmtKind.StVar.tag() => result.tag() == BindingMode.BmLet.tag()
+    {
+        if self.binding_mode.tag() == BindingMode.BmRef.tag() {
+            BindingMode.BmRef
+        } else if self.kind.tag() == StmtKind.StVar.tag() {
+            BindingMode.BmVar
+        } else {
+            BindingMode.BmLet
+        }
+    }
+
+    pub pure fn is_ref_binding(self) bool
+        ensures result == (self.binding_mode.tag() == BindingMode.BmRef.tag())
+    {
+        self.binding_mode.tag() == BindingMode.BmRef.tag()
+    }
 }
 
 impl TypeNode {
@@ -1002,10 +1147,36 @@ impl TypeNode {
             args = []
             generic_args = []
             param_inout = []
+            param_modes = []
+            param_legacy_inout = []
             ret_ty = TypeId.none()
             arr_len = ExprId.none()
             effects = []
             span = span
+        }
+    }
+
+    pub pure fn effective_param_mode(self, idx int) ParamMode
+        ensures idx < 0 => result.tag() == ParamMode.PmDefault.tag()
+    {
+        if idx >= 0 && idx < self.param_modes.len() {
+            self.param_modes[idx]
+        } else if idx >= 0 && idx < self.param_inout.len() && self.param_inout[idx] {
+            ParamMode.PmRef
+        } else {
+            ParamMode.PmDefault
+        }
+    }
+
+    pub pure fn is_param_legacy_inout(self, idx int) bool {
+        if idx >= 0 && idx < self.param_legacy_inout.len() {
+            self.param_legacy_inout[idx]
+        } else if idx >= 0 && idx < self.param_modes.len() {
+            false
+        } else if idx >= 0 && idx < self.param_inout.len() {
+            self.param_inout[idx]
+        } else {
+            false
         }
     }
 }
