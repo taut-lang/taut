@@ -8,13 +8,13 @@
 | Metric | Result | Gate |
 |---|---:|---|
 | **Total Tasks (`SAFE` / `UNSAFE`)** | **150** (103 SAFE / 47 UNSAFE) | 100% evaluated |
-| **SV-COMP Score** | **121 / 253** (47.8%) | Zero regression |
+| **SV-COMP Score** | **123 / 253** (48.6%) | Zero regression |
 | **`Wrong True` (Soundness Escapes, -32 each)** | **0** | **MUST == 0** |
 | **`Wrong False` (Unexpected Rejections, -16 each)** | **0** | **MUST == 0** |
-| **`Correct True` / `Correct False` / `Unknown` / `Tracked Gap`** | **38** / **45** / **65** / **2** | Transparent Stage-3 coverage |
-| **`L0Fast` Deterministic Offload Rate** | **100.0%** (471 L0 vs 0 L1-Z3) | Deterministic fast path |
-| **Sealed Receipt Audit (`tautc verify-receipt`)** | **38/38 PASS** (520 Farkas+BV certs) | 100% independent replay |
-| **Kova Native Execution Parity (`main()`, `live_objects=0`)** | **36/36 PASS** | 100% runtime oracle match |
+| **`Correct True` / `Correct False` / `Unknown` / `Tracked Gap`** | **39** / **45** / **64** / **2** | Transparent Stage-3 coverage |
+| **`L0Fast` Deterministic Offload Rate** | **100.0%** (497 L0 vs 0 L1-Z3) | Deterministic fast path |
+| **Sealed Receipt Audit (`tautc verify-receipt`)** | **39/39 PASS** (546 Farkas+BV certs) | 100% independent replay |
+| **Kova Native Execution Parity (`main()`, `live_objects=0`)** | **37/37 PASS** | 100% runtime oracle match |
 | **Median Proof-to-Code Annotation Ratio (`SAFE`)** | **0.48:1** (mean 0.47:1) | Low-overhead ergonomics |
 
 ### Tracked Stage-3 PureVerifier Gaps (Explicit, Never Hidden)
@@ -30,7 +30,7 @@
 | `svcomp` | 16 (8/8) | 17 / 24 | 0 | 100.0% | 0.64:1 |
 | `systems` | 10 (6/4) | 12 / 16 | 0 | 100.0% | 0.47:1 |
 | `advanced` | 18 (12/6) | 15 / 30 | 0 | 100.0% | 0.51:1 |
-| `standards` | 32 (21/11) | 23 / 53 | 0 | 100.0% | 0.44:1 |
+| `standards` | 32 (21/11) | 25 / 53 | 0 | 100.0% | 0.44:1 |
 | `verifythis_archive` | 38 (32/6) | 22 / 70 | 0 | 100.0% | 0.47:1 |
 | `svcomp_heap_wmm` | 20 (12/8) | 24 / 32 | 0 | 100.0% | 0.18:1 |
 
@@ -121,7 +121,7 @@
 | `std21` | `standards` | IEEE-754-2019 | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 0 | 0.50:1 | - | - |
 | `std22` | `standards` | IEEE-754-2019 | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 0 | 1.50:1 | - | - |
 | `std23` | `standards` | Financial-FIX | `SAFE` | `UNKNOWN` | +0 | 0 / 0 | 0.76:1 | - | - |
-| `std24` | `standards` | Crypto-CT | `SAFE` | `UNKNOWN` | +0 | 0 / 0 | 2.00:1 | - | - |
+| `std24` | `standards` | Crypto-CT | `SAFE` | `CORRECT_TRUE` | +2 | 26 / 0 | 2.00:1 | PASS | PASS |
 | `std25` | `standards` | Consensus-Raft | `SAFE` | `CORRECT_TRUE` | +2 | 12 / 0 | 0.01:1 | PASS | PASS |
 | `std26` | `standards` | Consensus-Raft | `UNSAFE` | `CORRECT_FALSE` | +1 | 5 / 0 | 0.01:1 | - | - |
 | `std27` | `standards` | Crypto-RFC8439 | `SAFE` | `UNKNOWN` | +0 | 0 / 0 | 0.20:1 | - | - |
