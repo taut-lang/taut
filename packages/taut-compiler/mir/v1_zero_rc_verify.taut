@@ -1,0 +1,451 @@
+// packages/taut-compiler/mir/v1_zero_rc_verify.taut
+// Fail-Closed Taut 1.0 0-RC Plan & Materialized MIR Soundness Verifier (`V1ZeroRcVerifier`).
+//
+// Audits BOTH pre-materialization `V1ZeroRcPlan` and post-materialization `MirModule`:
+//   - Zero `OpRcInc` instructions (`[V1_RC_INC_FORBIDDEN]`)
+//   - Zero `OpCowEnsureUnique` instructions (`[V1_COW_CHECK_FORBIDDEN]`)
+//   - Transitive borrow dominance `eff[parent] >= eff[child]` (`[V1_BORROW_UAF]`)
+//   - Zero double-drops (`[V1_DOUBLE_DROP]`), zero use-after-drop (`[V1_USE_AFTER_DROP]`)
+//   - Zero double-moves (`[V1_DOUBLE_MOVE]`), zero use-after-move (`[V1_USE_AFTER_MOVE]`),
+//     zero drop-after-move (`[V1_DROP_AFTER_MOVE]`)
+//   - Zero leaked owned SSA values or owned locals across ALL CFG exit edges
+//     (`[V1_LEAKED_OWNED_VALUE]`, `[V1_LEAKED_OWNED_LOCAL]`)
+// Strictly ZERO closed-enum `_ =>` wildcards (`H22`), zero nonlinear arithmetic, and 100% proof coverage.
+
+import std.text
+
+/// Strips ALL `OpCowEnsureUnique` instructions in `f`, replacing each with a direct
+/// `OpLocalLoad` / `OpFieldGet` / `OpListGet` / `OpCopy` and upgrading all mutating ops
+/// to `MirCowGuard.CgUnique`. Returns count of eliminated `OpCowEnsureUnique` checks.
+pure fn v1_strip_cow_checks_in_func(inout f MirFunc) int {
+    let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+    var def_op = List.filled(cap, MirOpKind.OpConstUnit)
+    var def_lid = List.filled(cap, -1)
+    var def_a0 = List.filled(cap, MirValId.none())
+    var def_a1 = List.filled(cap, MirValId.none())
+    var def_imm = List.filled(cap, 0)
+    var bi = 0
+    while bi < f.blocks.len() {
+        let blk = f.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            if ins.dst.is_some() {
+                let dr = ins.dst.raw()
+                if dr >= 0 && dr < cap {
+                    def_op[dr] = ins.op
+                    def_lid[dr] = ins.local_id.raw()
+                    def_a0[dr] = ins.a0
+                    def_a1[dr] = ins.a1
+                    def_imm[dr] = ins.imm_int
+                }
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+
+    var eliminated = 0
+    let n_blks = f.blocks.len()
+    bi = 0
+    while bi < n_blks && bi < f.blocks.len() {
+        var blk = f.blocks[bi]
+        let n_insts = blk.insts.len()
+        var ii = 0
+        while ii < n_insts && ii < blk.insts.len() {
+            var ins = blk.insts[ii]
+            if ins.op.tag() == MirOpKind.OpCowEnsureUnique.tag() {
+                eliminated = mir_inc(eliminated)
+                let sr = ins.a0.raw()
+                if ins.a0.is_some() && sr >= 0 && sr < cap {
+                    let sop = def_op[sr]
+                    if sop.tag() == MirOpKind.OpLocalAddr.tag() && def_lid[sr] >= 0 {
+                        var ld = MirInst.make(ins.dst, MirOpKind.OpLocalLoad, ins.ty)
+                        ld.local_id = MirLocalId.from(def_lid[sr])
+                        blk.insts[ii] = ld
+                    } else if sop.tag() == MirOpKind.OpFieldAddr.tag() {
+                        var fg = MirInst.make(ins.dst, MirOpKind.OpFieldGet, ins.ty)
+                        fg.a0 = def_a0[sr]
+                        fg.imm_int = def_imm[sr]
+                        blk.insts[ii] = fg
+                    } else if sop.tag() == MirOpKind.OpListElemAddr.tag() {
+                        var lg = MirInst.make(ins.dst, MirOpKind.OpListGet, ins.ty)
+                        lg.a0 = def_a0[sr]
+                        lg.a1 = def_a1[sr]
+                        blk.insts[ii] = lg
+                    } else {
+                        var cp = MirInst.make(ins.dst, MirOpKind.OpCopy, ins.ty)
+                        cp.a0 = ins.a0
+                        blk.insts[ii] = cp
+                    }
+                } else {
+                    var cp = MirInst.make(ins.dst, MirOpKind.OpCopy, ins.ty)
+                    cp.a0 = ins.a0
+                    blk.insts[ii] = cp
+                }
+            } else if ins.op.is_cow_mutating() {
+                ins.cow_guard = MirCowGuard.CgUnique
+                blk.insts[ii] = ins
+            }
+            ii = mir_inc(ii)
+        }
+        f.blocks[bi] = blk
+        bi = mir_inc(bi)
+    }
+    eliminated
+}
+
+pure fn v1_exit_pair_seen(blks List[int], lids List[int], br int, lr int) bool {
+    var i = 0
+    while i < blks.len() && i < lids.len() {
+        if blks[i] == br && lids[i] == lr {
+            return true
+        }
+        i = mir_inc(i)
+    }
+    false
+}
+
+pub record V1ZeroRcVerifier {
+    pub strict bool
+}
+
+impl V1ZeroRcVerifier {
+    pub pure fn new() V1ZeroRcVerifier {
+        V1ZeroRcVerifier { strict = true }
+    }
+
+    /// Fail-closed plan soundness verifier checking ALL Taut 1.0 0-RC invariants across all CFG edges.
+    pub pure fn verify_plan(f MirFunc, plan V1ZeroRcPlan) Result[bool, Text]
+        ensures match result {
+        Ok(_) => plan.rc_inc_count == 0 && plan.cow_check_count == 0
+        Err(_) => true
+    }
+    {
+        if !v1_zero_rc_no_rc_inc(plan.rc_inc_count) {
+            return Err("V1_ZERO_RC FAIL [V1_RC_INC_FORBIDDEN] in `" ++ f.name ++ "`: Taut 1.0 0-RC forbids OpRcInc")
+        }
+        if !v1_zero_rc_no_cow_check(plan.cow_check_count) {
+            return Err("V1_ZERO_RC FAIL [V1_COW_CHECK_FORBIDDEN] in `" ++ f.name ++ "`: Taut 1.0 0-RC forbids OpCowEnsureUnique")
+        }
+        var dmi = 0
+        while dmi < plan.direct_muts.len() {
+            if !plan.direct_muts[dmi].cow_eliminated {
+                return Err("V1_ZERO_RC FAIL [V1_COW_CHECK_FORBIDDEN] in `" ++ f.name ++ "`: mutable container still guarded by CoW")
+            }
+            dmi = mir_inc(dmi)
+        }
+
+        let n = plan.effective_last_use.len()
+        let cap = if n > 0 { n } else { 1 }
+
+        // 1. Transitive borrow lifetime dominance (`DEF-134`)
+        var ei = 0
+        while ei < plan.borrow_edges.len() {
+            let ed = plan.borrow_edges[ei]
+            let c_idx = ed.child.raw()
+            let p_idx = ed.parent.raw()
+            if c_idx >= 0 && c_idx < n && p_idx >= 0 && p_idx < n {
+                if !v1_zero_rc_owner_covers_borrow(plan.effective_last_use[p_idx], plan.effective_last_use[c_idx]) {
+                    return Err("V1_ZERO_RC FAIL [V1_BORROW_UAF] in `" ++ f.name ++ "`: owner dies before borrowed projection")
+                }
+            }
+            ei = mir_inc(ei)
+        }
+
+        // 2. Audit every move action (0 double-move, 0 use-after-move)
+        var move_cnt = List.filled(cap, 0)
+        var mi = 0
+        while mi < plan.moves.len() {
+            let mv = plan.moves[mi]
+            if !mv.is_local_move {
+                let sv = mv.src.raw()
+                if sv < 0 || sv >= n || sv >= move_cnt.len() {
+                    return Err("V1_ZERO_RC FAIL [V1_USE_AFTER_MOVE] in `" ++ f.name ++ "`: move source out of range")
+                }
+                if move_cnt[sv] > 0 {
+                    return Err("V1_ZERO_RC FAIL [V1_DOUBLE_MOVE] in `" ++ f.name ++ "`: value moved more than once")
+                }
+                if !v1_zero_rc_move_safe(mv.inst_pos, plan.effective_last_use[sv]) {
+                    return Err("V1_ZERO_RC FAIL [V1_USE_AFTER_MOVE] in `" ++ f.name ++ "`: value used after move")
+                }
+                move_cnt[sv] = mir_inc(move_cnt[sv])
+            }
+            mi = mir_inc(mi)
+        }
+
+        // 3. Audit every active drop action (0 double-drop, 0 drop-after-move, 0 use-after-drop, 0 non-owned drop)
+        var drop_cnt = List.filled(cap, 0)
+        let nb = f.blocks.len()
+        let nloc = f.locals.len()
+        var exit_drop_blks List[int] = []
+        var exit_drop_lids List[int] = []
+        var di = 0
+        while di < plan.drops.len() {
+            let da = plan.drops[di]
+            match da.kind {
+                V1DropSiteKind.DropTemp => {
+                    let vr = da.val.raw()
+                    if vr < 0 || vr >= n || vr >= drop_cnt.len() || vr >= move_cnt.len() {
+                        return Err("V1_ZERO_RC FAIL [V1_USE_AFTER_DROP] in `" ++ f.name ++ "`: drop value out of range")
+                    }
+                    if vr < plan.val_ownership.len() && !plan.val_ownership[vr].requires_disposition() {
+                        return Err("V1_ZERO_RC FAIL [V1_NON_OWNED_DROP] in `" ++ f.name ++ "`: attempting to drop non-owned/trivial value")
+                    }
+                    if drop_cnt[vr] > 0 {
+                        return Err("V1_ZERO_RC FAIL [V1_DOUBLE_DROP] in `" ++ f.name ++ "`: duplicate drop on owned value")
+                    }
+                    if move_cnt[vr] > 0 {
+                        return Err("V1_ZERO_RC FAIL [V1_DROP_AFTER_MOVE] in `" ++ f.name ++ "`: moved value is also dropped")
+                    }
+                    if !v1_zero_rc_drop_safe(da.inst_pos, plan.effective_last_use[vr]) {
+                        return Err("V1_ZERO_RC FAIL [V1_USE_AFTER_DROP] in `" ++ f.name ++ "`: premature drop before effective last use")
+                    }
+                    drop_cnt[vr] = mir_inc(drop_cnt[vr])
+                }
+                V1DropSiteKind.DropLocalExit => {
+                    let lr = da.local_id.raw()
+                    let br = da.block.raw()
+                    if lr < 0 || lr >= nloc || br < 0 || br >= nb {
+                        return Err("V1_ZERO_RC FAIL [V1_DOUBLE_DROP] in `" ++ f.name ++ "`: exit local drop out of range")
+                    }
+                    if f.locals[lr].is_inout || v1_local_is_borrowed_param(f, lr) {
+                        return Err("V1_ZERO_RC FAIL [V1_NON_OWNED_DROP] in `" ++ f.name ++ "`: callee drops borrowed parameter")
+                    }
+                    if v1_exit_pair_seen(exit_drop_blks, exit_drop_lids, br, lr) {
+                        return Err("V1_ZERO_RC FAIL [V1_DOUBLE_DROP] in `" ++ f.name ++ "`: duplicate exit drop on local")
+                    }
+                    exit_drop_blks.push(br)
+                    exit_drop_lids.push(lr)
+                }
+                V1DropSiteKind.DropLocalOverwrite => {
+                    let lr = da.local_id.raw()
+                    if lr < 0 || lr >= nloc {
+                        return Err("V1_ZERO_RC FAIL [V1_NON_OWNED_DROP] in `" ++ f.name ++ "`: overwrite drop local out of range")
+                    }
+                }
+                V1DropSiteKind.DropSkippedMoved | V1DropSiteKind.DropSkippedTrivial => {}
+            }
+            di = mir_inc(di)
+        }
+
+        // 4. Exact-once conservation across every `OwnedUnique` SSA value (0 leaks!)
+        var vi = 1
+        while vi < n && vi < plan.val_ownership.len() && vi < move_cnt.len() && vi < drop_cnt.len() {
+            if plan.val_ownership[vi].requires_disposition() && plan.effective_last_use[vi] >= 0 {
+                if !v1_zero_rc_exact_once_ownership(move_cnt[vi], drop_cnt[vi]) {
+                    return Err("V1_ZERO_RC FAIL [V1_LEAKED_OWNED_VALUE] in `" ++ f.name ++ "`: owned SSA value neither moved nor dropped exactly once")
+                }
+            }
+            vi = mir_inc(vi)
+        }
+
+        // 5. Complete CFG exit-edge conservation across all owned locals (0 leaks, 0 double-drops!)
+        let (_, reachable) = compute_cfg_dominators(f)
+        var esi = 0
+        while esi < plan.local_exit_states.len() {
+            let st = plan.local_exit_states[esi]
+            if !v1_zero_rc_local_exit_conserved(st.live_at_exit, st.moved_out, st.dropped_at_exit) {
+                if st.moved_out && st.dropped_at_exit {
+                    return Err("V1_ZERO_RC FAIL [V1_DROP_AFTER_MOVE] in `" ++ f.name ++ "`: local both moved out and dropped at exit")
+                }
+                return Err("V1_ZERO_RC FAIL [V1_LEAKED_OWNED_LOCAL] in `" ++ f.name ++ "`: owned local leaked on CFG exit edge")
+            }
+            let lr = st.local_id.raw()
+            let br = st.block.raw()
+            let found_drop = v1_exit_pair_seen(exit_drop_blks, exit_drop_lids, br, lr)
+            if st.moved_out && found_drop {
+                return Err("V1_ZERO_RC FAIL [V1_DROP_AFTER_MOVE] in `" ++ f.name ++ "`: moved-out local also has DropLocalExit")
+            }
+            if st.live_at_exit && !st.moved_out && !found_drop {
+                return Err("V1_ZERO_RC FAIL [V1_LEAKED_OWNED_LOCAL] in `" ++ f.name ++ "`: missing DropLocalExit for live owned local")
+            }
+            esi = mir_inc(esi)
+        }
+
+        // Verify every `(owned_local, reachable_return_block)` pair has an explicit exit state
+        var rbi = 0
+        while rbi < nb {
+            let is_reach = rbi < reachable.len() && reachable[rbi]
+            if is_reach && f.blocks[rbi].term.kind.tag() == MirTermKind.TermReturn.tag() {
+                var oli = 0
+                while oli < plan.owned_locals.len() {
+                    let lid = plan.owned_locals[oli].raw()
+                    var covered = false
+                    var k = 0
+                    while k < plan.local_exit_states.len() {
+                        let st = plan.local_exit_states[k]
+                        if st.block.raw() == rbi && st.local_id.raw() == lid {
+                            covered = true
+                            break
+                        }
+                        k = mir_inc(k)
+                    }
+                    if !covered {
+                        return Err("V1_ZERO_RC FAIL [V1_LEAKED_OWNED_LOCAL] in `" ++ f.name ++ "`: owned local missing exit-edge disposition")
+                    }
+                    oli = mir_inc(oli)
+                }
+            }
+            rbi = mir_inc(rbi)
+        }
+        Ok(true)
+    }
+
+    /// Audits a single materialized Taut 1.0 MIR function for SSA dominance, 0 `OpRcInc`,
+    /// 0 `OpCowEnsureUnique`, and `CgUnique` on every mutating op.
+    pure fn verify_materialized_func(f MirFunc) Result[bool, Text] {
+        if f.is_extern {
+            return Ok(true)
+        }
+        let nb = f.blocks.len()
+        if nb == 0 {
+            return Err("V1 MIR error in `" ++ f.name ++ "`: non-extern function has 0 basic blocks")
+        }
+        let max_v = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+        var def_pos = List.filled(max_v, -1)
+        var def_block = List.filled(max_v, -1)
+        var def_tys = List.filled(max_v, MirType.unit())
+        var cursor = 0
+        var pi = 0
+        while pi < f.params.len() {
+            let pv = f.params[pi].val.raw()
+            if pv < 1 || pv >= def_pos.len() || pv >= def_block.len() || pv >= def_tys.len() {
+                return Err("V1 MIR error in `" ++ f.name ++ "`: invalid param value id")
+            }
+            def_pos[pv] = cursor
+            def_block[pv] = 0
+            def_tys[pv] = f.params[pi].ty
+            cursor = mir_inc(cursor)
+            pi = mir_inc(pi)
+        }
+        var bi = 0
+        while bi < nb {
+            let blk = f.blocks[bi]
+            if !blk.is_terminated() {
+                return Err("V1 MIR error in `" ++ f.name ++ "`: block `" ++ blk.label ++ "` missing terminator")
+            }
+            var bpi = 0
+            while bpi < blk.params.len() {
+                let bpv = blk.params[bpi].val.raw()
+                if bpv < 1 || bpv >= def_pos.len() || bpv >= def_block.len() || bpv >= def_tys.len()
+                    || def_pos[bpv] >= 0 {
+                    return Err("V1 MIR error in `" ++ f.name ++ "`: invalid or duplicate block param")
+                }
+                def_pos[bpv] = cursor
+                def_block[bpv] = bi
+                def_tys[bpv] = blk.params[bpi].ty
+                cursor = mir_inc(cursor)
+                bpi = mir_inc(bpi)
+            }
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                if ins.op.tag() == MirOpKind.OpRcInc.tag() {
+                    return Err("V1 MIR error [V1_RC_INC_FORBIDDEN] in `" ++ f.name ++ "`: OpRcInc present in 0-RC MIR")
+                }
+                if ins.op.tag() == MirOpKind.OpCowEnsureUnique.tag() {
+                    return Err("V1 MIR error [V1_COW_CHECK_FORBIDDEN] in `" ++ f.name ++ "`: OpCowEnsureUnique present in 0-RC MIR")
+                }
+                if ins.op.is_cow_mutating() && ins.cow_guard.tag() != MirCowGuard.CgUnique.tag() {
+                    return Err("V1 MIR error [V1_COW_CHECK_FORBIDDEN] in `" ++ f.name ++ "`: mutation not marked CgUnique in 0-RC MIR")
+                }
+                if ins.dst.is_some() {
+                    let dv = ins.dst.raw()
+                    if dv < 0 || dv >= def_pos.len() || dv >= def_block.len() || dv >= def_tys.len()
+                        || def_pos[dv] >= 0 {
+                        return Err("V1 MIR error in `" ++ f.name ++ "`: invalid or duplicate SSA value def")
+                    }
+                    def_pos[dv] = cursor
+                    def_block[dv] = bi
+                    def_tys[dv] = ins.ty
+                }
+                cursor = mir_inc(cursor)
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+        let (idom, reachable) = compute_cfg_dominators(f)
+        var cursor2 = f.params.len()
+        bi = 0
+        while bi < nb {
+            let blk = f.blocks[bi]
+            cursor2 = cursor2 + blk.params.len()
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                if ins.a0.is_some() {
+                    discard MirModule.check_val_dominated(
+                        f.name, blk.label, bi, cursor2, false, ins.a0, def_pos, def_block, idom, reachable, "a0"
+                    )?
+                }
+                if ins.a1.is_some() {
+                    discard MirModule.check_val_dominated(
+                        f.name, blk.label, bi, cursor2, false, ins.a1, def_pos, def_block, idom, reachable, "a1"
+                    )?
+                }
+                var ai = 0
+                while ai < ins.args.len() {
+                    discard MirModule.check_val_dominated(
+                        f.name, blk.label, bi, cursor2, false, ins.args[ai], def_pos, def_block, idom, reachable, "arg"
+                    )?
+                    ai = mir_inc(ai)
+                }
+                cursor2 = mir_inc(cursor2)
+                ii = mir_inc(ii)
+            }
+            let tm = blk.term
+            match tm.kind {
+                MirTermKind.TermJump => {
+                    discard MirModule.check_edge_args(
+                        f, blk.label, bi, tm.target.raw(), tm.args, def_pos, def_block, def_tys, idom, reachable, "jump"
+                    )?
+                }
+                MirTermKind.TermBranch => {
+                    discard MirModule.check_val_dominated(
+                        f.name, blk.label, bi, 0, true, tm.cond, def_pos, def_block, idom, reachable, "cond"
+                    )?
+                    discard MirModule.check_edge_args(
+                        f, blk.label, bi, tm.target.raw(), tm.args, def_pos, def_block, def_tys, idom, reachable, "then"
+                    )?
+                    discard MirModule.check_edge_args(
+                        f, blk.label, bi, tm.else_target.raw(), tm.else_args, def_pos, def_block, def_tys, idom, reachable, "else"
+                    )?
+                }
+                MirTermKind.TermReturn => {
+                    if tm.ret_val.is_some() {
+                        discard MirModule.check_val_dominated(
+                            f.name, blk.label, bi, 0, true, tm.ret_val, def_pos, def_block, idom, reachable, "ret"
+                        )?
+                    }
+                }
+                MirTermKind.TermSwitch => {
+                    discard MirModule.check_val_dominated(
+                        f.name, blk.label, bi, 0, true, tm.cond, def_pos, def_block, idom, reachable, "switch"
+                    )?
+                }
+                MirTermKind.TermUnreachable => {}
+                MirTermKind.TermUnset => {
+                    return Err("V1 MIR error in `" ++ f.name ++ "`: unset terminator")
+                }
+            }
+            bi = mir_inc(bi)
+        }
+        Ok(true)
+    }
+
+    /// Verifies that materialized Taut 1.0 MIR preserves SSA dominance and strictly contains:
+    ///   - 0 `OpRcInc` instructions
+    ///   - 0 `OpCowEnsureUnique` instructions
+    ///   - Every mutating container/record op marked `MirCowGuard.CgUnique`
+    pub pure fn verify_materialized_mir(m MirModule) Result[bool, Text]
+        ensures match result { Ok(_) => m.funcs.len() >= 0, Err(_) => true }
+    {
+        var fi = 0
+        while fi < m.funcs.len() {
+            discard V1ZeroRcVerifier.verify_materialized_func(m.funcs[fi])?
+            fi = mir_inc(fi)
+        }
+        Ok(true)
+    }
+}

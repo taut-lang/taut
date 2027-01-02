@@ -1,0 +1,1278 @@
+// packages/taut-compiler/mir/v1_zero_rc_plan.taut
+// Taut 1.0 0-RC Deterministic Destructor & Move Planner (`MirV1ZeroRcPlanner`)
+// and Fail-Closed Plan & MIR Soundness Verifier (`V1ZeroRcVerifier`).
+//
+// Replaces general Perceus reference counting (`OpRcInc` / `OpRcDec` / `OpCowEnsureUnique`)
+// for uniquely-owned Taut 1.0 values with:
+//   - Zero `OpRcInc` on borrows, moves, and container reads
+//   - Zero `OpCowEnsureUnique` on uniquely-owned mutable containers (`var`/`ref` in-place mutation)
+//   - Exact-once deterministic `Drop` at lexical scope exit (or overwrite), skipped on move/return or trivial copy
+//   - Fail-closed CFG verification: 0 double-drops, 0 use-after-drop, 0 use-after-move, 0 leaked owned locals
+// Strictly ZERO closed-enum `_ =>` wildcards (`H22`) and 100% kernel proof coverage.
+
+import std.ffi
+import std.text
+
+// ============================================================================
+// Pure Formally-Verified Kernel Invariants (`AutoProvedByKernel`)
+// ============================================================================
+
+/// Taut 1.0 0-RC invariant: zero `OpRcInc` instructions emitted on uniquely-owned values.
+pub pure fn v1_zero_rc_no_rc_inc(rc_inc_count int) bool
+    ensures result == (rc_inc_count == 0)
+{
+    rc_inc_count == 0
+}
+
+/// Taut 1.0 0-RC invariant: zero `OpCowEnsureUnique` runtime refcount checks on unique mutations.
+pub pure fn v1_zero_rc_no_cow_check(cow_check_count int) bool
+    ensures result == (cow_check_count == 0)
+{
+    cow_check_count == 0
+}
+
+/// Deterministic drop safety: every drop occurs strictly at or after the value's effective last use.
+pub pure fn v1_zero_rc_drop_safe(drop_pos int, eff_last_use int) bool
+    ensures result == (drop_pos >= eff_last_use)
+{
+    drop_pos >= eff_last_use
+}
+
+/// Move safety: an ownership move occurs strictly at or after the source's effective last use (0 use-after-move).
+pub pure fn v1_zero_rc_move_safe(move_pos int, eff_last_use int) bool
+    ensures result == (move_pos >= eff_last_use)
+{
+    move_pos >= eff_last_use
+}
+
+/// Borrow lifetime domination: owner stays alive at least as long as every transitive borrowed projection.
+pub pure fn v1_zero_rc_owner_covers_borrow(owner_last_use int, borrow_last_use int) bool
+    ensures result == (owner_last_use >= borrow_last_use)
+{
+    owner_last_use >= borrow_last_use
+}
+
+/// Exact-once ownership conservation: every owned value is EITHER moved once OR dropped once (never 0, never >= 2).
+pub pure fn v1_zero_rc_exact_once_ownership(move_count int, drop_count int) bool
+    ensures result == (move_count >= 0 && drop_count >= 0 && move_count + drop_count == 1)
+{
+    move_count >= 0 && drop_count >= 0 && move_count + drop_count == 1
+}
+
+/// Local exit conservation: on every CFG exit edge where an owned local is live, it is moved XOR dropped.
+pub pure fn v1_zero_rc_local_exit_conserved(live_at_exit bool, moved_out bool, dropped_at_exit bool) bool
+    ensures (!live_at_exit && dropped_at_exit) => !result
+    ensures (live_at_exit && moved_out == dropped_at_exit) => !result
+{
+    if !live_at_exit {
+        !dropped_at_exit
+    } else {
+        moved_out != dropped_at_exit
+    }
+}
+
+// ============================================================================
+// @ffi.repr(u8) Ownership, Drop & Move Classification Enums (0 `_ =>`)
+// ============================================================================
+
+@ffi.repr(u8)
+@derive(Eq, EnumName)
+pub enum V1OwnershipKind {
+    TrivialCopy    = 0
+    OwnedUnique    = 1
+    BorrowedRead   = 2
+    BorrowedMutRef = 3
+}
+
+impl V1OwnershipKind {
+    pub pure fn requires_disposition(self) bool
+        ensures result == (self.tag() == V1OwnershipKind.OwnedUnique.tag())
+    {
+        match self {
+            V1OwnershipKind.OwnedUnique => true
+            V1OwnershipKind.TrivialCopy | V1OwnershipKind.BorrowedRead | V1OwnershipKind.BorrowedMutRef => false
+        }
+    }
+
+    pub pure fn is_borrowed(self) bool
+        ensures result == (self.tag() == V1OwnershipKind.BorrowedRead.tag() || self.tag() == V1OwnershipKind.BorrowedMutRef.tag())
+    {
+        match self {
+            V1OwnershipKind.BorrowedRead | V1OwnershipKind.BorrowedMutRef => true
+            V1OwnershipKind.TrivialCopy | V1OwnershipKind.OwnedUnique => false
+        }
+    }
+}
+
+@ffi.repr(u8)
+@derive(Eq, EnumName)
+pub enum V1DropSiteKind {
+    DropTemp           = 0
+    DropLocalExit      = 1
+    DropLocalOverwrite = 2
+    DropSkippedMoved   = 3
+    DropSkippedTrivial = 4
+}
+
+impl V1DropSiteKind {
+    pub pure fn is_active_drop(self) bool
+        ensures result == (self.tag() <= V1DropSiteKind.DropLocalOverwrite.tag())
+    {
+        match self {
+            V1DropSiteKind.DropTemp | V1DropSiteKind.DropLocalExit | V1DropSiteKind.DropLocalOverwrite => true
+            V1DropSiteKind.DropSkippedMoved | V1DropSiteKind.DropSkippedTrivial => false
+        }
+    }
+}
+
+@ffi.repr(u8)
+@derive(Eq, EnumName)
+pub enum V1MoveKind {
+    MoveToLocal     = 0
+    MoveToContainer = 1
+    MoveToReturn    = 2
+    MoveToEdgeArg   = 3
+    MoveToCallOwn   = 4
+}
+
+impl V1MoveKind {
+    pub pure fn is_return_transfer(self) bool
+        ensures result == (self.tag() == V1MoveKind.MoveToReturn.tag())
+    {
+        match self {
+            V1MoveKind.MoveToReturn => true
+            V1MoveKind.MoveToLocal | V1MoveKind.MoveToContainer | V1MoveKind.MoveToEdgeArg
+                | V1MoveKind.MoveToCallOwn => false
+        }
+    }
+}
+
+// ============================================================================
+// Deterministic 0-RC Plan Data Structures (Strict OOP `impl` Blocks)
+// ============================================================================
+
+pub record V1DropAction {
+    pub val          MirValId
+    pub local_id     MirLocalId
+    pub kind         V1DropSiteKind
+    pub ty           MirType
+    pub block        MirBlockId
+    pub inst_pos     int
+    pub blk_inst_idx int
+}
+
+impl V1DropAction {
+    pub pure fn temp_drop(
+        val MirValId,
+        ty MirType,
+        block MirBlockId,
+        inst_pos int,
+        blk_inst_idx int
+    ) V1DropAction {
+        V1DropAction {
+            val = val
+            local_id = MirLocalId.zero()
+            kind = V1DropSiteKind.DropTemp
+            ty = ty
+            block = block
+            inst_pos = inst_pos
+            blk_inst_idx = blk_inst_idx
+        }
+    }
+
+    pub pure fn local_exit_drop(
+        lid MirLocalId,
+        ty MirType,
+        block MirBlockId,
+        inst_pos int
+    ) V1DropAction {
+        V1DropAction {
+            val = MirValId.none()
+            local_id = lid
+            kind = V1DropSiteKind.DropLocalExit
+            ty = ty
+            block = block
+            inst_pos = inst_pos
+            blk_inst_idx = -1
+        }
+    }
+
+    pub pure fn local_overwrite_drop(
+        lid MirLocalId,
+        ty MirType,
+        block MirBlockId,
+        inst_pos int,
+        blk_inst_idx int
+    ) V1DropAction {
+        V1DropAction {
+            val = MirValId.none()
+            local_id = lid
+            kind = V1DropSiteKind.DropLocalOverwrite
+            ty = ty
+            block = block
+            inst_pos = inst_pos
+            blk_inst_idx = blk_inst_idx
+        }
+    }
+
+    pub pure fn skipped_moved(val MirValId, lid MirLocalId, ty MirType, block MirBlockId, inst_pos int) V1DropAction {
+        V1DropAction {
+            val = val
+            local_id = lid
+            kind = V1DropSiteKind.DropSkippedMoved
+            ty = ty
+            block = block
+            inst_pos = inst_pos
+            blk_inst_idx = -1
+        }
+    }
+
+    pub pure fn skipped_trivial(val MirValId, ty MirType, block MirBlockId, inst_pos int) V1DropAction {
+        V1DropAction {
+            val = val
+            local_id = MirLocalId.zero()
+            kind = V1DropSiteKind.DropSkippedTrivial
+            ty = ty
+            block = block
+            inst_pos = inst_pos
+            blk_inst_idx = -1
+        }
+    }
+}
+
+pub record V1MoveAction {
+    pub src           MirValId
+    pub src_local     MirLocalId
+    pub is_local_move bool
+    pub kind          V1MoveKind
+    pub block         MirBlockId
+    pub inst_pos      int
+}
+
+impl V1MoveAction {
+    pub pure fn val_move(src MirValId, kind V1MoveKind, block MirBlockId, inst_pos int) V1MoveAction {
+        V1MoveAction {
+            src = src
+            src_local = MirLocalId.zero()
+            is_local_move = false
+            kind = kind
+            block = block
+            inst_pos = inst_pos
+        }
+    }
+
+    pub pure fn local_return_move(src MirValId, lid MirLocalId, block MirBlockId, inst_pos int) V1MoveAction {
+        V1MoveAction {
+            src = src
+            src_local = lid
+            is_local_move = true
+            kind = V1MoveKind.MoveToReturn
+            block = block
+            inst_pos = inst_pos
+        }
+    }
+}
+
+pub record V1DirectMutSite {
+    pub target         MirValId
+    pub block          MirBlockId
+    pub inst_pos       int
+    pub cow_eliminated bool
+}
+
+impl V1DirectMutSite {
+    pub pure fn unique_site(target MirValId, block MirBlockId, inst_pos int, cow_eliminated bool) V1DirectMutSite {
+        V1DirectMutSite {
+            target = target
+            block = block
+            inst_pos = inst_pos
+            cow_eliminated = cow_eliminated
+        }
+    }
+}
+
+pub record V1LocalExitState {
+    pub local_id        MirLocalId
+    pub block           MirBlockId
+    pub moved_out       bool
+    pub dropped_at_exit bool
+    pub live_at_exit    bool
+}
+
+impl V1LocalExitState {
+    pub pure fn make(
+        lid MirLocalId,
+        block MirBlockId,
+        live_at_exit bool,
+        moved_out bool,
+        dropped_at_exit bool
+    ) V1LocalExitState {
+        V1LocalExitState {
+            local_id = lid
+            block = block
+            moved_out = moved_out
+            dropped_at_exit = dropped_at_exit
+            live_at_exit = live_at_exit
+        }
+    }
+}
+
+pub record V1ZeroRcPlan {
+    pub func_name            Text
+    pub val_ownership        List[V1OwnershipKind]
+    pub borrow_edges         List[BorrowEdge]
+    pub direct_last_use      List[int]
+    pub effective_last_use   List[int]
+    pub moves                List[V1MoveAction]
+    pub drops                List[V1DropAction]
+    pub direct_muts          List[V1DirectMutSite]
+    pub owned_locals         List[MirLocalId]
+    pub local_exit_states    List[V1LocalExitState]
+    pub rc_inc_count         int
+    pub cow_check_count      int
+    pub cow_eliminated_count int
+    pub return_count         int
+    pub has_shared_epilog    bool
+}
+
+impl V1ZeroRcPlan {
+    pub pure fn empty_for(name Text) V1ZeroRcPlan {
+        V1ZeroRcPlan {
+            func_name = name
+            val_ownership = []
+            borrow_edges = []
+            direct_last_use = []
+            effective_last_use = []
+            moves = []
+            drops = []
+            direct_muts = []
+            owned_locals = []
+            local_exit_states = []
+            rc_inc_count = 0
+            cow_check_count = 0
+            cow_eliminated_count = 0
+            return_count = 0
+            has_shared_epilog = false
+        }
+    }
+
+    pub pure fn active_drop_count(self) int
+        ensures result >= 0
+    {
+        var cnt = 0
+        var i = 0
+        while i < self.drops.len()
+            invariant cnt >= 0
+        {
+            if self.drops[i].kind.is_active_drop() {
+                cnt = mir_inc(cnt)
+            }
+            i = mir_inc(i)
+        }
+        cnt
+    }
+
+    pub pure fn skipped_moved_count(self) int
+        ensures result >= 0
+    {
+        var cnt = 0
+        var i = 0
+        while i < self.drops.len()
+            invariant cnt >= 0
+        {
+            if self.drops[i].kind.tag() == V1DropSiteKind.DropSkippedMoved.tag() {
+                cnt = mir_inc(cnt)
+            }
+            i = mir_inc(i)
+        }
+        cnt
+    }
+
+    pub pure fn skipped_trivial_count(self) int
+        ensures result >= 0
+    {
+        var cnt = 0
+        var i = 0
+        while i < self.drops.len()
+            invariant cnt >= 0
+        {
+            if self.drops[i].kind.tag() == V1DropSiteKind.DropSkippedTrivial.tag() {
+                cnt = mir_inc(cnt)
+            }
+            i = mir_inc(i)
+        }
+        cnt
+    }
+
+    pub pure fn dump(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("v1_zero_rc_plan @")
+        b.push(self.func_name)
+        b.push(" rc_incs=")
+        b.push_int(self.rc_inc_count)
+        b.push(" cow_checks=")
+        b.push_int(self.cow_check_count)
+        b.push(" cow_elim=")
+        b.push_int(self.cow_eliminated_count)
+        b.push(" direct_muts=")
+        b.push_int(self.direct_muts.len())
+        b.push(" moves=")
+        b.push_int(self.moves.len())
+        b.push(" active_drops=")
+        b.push_int(self.active_drop_count())
+        b.push(" skipped_moved=")
+        b.push_int(self.skipped_moved_count())
+        b.push(" owned_locals=")
+        b.push_int(self.owned_locals.len())
+        b.push(" shared_epilog=")
+        b.push(if self.has_shared_epilog { "true" } else { "false" })
+        b.finish()
+    }
+}
+
+// ============================================================================
+// Private Helpers: Ownership Classification, Loop Detection & CoW Stripping
+// ============================================================================
+
+pure fn v1_local_is_borrowed_param(f MirFunc, lid int) bool {
+    if lid < 0 || lid >= f.locals.len() {
+        return false
+    }
+    let lname = f.locals[lid].name
+    var pi = 0
+    while pi < f.params.len() {
+        if f.params[pi].name == lname {
+            return true
+        }
+        pi = mir_inc(pi)
+    }
+    false
+}
+
+pure fn v1_type_is_owned_heap(m MirModule, ty MirType) bool {
+    ty.is_rc_managed() && !m.is_zero_rc_managed_ty(ty) && !m.is_immortal_unit_enum_ty(ty)
+}
+
+pure fn v1_op_produces_owned_value(m MirModule, ins MirInst) bool {
+    match ins.op {
+        MirOpKind.OpAllocRecord | MirOpKind.OpListNew | MirOpKind.OpListFilled | MirOpKind.OpBytesNew
+            | MirOpKind.OpTextConcat | MirOpKind.OpTextFromInt | MirOpKind.OpTextSlice | MirOpKind.OpTbFinish
+            | MirOpKind.OpTextFromFloat | MirOpKind.OpDynPack | MirOpKind.OpClosureNew => {
+            v1_type_is_owned_heap(m, ins.ty)
+        }
+        MirOpKind.OpEnumNew => {
+            // Unit enums with 0 payload args live in immortal .rodata -> TrivialCopy (0 drop)
+            ins.args.len() > 0 && v1_type_is_owned_heap(m, ins.ty)
+        }
+        MirOpKind.OpCall | MirOpKind.OpCallIndirect | MirOpKind.OpListPop => {
+            v1_type_is_owned_heap(m, ins.ty)
+        }
+        MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+            | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
+            | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
+            | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot
+            | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe
+            | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad
+            | MirOpKind.OpLocalStore | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet | MirOpKind.OpEnumTag
+            | MirOpKind.OpEnumPayload | MirOpKind.OpRcInc | MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal
+            | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf | MirOpKind.OpSubOvf
+            | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpListPush | MirOpKind.OpListLen
+            | MirOpKind.OpListGet | MirOpKind.OpListSet | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen
+            | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextByteAt | MirOpKind.OpTextEq
+            | MirOpKind.OpBytesSet | MirOpKind.OpTrap | MirOpKind.OpTbPushStr | MirOpKind.OpFloatFromInt
+            | MirOpKind.OpFloatParse | MirOpKind.OpFloatFromF32Bits
+            | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr
+            | MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
+            | MirOpKind.OpVtableLoad | MirOpKind.OpIntrin | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat
+            | MirOpKind.OpArrayGet | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => false
+    }
+}
+
+pure fn v1_record_use(inout last_use List[int], v MirValId, pos int) {
+    if !v.is_some() {
+        return
+    }
+    let idx = v.raw()
+    if idx >= 0 && idx < last_use.len() && pos > last_use[idx] {
+        last_use[idx] = pos
+    }
+}
+
+/// Computes blocks participating in a CFG loop (blocks reachable from any backedge target
+/// or whose successors can reach themselves). Used to detect loop-carried local overwrites.
+pure fn v1_compute_loop_blocks(f MirFunc) List[bool] {
+    let nb = f.blocks.len()
+    let cap = if nb > 0 { nb } else { 1 }
+    var in_loop = List.filled(cap, false)
+    if nb == 0 {
+        return in_loop
+    }
+    let (idom, reachable) = compute_cfg_dominators(f)
+    var bi = 0
+    while bi < nb {
+        if bi < reachable.len() && reachable[bi] {
+            let succs = cfg_block_succs(f, bi)
+            var si = 0
+            while si < succs.len() {
+                let s = succs[si]
+                if s >= 0 && s < nb && block_dominates(idom, s, bi) {
+                    if s < in_loop.len() { in_loop[s] = true }
+                    if bi < in_loop.len() { in_loop[bi] = true }
+                    // Walk dominator chain from `bi` up to `s` to mark loop body blocks
+                    var cur = bi
+                    var steps = 0
+                    while cur != s && cur >= 0 && cur < idom.len() && steps <= nb {
+                        if cur < in_loop.len() { in_loop[cur] = true }
+                        let nxt = idom[cur]
+                        if nxt < 0 || nxt == cur { break }
+                        cur = nxt
+                        steps = mir_inc(steps)
+                    }
+                }
+                si = mir_inc(si)
+            }
+        }
+        bi = mir_inc(bi)
+    }
+    in_loop
+}
+
+// ============================================================================
+// MirV1ZeroRcPlanner — 0-RC Deterministic Destructor & Move Planner
+// ============================================================================
+
+pub record MirV1ZeroRcPlanner {
+    pub enable_shared_epilogue bool
+}
+
+impl MirV1ZeroRcPlanner {
+    pub pure fn new() MirV1ZeroRcPlanner {
+        MirV1ZeroRcPlanner { enable_shared_epilogue = true }
+    }
+
+    pub pure fn plan_function(self, f MirFunc) V1ZeroRcPlan {
+        self.plan_function_in_module(MirModule.new(""), f)
+    }
+
+    pure fn plan_function_in_module(self, m MirModule, f MirFunc) V1ZeroRcPlan {
+        let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+        let nloc = f.locals.len()
+        let loc_cap = if nloc > 0 { nloc } else { 1 }
+        let is_imm_str = mir_collect_immortal_str_vals(f, cap)
+        let (view_edges, is_view_val) = PerceusPlanner.collect_view_borrow_edges(m, f, cap)
+        let (_, reachable) = compute_cfg_dominators(f)
+        let loop_blks = v1_compute_loop_blocks(f)
+
+        var ownership = List.filled(cap, V1OwnershipKind.TrivialCopy)
+        var def_blk = List.filled(cap, -1)
+        var def_inst = List.filled(cap, -1)
+        var def_tys = List.filled(cap, MirType.unit())
+        var direct_last = List.filled(cap, -1)
+        var load_local_src = List.filled(cap, -1)
+        var addr_local_src = List.filled(cap, -1)
+        var is_moved_val = List.filled(cap, false)
+        var edges = view_edges
+        var moves List[V1MoveAction] = []
+        var drops List[V1DropAction] = []
+        var direct_muts List[V1DirectMutSite] = []
+        var cow_elim_cnt = 0
+
+        // Parameters: borrowed read (`let`) or mutable borrow (`ref`/`inout`), NEVER owned by callee here
+        var pi = 0
+        while pi < f.params.len() {
+            let pv = f.params[pi].val.raw()
+            if pv >= 0 && pv < cap {
+                def_blk[pv] = 0
+                def_tys[pv] = f.params[pi].ty
+                if f.params[pi].is_inout {
+                    ownership[pv] = V1OwnershipKind.BorrowedMutRef
+                } else if v1_type_is_owned_heap(m, f.params[pi].ty) && !(pv < is_view_val.len() && is_view_val[pv]) {
+                    ownership[pv] = V1OwnershipKind.BorrowedRead
+                }
+            }
+            pi = mir_inc(pi)
+        }
+
+        // Track local store counts & loop stores to schedule overwrite drops accurately
+        // Taut 1.0 0-RC rule: by-value & `inout` parameters are BORROWED (`BorrowedRead`/`BorrowedMutRef`);
+        // callees emit 0 `OpRcInc` at call sites and MUST NEVER drop borrowed parameter locals!
+        var loc_store_cnt = List.filled(loc_cap, 0)
+        var loc_owned_stores = List.filled(loc_cap, 0)
+        var loc_borrow_stores = List.filled(loc_cap, 0)
+        var loc_stored_in_loop = List.filled(loc_cap, false)
+        var loc_touched = List.filled(loc_cap, false)
+        var loc_last_use_pos = List.filled(loc_cap, -1)
+        var loc_is_owned = List.filled(loc_cap, false)
+        var li0 = 0
+        while li0 < nloc && li0 < loc_is_owned.len() {
+            if !f.locals[li0].is_inout && !v1_local_is_borrowed_param(f, li0)
+                && v1_type_is_owned_heap(m, f.locals[li0].ty) {
+                loc_is_owned[li0] = true
+            }
+            li0 = mir_inc(li0)
+        }
+
+        // Pass 1: collect value ownership, borrow edges, direct last uses, direct muts, and moves
+        var cursor = 0
+        var bi = 0
+        while bi < f.blocks.len() {
+            let blk = f.blocks[bi]
+            var bpi = 0
+            while bpi < blk.params.len() {
+                let bp = blk.params[bpi]
+                let pv = bp.val.raw()
+                if pv >= 0 && pv < cap {
+                    def_blk[pv] = bi
+                    def_inst[pv] = -2
+                    def_tys[pv] = bp.ty
+                    if v1_type_is_owned_heap(m, bp.ty)
+                        && !(pv < is_view_val.len() && is_view_val[pv])
+                        && !(pv < is_imm_str.len() && is_imm_str[pv]) {
+                        ownership[pv] = V1OwnershipKind.OwnedUnique
+                        direct_last[pv] = cursor
+                    }
+                }
+                bpi = mir_inc(bpi)
+            }
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                if ins.dst.is_some() {
+                    let dv = ins.dst.raw()
+                    if dv >= 0 && dv < cap {
+                        def_blk[dv] = bi
+                        def_inst[dv] = ii
+                        def_tys[dv] = ins.ty
+                        let dv_view = (dv < is_view_val.len() && is_view_val[dv])
+                            || (dv < is_imm_str.len() && is_imm_str[dv])
+                        if ins.op.tag() == MirOpKind.OpLocalAddr.tag() {
+                            ownership[dv] = V1OwnershipKind.BorrowedMutRef
+                            addr_local_src[dv] = ins.local_id.raw()
+                        } else if ins.op.match(MirOpKind.OpFieldAddr | MirOpKind.OpListElemAddr) {
+                            ownership[dv] = V1OwnershipKind.BorrowedMutRef
+                            if ins.a0.is_some() { mir_add_borrow_edge_uniq(edges, ins.dst, ins.a0) }
+                        } else if ins.op.tag() == MirOpKind.OpCowEnsureUnique.tag() {
+                            // Eliminated in V1 0-RC -> acts as transparent direct load/projection
+                            cow_elim_cnt = mir_inc(cow_elim_cnt)
+                            ownership[dv] = V1OwnershipKind.BorrowedMutRef
+                            let sr = ins.a0.raw()
+                            if ins.a0.is_some() && sr >= 0 && sr < cap && addr_local_src[sr] >= 0 {
+                                load_local_src[dv] = addr_local_src[sr]
+                            } else if ins.a0.is_some() {
+                                mir_add_borrow_edge_uniq(edges, ins.dst, ins.a0)
+                            }
+                        } else if ins.op.tag() == MirOpKind.OpLocalLoad.tag() {
+                            let lid = ins.local_id.raw()
+                            load_local_src[dv] = lid
+                            if lid >= 0 && lid < loc_last_use_pos.len() { loc_last_use_pos[lid] = cursor }
+                            if v1_type_is_owned_heap(m, ins.ty) && !dv_view {
+                                ownership[dv] = V1OwnershipKind.BorrowedRead
+                            }
+                        } else if v1_op_produces_owned_value(m, ins) && !dv_view {
+                            ownership[dv] = V1OwnershipKind.OwnedUnique
+                            direct_last[dv] = cursor
+                        } else if ins.op.is_borrow_projection() && ins.a0.is_some() {
+                            let sr = ins.a0.raw()
+                            if ins.op.tag() == MirOpKind.OpCopy.tag() && sr >= 0 && sr < cap {
+                                load_local_src[dv] = load_local_src[sr]
+                                if ownership[sr].tag() == V1OwnershipKind.OwnedUnique.tag() {
+                                    ownership[dv] = V1OwnershipKind.BorrowedRead
+                                } else {
+                                    ownership[dv] = ownership[sr]
+                                }
+                            } else if v1_type_is_owned_heap(m, ins.ty) && !dv_view {
+                                ownership[dv] = V1OwnershipKind.BorrowedRead
+                            }
+                            mir_add_borrow_edge_uniq(edges, ins.dst, ins.a0)
+                        } else {
+                            ownership[dv] = V1OwnershipKind.TrivialCopy
+                        }
+                    }
+                }
+                // Record operand uses
+                v1_record_use(direct_last, ins.a0, cursor)
+                v1_record_use(direct_last, ins.a1, cursor)
+                var ai = 0
+                while ai < ins.args.len() {
+                    v1_record_use(direct_last, ins.args[ai], cursor)
+                    ai = mir_inc(ai)
+                }
+                // Track local mutations & overwrite drops
+                if ins.op.tag() == MirOpKind.OpLocalStore.tag() {
+                    let lid = ins.local_id.raw()
+                    let sv0 = ins.a0.raw()
+                    let store_is_owned = ins.a0.is_some() && sv0 >= 0 && sv0 < cap && ownership[sv0].requires_disposition()
+                    let store_is_borrow = ins.a0.is_some() && sv0 >= 0 && sv0 < cap && ownership[sv0].is_borrowed()
+                    if lid >= 0 && lid < loc_cap {
+                        let a_imm = sv0 >= 0 && sv0 < is_imm_str.len() && is_imm_str[sv0]
+                        if !a_imm { loc_touched[lid] = true }
+                        let in_lp = bi < loop_blks.len() && loop_blks[bi]
+                        if in_lp { loc_stored_in_loop[lid] = true }
+                        if store_is_owned {
+                            let needs_ow = loc_is_owned[lid] && (loc_owned_stores[lid] >= 1 || in_lp)
+                            if needs_ow && lid < f.locals.len() {
+                                drops.push(V1DropAction.local_overwrite_drop(ins.local_id, f.locals[lid].ty, blk.id, cursor, ii))
+                            }
+                            loc_owned_stores[lid] = mir_inc(loc_owned_stores[lid])
+                        } else if store_is_borrow {
+                            loc_borrow_stores[lid] = mir_inc(loc_borrow_stores[lid])
+                        }
+                        loc_store_cnt[lid] = mir_inc(loc_store_cnt[lid])
+                    }
+                    if store_is_owned && sv0 >= 0 && sv0 < cap && !is_moved_val[sv0] {
+                        is_moved_val[sv0] = true
+                        moves.push(V1MoveAction.val_move(ins.a0, V1MoveKind.MoveToLocal, blk.id, cursor))
+                        drops.push(V1DropAction.skipped_moved(ins.a0, ins.local_id, def_tys[sv0], blk.id, cursor))
+                    }
+                } else if ins.op.tag() == MirOpKind.OpLocalAddr.tag() {
+                    let lid = ins.local_id.raw()
+                    if lid >= 0 && lid < loc_touched.len() {
+                        loc_touched[lid] = true
+                        loc_last_use_pos[lid] = cursor
+                    }
+                }
+                // Direct unique mutations (0 OpCowEnsureUnique!)
+                if ins.op.is_cow_mutating() && ins.a0.is_some() {
+                    direct_muts.push(V1DirectMutSite.unique_site(ins.a0, blk.id, cursor, true))
+                }
+                // Ownership transfers into containers / records / enums
+                if (ins.op.tag() == MirOpKind.OpFieldSet.tag() || ins.op.tag() == MirOpKind.OpListPush.tag())
+                    && ins.a1.is_some() {
+                    let sv = ins.a1.raw()
+                    if sv >= 0 && sv < cap && ownership[sv].requires_disposition() && !is_moved_val[sv] {
+                        is_moved_val[sv] = true
+                        moves.push(V1MoveAction.val_move(ins.a1, V1MoveKind.MoveToContainer, blk.id, cursor))
+                        drops.push(V1DropAction.skipped_moved(ins.a1, MirLocalId.zero(), def_tys[sv], blk.id, cursor))
+                    }
+                } else if ins.op.match(
+                    MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew | MirOpKind.OpListSet
+                ) {
+                    var ti = 0
+                    while ti < ins.args.len() {
+                        let sv = ins.args[ti].raw()
+                        if sv >= 0 && sv < cap && ownership[sv].requires_disposition() && !is_moved_val[sv] {
+                            is_moved_val[sv] = true
+                            moves.push(V1MoveAction.val_move(ins.args[ti], V1MoveKind.MoveToContainer, blk.id, cursor))
+                            drops.push(V1DropAction.skipped_moved(ins.args[ti], MirLocalId.zero(), def_tys[sv], blk.id, cursor))
+                        }
+                        ti = mir_inc(ti)
+                    }
+                }
+                cursor = mir_inc(cursor)
+                ii = mir_inc(ii)
+            }
+            // Terminator operand uses & moves
+            let tm = blk.term
+            v1_record_use(direct_last, tm.cond, cursor)
+            v1_record_use(direct_last, tm.ret_val, cursor)
+            var tai = 0
+            while tai < tm.args.len() {
+                v1_record_use(direct_last, tm.args[tai], cursor)
+                let av = tm.args[tai].raw()
+                if av >= 0 && av < cap && ownership[av].requires_disposition() && !is_moved_val[av] {
+                    is_moved_val[av] = true
+                    moves.push(V1MoveAction.val_move(tm.args[tai], V1MoveKind.MoveToEdgeArg, blk.id, cursor))
+                    drops.push(V1DropAction.skipped_moved(tm.args[tai], MirLocalId.zero(), def_tys[av], blk.id, cursor))
+                }
+                tai = mir_inc(tai)
+            }
+            var eai = 0
+            while eai < tm.else_args.len() {
+                v1_record_use(direct_last, tm.else_args[eai], cursor)
+                let ev = tm.else_args[eai].raw()
+                if ev >= 0 && ev < cap && ownership[ev].requires_disposition() && !is_moved_val[ev] {
+                    is_moved_val[ev] = true
+                    moves.push(V1MoveAction.val_move(tm.else_args[eai], V1MoveKind.MoveToEdgeArg, blk.id, cursor))
+                    drops.push(V1DropAction.skipped_moved(tm.else_args[eai], MirLocalId.zero(), def_tys[ev], blk.id, cursor))
+                }
+                eai = mir_inc(eai)
+            }
+            if tm.kind.tag() == MirTermKind.TermReturn.tag() && tm.ret_val.is_some() {
+                let rv = tm.ret_val.raw()
+                if rv >= 0 && rv < cap && ownership[rv].requires_disposition() && !is_moved_val[rv] {
+                    is_moved_val[rv] = true
+                    moves.push(V1MoveAction.val_move(tm.ret_val, V1MoveKind.MoveToReturn, blk.id, cursor))
+                    drops.push(V1DropAction.skipped_moved(tm.ret_val, MirLocalId.zero(), def_tys[rv], blk.id, cursor))
+                }
+            }
+            cursor = mir_inc(cursor)
+            bi = mir_inc(bi)
+        }
+
+        // Pass 2: Transitive borrowed-child liveness extension (`DEF-134` closure)
+        var eff_last = List.filled(cap, -1)
+        var ci = 0
+        while ci < cap {
+            eff_last[ci] = direct_last[ci]
+            ci = mir_inc(ci)
+        }
+        var changed = true
+        var pass_lim = 0
+        while changed && pass_lim <= edges.len() {
+            changed = false
+            var ei = 0
+            while ei < edges.len() {
+                let ed = edges[ei]
+                let c_idx = ed.child.raw()
+                let p_idx = ed.parent.raw()
+                if c_idx >= 0 && c_idx < cap && p_idx >= 0 && p_idx < cap && eff_last[c_idx] > eff_last[p_idx] {
+                    eff_last[p_idx] = eff_last[c_idx]
+                    changed = true
+                }
+                ei = mir_inc(ei)
+            }
+            pass_lim = mir_inc(pass_lim)
+        }
+
+        // Pass 3: Schedule exact-once deterministic temp drops for non-moved OwnedUnique SSA values
+        var vi = 1
+        while vi < cap {
+            if ownership[vi].requires_disposition() && !is_moved_val[vi] && eff_last[vi] >= 0 {
+                let db = if def_blk[vi] >= 0 { MirBlockId.from(def_blk[vi]) } else { MirBlockId.entry() }
+                drops.push(V1DropAction.temp_drop(MirValId.from(vi), def_tys[vi], db, eff_last[vi], def_inst[vi]))
+            }
+            vi = mir_inc(vi)
+        }
+
+        // Pass 4: Collect owned locals (ONLY non-param locals that own a moved-in value, NEVER borrowed aliases/params!)
+        var owned_locals List[MirLocalId] = []
+        var li = 0
+        while li < nloc && li < loc_is_owned.len() && li < loc_touched.len()
+            && li < loc_owned_stores.len() && li < loc_borrow_stores.len() {
+            if loc_is_owned[li] && loc_touched[li] && loc_owned_stores[li] > 0 && loc_borrow_stores[li] == 0 {
+                owned_locals.push(f.locals[li].id)
+            } else {
+                loc_is_owned[li] = false
+            }
+            li = mir_inc(li)
+        }
+
+        var exit_states List[V1LocalExitState] = []
+        var ret_cnt = 0
+        var any_local_moved_on_return = false
+        var rbi = 0
+        while rbi < f.blocks.len() {
+            let rblk = f.blocks[rbi]
+            let is_reach = rbi < reachable.len() && reachable[rbi]
+            if is_reach && rblk.term.kind.tag() == MirTermKind.TermReturn.tag() {
+                ret_cnt = mir_inc(ret_cnt)
+                let rv = rblk.term.ret_val
+                var moved_lid = -1
+                if rv.is_some() && rv.raw() >= 0 && rv.raw() < load_local_src.len() {
+                    let cand_lid = load_local_src[rv.raw()]
+                    if cand_lid >= 0 && cand_lid < loc_is_owned.len() && loc_is_owned[cand_lid] {
+                        moved_lid = cand_lid
+                    }
+                }
+                var oli = 0
+                while oli < owned_locals.len() {
+                    let olid = owned_locals[oli]
+                    let olr = olid.raw()
+                    let is_mv = olr == moved_lid
+                    if is_mv {
+                        any_local_moved_on_return = true
+                        moves.push(V1MoveAction.local_return_move(rv, olid, rblk.id, cursor))
+                        let lty = if olr >= 0 && olr < f.locals.len() { f.locals[olr].ty } else { MirType.unit() }
+                        drops.push(V1DropAction.skipped_moved(rv, olid, lty, rblk.id, cursor))
+                    } else {
+                        let lty = if olr >= 0 && olr < f.locals.len() { f.locals[olr].ty } else { MirType.unit() }
+                        drops.push(V1DropAction.local_exit_drop(olid, lty, rblk.id, cursor))
+                    }
+                    exit_states.push(V1LocalExitState.make(olid, rblk.id, true, is_mv, !is_mv))
+                    oli = mir_inc(oli)
+                }
+            }
+            rbi = mir_inc(rbi)
+        }
+
+        let use_epilog = self.enable_shared_epilogue && ret_cnt >= 2 && owned_locals.len() >= 1 && !any_local_moved_on_return
+
+        V1ZeroRcPlan {
+            func_name = f.name
+            val_ownership = ownership
+            borrow_edges = edges
+            direct_last_use = direct_last
+            effective_last_use = eff_last
+            moves = moves
+            drops = drops
+            direct_muts = direct_muts
+            owned_locals = owned_locals
+            local_exit_states = exit_states
+            rc_inc_count = 0
+            cow_check_count = 0
+            cow_eliminated_count = cow_elim_cnt
+            return_count = ret_cnt
+            has_shared_epilog = use_epilog
+        }
+    }
+
+    /// Materializes Taut 1.0 0-RC MIR on `f`:
+    ///   1. Strips ALL `OpCowEnsureUnique` -> direct `OpLocalLoad`/`OpFieldGet`/`OpListGet` + `CgUnique`
+    ///   2. Emits ZERO `OpRcInc` instructions
+    ///   3. Emits exact-once deterministic `OpRcDec` (non-moved owned temps) & `OpRcDropLocal`
+    ///      (non-moved owned locals at exits and before overwrites)
+    pure fn materialize_function_in_module(
+        self,
+        m MirModule,
+        inout f MirFunc,
+        plan V1ZeroRcPlan
+    ) Result[bool, Text] {
+        if f.is_extern {
+            return Ok(true)
+        }
+        discard v1_strip_cow_checks_in_func(f)
+
+        let cap = if f.next_val >= 0 { mir_inc(f.next_val) } else { 1 }
+        var def_blk = List.filled(cap, -1)
+        var def_inst = List.filled(cap, -1)
+        var def_tys = List.filled(cap, MirType.unit())
+        var need_temp_drop = List.filled(cap, false)
+
+        var di = 0
+        while di < plan.drops.len() {
+            let da = plan.drops[di]
+            if da.kind.tag() == V1DropSiteKind.DropTemp.tag() && da.val.is_some() {
+                let vr = da.val.raw()
+                if vr >= 0 && vr < cap {
+                    need_temp_drop[vr] = true
+                }
+            }
+            di = mir_inc(di)
+        }
+
+        // Index definitions & compute intra-block last-use instruction index for owned temps
+        var bi = 0
+        while bi < f.blocks.len() {
+            let blk = f.blocks[bi]
+            var bpi = 0
+            while bpi < blk.params.len() {
+                let pv = blk.params[bpi].val.raw()
+                if pv >= 0 && pv < cap {
+                    def_blk[pv] = bi
+                    def_inst[pv] = -2
+                    def_tys[pv] = blk.params[bpi].ty
+                }
+                bpi = mir_inc(bpi)
+            }
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                if ins.dst.is_some() {
+                    let dv = ins.dst.raw()
+                    if dv >= 0 && dv < cap {
+                        def_blk[dv] = bi
+                        def_inst[dv] = ii
+                        def_tys[dv] = ins.ty
+                    }
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+
+        var used_other_blk = List.filled(cap, false)
+        var max_same_inst = List.filled(cap, -1)
+        var used_in_term = List.filled(cap, false)
+        var vi0 = 0
+        while vi0 < cap {
+            if def_inst[vi0] >= 0 { max_same_inst[vi0] = def_inst[vi0] }
+            vi0 = mir_inc(vi0)
+        }
+        bi = 0
+        while bi < f.blocks.len() {
+            let blk = f.blocks[bi]
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                PerceusPlanner.mark_rc_use(ins.a0, bi, ii, false, def_blk, used_other_blk, max_same_inst, used_in_term)
+                PerceusPlanner.mark_rc_use(ins.a1, bi, ii, false, def_blk, used_other_blk, max_same_inst, used_in_term)
+                var ai = 0
+                while ai < ins.args.len() {
+                    PerceusPlanner.mark_rc_use(
+                        ins.args[ai], bi, ii, false, def_blk, used_other_blk, max_same_inst, used_in_term
+                    )
+                    ai = mir_inc(ai)
+                }
+                ii = mir_inc(ii)
+            }
+            let tm = blk.term
+            PerceusPlanner.mark_rc_use(tm.cond, bi, 0, true, def_blk, used_other_blk, max_same_inst, used_in_term)
+            PerceusPlanner.mark_rc_use(tm.ret_val, bi, 0, true, def_blk, used_other_blk, max_same_inst, used_in_term)
+            var tai = 0
+            while tai < tm.args.len() {
+                PerceusPlanner.mark_rc_use(
+                    tm.args[tai], bi, 0, true, def_blk, used_other_blk, max_same_inst, used_in_term
+                )
+                tai = mir_inc(tai)
+            }
+            var eai = 0
+            while eai < tm.else_args.len() {
+                PerceusPlanner.mark_rc_use(
+                    tm.else_args[eai], bi, 0, true, def_blk, used_other_blk, max_same_inst, used_in_term
+                )
+                eai = mir_inc(eai)
+            }
+            bi = mir_inc(bi)
+        }
+        // Extend parent use-extent over transitive borrow edges (`DEF-134`)
+        var chg = true
+        var plim = 0
+        while chg && plim <= plan.borrow_edges.len() {
+            chg = false
+            var ei = 0
+            while ei < plan.borrow_edges.len() {
+                let ed = plan.borrow_edges[ei]
+                let c = ed.child.raw()
+                let p = ed.parent.raw()
+                if c >= 0 && c < cap && p >= 0 && p < cap {
+                    if (used_other_blk[c] || def_blk[c] != def_blk[p]) && !used_other_blk[p] {
+                        used_other_blk[p] = true
+                        chg = true
+                    } else if def_blk[c] == def_blk[p] {
+                        if used_in_term[c] && !used_in_term[p] {
+                            used_in_term[p] = true
+                            chg = true
+                        }
+                        if max_same_inst[c] > max_same_inst[p] {
+                            max_same_inst[p] = max_same_inst[c]
+                            chg = true
+                        }
+                    }
+                }
+                ei = mir_inc(ei)
+            }
+            plim = mir_inc(plim)
+        }
+
+        // Materialize deterministic overwrite drops + non-moved temp drops (0 OpRcInc!)
+        var spilled_lids List[MirLocalId] = []
+        let nb = f.blocks.len()
+        bi = 0
+        while bi < nb && bi < f.blocks.len() {
+            let blk = f.blocks[bi]
+            var new_insts List[MirInst] = []
+            var same_blk_drops List[int] = []
+            var bpi = 0
+            while bpi < blk.params.len() {
+                let pv = blk.params[bpi].val
+                let vr = pv.raw()
+                if vr >= 0 && vr < cap && need_temp_drop[vr] {
+                    if used_other_blk[vr] {
+                        let tmp_lid = f.add_local_ext("__v1_bp", def_tys[vr], false, false)
+                        spilled_lids.push(tmp_lid)
+                        var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, def_tys[vr])
+                        st.local_id = tmp_lid
+                        st.a0 = pv
+                        new_insts.push(st)
+                    } else if !used_in_term[vr] && max_same_inst[vr] < 0 {
+                        var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, def_tys[vr])
+                        dc.a0 = pv
+                        new_insts.push(dc)
+                    } else {
+                        same_blk_drops.push(vr)
+                    }
+                }
+                bpi = mir_inc(bpi)
+            }
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                // Insert overwrite drop right before re-storing into a live owned local
+                var odi = 0
+                while odi < plan.drops.len() {
+                    let da = plan.drops[odi]
+                    if da.kind.tag() == V1DropSiteKind.DropLocalOverwrite.tag()
+                        && da.block.raw() == bi && da.blk_inst_idx == ii {
+                        var ow_drop = MirInst.make(MirValId.none(), MirOpKind.OpRcDropLocal, da.ty)
+                        ow_drop.local_id = da.local_id
+                        new_insts.push(ow_drop)
+                    }
+                    odi = mir_inc(odi)
+                }
+                if ins.dst.is_some() {
+                    let vr = ins.dst.raw()
+                    if vr >= 0 && vr < cap && need_temp_drop[vr] && !used_other_blk[vr] {
+                        same_blk_drops.push(vr)
+                    }
+                }
+                new_insts.push(ins)
+                if ins.dst.is_some() {
+                    let vr = ins.dst.raw()
+                    if vr >= 0 && vr < cap && need_temp_drop[vr] && used_other_blk[vr] {
+                        let tmp_lid = f.add_local_ext("__v1_tmp", def_tys[vr], false, false)
+                        spilled_lids.push(tmp_lid)
+                        var st = MirInst.make(MirValId.none(), MirOpKind.OpLocalStore, def_tys[vr])
+                        st.local_id = tmp_lid
+                        st.a0 = ins.dst
+                        new_insts.push(st)
+                    }
+                }
+                // LIFO drop of owned temporaries whose effective last use was `ii`
+                let n_sbd = same_blk_drops.len()
+                var o_step = 0
+                while o_step < n_sbd {
+                    let oi = n_sbd - 1 - o_step
+                    if oi >= 0 && oi < same_blk_drops.len() {
+                        let ov = same_blk_drops[oi]
+                        if ov >= 0 && ov < cap && !used_in_term[ov] && max_same_inst[ov] == ii {
+                            var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, def_tys[ov])
+                            dc.a0 = MirValId.from(ov)
+                            new_insts.push(dc)
+                        }
+                    }
+                    o_step = mir_inc(o_step)
+                }
+                ii = mir_inc(ii)
+            }
+            // Drop owned temporaries consumed by terminator (never returned/moved — those are not in `need_temp_drop`)
+            let n_sbd_t = same_blk_drops.len()
+            var to_step = 0
+            while to_step < n_sbd_t {
+                let toi = n_sbd_t - 1 - to_step
+                if toi >= 0 && toi < same_blk_drops.len() {
+                    let ov = same_blk_drops[toi]
+                    if ov >= 0 && ov < cap && used_in_term[ov] {
+                        var dc = MirInst.make(MirValId.none(), MirOpKind.OpRcDec, def_tys[ov])
+                        dc.a0 = MirValId.from(ov)
+                        new_insts.push(dc)
+                    }
+                }
+                to_step = mir_inc(to_step)
+            }
+            if bi < f.blocks.len() {
+                f.blocks[bi].insts = new_insts
+            }
+            bi = mir_inc(bi)
+        }
+
+        // Materialize deterministic exit drops for owned locals (skipping moved-out locals!)
+        let all_exit_lids_cnt = plan.owned_locals.len() + spilled_lids.len()
+        if all_exit_lids_cnt == 0 || plan.return_count == 0 {
+            return Ok(true)
+        }
+        if plan.has_shared_epilog {
+            let ep_bb = f.new_block("%__v1_drop_epilogue")
+            let rty_copy = f.ret_ty
+            let has_ret = rty_copy.kind.tag() != MirTypeKind.MtUnit.tag()
+            var ep_ret_val = MirValId.none()
+            if has_ret {
+                ep_ret_val = f.add_block_param(ep_bb, rty_copy)
+            }
+            let n_ol = plan.owned_locals.len()
+            var ol_step = 0
+            while ol_step < n_ol {
+                let oi = n_ol - 1 - ol_step
+                if oi >= 0 && oi < plan.owned_locals.len() {
+                    let lid = plan.owned_locals[oi]
+                    let lr = lid.raw()
+                    let dty = if lr >= 0 && lr < f.locals.len() { f.locals[lr].ty } else { MirType.unit() }
+                    var drop_ins = MirInst.make(MirValId.none(), MirOpKind.OpRcDropLocal, dty)
+                    drop_ins.local_id = lid
+                    f.push_inst(ep_bb, drop_ins)
+                }
+                ol_step = mir_inc(ol_step)
+            }
+            let n_sp = spilled_lids.len()
+            var sp_step = 0
+            while sp_step < n_sp {
+                let si = n_sp - 1 - sp_step
+                if si >= 0 && si < spilled_lids.len() {
+                    let lid = spilled_lids[si]
+                    let lr = lid.raw()
+                    let dty = if lr >= 0 && lr < f.locals.len() { f.locals[lr].ty } else { MirType.unit() }
+                    var drop_ins = MirInst.make(MirValId.none(), MirOpKind.OpRcDropLocal, dty)
+                    drop_ins.local_id = lid
+                    f.push_inst(ep_bb, drop_ins)
+                }
+                sp_step = mir_inc(sp_step)
+            }
+            f.set_term(ep_bb, MirTerm.ret(ep_ret_val))
+            let n_ep_blks = f.blocks.len()
+            var jbi = 0
+            while jbi < ep_bb.raw() && jbi < n_ep_blks && jbi < f.blocks.len() {
+                if f.blocks[jbi].term.kind.tag() == MirTermKind.TermReturn.tag() {
+                    let rv = f.blocks[jbi].term.ret_val
+                    if has_ret && rv.is_some() {
+                        f.blocks[jbi].term = MirTerm.jump(ep_bb, [rv])
+                    } else if has_ret {
+                        let z = f.alloc_val()
+                        var zi = MirInst.make(z, MirOpKind.OpConstInt, f.ret_ty)
+                        zi.imm_int = 0
+                        if jbi < f.blocks.len() {
+                            f.blocks[jbi].insts.push(zi)
+                            f.blocks[jbi].term = MirTerm.jump(ep_bb, [z])
+                        }
+                    } else {
+                        f.blocks[jbi].term = MirTerm.jump(ep_bb, [])
+                    }
+                }
+                jbi = mir_inc(jbi)
+            }
+        } else {
+            // Exact per-exit drops strictly honoring `local_exit_states` (0 drops on moved-out locals!)
+            let n_ret_blks = f.blocks.len()
+            var rbi = 0
+            while rbi < n_ret_blks && rbi < f.blocks.len() {
+                if f.blocks[rbi].term.kind.tag() == MirTermKind.TermReturn.tag() {
+                    let n_es = plan.local_exit_states.len()
+                    var es_step = 0
+                    while es_step < n_es {
+                        let esi = n_es - 1 - es_step
+                        if esi >= 0 && esi < plan.local_exit_states.len() {
+                            let st = plan.local_exit_states[esi]
+                            if st.block.raw() == rbi && st.dropped_at_exit && !st.moved_out {
+                                let lr = st.local_id.raw()
+                                let dty = if lr >= 0 && lr < f.locals.len() { f.locals[lr].ty } else { MirType.unit() }
+                                var drop_ins = MirInst.make(MirValId.none(), MirOpKind.OpRcDropLocal, dty)
+                                drop_ins.local_id = st.local_id
+                                f.blocks[rbi].insts.push(drop_ins)
+                            }
+                        }
+                        es_step = mir_inc(es_step)
+                    }
+                    let n_sp2 = spilled_lids.len()
+                    var sp2_step = 0
+                    while sp2_step < n_sp2 {
+                        let si = n_sp2 - 1 - sp2_step
+                        if si >= 0 && si < spilled_lids.len() {
+                            let lid = spilled_lids[si]
+                            let lr = lid.raw()
+                            let dty = if lr >= 0 && lr < f.locals.len() { f.locals[lr].ty } else { MirType.unit() }
+                            var drop_ins = MirInst.make(MirValId.none(), MirOpKind.OpRcDropLocal, dty)
+                            drop_ins.local_id = lid
+                            f.blocks[rbi].insts.push(drop_ins)
+                        }
+                        sp2_step = mir_inc(sp2_step)
+                    }
+                }
+                rbi = mir_inc(rbi)
+            }
+        }
+        Ok(true)
+    }
+
+    /// Runs Taut 1.0 0-RC planning, fail-closed `V1ZeroRcVerifier.verify_plan`, MIR materialization,
+    /// and post-materialization SSA + 0-RC invariant verification across all functions in `m`.
+    pub pure fn run_module(self, inout m MirModule) Result[List[V1ZeroRcPlan], Text]
+        ensures m.funcs.len() == old(m.funcs.len())
+    {
+        let n_funcs = m.funcs.len()
+        var plans List[V1ZeroRcPlan] = []
+        var fi = 0
+        while fi < n_funcs && fi < m.funcs.len()
+            invariant fi >= 0 && fi <= n_funcs && m.funcs.len() == n_funcs && plans.len() <= fi
+        {
+            var f = m.funcs[fi]
+            if !f.is_extern {
+                let plan = self.plan_function_in_module(m, f)
+                discard V1ZeroRcVerifier.verify_plan(f, plan)?
+                discard self.materialize_function_in_module(m, f, plan)?
+                m.funcs[fi] = f
+                plans.push(plan)
+            }
+            fi = fi + 1
+        }
+        discard V1ZeroRcVerifier.verify_materialized_mir(m)?
+        Ok(plans)
+    }
+}
