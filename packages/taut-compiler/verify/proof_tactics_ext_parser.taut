@@ -1,0 +1,788 @@
+// packages/taut-compiler/verify/proof_tactics_ext_parser.taut
+// Exact Expression Tokenizer, Checked `norm_num()` Evaluator, Linear/Ring Recursive-Descent Parser,
+// and Multivariate Polynomial Ring Normalizer over `Int` (`RingPoly`).
+// Zero `taut_kernel` / `BigInt` imports -> 100% self-hostable in `compiler_selfhost_main.taut`!
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Exact Expression Tokenizer & Recursive-Descent Parser (`norm_num` / `linarith` / `ring`)
+// ============================================================================
+
+@ffi.repr(u8)
+@derive(Eq)
+enum PtacTokKind {
+    TkInt     = 0
+    TkIdent   = 1
+    TkBool    = 2
+    TkPlus    = 3
+    TkMinus   = 4
+    TkStar    = 5
+    TkSlash   = 6
+    TkPercent = 7
+    TkLParen  = 8
+    TkRParen  = 9
+    TkComma   = 10
+    TkEqEq    = 11
+    TkBangEq  = 12
+    TkLe      = 13
+    TkLt      = 14
+    TkGe      = 15
+    TkGt      = 16
+    TkAndAnd  = 17
+    TkOrOr    = 18
+    TkImplies = 19
+    TkBang    = 20
+    TkBad     = 21
+}
+
+record PtacTok {
+    kind PtacTokKind
+    text Text
+}
+
+@ffi.repr(u8)
+@derive(Eq)
+enum PtacValKind {
+    PvInt  = 0
+    PvBool = 1
+}
+
+record PtacVal {
+    kind PtacValKind
+    ival int
+    bval bool
+}
+
+record PtacParser {
+    toks List[PtacTok]
+    pos  int
+}
+
+impl PtacParser {
+    pure fn tokenize(raw Text) List[PtacTok] {
+        var out List[PtacTok] = []
+        let n = raw.len()
+        var i = 0
+        while i < n
+            invariant i >= 0
+        {
+            let ch = raw.byte_at(i)
+            if ch.match(b' ' | b'\t' | b'\r' | b'\n') {
+                i = v_inc(i)
+                continue
+            }
+            if ch >= b'0' && ch <= b'9' {
+                let start = i
+                while i < n
+                    invariant i >= 0
+                {
+                    let c2 = raw.byte_at(i)
+                    if !(c2 >= b'0' && c2 <= b'9') { break }
+                    i = v_inc(i)
+                }
+                // Reject float literals (`1.5`) fail-closed!
+                if i < n && raw.byte_at(i) == b'.' {
+                    out.push(PtacTok { kind = PtacTokKind.TkBad, text = "." })
+                    i = v_inc(i)
+                } else {
+                    out.push(PtacTok { kind = PtacTokKind.TkInt, text = syntax.d85_slice(raw, start, i) })
+                }
+                continue
+            }
+            if (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || ch == b'_' {
+                let start = i
+                while i < n
+                    invariant i >= 0
+                {
+                    if !syntax.d85_is_ident_ch(raw.byte_at(i)) { break }
+                    i = v_inc(i)
+                }
+                let tok_txt = syntax.d85_slice(raw, start, i)
+                if tok_txt == "true" || tok_txt == "false" {
+                    out.push(PtacTok { kind = PtacTokKind.TkBool, text = tok_txt })
+                } else {
+                    out.push(PtacTok { kind = PtacTokKind.TkIdent, text = tok_txt })
+                }
+                continue
+            }
+            let next1 = if n > 1 && i < v_dec(n) { raw.byte_at(v_inc(i)) } else { 0 }
+            let next2 = if n > 2 && i < v_dec(v_dec(n)) { raw.byte_at(v_inc(v_inc(i))) } else { 0 }
+            if ch == b'=' && next1 == b'=' && next2 == b'>' {
+                out.push(PtacTok { kind = PtacTokKind.TkImplies, text = "==>" })
+                i = v_inc(v_inc(v_inc(i)))
+            } else if ch == b'=' && next1 == b'=' {
+                out.push(PtacTok { kind = PtacTokKind.TkEqEq, text = "==" })
+                i = v_inc(v_inc(i))
+            } else if ch == b'!' && next1 == b'=' {
+                out.push(PtacTok { kind = PtacTokKind.TkBangEq, text = "!=" })
+                i = v_inc(v_inc(i))
+            } else if ch == b'<' && next1 == b'=' {
+                out.push(PtacTok { kind = PtacTokKind.TkLe, text = "<=" })
+                i = v_inc(v_inc(i))
+            } else if ch == b'>' && next1 == b'=' {
+                out.push(PtacTok { kind = PtacTokKind.TkGe, text = ">=" })
+                i = v_inc(v_inc(i))
+            } else if ch == b'&' && next1 == b'&' {
+                out.push(PtacTok { kind = PtacTokKind.TkAndAnd, text = "&&" })
+                i = v_inc(v_inc(i))
+            } else if ch == b'|' && next1 == b'|' {
+                out.push(PtacTok { kind = PtacTokKind.TkOrOr, text = "||" })
+                i = v_inc(v_inc(i))
+            } else if ch == b'+' {
+                out.push(PtacTok { kind = PtacTokKind.TkPlus, text = "+" })
+                i = v_inc(i)
+            } else if ch == b'-' {
+                out.push(PtacTok { kind = PtacTokKind.TkMinus, text = "-" })
+                i = v_inc(i)
+            } else if ch == b'*' {
+                out.push(PtacTok { kind = PtacTokKind.TkStar, text = "*" })
+                i = v_inc(i)
+            } else if ch == b'/' {
+                out.push(PtacTok { kind = PtacTokKind.TkSlash, text = "/" })
+                i = v_inc(i)
+            } else if ch == b'%' {
+                out.push(PtacTok { kind = PtacTokKind.TkPercent, text = "%" })
+                i = v_inc(i)
+            } else if ch == b'(' {
+                out.push(PtacTok { kind = PtacTokKind.TkLParen, text = "(" })
+                i = v_inc(i)
+            } else if ch == b')' {
+                out.push(PtacTok { kind = PtacTokKind.TkRParen, text = ")" })
+                i = v_inc(i)
+            } else if ch == b',' {
+                out.push(PtacTok { kind = PtacTokKind.TkComma, text = "," })
+                i = v_inc(i)
+            } else if ch == b'<' {
+                out.push(PtacTok { kind = PtacTokKind.TkLt, text = "<" })
+                i = v_inc(i)
+            } else if ch == b'>' {
+                out.push(PtacTok { kind = PtacTokKind.TkGt, text = ">" })
+                i = v_inc(i)
+            } else if ch == b'!' {
+                out.push(PtacTok { kind = PtacTokKind.TkBang, text = "!" })
+                i = v_inc(i)
+            } else {
+                out.push(PtacTok { kind = PtacTokKind.TkBad, text = syntax.d85_slice(raw, i, v_inc(i)) })
+                i = v_inc(i)
+            }
+        }
+        out
+    }
+
+    pure fn peek_kind(self) Option[PtacTokKind] {
+        if self.pos >= 0 && self.pos < self.toks.len() {
+            Some(self.toks[self.pos].kind)
+        } else {
+            None
+        }
+    }
+
+    pure fn peek_is(self, k PtacTokKind) bool {
+        match self.peek_kind() {
+            Some(pk) => pk.tag() == k.tag()
+            None => false
+        }
+    }
+
+    pure fn bump(inout self) Option[PtacTok] {
+        if self.pos >= 0 && self.pos < self.toks.len() {
+            let t = self.toks[self.pos]
+            self.pos = v_inc(self.pos)
+            Some(t)
+        } else {
+            None
+        }
+    }
+
+    pure fn eval_implies(inout self, d int) Option[PtacVal] {
+        if d > 32 { return None }
+        let lhs = self.eval_or(v_inc(d))?
+        if self.peek_is(PtacTokKind.TkImplies) {
+            if lhs.kind.tag() != PtacValKind.PvBool.tag() { return None }
+            discard self.bump()
+            let rhs = self.eval_implies(v_inc(d))?
+            if rhs.kind.tag() != PtacValKind.PvBool.tag() { return None }
+            return Some(PtacVal { kind = PtacValKind.PvBool, ival = 0, bval = (!lhs.bval) || rhs.bval })
+        }
+        Some(lhs)
+    }
+
+    pure fn eval_or(inout self, d int) Option[PtacVal] {
+        if d > 32 { return None }
+        var cur = self.eval_and(v_inc(d))?
+        var steps = 0
+        while steps < 64 && self.peek_is(PtacTokKind.TkOrOr)
+            invariant steps >= 0
+        {
+            if cur.kind.tag() != PtacValKind.PvBool.tag() { return None }
+            discard self.bump()
+            let r = self.eval_and(v_inc(d))?
+            if r.kind.tag() != PtacValKind.PvBool.tag() { return None }
+            cur = PtacVal { kind = PtacValKind.PvBool, ival = 0, bval = cur.bval || r.bval }
+            steps = v_inc(steps)
+        }
+        Some(cur)
+    }
+
+    pure fn eval_and(inout self, d int) Option[PtacVal] {
+        if d > 32 { return None }
+        var cur = self.eval_cmp(v_inc(d))?
+        var steps = 0
+        while steps < 64 && self.peek_is(PtacTokKind.TkAndAnd)
+            invariant steps >= 0
+        {
+            if cur.kind.tag() != PtacValKind.PvBool.tag() { return None }
+            discard self.bump()
+            let r = self.eval_cmp(v_inc(d))?
+            if r.kind.tag() != PtacValKind.PvBool.tag() { return None }
+            cur = PtacVal { kind = PtacValKind.PvBool, ival = 0, bval = cur.bval && r.bval }
+            steps = v_inc(steps)
+        }
+        Some(cur)
+    }
+
+    pure fn eval_cmp(inout self, d int) Option[PtacVal] {
+        if d > 32 { return None }
+        let lhs = self.eval_add(v_inc(d))?
+        let op = match self.peek_kind() {
+            Some(k) => k
+            None => { return Some(lhs) }
+        }
+        match op {
+            PtacTokKind.TkEqEq | PtacTokKind.TkBangEq => {
+                discard self.bump()
+                let rhs = self.eval_add(v_inc(d))?
+                if lhs.kind.tag() != rhs.kind.tag() { return None }
+                let eq = if lhs.kind.tag() == PtacValKind.PvInt.tag() {
+                    lhs.ival == rhs.ival
+                } else {
+                    lhs.bval == rhs.bval
+                }
+                let res = if op.tag() == PtacTokKind.TkEqEq.tag() { eq } else { !eq }
+                Some(PtacVal { kind = PtacValKind.PvBool, ival = 0, bval = res })
+            }
+            PtacTokKind.TkLe | PtacTokKind.TkLt | PtacTokKind.TkGe | PtacTokKind.TkGt => {
+                if lhs.kind.tag() != PtacValKind.PvInt.tag() { return None }
+                discard self.bump()
+                let rhs = self.eval_add(v_inc(d))?
+                if rhs.kind.tag() != PtacValKind.PvInt.tag() { return None }
+                let res = match op {
+                    PtacTokKind.TkLe => lhs.ival <= rhs.ival
+                    PtacTokKind.TkLt => lhs.ival < rhs.ival
+                    PtacTokKind.TkGe => lhs.ival >= rhs.ival
+                    PtacTokKind.TkGt => lhs.ival > rhs.ival
+                    PtacTokKind.TkInt | PtacTokKind.TkIdent | PtacTokKind.TkBool | PtacTokKind.TkPlus
+                        | PtacTokKind.TkMinus | PtacTokKind.TkStar | PtacTokKind.TkSlash | PtacTokKind.TkPercent
+                        | PtacTokKind.TkLParen | PtacTokKind.TkRParen | PtacTokKind.TkComma | PtacTokKind.TkEqEq
+                        | PtacTokKind.TkBangEq | PtacTokKind.TkAndAnd | PtacTokKind.TkOrOr | PtacTokKind.TkImplies
+                        | PtacTokKind.TkBang | PtacTokKind.TkBad => false
+                }
+                Some(PtacVal { kind = PtacValKind.PvBool, ival = 0, bval = res })
+            }
+            PtacTokKind.TkInt | PtacTokKind.TkIdent | PtacTokKind.TkBool | PtacTokKind.TkPlus
+                | PtacTokKind.TkMinus | PtacTokKind.TkStar | PtacTokKind.TkSlash | PtacTokKind.TkPercent
+                | PtacTokKind.TkLParen | PtacTokKind.TkRParen | PtacTokKind.TkComma | PtacTokKind.TkAndAnd
+                | PtacTokKind.TkOrOr | PtacTokKind.TkImplies | PtacTokKind.TkBang | PtacTokKind.TkBad => Some(lhs)
+        }
+    }
+
+    pure fn eval_add(inout self, d int) Option[PtacVal] {
+        if d > 32 { return None }
+        var cur = self.eval_mul(v_inc(d))?
+        var steps = 0
+        while steps < 64
+            invariant steps >= 0
+        {
+            if self.peek_is(PtacTokKind.TkPlus) {
+                if cur.kind.tag() != PtacValKind.PvInt.tag() { return None }
+                discard self.bump()
+                let r = self.eval_mul(v_inc(d))?
+                if r.kind.tag() != PtacValKind.PvInt.tag() { return None }
+                cur = PtacVal { kind = PtacValKind.PvInt, ival = v_checked_add(cur.ival, r.ival)?, bval = false }
+            } else if self.peek_is(PtacTokKind.TkMinus) {
+                if cur.kind.tag() != PtacValKind.PvInt.tag() { return None }
+                discard self.bump()
+                let r = self.eval_mul(v_inc(d))?
+                if r.kind.tag() != PtacValKind.PvInt.tag() { return None }
+                cur = PtacVal { kind = PtacValKind.PvInt, ival = v_checked_sub(cur.ival, r.ival)?, bval = false }
+            } else {
+                break
+            }
+            steps = v_inc(steps)
+        }
+        Some(cur)
+    }
+
+    pure fn eval_mul(inout self, d int) Option[PtacVal] {
+        if d > 32 { return None }
+        var cur = self.eval_unary(v_inc(d))?
+        var steps = 0
+        while steps < 64
+            invariant steps >= 0
+        {
+            if self.peek_is(PtacTokKind.TkStar) {
+                if cur.kind.tag() != PtacValKind.PvInt.tag() { return None }
+                discard self.bump()
+                let r = self.eval_unary(v_inc(d))?
+                if r.kind.tag() != PtacValKind.PvInt.tag() { return None }
+                cur = PtacVal { kind = PtacValKind.PvInt, ival = v_checked_mul(cur.ival, r.ival)?, bval = false }
+            } else if self.peek_is(PtacTokKind.TkSlash) {
+                if cur.kind.tag() != PtacValKind.PvInt.tag() { return None }
+                discard self.bump()
+                let r = self.eval_unary(v_inc(d))?
+                if r.kind.tag() != PtacValKind.PvInt.tag() || r.ival == 0
+                    || (cur.ival == VERIFY_I64_MIN && r.ival == -1) { return None }
+                cur = PtacVal { kind = PtacValKind.PvInt, ival = cur.ival / r.ival, bval = false }
+            } else if self.peek_is(PtacTokKind.TkPercent) {
+                if cur.kind.tag() != PtacValKind.PvInt.tag() { return None }
+                discard self.bump()
+                let r = self.eval_unary(v_inc(d))?
+                if r.kind.tag() != PtacValKind.PvInt.tag() || r.ival == 0
+                    || (cur.ival == VERIFY_I64_MIN && r.ival == -1) { return None }
+                cur = PtacVal { kind = PtacValKind.PvInt, ival = cur.ival % r.ival, bval = false }
+            } else {
+                break
+            }
+            steps = v_inc(steps)
+        }
+        Some(cur)
+    }
+
+    pure fn eval_unary(inout self, d int) Option[PtacVal] {
+        if d > 32 { return None }
+        let tok = self.bump()?
+        match tok.kind {
+            PtacTokKind.TkBang => {
+                let inner = self.eval_unary(v_inc(d))?
+                if inner.kind.tag() != PtacValKind.PvBool.tag() { return None }
+                Some(PtacVal { kind = PtacValKind.PvBool, ival = 0, bval = !inner.bval })
+            }
+            PtacTokKind.TkMinus => {
+                let inner = self.eval_unary(v_inc(d))?
+                if inner.kind.tag() != PtacValKind.PvInt.tag() { return None }
+                Some(PtacVal { kind = PtacValKind.PvInt, ival = v_checked_sub(0, inner.ival)?, bval = false })
+            }
+            PtacTokKind.TkPlus => {
+                let inner = self.eval_unary(v_inc(d))?
+                if inner.kind.tag() != PtacValKind.PvInt.tag() { return None }
+                Some(inner)
+            }
+            PtacTokKind.TkLParen => {
+                let inner = self.eval_implies(v_inc(d))?
+                match self.bump() {
+                    Some(rt) => if rt.kind.tag() == PtacTokKind.TkRParen.tag() { Some(inner) } else { None }
+                    None => None
+                }
+            }
+            PtacTokKind.TkInt => {
+                let v = parse_int_lit(tok.text)?
+                Some(PtacVal { kind = PtacValKind.PvInt, ival = v, bval = false })
+            }
+            PtacTokKind.TkBool => Some(PtacVal { kind = PtacValKind.PvBool, ival = 0, bval = tok.text == "true" })
+            PtacTokKind.TkIdent => {
+                if tok.text == "succ" {
+                    match self.bump() {
+                        Some(lt) => if lt.kind.tag() != PtacTokKind.TkLParen.tag() { return None }
+                        None => { return None }
+                    }
+                    let inner = self.eval_add(v_inc(d))?
+                    if inner.kind.tag() != PtacValKind.PvInt.tag() { return None }
+                    match self.bump() {
+                        Some(rt) => if rt.kind.tag() != PtacTokKind.TkRParen.tag() { return None }
+                        None => { return None }
+                    }
+                    Some(PtacVal { kind = PtacValKind.PvInt, ival = v_checked_add(inner.ival, 1)?, bval = false })
+                } else {
+                    None
+                }
+            }
+            PtacTokKind.TkStar | PtacTokKind.TkSlash | PtacTokKind.TkPercent | PtacTokKind.TkRParen
+                | PtacTokKind.TkComma | PtacTokKind.TkEqEq | PtacTokKind.TkBangEq | PtacTokKind.TkLe
+                | PtacTokKind.TkLt | PtacTokKind.TkGe | PtacTokKind.TkGt | PtacTokKind.TkAndAnd
+                | PtacTokKind.TkOrOr | PtacTokKind.TkImplies | PtacTokKind.TkBad => None
+        }
+    }
+
+    pure fn parse_lin_add(inout self, d int) Option[LinExpr] {
+        if d > 32 { return None }
+        var cur = self.parse_lin_mul(v_inc(d))?
+        var steps = 0
+        while steps < 64
+            invariant steps >= 0
+        {
+            if self.peek_is(PtacTokKind.TkPlus) {
+                discard self.bump()
+                cur = cur.add(self.parse_lin_mul(v_inc(d))?)?
+            } else if self.peek_is(PtacTokKind.TkMinus) {
+                discard self.bump()
+                cur = cur.sub(self.parse_lin_mul(v_inc(d))?)?
+            } else {
+                break
+            }
+            steps = v_inc(steps)
+        }
+        Some(cur)
+    }
+
+    pure fn parse_lin_mul(inout self, d int) Option[LinExpr] {
+        if d > 32 { return None }
+        var cur = self.parse_lin_unary(v_inc(d))?
+        var steps = 0
+        while steps < 64 && self.peek_is(PtacTokKind.TkStar)
+            invariant steps >= 0
+        {
+            discard self.bump()
+            let rhs = self.parse_lin_unary(v_inc(d))?
+            if cur.is_const() {
+                cur = rhs.scale(cur.const_val)?
+            } else if rhs.is_const() {
+                cur = cur.scale(rhs.const_val)?
+            } else {
+                return None
+            }
+            steps = v_inc(steps)
+        }
+        Some(cur)
+    }
+
+    pure fn parse_lin_unary(inout self, d int) Option[LinExpr] {
+        if d > 32 { return None }
+        let tok = self.bump()?
+        match tok.kind {
+            PtacTokKind.TkMinus => self.parse_lin_unary(v_inc(d))?.scale(-1)
+            PtacTokKind.TkPlus => self.parse_lin_unary(v_inc(d))
+            PtacTokKind.TkLParen => {
+                let inner = self.parse_lin_add(v_inc(d))?
+                match self.bump() {
+                    Some(rt) => if rt.kind.tag() == PtacTokKind.TkRParen.tag() { Some(inner) } else { None }
+                    None => None
+                }
+            }
+            PtacTokKind.TkInt => Some(LinExpr.constant(parse_int_lit(tok.text)?))
+            PtacTokKind.TkIdent => {
+                if tok.text == "succ" && self.peek_is(PtacTokKind.TkLParen) {
+                    discard self.bump()
+                    let inner = self.parse_lin_add(v_inc(d))?
+                    match self.bump() {
+                        Some(rt) => if rt.kind.tag() == PtacTokKind.TkRParen.tag() {
+                            inner.add(LinExpr.constant(1))
+                        } else {
+                            None
+                        }
+                        None => None
+                    }
+                } else if self.peek_is(PtacTokKind.TkLParen) {
+                    None
+                } else {
+                    Some(LinExpr.var_term(tok.text))
+                }
+            }
+            PtacTokKind.TkBool | PtacTokKind.TkStar | PtacTokKind.TkSlash | PtacTokKind.TkPercent
+                | PtacTokKind.TkRParen | PtacTokKind.TkComma | PtacTokKind.TkEqEq | PtacTokKind.TkBangEq
+                | PtacTokKind.TkLe | PtacTokKind.TkLt | PtacTokKind.TkGe | PtacTokKind.TkGt
+                | PtacTokKind.TkAndAnd | PtacTokKind.TkOrOr | PtacTokKind.TkImplies | PtacTokKind.TkBang
+                | PtacTokKind.TkBad => None
+        }
+    }
+
+    pure fn parse_ring_add(inout self, d int) Option[RingPoly] {
+        if d > 32 { return None }
+        var cur = self.parse_ring_mul(v_inc(d))?
+        var steps = 0
+        while steps < 64
+            invariant steps >= 0
+        {
+            if self.peek_is(PtacTokKind.TkPlus) {
+                discard self.bump()
+                cur = cur.add(self.parse_ring_mul(v_inc(d))?)?
+            } else if self.peek_is(PtacTokKind.TkMinus) {
+                discard self.bump()
+                cur = cur.sub(self.parse_ring_mul(v_inc(d))?)?
+            } else {
+                break
+            }
+            steps = v_inc(steps)
+        }
+        Some(cur)
+    }
+
+    pure fn parse_ring_mul(inout self, d int) Option[RingPoly] {
+        if d > 32 { return None }
+        var cur = self.parse_ring_unary(v_inc(d))?
+        var steps = 0
+        while steps < 64 && self.peek_is(PtacTokKind.TkStar)
+            invariant steps >= 0
+        {
+            discard self.bump()
+            cur = cur.mul(self.parse_ring_unary(v_inc(d))?)?
+            steps = v_inc(steps)
+        }
+        Some(cur)
+    }
+
+    pure fn parse_ring_unary(inout self, d int) Option[RingPoly] {
+        if d > 32 { return None }
+        let tok = self.bump()?
+        match tok.kind {
+            PtacTokKind.TkMinus => self.parse_ring_unary(v_inc(d))?.neg()
+            PtacTokKind.TkPlus => self.parse_ring_unary(v_inc(d))
+            PtacTokKind.TkLParen => {
+                let inner = self.parse_ring_add(v_inc(d))?
+                match self.bump() {
+                    Some(rt) => if rt.kind.tag() == PtacTokKind.TkRParen.tag() { Some(inner) } else { None }
+                    None => None
+                }
+            }
+            PtacTokKind.TkInt => Some(RingPoly.constant(parse_int_lit(tok.text)?))
+            PtacTokKind.TkIdent => {
+                if tok.text == "succ" && self.peek_is(PtacTokKind.TkLParen) {
+                    discard self.bump()
+                    let inner = self.parse_ring_add(v_inc(d))?
+                    match self.bump() {
+                        Some(rt) => if rt.kind.tag() == PtacTokKind.TkRParen.tag() {
+                            inner.add(RingPoly.constant(1))
+                        } else {
+                            None
+                        }
+                        None => None
+                    }
+                } else if self.peek_is(PtacTokKind.TkLParen) {
+                    None
+                } else {
+                    Some(RingPoly.variable(tok.text))
+                }
+            }
+            PtacTokKind.TkBool | PtacTokKind.TkStar | PtacTokKind.TkSlash | PtacTokKind.TkPercent
+                | PtacTokKind.TkRParen | PtacTokKind.TkComma | PtacTokKind.TkEqEq | PtacTokKind.TkBangEq
+                | PtacTokKind.TkLe | PtacTokKind.TkLt | PtacTokKind.TkGe | PtacTokKind.TkGt
+                | PtacTokKind.TkAndAnd | PtacTokKind.TkOrOr | PtacTokKind.TkImplies | PtacTokKind.TkBang
+                | PtacTokKind.TkBad => None
+        }
+    }
+}
+
+// ============================================================================
+// 2. Multivariate Polynomial Ring Normalizer over `Int` (`ring()`)
+// ============================================================================
+
+record RingFactor {
+    var_name Text
+    exp      int
+}
+
+record RingTerm {
+    mono_key Text
+    factors  List[RingFactor]
+    coeff    int
+}
+
+record RingPoly {
+    terms List[RingTerm]
+}
+
+impl RingPoly {
+    pure fn zero() RingPoly { RingPoly { terms = [] } }
+
+    pure fn constant(c int) RingPoly {
+        if c == 0 {
+            RingPoly { terms = [] }
+        } else {
+            RingPoly { terms = [RingTerm { mono_key = "", factors = [], coeff = c }] }
+        }
+    }
+
+    pure fn variable(name Text) RingPoly {
+        RingPoly {
+            terms = [
+                RingTerm {
+                    mono_key = name ++ "^1"
+                    factors = [RingFactor { var_name = name, exp = 1 }]
+                    coeff = 1
+                },
+            ]
+        }
+    }
+
+    pure fn build_mono_key(factors List[RingFactor]) Text {
+        if factors.len() == 0 { return "" }
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < factors.len()
+            invariant i >= 0
+        {
+            if i > 0 { b.push("*") }
+            b.push(factors[i].var_name)
+            b.push("^")
+            b.push_int(factors[i].exp)
+            i = v_inc(i)
+        }
+        b.finish()
+    }
+
+    pure fn mul_factors(a List[RingFactor], b List[RingFactor]) Option[List[RingFactor]] {
+        var out List[RingFactor] = []
+        var i = 0
+        var j = 0
+        let na = a.len()
+        let nb = b.len()
+        while i < na && j < nb
+            invariant i >= 0 && j >= 0
+        {
+            if a[i].var_name == b[j].var_name {
+                let ne = v_checked_add(a[i].exp, b[j].exp)?
+                out.push(RingFactor { var_name = a[i].var_name, exp = ne })
+                i = v_inc(i)
+                j = v_inc(j)
+            } else if a[i].var_name < b[j].var_name {
+                out.push(a[i])
+                i = v_inc(i)
+            } else {
+                out.push(b[j])
+                j = v_inc(j)
+            }
+        }
+        while i < na
+            invariant i >= 0
+        {
+            out.push(a[i])
+            i = v_inc(i)
+        }
+        while j < nb
+            invariant j >= 0
+        {
+            out.push(b[j])
+            j = v_inc(j)
+        }
+        Some(out)
+    }
+
+    pure fn neg(self) Option[RingPoly] {
+        var out List[RingTerm] = []
+        var i = 0
+        while i < self.terms.len()
+            invariant i >= 0
+        {
+            let t = self.terms[i]
+            let nc = v_checked_sub(0, t.coeff)?
+            out.push(RingTerm { mono_key = t.mono_key, factors = t.factors, coeff = nc })
+            i = v_inc(i)
+        }
+        Some(RingPoly { terms = out })
+    }
+
+    pure fn add(self, other RingPoly) Option[RingPoly] {
+        var out List[RingTerm] = []
+        var i = 0
+        var j = 0
+        let na = self.terms.len()
+        let nb = other.terms.len()
+        while i < na && j < nb
+            invariant i >= 0 && j >= 0
+        {
+            if out.len() > 256 { return None }
+            let ta = self.terms[i]
+            let tb = other.terms[j]
+            if ta.mono_key == tb.mono_key {
+                let nc = v_checked_add(ta.coeff, tb.coeff)?
+                if nc != 0 {
+                    out.push(RingTerm { mono_key = ta.mono_key, factors = ta.factors, coeff = nc })
+                }
+                i = v_inc(i)
+                j = v_inc(j)
+            } else if ta.mono_key < tb.mono_key {
+                out.push(ta)
+                i = v_inc(i)
+            } else {
+                out.push(tb)
+                j = v_inc(j)
+            }
+        }
+        while i < na
+            invariant i >= 0
+        {
+            if out.len() > 256 { return None }
+            out.push(self.terms[i])
+            i = v_inc(i)
+        }
+        while j < nb
+            invariant j >= 0
+        {
+            if out.len() > 256 { return None }
+            out.push(other.terms[j])
+            j = v_inc(j)
+        }
+        Some(RingPoly { terms = out })
+    }
+
+    pure fn sub(self, other RingPoly) Option[RingPoly] {
+        self.add(other.neg()?)
+    }
+
+    pure fn mul(self, other RingPoly) Option[RingPoly] {
+        var acc = RingPoly.zero()
+        var i = 0
+        while i < self.terms.len()
+            invariant i >= 0
+        {
+            let ta = self.terms[i]
+            var j = 0
+            while j < other.terms.len()
+                invariant j >= 0
+            {
+                let tb = other.terms[j]
+                let nc = v_checked_mul(ta.coeff, tb.coeff)?
+                if nc != 0 {
+                    let nf = RingPoly.mul_factors(ta.factors, tb.factors)?
+                    let mk = RingPoly.build_mono_key(nf)
+                    acc = acc.add(RingPoly { terms = [RingTerm { mono_key = mk, factors = nf, coeff = nc }] })?
+                }
+                j = v_inc(j)
+            }
+            i = v_inc(i)
+        }
+        Some(acc)
+    }
+
+    pure fn equals(self, other RingPoly) bool {
+        if self.terms.len() != other.terms.len() { return false }
+        var i = 0
+        while i < self.terms.len() && i < other.terms.len()
+            invariant i >= 0
+        {
+            if self.terms[i].mono_key != other.terms[i].mono_key
+                || self.terms[i].coeff != other.terms[i].coeff {
+                return false
+            }
+            i = v_inc(i)
+        }
+        true
+    }
+
+    pure fn canonical_euf_sym(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("ring_poly")
+        var i = 0
+        while i < self.terms.len()
+            invariant i >= 0
+        {
+            let t = self.terms[i]
+            b.push("_")
+            if t.coeff < 0 {
+                b.push("m")
+                b.push_int(if t.coeff == VERIFY_I64_MIN { 0 } else { wrapping { 0 - t.coeff } })
+            } else {
+                b.push("p")
+                b.push_int(t.coeff)
+            }
+            if !t.mono_key.is_empty() {
+                b.push("_")
+                b.push(p2_sanitize_euf_sym(t.mono_key))
+            }
+            i = v_inc(i)
+        }
+        b.finish()
+    }
+}

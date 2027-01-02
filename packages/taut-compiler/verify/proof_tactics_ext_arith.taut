@@ -1,0 +1,764 @@
+// packages/taut-compiler/verify/proof_tactics_ext_arith.taut
+// Sound Arithmetic Closure Tactics (`norm_num()`, `linarith()`, `ring()`) & `L0Verifier` P2 Bridge.
+// Split from `proof_tactics_ext.taut` to keep every `verify/` module well below 1,300 LOC (`H15`).
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 3. Exact Fourier-Motzkin Linear Arithmetic with Independent Farkas Witness
+// ============================================================================
+
+record FmeRow {
+    lin     LinExpr
+    weights List[int]
+}
+
+record FmeVarAccum {
+    name  Text
+    total int
+}
+
+/// Sound conjunction-elimination collector for `ptac_omega_proves`: splits `A && B`
+/// hypotheses into atomic linear inequalities (`<= 0`).
+pure fn ptac_collect_conjunct_hles(hp Text, inout hles List[LinExpr]) {
+    var work List[Text] = [syntax.d85_strip_parens(hp)]
+    var wi = 0
+    while wi < work.len() && wi < 32
+        invariant wi >= 0
+    {
+        let cur = syntax.d85_strip_parens(work[wi])
+        match syntax.d85_split_binop(cur, "&&", false) {
+            Some((l, r)) => {
+                work.push(l)
+                work.push(r)
+            }
+            None => match ProofTacticsExt.cmp_to_le_zero(cur) {
+                Some(hl) => hles.push(hl)
+                None => match ProofTacticsExt.eq_to_lin_pair(cur) {
+                    Some((a, b)) => {
+                        match a.sub(b) { Some(d) => hles.push(d), None => {} }
+                        match b.sub(a) { Some(d) => hles.push(d), None => {} }
+                    }
+                    None => {}
+                }
+            }
+        }
+        wi = v_inc(wi)
+    }
+}
+
+pub record ProofTacticsExt {}
+
+impl ProofTacticsExt {
+    pure fn gcd_pos(a int, b int) int
+        ensures result >= 1
+    {
+        var x = if a > 0 { a } else { 1 }
+        var y = if b > 0 { b } else { 1 }
+        var step = 0
+        while y > 0 && step < 64
+            invariant step >= 0 && x >= 0 && y >= 0
+        {
+            let r = x % y
+            x = y
+            y = r
+            step = v_inc(step)
+        }
+        if x > 0 { x } else { 1 }
+    }
+
+    pure fn parse_lin(raw Text) Option[LinExpr] {
+        let toks = PtacParser.tokenize(raw)
+        if toks.len() == 0 { return None }
+        var p = PtacParser { toks = toks, pos = 0 }
+        let res = p.parse_lin_add(0)?
+        if p.pos != p.toks.len() { return None }
+        Some(res)
+    }
+
+    pure fn cmp_to_le_zero(raw Text) Option[LinExpr] {
+        match syntax.d85_split_binop(raw, "<=", false) {
+            Some((l, r)) => { return ProofTacticsExt.parse_lin(l)?.sub(ProofTacticsExt.parse_lin(r)?) }
+            None => {}
+        }
+        match syntax.d85_split_binop(raw, "<", false) {
+            Some((l, r)) => {
+                return ProofTacticsExt.parse_lin(l)?.sub(ProofTacticsExt.parse_lin(r)?)?.add(LinExpr.constant(1))
+            }
+            None => {}
+        }
+        match syntax.d85_split_binop(raw, ">=", false) {
+            Some((l, r)) => { return ProofTacticsExt.parse_lin(r)?.sub(ProofTacticsExt.parse_lin(l)?) }
+            None => {}
+        }
+        match syntax.d85_split_binop(raw, ">", false) {
+            Some((l, r)) => {
+                return ProofTacticsExt.parse_lin(r)?.sub(ProofTacticsExt.parse_lin(l)?)?.add(LinExpr.constant(1))
+            }
+            None => {}
+        }
+        None
+    }
+
+    pure fn eq_to_lin_pair(raw Text) Option[(LinExpr, LinExpr)] {
+        let p = syntax.d85_split_binop(raw, "==", false)?
+        Some((ProofTacticsExt.parse_lin(p.0)?, ProofTacticsExt.parse_lin(p.1)?))
+    }
+
+    pure fn lin_coeff_of(lin LinExpr, vname Text) int {
+        var i = 0
+        while i < lin.terms.len()
+            invariant i >= 0
+        {
+            if lin.terms[i].name == vname { return lin.terms[i].coeff }
+            i = v_inc(i)
+        }
+        0
+    }
+
+    /// Independent fail-closed Farkas certificate verifier:
+    /// Checks `w_i >= 0`, `exists w_i > 0`, `sum_i w_i * A_{i,v} == 0` for EVERY var `v`,
+    /// and `sum_i w_i * const_i > 0` (equivalently `sum_i w_i * rhs_i < 0`) with checked i64 math!
+    pure fn verify_farkas_witness(orig List[LinExpr], weights List[int]) Option[KernelStepSpec] {
+        let m = orig.len()
+        if m == 0 || weights.len() != m { return None }
+        var acc List[FmeVarAccum] = []
+        var krows List[KernelFarkasRowSpec] = []
+        var kweights List[int] = []
+        var const_sum = 0
+        var has_pos = false
+        var i = 0
+        while i < m && i < orig.len() && i < weights.len()
+            invariant i >= 0
+        {
+            let w = weights[i]
+            if w < 0 { return None }
+            if w > 0 {
+                has_pos = true
+                let lin = orig[i]
+                let dc = v_checked_mul(w, lin.const_val)?
+                const_sum = v_checked_add(const_sum, dc)?
+                let rhs = v_checked_sub(0, lin.const_val)?
+                var kterms List[KernelFarkasTermSpec] = []
+                var ti = 0
+                while ti < lin.terms.len()
+                    invariant ti >= 0
+                {
+                    let lt = lin.terms[ti]
+                    if lt.coeff != 0 {
+                        if lt.name.is_empty() { return None }
+                        kterms.push(KernelFarkasTermSpec { var_name = lt.name, coeff = lt.coeff })
+                        let dt = v_checked_mul(w, lt.coeff)?
+                        var found = false
+                        var ai = 0
+                        while ai < acc.len()
+                            invariant ai >= 0
+                        {
+                            if acc[ai].name == lt.name {
+                                acc[ai].total = v_checked_add(acc[ai].total, dt)?
+                                found = true
+                                break
+                            }
+                            ai = v_inc(ai)
+                        }
+                        if !found {
+                            acc.push(FmeVarAccum { name = lt.name, total = dt })
+                        }
+                    }
+                    ti = v_inc(ti)
+                }
+                krows.push(KernelFarkasRowSpec { terms = kterms, rhs = rhs })
+                kweights.push(w)
+            }
+            i = v_inc(i)
+        }
+        if !has_pos || const_sum <= 0 || krows.len() == 0 { return None }
+        var vi = 0
+        while vi < acc.len()
+            invariant vi >= 0
+        {
+            if acc[vi].total != 0 { return None }
+            vi = v_inc(vi)
+        }
+        Some(KernelStepSpec.farkas(krows, kweights))
+    }
+
+    pure fn combine_weights(wa List[int], ma int, wb List[int], mb int) Option[List[int]] {
+        if wa.len() != wb.len() { return None }
+        var out List[int] = []
+        var i = 0
+        while i < wa.len() && i < wb.len()
+            invariant i >= 0
+        {
+            let pa = v_checked_mul(wa[i], ma)?
+            let pb = v_checked_mul(wb[i], mb)?
+            out.push(v_checked_add(pa, pb)?)
+            i = v_inc(i)
+        }
+        Some(out)
+    }
+
+    pure fn pick_fme_pivot(rows List[FmeRow]) Option[Text] {
+        var vars List[Text] = []
+        var ri = 0
+        while ri < rows.len()
+            invariant ri >= 0
+        {
+            let ts = rows[ri].lin.terms
+            var ti = 0
+            while ti < ts.len()
+                invariant ti >= 0
+            {
+                if ts[ti].coeff != 0 && !list_has_text(vars, ts[ti].name) {
+                    vars.push(ts[ti].name)
+                }
+                ti = v_inc(ti)
+            }
+            ri = v_inc(ri)
+        }
+        if vars.len() == 0 { return None }
+        var best_var = vars[0]
+        var best_cost = 1000000
+        var vi = 0
+        while vi < vars.len()
+            invariant vi >= 0
+        {
+            let vn = vars[vi]
+            var pc = 0
+            var nc = 0
+            var rj = 0
+            while rj < rows.len()
+                invariant rj >= 0
+            {
+                let c = ProofTacticsExt.lin_coeff_of(rows[rj].lin, vn)
+                if c > 0 { pc = v_inc(pc) } else if c < 0 { nc = v_inc(nc) }
+                rj = v_inc(rj)
+            }
+            let cost = if pc < 1000 && nc < 1000 { pc * nc } else { 1000000 }
+            if cost < best_cost {
+                best_cost = cost
+                best_var = vn
+            }
+            vi = v_inc(vi)
+        }
+        Some(best_var)
+    }
+
+    /// Exact Fourier-Motzkin UNSAT prover with independently verified Farkas certificate synthesis.
+    pure fn fme_find_farkas(orig List[LinExpr]) Option[KernelStepSpec] {
+        let m = orig.len()
+        if m == 0 || m > 48 { return None }
+        var active List[FmeRow] = []
+        var i = 0
+        while i < m && i < orig.len()
+            invariant i >= 0
+        {
+            var ws List[int] = []
+            var wi = 0
+            while wi < m
+                invariant wi >= 0
+            {
+                ws.push(if wi == i { 1 } else { 0 })
+                wi = v_inc(wi)
+            }
+            if orig[i].terms.len() == 0 && orig[i].const_val > 0 {
+                return ProofTacticsExt.verify_farkas_witness(orig, ws)
+            }
+            active.push(FmeRow { lin = orig[i], weights = ws })
+            i = v_inc(i)
+        }
+        var round = 0
+        while round < 24 && active.len() > 0
+            invariant round >= 0
+        {
+            let piv = match ProofTacticsExt.pick_fme_pivot(active) {
+                Some(v) => v
+                None => { break }
+            }
+            var next_rows List[FmeRow] = []
+            var pos_idx List[int] = []
+            var neg_idx List[int] = []
+            var ri = 0
+            while ri < active.len()
+                invariant ri >= 0
+            {
+                let c = ProofTacticsExt.lin_coeff_of(active[ri].lin, piv)
+                if c > 0 {
+                    pos_idx.push(ri)
+                } else if c < 0 {
+                    neg_idx.push(ri)
+                } else {
+                    next_rows.push(active[ri])
+                }
+                ri = v_inc(ri)
+            }
+            var pi = 0
+            while pi < pos_idx.len() && next_rows.len() < 64
+                invariant pi >= 0
+            {
+                let p_i = pos_idx[pi]
+                if p_i >= 0 && p_i < active.len() {
+                    let prow = active[p_i]
+                    let pc = ProofTacticsExt.lin_coeff_of(prow.lin, piv)
+                    var ni = 0
+                    while ni < neg_idx.len() && next_rows.len() < 64
+                        invariant ni >= 0
+                    {
+                        let n_i = neg_idx[ni]
+                        if n_i >= 0 && n_i < active.len() {
+                            let nrow = active[n_i]
+                            let nc_raw = ProofTacticsExt.lin_coeff_of(nrow.lin, piv)
+                            if pc > 0 && nc_raw < 0 && nc_raw != VERIFY_I64_MIN {
+                                let qc = 0 - nc_raw
+                                let g = ProofTacticsExt.gcd_pos(pc, qc)
+                                if g > 0 {
+                                    let mp = qc / g
+                                    let mn = pc / g
+                                    match prow.lin.scale(mp) {
+                                        Some(pl) => match nrow.lin.scale(mn) {
+                                            Some(nl) => match pl.add(nl) {
+                                                Some(comb) => match ProofTacticsExt.combine_weights(
+                                                    prow.weights, mp, nrow.weights, mn
+                                                ) {
+                                                    Some(cw) => {
+                                                        if comb.terms.len() == 0 && comb.const_val > 0 {
+                                                            match ProofTacticsExt.verify_farkas_witness(orig, cw) {
+                                                                Some(cert) => { return Some(cert) }
+                                                                None => {}
+                                                            }
+                                                        } else if comb.terms.len() > 0 {
+                                                            next_rows.push(FmeRow { lin = comb, weights = cw })
+                                                        }
+                                                    }
+                                                    None => {}
+                                                }
+                                                None => {}
+                                            }
+                                            None => {}
+                                        }
+                                        None => {}
+                                    }
+                                }
+                            }
+                        }
+                        ni = v_inc(ni)
+                    }
+                }
+                pi = v_inc(pi)
+            }
+            active = next_rows
+            round = v_inc(round)
+        }
+        None
+    }
+
+    /// Proves a linear goal `target` from linear hypotheses `hles` via Fourier-Motzkin + Farkas witness.
+    pure fn linarith_proves_goal(
+        hles List[LinExpr],
+        target Text,
+        inout out_specs List[KernelStepSpec],
+        d int
+    ) bool {
+        if d > 12 { return false }
+        let tgt = syntax.d85_strip_parens(target)
+        match syntax.d85_split_imp(tgt) {
+            Some((ant, con)) => {
+                var ext_hles = hles
+                ptac_collect_conjunct_hles(ant, ext_hles)
+                return ProofTacticsExt.linarith_proves_goal(ext_hles, con, out_specs, v_inc(d))
+            }
+            None => {}
+        }
+        match syntax.d85_split_binop(tgt, "&&", false) {
+            Some((l, r)) => {
+                return ProofTacticsExt.linarith_proves_goal(hles, l, out_specs, v_inc(d))
+                    && ProofTacticsExt.linarith_proves_goal(hles, r, out_specs, v_inc(d))
+            }
+            None => {}
+        }
+        match ProofTacticsExt.eq_to_lin_pair(tgt) {
+            Some((ll, rl)) => {
+                let neg1 = match rl.sub(ll) {
+                    Some(df) => match df.add(LinExpr.constant(1)) { Some(v) => v, None => { return false } }
+                    None => { return false }
+                }
+                let neg2 = match ll.sub(rl) {
+                    Some(df) => match df.add(LinExpr.constant(1)) { Some(v) => v, None => { return false } }
+                    None => { return false }
+                }
+                var rows1 = hles
+                rows1.push(neg1)
+                let c1 = match ProofTacticsExt.fme_find_farkas(rows1) { Some(c) => c, None => { return false } }
+                var rows2 = hles
+                rows2.push(neg2)
+                let c2 = match ProofTacticsExt.fme_find_farkas(rows2) { Some(c) => c, None => { return false } }
+                out_specs.push(c1)
+                out_specs.push(c2)
+                return true
+            }
+            None => {}
+        }
+        // Negate goal inequality `gl <= 0` -> `-gl + 1 <= 0`!
+        let gl = match ProofTacticsExt.cmp_to_le_zero(tgt) { Some(v) => v, None => { return false } }
+        let neg_gl = match gl.scale(-1) {
+            Some(ng) => match ng.add(LinExpr.constant(1)) { Some(v) => v, None => { return false } }
+            None => { return false }
+        }
+        var rows = hles
+        rows.push(neg_gl)
+        match ProofTacticsExt.fme_find_farkas(rows) {
+            Some(c) => {
+                out_specs.push(c)
+                true
+            }
+            None => false
+        }
+    }
+
+    // ============================================================================
+    // 4. Public Tactic Entry Points (`norm_num`, `linarith`, `ring`, `congr`, `unfold`, `induction`, `use`, `specialize`)
+    // ============================================================================
+
+    pub pure fn norm_num_proves(target Text) bool
+        ensures target.len() == 0 => !result
+    {
+        if target.len() == 0 { return false }
+        let toks = PtacParser.tokenize(target)
+        if toks.len() == 0 { return false }
+        var p = PtacParser { toks = toks, pos = 0 }
+        match p.eval_implies(0) {
+            Some(v) => p.pos == p.toks.len() && v.kind.tag() == PtacValKind.PvBool.tag() && v.bval
+            None => false
+        }
+    }
+
+    pub pure fn is_closed_numeric_or_bool(target Text) bool
+        ensures target.len() == 0 => !result
+    {
+        if target.len() == 0 { return false }
+        let toks = PtacParser.tokenize(target)
+        if toks.len() == 0 { return false }
+        var i = 0
+        while i < toks.len()
+            invariant i >= 0
+        {
+            let tk = toks[i]
+            if tk.kind.tag() == PtacTokKind.TkBad.tag() { return false }
+            if tk.kind.tag() == PtacTokKind.TkIdent.tag() && tk.text != "succ" { return false }
+            i = v_inc(i)
+        }
+        true
+    }
+
+    pub pure fn ring_proves_sym(target Text) Option[Text]
+        ensures target.len() == 0 => result.is_none()
+    {
+        if target.len() == 0 { return None }
+        let (lhs_s, rhs_s) = syntax.d85_split_binop(target, "==", false)?
+        let ltoks = PtacParser.tokenize(lhs_s)
+        let rtoks = PtacParser.tokenize(rhs_s)
+        if ltoks.len() == 0 || rtoks.len() == 0 { return None }
+        var lp = PtacParser { toks = ltoks, pos = 0 }
+        var rp = PtacParser { toks = rtoks, pos = 0 }
+        let lpoly = lp.parse_ring_add(0)?
+        let rpoly = rp.parse_ring_add(0)?
+        if lp.pos != lp.toks.len() || rp.pos != rp.toks.len() { return None }
+        if lpoly.equals(rpoly) { Some(lpoly.canonical_euf_sym()) } else { None }
+    }
+
+    pure fn is_ring_poly_goal(target Text) bool {
+        let (lhs_s, rhs_s) = match syntax.d85_split_binop(target, "==", false) {
+            Some(p) => p
+            None => { return false }
+        }
+        if !lhs_s.contains("*") && !rhs_s.contains("*") { return false }
+        let ltoks = PtacParser.tokenize(lhs_s)
+        let rtoks = PtacParser.tokenize(rhs_s)
+        if ltoks.len() == 0 || rtoks.len() == 0 { return false }
+        var lp = PtacParser { toks = ltoks, pos = 0 }
+        var rp = PtacParser { toks = rtoks, pos = 0 }
+        if lp.parse_ring_add(0).is_none() || lp.pos != lp.toks.len() { return false }
+        if rp.parse_ring_add(0).is_none() || rp.pos != rp.toks.len() { return false }
+        true
+    }
+
+    pure fn step_norm_num(g D85Subgoal) Result[List[D85Subgoal], Text] {
+        if ProofTacticsExt.norm_num_proves(g.target) {
+            Ok([])
+        } else {
+            Err("`norm_num()` failed: `" ++ g.target ++ "` is not a true closed arithmetic/boolean identity")
+        }
+    }
+
+    pure fn step_linarith(g D85Subgoal) Result[List[D85Subgoal], Text] {
+        var hles List[LinExpr] = []
+        let eff = g.effective_hyps()
+        var hi = 0
+        while hi < eff.len()
+            invariant hi >= 0
+        {
+            ptac_collect_conjunct_hles(eff[hi].prop, hles)
+            hi = v_inc(hi)
+        }
+        var specs List[KernelStepSpec] = []
+        if ProofTacticsExt.linarith_proves_goal(hles, g.target, specs, 0) {
+            Ok([])
+        } else {
+            Err("`linarith()` failed to construct a Farkas UNSAT certificate for `" ++ g.target ++ "`")
+        }
+    }
+
+    pure fn step_ring(g D85Subgoal) Result[List[D85Subgoal], Text] {
+        match ProofTacticsExt.ring_proves_sym(g.target) {
+            Some(_) => Ok([])
+            None => Err("`ring()` failed: `" ++ g.target ++ "` is not a valid multivariate integer ring identity")
+        }
+    }
+
+}
+
+// ============================================================================
+// 8. `L0Verifier` Bridge for `assert P by { norm_num() | linarith() | ring() | congr() | unfold(f) }`
+// ============================================================================
+
+impl L0Verifier {
+    pure fn p2_harvest_env_lin_rows(self, arena syntax.AstArena, bctx P2ByContext) List[LinExpr] {
+        var rows List[LinExpr] = []
+        var bi = 0
+        while bi < bctx.env.bindings.len() && rows.len() < 32
+            invariant bi >= 0
+        {
+            let eb = bctx.env.bindings[bi]
+            if !eb.iv.empty && !eb.name.is_empty() && !eb.name.starts_with("#") && !eb.name.starts_with("$") {
+                if eb.iv.hi < VERIFY_I64_MAX {
+                    match v_checked_sub(0, eb.iv.hi) {
+                        Some(neg_hi) => rows.push(LinExpr { const_val = neg_hi, terms = [LinTerm { name = eb.name, coeff = 1 }] })
+                        None => {}
+                    }
+                }
+                if eb.iv.lo > VERIFY_I64_MIN && rows.len() < 32 {
+                    rows.push(LinExpr { const_val = eb.iv.lo, terms = [LinTerm { name = eb.name, coeff = -1 }] })
+                }
+            }
+            bi = v_inc(bi)
+        }
+        var ri = 0
+        while ri < bctx.env.rel_le.len() && rows.len() < 40
+            invariant ri >= 0
+        {
+            let rl = bctx.env.rel_le[ri]
+            if !rl.lhs.is_empty() && !rl.rhs.is_empty() && rl.lhs != rl.rhs {
+                match v_checked_sub(0, rl.max_diff) {
+                    Some(neg_d) => rows.push(LinExpr {
+                            const_val = neg_d
+                            terms = [LinTerm { name = rl.lhs, coeff = 1 }, LinTerm { name = rl.rhs, coeff = -1 }]
+                    })
+                    None => {}
+                }
+            }
+            ri = v_inc(ri)
+        }
+        var ei = 0
+        while ei < bctx.eqs.len() && rows.len() < 46
+            invariant ei >= 0
+        {
+            let eq = bctx.eqs[ei]
+            if eq.lhs_eid.is_some() && eq.rhs_eid.is_some() {
+                match self.p2_expr_to_lin_revealed(arena, eq.lhs_eid, bctx.env, bctx.revealed_fns, 0) {
+                    Some(ll) => match self.p2_expr_to_lin_revealed(arena, eq.rhs_eid, bctx.env, bctx.revealed_fns, 0) {
+                        Some(rl) => {
+                            match ll.sub(rl) { Some(d1) => rows.push(d1), None => {} }
+                            if rows.len() < 46 {
+                                match rl.sub(ll) { Some(d2) => rows.push(d2), None => {} }
+                            }
+                        }
+                        None => {}
+                    }
+                    None => {}
+                }
+            }
+            ei = v_inc(ei)
+        }
+        rows
+    }
+
+    pure fn p2_run_ext_d85_tactic(
+        inout self,
+        arena syntax.AstArena,
+        d85_op D85TacticOp,
+        cargs List[syntax.ExprId],
+        call_txt Text,
+        before_goal Text,
+        is_eq_goal bool,
+        goal_eid syntax.ExprId,
+        eq_lhs_eid syntax.ExprId,
+        eq_rhs_eid syntax.ExprId,
+        orig_lhs_euf Text,
+        orig_rhs_euf Text,
+        inout ls P2ProofLoopState,
+        inout bctx P2ByContext,
+        types TypeTable
+    ) Result[(Text, Text, Text), Text] {
+        if d85_op.tag() == D85TacticOp.D85NormNum.tag() {
+            if is_eq_goal {
+                discard self.p2_check_refl_sound(arena, eq_lhs_eid, eq_rhs_eid, bctx.env, types)?
+            }
+            if !ProofTacticsExt.norm_num_proves(ls.cur_goal_txt) {
+                return Err("`norm_num()` failed: `" ++ ls.cur_goal_txt ++ "` is not a true closed arithmetic/boolean identity")
+            }
+            if is_eq_goal {
+                bctx.push_euf_eq(orig_lhs_euf, "norm_num_val")
+                bctx.push_euf_eq(orig_rhs_euf, "norm_num_val")
+                bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
+            } else {
+                bctx.steps.push(KernelStepSpec.euf([], "bool_true", "bool_true"))
+            }
+            ls.goal_closed = true
+            ls.cur_goal_txt = "QED (0 goals)"
+            return Ok(("proved", "EufUnsat", "closed constant folding certified by norm_num()"))
+        }
+        if d85_op.tag() == D85TacticOp.D85Linarith.tag() {
+            if is_eq_goal && (self.is_float_expr(arena, eq_lhs_eid, types, 0)
+                    || self.is_float_expr(arena, eq_rhs_eid, types, 0)) {
+                return Err("`linarith()` supports integer linear arithmetic only; IEEE-754 floats are rejected")
+            }
+            var hles = self.p2_harvest_env_lin_rows(arena, bctx)
+            var specs List[KernelStepSpec] = []
+            if !ProofTacticsExt.linarith_proves_goal(hles, ls.cur_goal_txt, specs, 0) {
+                // Also fall back to `p2_try_omega` for revealed pure-fn linear expressions
+                let om_res = if !goal_eid.is_some() && is_eq_goal {
+                    self.p2_try_omega_eq(arena, eq_lhs_eid, eq_rhs_eid, bctx, types, specs)
+                } else {
+                    self.p2_try_omega(arena, goal_eid, bctx, types, specs, 0)
+                }
+                if om_res.is_err() {
+                    return Err("`linarith()` failed to construct a Farkas UNSAT certificate for `" ++ ls.cur_goal_txt ++ "`")
+                }
+            }
+            var k = 0
+            while k < specs.len()
+                invariant k >= 0
+            {
+                bctx.steps.push(specs[k])
+                k = v_inc(k)
+            }
+            ls.goal_closed = true
+            ls.cur_goal_txt = "QED (0 goals)"
+            return Ok(("proved", "FarkasUnsat", "linear arithmetic closure certified by taut-kernel FarkasUnsat"))
+        }
+        if d85_op.tag() == D85TacticOp.D85Ring.tag() {
+            if !is_eq_goal { return Err("`ring()` requires an equality goal `lhs == rhs`") }
+            if self.is_float_expr(arena, eq_lhs_eid, types, 0)
+                || self.is_float_expr(arena, eq_rhs_eid, types, 0) {
+                return Err("`ring()` supports exact integer polynomials only; IEEE-754 floats are rejected")
+            }
+            let sym = match ProofTacticsExt.ring_proves_sym(ls.cur_goal_txt) {
+                Some(s) => s
+                None => { return Err("`ring()` failed: `" ++ ls.cur_goal_txt ++ "` is not a valid multivariate integer ring identity") }
+            }
+            bctx.push_euf_eq(orig_lhs_euf, sym)
+            bctx.push_euf_eq(orig_rhs_euf, sym)
+            bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
+            ls.goal_closed = true
+            ls.cur_goal_txt = "QED (0 goals)"
+            return Ok(("proved", "EufUnsat", "polynomial ring normalization certified"))
+        }
+        if d85_op.tag() == D85TacticOp.D85Congr.tag() {
+            if !is_eq_goal { return Err("`congr()` requires an equality goal `lhs == rhs`") }
+            let dummy_g = D85Subgoal {
+                hyps = [], target = ls.cur_goal_txt, forall_vars = [], forall_var_types = [],
+                pending_hyps = [], revealed_fns = bctx.revealed_fns
+            }
+            let subs = ProofTacticsExt.step_congr(dummy_g)?
+            if subs.len() == 0 {
+                discard self.p2_check_refl_sound(arena, eq_lhs_eid, eq_rhs_eid, bctx.env, types)?
+                bctx.steps.push(KernelStepSpec.euf(bctx.euf_eqs, orig_lhs_euf, orig_rhs_euf))
+                ls.goal_closed = true
+                ls.cur_goal_txt = "QED (0 goals)"
+                return Ok(("proved", "EufUnsat", "congruence closed identical arguments"))
+            }
+            if subs.len() == 1 {
+                let (nl, nr) = match syntax.d85_split_binop(subs[0].target, "==", false) {
+                    Some(p) => p
+                    None => { return Err("`congr()` internal split error") }
+                }
+                ls.cur_lhs_txt = nl
+                ls.cur_rhs_txt = nr
+                ls.cur_lhs_euf = p2_sanitize_euf_sym(nl)
+                ls.cur_rhs_euf = p2_sanitize_euf_sym(nr)
+                ls.saw_rw_or_lemma = true
+                ls.top_level_rw_only = false
+                ls.cur_goal_txt = subs[0].target
+                return Ok(("applied", "EufUnsat", "reduced by congruence to `" ++ subs[0].target ++ "`"))
+            }
+            return Err("`congr()` produced " ++ text.from_int(subs.len()) ++ " subgoals; use `proof { ... }` for multi-subgoal congruence")
+        }
+        if d85_op.tag() == D85TacticOp.D85Unfold.tag() {
+            if cargs.len() != 1 { return Err("`unfold(fn_name)` expects exactly 1 function identifier") }
+            let fn_nm = match arena_get_expr(arena, cargs[0]) {
+                Some(rn) => if rn.kind.tag() == syntax.ExprKind.ExIdent.tag() { rn.text } else { "" }
+                None => ""
+            }
+            if fn_nm.is_empty() { return Err("`unfold(...)` expects a function identifier") }
+            let fd = match self.p2_find_fn_decl(arena, fn_nm) {
+                Some(d) => d
+                None => { return Err("`unfold(" ++ fn_nm ++ ")`: unknown function `" ++ fn_nm ++ "`") }
+            }
+            if !fd.is_pure {
+                return Err("`unfold(" ++ fn_nm ++ ")`: `" ++ fn_nm ++ "` is not `pure`")
+            }
+            if attrs_has(fd.attrs, "verify.opaque") && !list_has_text(bctx.revealed_fns, fn_nm) {
+                return Err("`unfold(" ++ fn_nm ++ ")`: `" ++ fn_nm ++ "` is `@verify.opaque`; call `reveal(" ++ fn_nm ++ ")` first")
+            }
+            var dummy_decls List[syntax.DeclId] = []
+            var d_idx = 0
+            while d_idx < arena.decls.len()
+                invariant d_idx >= 0
+            {
+                dummy_decls.push(syntax.DeclId.from(v_inc(d_idx)))
+                d_idx = v_inc(d_idx)
+            }
+            let tmp_prog = syntax.ProgramNode { id = syntax.NodeId.from(1), decls = dummy_decls, span = syntax.Span.zero() }
+            let next_tgt = ProofTacticsExt.unfold_in_text(arena, tmp_prog, ls.cur_goal_txt, fn_nm, bctx.revealed_fns)?
+            if is_eq_goal {
+                match syntax.d85_split_binop(next_tgt, "==", false) {
+                    Some((nl, nr)) => {
+                        var unf_eqs List[(Text, Text)] = []
+                        var rev_with = bctx.revealed_fns
+                        if !list_has_text(rev_with, fn_nm) { rev_with.push(fn_nm) }
+                        let ul = self.p2_unfold_euf(arena, eq_lhs_eid, rev_with, unf_eqs, 0)
+                        let ur = self.p2_unfold_euf(arena, eq_rhs_eid, rev_with, unf_eqs, 0)
+                        if unf_eqs.len() > 0 {
+                            var ui = 0
+                            while ui < unf_eqs.len()
+                                invariant ui >= 0
+                            {
+                                bctx.push_euf_eq(unf_eqs[ui].0, unf_eqs[ui].1)
+                                ui = v_inc(ui)
+                            }
+                            ls.cur_lhs_euf = ul
+                            ls.cur_rhs_euf = ur
+                        } else {
+                            let nl_euf = p2_sanitize_euf_sym(nl)
+                            let nr_euf = p2_sanitize_euf_sym(nr)
+                            bctx.push_euf_eq(ls.cur_lhs_euf, nl_euf)
+                            bctx.push_euf_eq(ls.cur_rhs_euf, nr_euf)
+                            ls.cur_lhs_euf = nl_euf
+                            ls.cur_rhs_euf = nr_euf
+                        }
+                        ls.cur_lhs_txt = nl
+                        ls.cur_rhs_txt = nr
+                        ls.saw_rw_or_lemma = true
+                        ls.cur_goal_txt = nl ++ " == " ++ nr
+                        return Ok(("applied", "EufUnsat", "unfolded `" ++ fn_nm ++ "`"))
+                    }
+                    None => {}
+                }
+            }
+            ls.cur_goal_txt = next_tgt
+            return Ok(("applied", "EufUnsat", "unfolded `" ++ fn_nm ++ "`"))
+        }
+        Err("tactic `" ++ call_txt ++ "` is not applicable to goal `" ++ before_goal ++ "`")
+    }
+}

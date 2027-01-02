@@ -1540,3 +1540,324 @@ pub fn bad_rt_bypass(x int) int
     let r_rt_att = PureVerifier.check_source(rt_bypass_attack, false)
     testing.assert_true(!r_rt_att.ok, "runtime fn returning Int with unproved ensures MUST NOT bypass L0")
 }
+
+@test
+pub fn test_v1_ergonomic_tactics_positive_and_enum_induction() {
+    let pos_src = """
+import std.proof
+
+enum Nat {
+    Zero
+    Succ(Nat)
+}
+
+enum MyList {
+    Nil
+    Cons(int, MyList)
+}
+
+enum BinTree {
+    Leaf
+    Node(BinTree, int, BinTree)
+}
+
+pub pure fn nat_add(a Nat, b Nat) Nat {
+    match a {
+        Nat.Zero => b
+        Nat.Succ(k) => Nat.Succ(nat_add(k, b))
+    }
+}
+
+pub pure fn list_append(xs MyList, ys MyList) MyList {
+    match xs {
+        MyList.Nil => ys
+        MyList.Cons(h, t) => MyList.Cons(h, list_append(t, ys))
+    }
+}
+
+pub pure fn tree_mirror(t BinTree) BinTree {
+    match t {
+        BinTree.Leaf => BinTree.Leaf
+        BinTree.Node(l, v, r) => BinTree.Node(tree_mirror(r), v, tree_mirror(l))
+    }
+}
+
+pub pure fn double_val(x int) int { x + x }
+
+@verify.opaque
+pub pure fn opaque_inc(x int) int { x + 1 }
+
+// 1. `rfl()` ergonomic alias
+pub proof fn thm_rfl_alias(n Int)
+    ensures 0 + n == n
+{
+    proof {
+        rfl()
+    }
+}
+
+// 2. `norm_num()`: exact constant arithmetic & boolean folding
+pub proof fn thm_norm_num_arith()
+    ensures (2 + 3) * 4 == 20
+{
+    norm_num()
+}
+
+pub proof fn thm_norm_num_ineq()
+    ensures 10 - 3 - 2 > 4 && 10 - 3 + 2 == 9
+{
+    norm_num()
+}
+
+pub proof fn thm_norm_num_bool()
+    ensures !(false && true) && (true || false)
+{
+    norm_num()
+}
+
+// 3. `linarith()`: sound multi-variable Farkas linear arithmetic closure
+pub proof fn thm_linarith_trans(a Int, b Int, c Int, d Int)
+    requires a <= b
+    requires b <= c
+    requires c <= d
+    ensures a <= d
+{
+    linarith()
+}
+
+pub proof fn thm_linarith_cone(x Int, y Int)
+    requires x >= 0
+    requires y >= 0
+    ensures 2 * x + 3 * y >= 0
+{
+    linarith()
+}
+
+pub proof fn thm_linarith_imp(a Int, b Int, c Int)
+    ensures (a <= b && b <= c) ==> a <= c
+{
+    linarith()
+}
+
+// 4. `ring()`: multivariate polynomial ring normalization over Int
+pub proof fn thm_ring_square(a Int, b Int)
+    ensures (a + b) * (a + b) == a * a + 2 * a * b + b * b
+{
+    ring()
+}
+
+pub proof fn thm_ring_diff_sq(x Int, y Int)
+    ensures (x - y) * (x + y) == x * x - y * y
+{
+    ring()
+}
+
+pub proof fn thm_ring_distrib(a Int, b Int, c Int)
+    ensures a * (b + c) == a * b + a * c
+{
+    ring()
+}
+
+pub proof fn thm_ring_cubic(a Int, b Int)
+    ensures (a + b) * (a * a - a * b + b * b) == a * a * a + b * b * b
+{
+    ring()
+}
+
+// 5. `congr()`: congruence decomposition (same head/arity, drops identical args)
+pub proof fn thm_congr_ctor(a Int, b Int, c Int)
+    requires h: a == b
+    ensures MyList.Cons(a, MyList.Nil) == MyList.Cons(b, MyList.Nil)
+{
+    congr()
+    exact(h)
+}
+
+pub proof fn thm_congr_two_args(a Int, b Int, c Int, d Int)
+    requires h1: a == b
+    requires h2: c == d
+    ensures (a + c) == (b + d)
+{
+    congr()
+    exact(h1)
+    exact(h2)
+}
+
+// 6. `unfold(fn_name)` on pure function + `reveal` + `unfold` on `@verify.opaque`
+pub proof fn thm_unfold_double(x Int)
+    ensures double_val(x) == 2 * x
+{
+    unfold(double_val)
+    ring()
+}
+
+pub proof fn thm_reveal_and_unfold_opaque(x Int)
+    ensures opaque_inc(x) == x + 1
+{
+    reveal(opaque_inc)
+    unfold(opaque_inc)
+    rfl()
+}
+
+// 7. Generalized recursive `enum` induction (`Nat`, `MyList`, `BinTree`) + `unfold` + `rewrite(ih)` + `rfl()`!
+pub proof fn nat_add_zero(n Nat)
+    ensures nat_add(n, Nat.Zero) == n
+{
+    proof {
+        induction(n)
+        unfold(nat_add)
+        rfl()
+        unfold(nat_add)
+        rewrite(ih)
+        rfl()
+    }
+}
+
+pub proof fn list_append_nil(xs MyList)
+    ensures list_append(xs, MyList.Nil) == xs
+{
+    induction(xs)
+    unfold(list_append)
+    rfl()
+    unfold(list_append)
+    rewrite(ih)
+    rfl()
+}
+
+pub proof fn tree_mirror_involutive(t BinTree)
+    ensures tree_mirror(tree_mirror(t)) == t
+{
+    induction(t)
+    unfold(tree_mirror)
+    unfold(tree_mirror)
+    rfl()
+    unfold(tree_mirror)
+    unfold(tree_mirror)
+    rewrite(ih_0)
+    rewrite(ih_1)
+    rfl()
+}
+
+// 8. `use(w)` and `specialize(h, x)`
+pub proof fn thm_exists_witness()
+    ensures exists k Int { k * k == 9 }
+{
+    use(3)
+    norm_num()
+}
+
+pub proof fn thm_specialize_forall(a Int)
+    requires hall: forall x Int { x + 0 == x }
+    ensures a + 0 == a
+{
+    specialize(hall, a)
+    exact(hall)
+}
+
+// 9. Runtime `assert P by { norm_num() | linarith() | ring() | unfold(...) }` replayed offline by taut-kernel!
+pub pure fn runtime_ext_tactics(a int, b int, c int, x int, y int) int
+    requires a <= b && b <= c
+    requires x >= 0 && x <= 50 && y >= 0 && y <= 50
+    ensures result >= 0
+{
+    assert (2 + 3) * 4 == 20 by {
+        norm_num()
+    }
+    assert a <= c by {
+        linarith()
+    }
+    assert 2 * x + 3 * y >= 0 by {
+        linarith()
+    }
+    assert (x + y) * (x + y) == x * x + 2 * x * y + y * y by {
+        ring()
+    }
+    assert double_val(x) == x + x by {
+        unfold(double_val)
+        rfl()
+    }
+    x + y
+}
+"""
+    let r_pos = ProofStepGate.check_source_d85_strict(pos_src, false)
+    testing.assert_true(r_pos.ok, "v1 ergonomic tactics positive suite failed: " ++ PureVerifier.format_human(r_pos))
+    testing.assert_true(r_pos.proof_step_replayed >= 5, "all 5 runtime assert-by ext tactics must replay offline in taut-kernel, got " ++ text.from_int(r_pos.proof_step_replayed))
+
+    // Verify `VerifierGoalEngine` exposed_tactics & smart canonical_tactic_suggestions()
+    let exposed = VerifierGoalEngine.exposed_goal_tactics()
+    testing.assert_true(
+        list_has_text(exposed, "rfl") && list_has_text(exposed, "norm_num") && list_has_text(exposed, "linarith")
+            && list_has_text(exposed, "ring") && list_has_text(exposed, "congr") && list_has_text(exposed, "unfold")
+            && list_has_text(exposed, "use") && list_has_text(exposed, "specialize"),
+        "VerifierGoalEngine.exposed_goal_tactics missing new canonical tactics"
+    )
+    let sg_poly = VerifierGoalEngine.suggest_canonical_tactics("(a + b) * (a + b) == a * a + 2 * a * b + b * b", [])
+    testing.assert_true(list_has_text(sg_poly, "ring()"), "polynomial equality MUST suggest ring()")
+    let sg_lin = VerifierGoalEngine.suggest_canonical_tactics("2 * x + 3 * y >= 0", [])
+    testing.assert_true(list_has_text(sg_lin, "linarith()") && list_has_text(sg_lin, "omega()"), "linear inequality MUST suggest linarith() and omega()")
+    let sg_num = VerifierGoalEngine.suggest_canonical_tactics("(2 + 3) * 4 == 20", [])
+    testing.assert_true(list_has_text(sg_num, "norm_num()"), "closed numeric equality MUST suggest norm_num()")
+    let sg_congr = VerifierGoalEngine.suggest_canonical_tactics("Nat.Succ(a) == Nat.Succ(b)", [syntax.CursorHyp { name = "xs", prop = "MyList", kind = "param", line = 1 }])
+    testing.assert_true(list_has_text(sg_congr, "congr()"), "matching constructor heads MUST suggest congr()")
+    testing.assert_true(list_has_text(sg_congr, "induction(xs)"), "enum param MUST suggest induction(xs)")
+    let sg_ex = VerifierGoalEngine.suggest_canonical_tactics("exists k Int { k == 3 }", [])
+    testing.assert_true(list_has_text(sg_ex, "use(w)"), "existential goal MUST suggest use(w)")
+}
+
+@test
+pub fn test_v1_ergonomic_tactics_fail_closed_negative_controls() {
+    // NEG 1a: `norm_num()` on false arithmetic identity -> E0751
+    let neg_nn_false = "import std.proof\npub proof fn bad_nn1() ensures (2 + 3) * 4 == 21 { norm_num() }\n"
+    let r1 = ProofStepGate.check_source_d85_strict(neg_nn_false, false)
+    testing.assert_true(!r1.ok && r1.has_code(DiagCode.E0751), "NEG 1a: false norm_num() MUST fail E0751")
+
+    // NEG 1b: `norm_num()` on non-constant (free variable) identity -> E0751
+    let neg_nn_var = "import std.proof\npub proof fn bad_nn2(x Int) ensures x + 0 == x { norm_num() }\n"
+    let r2 = ProofStepGate.check_source_d85_strict(neg_nn_var, false)
+    testing.assert_true(!r2.ok && r2.has_code(DiagCode.E0751), "NEG 1b: non-constant norm_num() MUST fail E0751")
+
+    // NEG 1c: `norm_num()` division by zero -> E0751
+    let neg_nn_div0 = "import std.proof\npub proof fn bad_nn3() ensures 1 / 0 == 0 { norm_num() }\n"
+    let r3 = ProofStepGate.check_source_d85_strict(neg_nn_div0, false)
+    testing.assert_true(!r3.ok && r3.has_code(DiagCode.E0751), "NEG 1c: div-by-zero norm_num() MUST fail E0751")
+
+    // NEG 2a: `linarith()` on false inequality -> E0751
+    let neg_lin1 = "import std.proof\npub proof fn bad_lin1(x Int, y Int) requires x >= 0 requires y >= 0 ensures 2 * x - 3 * y >= 0 { linarith() }\n"
+    let r4 = ProofStepGate.check_source_d85_strict(neg_lin1, false)
+    testing.assert_true(!r4.ok && r4.has_code(DiagCode.E0751), "NEG 2a: false linarith() inequality MUST fail E0751")
+
+    // NEG 2b: `linarith()` on strict vs non-strict gap (`a <= b` does NOT imply `a < b`) -> E0751
+    let neg_lin2 = "import std.proof\npub proof fn bad_lin2(a Int, b Int) requires a <= b ensures a < b { linarith() }\n"
+    let r5 = ProofStepGate.check_source_d85_strict(neg_lin2, false)
+    testing.assert_true(!r5.ok && r5.has_code(DiagCode.E0751), "NEG 2b: strict gap linarith() MUST fail E0751")
+
+    // NEG 3a: `ring()` on non-equal polynomials -> E0751
+    let neg_ring1 = "import std.proof\npub proof fn bad_ring1(a Int, b Int) ensures (a + b) * (a + b) == a * a + b * b { ring() }\n"
+    let r6 = ProofStepGate.check_source_d85_strict(neg_ring1, false)
+    testing.assert_true(!r6.ok && r6.has_code(DiagCode.E0751), "NEG 3a: non-equal ring() MUST fail E0751")
+
+    // NEG 3b: `ring()` on division/non-ring op -> E0751
+    let neg_ring2 = "import std.proof\npub proof fn bad_ring2(x Int) ensures x / 2 + x / 2 == x { ring() }\n"
+    let r7 = ProofStepGate.check_source_d85_strict(neg_ring2, false)
+    testing.assert_true(!r7.ok && r7.has_code(DiagCode.E0751), "NEG 3b: division in ring() MUST fail E0751")
+
+    // NEG 4: `congr()` on mismatched constructors (`Nat.Zero == Nat.Succ(n)`) -> E0751
+    let neg_congr = "import std.proof\nenum Nat { Zero, Succ(Nat) }\npub proof fn bad_congr(n Nat) ensures Nat.Zero == Nat.Succ(n) { congr() }\n"
+    let r8 = ProofStepGate.check_source_d85_strict(neg_congr, false)
+    testing.assert_true(!r8.ok && r8.has_code(DiagCode.E0751), "NEG 4: mismatched heads in congr() MUST fail E0751")
+
+    // NEG 5: `unfold()` on unrevealed `@verify.opaque` function MUST fail closed -> E0751
+    let neg_unfold = "import std.proof\n@verify.opaque\npub pure fn secret_f(x int) int { x + 1 }\npub proof fn bad_unfold(x Int) ensures secret_f(x) == x + 1 { unfold(secret_f); rfl() }\n"
+    let r9 = ProofStepGate.check_source_d85_strict(neg_unfold, false)
+    testing.assert_true(!r9.ok && r9.has_code(DiagCode.E0751), "NEG 5: unfold() on unrevealed opaque fn MUST fail E0751")
+
+    // NEG 6: `use(w)` with wrong existential witness -> E0751
+    let neg_use = "import std.proof\npub proof fn bad_use() ensures exists k Int { k * k == 9 } { use(4); norm_num() }\n"
+    let r10 = ProofStepGate.check_source_d85_strict(neg_use, false)
+    testing.assert_true(!r10.ok && r10.has_code(DiagCode.E0751), "NEG 6: wrong witness in use() MUST fail E0751")
+
+    // NEG 7: Incomplete enum `induction(n)` omitting inductive case -> E0751
+    let neg_ind = "import std.proof\nenum Nat { Zero, Succ(Nat) }\npub pure fn nat_add(a Nat, b Nat) Nat { match a { Nat.Zero => b, Nat.Succ(k) => Nat.Succ(nat_add(k, b)) } }\npub proof fn bad_ind(n Nat) ensures nat_add(n, Nat.Zero) == n { induction(n); unfold(nat_add); rfl() }\n"
+    let r11 = ProofStepGate.check_source_d85_strict(neg_ind, false)
+    testing.assert_true(!r11.ok && r11.has_code(DiagCode.E0751), "NEG 7: incomplete enum induction MUST fail E0751")
+}

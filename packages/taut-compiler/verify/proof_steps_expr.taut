@@ -560,6 +560,17 @@ impl L0Verifier {
                         || d85_op.tag() == D85TacticOp.D85Intros.tag() {
                         d85_rule = ""
                         d85_detail = "introduced proof binder(s)"
+                    } else if d85_op.match(
+                        D85TacticOp.D85NormNum | D85TacticOp.D85Linarith | D85TacticOp.D85Ring
+                            | D85TacticOp.D85Congr | D85TacticOp.D85Unfold
+                    ) {
+                        let (es, er, ed) = self.p2_run_ext_d85_tactic(
+                            arena, d85_op, cargs, call_txt, before_goal, is_eq_goal,
+                            goal_eid, eq_lhs_eid, eq_rhs_eid, orig_lhs_euf, orig_rhs_euf, ls, bctx, types
+                        )?
+                        d85_status = es
+                        d85_rule = er
+                        d85_detail = ed
                     } else {
                         return Err("tactic `" ++ call_txt ++ "` is not applicable to goal `" ++ before_goal ++ "`")
                     }
@@ -726,10 +737,13 @@ impl D85ProofScriptEngine {
         }
         if g.forall_vars.len() > 0 {
             let v0 = g.forall_vars[0]
+            let vty0 = if g.forall_var_types.len() > 0 { g.forall_var_types[0] } else { "Int" }
             var rest List[Text] = []
+            var rest_tys List[Text] = []
             var i = 1
             while i < g.forall_vars.len() {
                 rest.push(g.forall_vars[i])
+                if i < g.forall_var_types.len() { rest_tys.push(g.forall_var_types[i]) }
                 i = v_inc(i)
             }
             var nt = g.target
@@ -748,8 +762,8 @@ impl D85ProofScriptEngine {
                 }
                 nph = sub_ph
             }
-            let nh = d85_push_hyp(g.hyps, D85Hyp { name = name, prop = "Int", kind = "var" })
-            return Ok(D85Subgoal { hyps = nh, target = nt, forall_vars = rest, pending_hyps = nph, revealed_fns = g.revealed_fns })
+            let nh = d85_push_hyp(g.hyps, D85Hyp { name = name, prop = vty0, kind = "var" })
+            return Ok(D85Subgoal { hyps = nh, target = nt, forall_vars = rest, forall_var_types = rest_tys, pending_hyps = nph, revealed_fns = g.revealed_fns })
         }
         if g.pending_hyps.len() > 0 {
             let ph = g.pending_hyps[0]
@@ -760,7 +774,7 @@ impl D85ProofScriptEngine {
                 i = v_inc(i)
             }
             let nh = d85_push_hyp(g.hyps, D85Hyp { name = name, prop = ph.prop, kind = ph.kind })
-            return Ok(D85Subgoal { hyps = nh, target = g.target, forall_vars = [], pending_hyps = rest, revealed_fns = g.revealed_fns })
+            return Ok(D85Subgoal { hyps = nh, target = g.target, forall_vars = [], forall_var_types = [], pending_hyps = rest, revealed_fns = g.revealed_fns })
         }
         match syntax.d85_split_forall(g.target) {
             Some((v0, ty_txt, body)) => {
@@ -775,7 +789,7 @@ impl D85ProofScriptEngine {
                     nbody = syntax.d85_subst_ident(body, v0, name)
                 }
                 let nh = d85_push_hyp(g.hyps, D85Hyp { name = name, prop = ty_txt, kind = "var" })
-                return Ok(D85Subgoal { hyps = nh, target = nbody, forall_vars = [], pending_hyps = [], revealed_fns = g.revealed_fns })
+                return Ok(D85Subgoal { hyps = nh, target = nbody, forall_vars = [], forall_var_types = [], pending_hyps = [], revealed_fns = g.revealed_fns })
             }
             None => {}
         }
@@ -783,7 +797,7 @@ impl D85ProofScriptEngine {
             Some((ant, con)) => {
                 let hk = if syntax.d85_split_binop(ant, "==", false).is_some() { "eq" } else { "prop" }
                 let nh = d85_push_hyp(g.hyps, D85Hyp { name = name, prop = ant, kind = hk })
-                Ok(D85Subgoal { hyps = nh, target = con, forall_vars = [], pending_hyps = [], revealed_fns = g.revealed_fns })
+                Ok(D85Subgoal { hyps = nh, target = con, forall_vars = [], forall_var_types = [], pending_hyps = [], revealed_fns = g.revealed_fns })
             }
             None => Err("`intro(" ++ name ++ ")` failed: no binder or implication left in goal `" ++ g.target ++ "`")
         }
@@ -1278,32 +1292,5 @@ impl ProofStepGate {
             di = v_inc(di)
         }
         verdicts
-    }
-}
-
-/// Sound conjunction-elimination collector for `ptac_omega_proves`: splits `A && B`
-/// hypotheses into atomic linear inequalities (`<= 0`).
-pure fn ptac_collect_conjunct_hles(hp Text, inout hles List[LinExpr]) {
-    var work List[Text] = [syntax.d85_strip_parens(hp)]
-    var wi = 0
-    while wi < work.len() && wi < 32 {
-        let cur = syntax.d85_strip_parens(work[wi])
-        match syntax.d85_split_binop(cur, "&&", false) {
-            Some((l, r)) => {
-                work.push(l)
-                work.push(r)
-            }
-            None => match ptac_cmp_to_le_zero(cur) {
-                Some(hl) => hles.push(hl)
-                None => match ptac_eq_to_lin_pair(cur) {
-                    Some((a, b)) => {
-                        match a.sub(b) { Some(d) => hles.push(d), None => {} }
-                        match b.sub(a) { Some(d) => hles.push(d), None => {} }
-                    }
-                    None => {}
-                }
-            }
-        }
-        wi = v_inc(wi)
     }
 }

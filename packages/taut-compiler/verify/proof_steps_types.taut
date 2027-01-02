@@ -77,7 +77,8 @@ impl CheckedTacticKind {
     pub pure fn canonical_d85_tactics() List[Text] {
         [
             "intro(n)", "intros(a, b, h)", "induction(n)", "cases(h)", "rewrite(ih)", "rewrite_back(ih)",
-            "apply(f)", "exact(h)", "assumption()", "split()", "left()", "right()", "sym()", "refl()",
+            "apply(f)", "exact(h)", "assumption()", "split()", "left()", "right()", "sym()", "rfl()", "refl()",
+            "norm_num()", "linarith()", "ring()", "congr()", "unfold(f)", "use(w)", "specialize(h, x)",
             "omega()", "simp()", "bv()", "trivial()", "contradiction()", "have(h, P)", "calc(...)", "reveal(f)",
         ]
     }
@@ -1030,6 +1031,13 @@ pub enum D85TacticOp {
     D85Reveal        = 21
     D85Sorry         = 22
     D85Unknown       = 23
+    D85NormNum       = 24
+    D85Linarith      = 25
+    D85Ring          = 26
+    D85Congr         = 27
+    D85Unfold        = 28
+    D85Use           = 29
+    D85Specialize    = 30
 }
 
 impl D85TacticOp {
@@ -1057,6 +1065,13 @@ impl D85TacticOp {
             "have" => D85TacticOp.D85Have
             "calc" => D85TacticOp.D85Calc
             "reveal" => D85TacticOp.D85Reveal
+            "norm_num" => D85TacticOp.D85NormNum
+            "linarith" => D85TacticOp.D85Linarith
+            "ring" => D85TacticOp.D85Ring
+            "congr" => D85TacticOp.D85Congr
+            "unfold" => D85TacticOp.D85Unfold
+            "use" => D85TacticOp.D85Use
+            "specialize" => D85TacticOp.D85Specialize
             "sorry" => D85TacticOp.D85Sorry
             _ => D85TacticOp.D85Unknown
         }
@@ -1070,6 +1085,8 @@ impl D85TacticOp {
             D85Sym => "sym", D85Refl => "refl", D85Omega => "omega", D85Simp => "simp"
             D85Bv => "bv", D85Trivial => "trivial", D85Contradiction => "contradiction", D85Have => "have"
             D85Calc => "calc", D85Reveal => "reveal", D85Sorry => "sorry", D85Unknown => "unknown"
+            D85NormNum => "norm_num", D85Linarith => "linarith", D85Ring => "ring", D85Congr => "congr"
+            D85Unfold => "unfold", D85Use => "use", D85Specialize => "specialize"
         }
     }
 
@@ -1078,11 +1095,13 @@ impl D85TacticOp {
     {
         match self {
             D85Intro | D85Induction | D85Cases | D85Rewrite | D85RewriteBack | D85Apply
-                | D85Exact | D85Reveal => argc == 1
+                | D85Exact | D85Reveal | D85Unfold | D85Use => argc == 1
             D85Intros | D85Calc => argc >= 1
+            D85Specialize => argc >= 2
             D85Have => argc == 2 || argc == 3
             D85Assumption | D85Split | D85Left | D85Right | D85Sym | D85Refl | D85Omega
-                | D85Simp | D85Bv | D85Trivial | D85Contradiction | D85Sorry => argc == 0
+                | D85Simp | D85Bv | D85Trivial | D85Contradiction | D85Sorry
+                | D85NormNum | D85Linarith | D85Ring | D85Congr => argc == 0
             D85Unknown => false
         }
     }
@@ -1104,11 +1123,12 @@ pub record D85TacticStep {
 pub record D85Hyp { pub name Text, pub prop Text, pub kind Text }
 
 pub record D85Subgoal {
-    pub hyps         List[D85Hyp]
-    pub target       Text
-    pub forall_vars  List[Text]
-    pub pending_hyps List[D85Hyp]
-    pub revealed_fns List[Text]
+    pub hyps             List[D85Hyp]
+    pub target           Text
+    pub forall_vars      List[Text]
+    pub forall_var_types List[Text]
+    pub pending_hyps     List[D85Hyp]
+    pub revealed_fns     List[Text]
 }
 
 pub record D85LemmaSpec { pub name Text, pub params List[Text], pub lhs Text, pub rhs Text }
@@ -1140,6 +1160,7 @@ impl D85Subgoal {
     pub pure fn with_target(self, target Text) D85Subgoal {
         D85Subgoal {
             hyps = self.hyps, target = target, forall_vars = self.forall_vars,
+            forall_var_types = self.forall_var_types,
             pending_hyps = self.pending_hyps, revealed_fns = self.revealed_fns
         }
     }
@@ -1147,6 +1168,7 @@ impl D85Subgoal {
     pub pure fn with_hyps(self, hyps List[D85Hyp]) D85Subgoal {
         D85Subgoal {
             hyps = hyps, target = self.target, forall_vars = self.forall_vars,
+            forall_var_types = self.forall_var_types,
             pending_hyps = self.pending_hyps, revealed_fns = self.revealed_fns
         }
     }

@@ -1,0 +1,977 @@
+// packages/taut-compiler/verify/proof_tactics_ext_struct.taut
+// Structural & Quantifier Tactics (`congr()`, `unfold(f)`, generalized enum `induction(xs)`,
+// `use(w)`, `specialize(h, x)`) and smart canonical suggestions for `VerifierGoalEngine`.
+// Split from `proof_tactics_ext.taut` to keep every `verify/` module well below 1,300 LOC (`H15`).
+
+import std.text
+import taut_compiler.syntax
+
+impl ProofTacticsExt {
+    // ============================================================================
+    // 5. `congr()`, General Call/Constructor Term Rewriting, & `unfold(fn_name)`
+    // ============================================================================
+
+    pure fn split_top_args(inner Text) Option[List[Text]] {
+        let s = inner.trim()
+        if s.is_empty() { return Some([]) }
+        var out List[Text] = []
+        let n = s.len()
+        var start = 0
+        var dep = 0
+        var i = 0
+        while i < n
+            invariant i >= 0 && dep >= 0
+        {
+            let ch = s.byte_at(i)
+            if ch.match(b'(' | b'[' | b'{') { dep = v_inc(dep) }
+            else if ch.match(b')' | b']' | b'}') {
+                if dep == 0 { return None }
+                dep = v_dec(dep)
+            } else if dep == 0 && ch == b',' {
+                let part = syntax.d85_slice(s, start, i).trim()
+                if part.is_empty() { return None }
+                out.push(part)
+                start = v_inc(i)
+            }
+            i = v_inc(i)
+        }
+        if dep != 0 { return None }
+        let last = syntax.d85_slice(s, start, n).trim()
+        if last.is_empty() { return None }
+        out.push(last)
+        Some(out)
+    }
+
+    pure fn split_call_head_args(raw Text) Option[(Text, List[Text])] {
+        let s = syntax.d85_strip_parens(raw)
+        let n = s.len()
+        if n < 3 || s.byte_at(v_dec(n)) != b')' { return None }
+        var lp = -1
+        var i = 0
+        while i < n
+            invariant i >= 0
+        {
+            let ch = s.byte_at(i)
+            if ch == b'(' {
+                lp = i
+                break
+            }
+            if !syntax.d85_is_ident_ch(ch) && ch != b'.' { return None }
+            i = v_inc(i)
+        }
+        if lp <= 0 || lp >= v_dec(n) { return None }
+        // Verify matching `)` is at the very end `n - 1` (not `f(a) + g(b)`!)
+        var dep = 0
+        var j = lp
+        while j < n
+            invariant j >= 0 && dep >= 0
+        {
+            let ch = s.byte_at(j)
+            if ch.match(b'(' | b'[' | b'{') { dep = v_inc(dep) }
+            else if ch.match(b')' | b']' | b'}') {
+                if dep == 0 { return None }
+                dep = v_dec(dep)
+                if dep == 0 && j != v_dec(n) { return None }
+            }
+            j = v_inc(j)
+        }
+        if dep != 0 { return None }
+        let head = syntax.d85_slice(s, 0, lp).trim()
+        if head.is_empty() { return None }
+        let args = ProofTacticsExt.split_top_args(syntax.d85_slice(s, v_inc(lp), v_dec(n)))?
+        Some((head, args))
+    }
+
+    pure fn join_call(head Text, args List[Text]) Text {
+        let b = text.TextBuilder.new()
+        b.push(head)
+        b.push("(")
+        var i = 0
+        while i < args.len()
+            invariant i >= 0
+        {
+            if i > 0 { b.push(", ") }
+            b.push(args[i])
+            i = v_inc(i)
+        }
+        b.push(")")
+        b.finish()
+    }
+
+    pure fn step_congr(g D85Subgoal) Result[List[D85Subgoal], Text] {
+        let (gl, gr) = match syntax.d85_split_binop(g.target, "==", false) {
+            Some(p) => p
+            None => { return Err("`congr()` requires an equality goal `lhs == rhs`") }
+        }
+        match ProofTacticsExt.split_call_head_args(gl) {
+            Some((hl, al)) => match ProofTacticsExt.split_call_head_args(gr) {
+                Some((hr, ar)) => {
+                    if hl != hr || al.len() != ar.len() || al.len() == 0 {
+                        return Err("`congr()` failed: head/arity mismatch between `" ++ gl ++ "` and `" ++ gr ++ "`")
+                    }
+                    var subs List[D85Subgoal] = []
+                    var i = 0
+                    while i < al.len() && i < ar.len()
+                        invariant i >= 0
+                    {
+                        if ptac_peano_norm(al[i], 0) != ptac_peano_norm(ar[i], 0) {
+                            subs.push(g.with_target(al[i] ++ " == " ++ ar[i]))
+                        }
+                        i = v_inc(i)
+                    }
+                    return Ok(subs)
+                }
+                None => {}
+            }
+            None => {}
+        }
+        let ops List[Text] = ["+", "-", "*"]
+        var oi = 0
+        while oi < ops.len()
+            invariant oi >= 0
+        {
+            let op = ops[oi]
+            match syntax.d85_split_binop(gl, op, false) {
+                Some((l1, l2)) => match syntax.d85_split_binop(gr, op, false) {
+                    Some((r1, r2)) => {
+                        var subs List[D85Subgoal] = []
+                        if ptac_peano_norm(l1, 0) != ptac_peano_norm(r1, 0) {
+                            subs.push(g.with_target(l1 ++ " == " ++ r1))
+                        }
+                        if ptac_peano_norm(l2, 0) != ptac_peano_norm(r2, 0) {
+                            subs.push(g.with_target(l2 ++ " == " ++ r2))
+                        }
+                        return Ok(subs)
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+            oi = v_inc(oi)
+        }
+        Err("`congr()` failed: `" ++ g.target ++ "` does not have matching head constructors or operators")
+    }
+
+    pure fn match_general_pat(
+        pat Text,
+        term Text,
+        params List[Text],
+        inout bn List[Text],
+        inout bv List[Text],
+        d int
+    ) bool {
+        if d > 20 { return false }
+        let p = syntax.d85_strip_parens(pat)
+        let t = syntax.d85_strip_parens(term)
+        if list_has_text(params, p) {
+            var i = 0
+            while i < bn.len() && i < bv.len()
+                invariant i >= 0
+            {
+                if bn[i] == p { return bv[i] == t }
+                i = v_inc(i)
+            }
+            bn.push(p)
+            bv.push(t)
+            return true
+        }
+        if p == t { return true }
+        match ProofTacticsExt.split_call_head_args(p) {
+            Some((ph, pa)) => match ProofTacticsExt.split_call_head_args(t) {
+                Some((th, ta)) => {
+                    if ph != th || pa.len() != ta.len() { return false }
+                    var i = 0
+                    while i < pa.len() && i < ta.len()
+                        invariant i >= 0
+                    {
+                        if !ProofTacticsExt.match_general_pat(pa[i], ta[i], params, bn, bv, v_inc(d)) {
+                            return false
+                        }
+                        i = v_inc(i)
+                    }
+                    return true
+                }
+                None => { return false }
+            }
+            None => {}
+        }
+        let ops List[Text] = ["+", "-", "*"]
+        var oi = 0
+        while oi < ops.len()
+            invariant oi >= 0
+        {
+            let op = ops[oi]
+            match syntax.d85_split_binop(p, op, false) {
+                Some((pl, pr)) => match syntax.d85_split_binop(t, op, false) {
+                    Some((tl, tr)) => {
+                        return ProofTacticsExt.match_general_pat(pl, tl, params, bn, bv, v_inc(d))
+                            && ProofTacticsExt.match_general_pat(pr, tr, params, bn, bv, v_inc(d))
+                    }
+                    None => { return false }
+                }
+                None => {}
+            }
+            oi = v_inc(oi)
+        }
+        false
+    }
+
+    pure fn rewrite_general_term(
+        term Text,
+        pat_lhs Text,
+        pat_rhs Text,
+        params List[Text],
+        d int
+    ) Option[Text] {
+        if d > 20 { return None }
+        if d == 0 {
+            match ptac_rewrite_term(term, pat_lhs, pat_rhs, params, 0) {
+                Some(r) => { return Some(r) }
+                None => {}
+            }
+        }
+        let t = syntax.d85_strip_parens(term)
+        let pl = syntax.d85_strip_parens(pat_lhs)
+        let pr = syntax.d85_strip_parens(pat_rhs)
+        var bn List[Text] = []
+        var bv List[Text] = []
+        if ProofTacticsExt.match_general_pat(pl, t, params, bn, bv, 0) {
+            return Some(if bn.len() > 0 { syntax.d85_subst_many(pr, bn, bv) } else { pr })
+        }
+        match ProofTacticsExt.split_call_head_args(t) {
+            Some((head, args)) => {
+                var i = 0
+                while i < args.len()
+                    invariant i >= 0
+                {
+                    match ProofTacticsExt.rewrite_general_term(args[i], pl, pr, params, v_inc(d)) {
+                        Some(na) => {
+                            var new_args List[Text] = []
+                            var j = 0
+                            while j < args.len()
+                                invariant j >= 0
+                            {
+                                new_args.push(if j == i { na } else { args[j] })
+                                j = v_inc(j)
+                            }
+                            return Some(ProofTacticsExt.join_call(head, new_args))
+                        }
+                        None => {}
+                    }
+                    i = v_inc(i)
+                }
+            }
+            None => {}
+        }
+        let ops List[Text] = ["+", "-", "*"]
+        var oi = 0
+        while oi < ops.len()
+            invariant oi >= 0
+        {
+            let op = ops[oi]
+            match syntax.d85_split_binop(t, op, false) {
+                Some((tl, tr)) => {
+                    match ProofTacticsExt.rewrite_general_term(tl, pl, pr, params, v_inc(d)) {
+                        Some(nl) => { return Some("(" ++ nl ++ " " ++ op ++ " " ++ tr ++ ")") }
+                        None => {}
+                    }
+                    match ProofTacticsExt.rewrite_general_term(tr, pl, pr, params, v_inc(d)) {
+                        Some(nr) => { return Some("(" ++ tl ++ " " ++ op ++ " " ++ nr ++ ")") }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+            oi = v_inc(oi)
+        }
+        None
+    }
+
+    pure fn pat_short_variant(raw Text) Text {
+        match raw.find(".") {
+            Some(dot) => syntax.d85_slice(raw, v_inc(dot), raw.len())
+            None => raw
+        }
+    }
+
+    pure fn match_pat_against_term(
+        arena syntax.AstArena,
+        pid syntax.PatId,
+        term_raw Text,
+        inout bnames List[Text],
+        inout bvals List[Text],
+        d int
+    ) bool {
+        if !pid.is_some() || d > 16 { return false }
+        let idx = v_dec(pid.raw())
+        if idx < 0 || idx >= arena.pats.len() { return false }
+        let pat = arena.pats[idx]
+        let t = syntax.d85_strip_parens(term_raw)
+        match pat.kind {
+            syntax.PatKind.PatWild => true
+            syntax.PatKind.PatIdent => {
+                bnames.push(pat.name)
+                bvals.push(t)
+                true
+            }
+            syntax.PatKind.PatInt => t == pat.name
+            syntax.PatKind.PatBool => t == pat.name
+            syntax.PatKind.PatVariant => {
+                let p_full = pat.name
+                let p_short = ProofTacticsExt.pat_short_variant(p_full)
+                if pat.sub_pats.len() == 0 {
+                    if t.contains("(") { return false }
+                    let t_short = ProofTacticsExt.pat_short_variant(t)
+                    return t == p_full || t_short == p_short
+                }
+                match ProofTacticsExt.split_call_head_args(t) {
+                    Some((th, targs)) => {
+                        let t_short = ProofTacticsExt.pat_short_variant(th)
+                        if (th != p_full && t_short != p_short) || targs.len() != pat.sub_pats.len() {
+                            return false
+                        }
+                        var si = 0
+                        while si < pat.sub_pats.len() && si < targs.len()
+                            invariant si >= 0
+                        {
+                            if !ProofTacticsExt.match_pat_against_term(
+                                arena, pat.sub_pats[si], targs[si], bnames, bvals, v_inc(d)
+                            ) {
+                                return false
+                            }
+                            si = v_inc(si)
+                        }
+                        true
+                    }
+                    None => false
+                }
+            }
+            syntax.PatKind.PatTuple => {
+                match ProofTacticsExt.split_top_args(t) {
+                    Some(targs) => {
+                        if targs.len() != pat.sub_pats.len() { return false }
+                        var si = 0
+                        while si < pat.sub_pats.len() && si < targs.len()
+                            invariant si >= 0
+                        {
+                            if !ProofTacticsExt.match_pat_against_term(
+                                arena, pat.sub_pats[si], targs[si], bnames, bvals, v_inc(d)
+                            ) {
+                                return false
+                            }
+                            si = v_inc(si)
+                        }
+                        true
+                    }
+                    None => false
+                }
+            }
+            syntax.PatKind.PatOr => {
+                var si = 0
+                while si < pat.sub_pats.len()
+                    invariant si >= 0
+                {
+                    var bn2 = bnames
+                    var bv2 = bvals
+                    if ProofTacticsExt.match_pat_against_term(arena, pat.sub_pats[si], t, bn2, bv2, v_inc(d)) {
+                        bnames = bn2
+                        bvals = bv2
+                        return true
+                    }
+                    si = v_inc(si)
+                }
+                false
+            }
+            syntax.PatKind.PatStr | syntax.PatKind.PatRange | syntax.PatKind.PatRecord
+                | syntax.PatKind.PatBind | syntax.PatKind.PatUnquote => false
+        }
+    }
+
+    pure fn unwrap_single_expr_eid(arena syntax.AstArena, eid syntax.ExprId) syntax.ExprId {
+        match arena_get_expr(arena, eid) {
+            Some(en) => if en.kind.tag() == syntax.ExprKind.ExBlock.tag() && en.stmts.len() == 1 {
+                match arena_get_stmt(arena, en.stmts[0]) {
+                    Some(st) => if st.kind.tag() == syntax.StmtKind.StExpr.tag()
+                        || st.kind.tag() == syntax.StmtKind.StReturn.tag() { st.expr } else { eid }
+                    None => eid
+                }
+            } else { eid }
+            None => eid
+        }
+    }
+
+    pure fn unfold_single_call(
+        arena syntax.AstArena,
+        fd syntax.DeclNode,
+        body_eid syntax.ExprId,
+        args List[Text]
+    ) Option[Text] {
+        if fd.params.len() != args.len() { return None }
+        var pnames List[Text] = []
+        var pi = 0
+        while pi < fd.params.len()
+            invariant pi >= 0
+        {
+            pnames.push(fd.params[pi].name)
+            pi = v_inc(pi)
+        }
+        let ueid = ProofTacticsExt.unwrap_single_expr_eid(arena, body_eid)
+        let ben = arena_get_expr(arena, ueid)?
+        if ben.kind.tag() == syntax.ExprKind.ExMatch.tag() {
+            let scrut_raw = syntax.SyntaxFmt.expr_to_text(arena, ben.lhs).trim()
+            let scrut = syntax.d85_subst_many(scrut_raw, pnames, args)
+            var ai = 0
+            while ai < ben.arms.len()
+                invariant ai >= 0
+            {
+                let arm = ben.arms[ai]
+                var bnames = pnames
+                var bvals = args
+                if ProofTacticsExt.match_pat_against_term(arena, arm.pat, scrut, bnames, bvals, 0) {
+                    var guard_ok = true
+                    if arm.guard.is_some() {
+                        let gtxt = syntax.d85_subst_many(
+                            syntax.SyntaxFmt.expr_to_text(arena, arm.guard).trim(), bnames, bvals
+                        )
+                        guard_ok = ProofTacticsExt.norm_num_proves(gtxt)
+                    }
+                    if guard_ok {
+                        let ab_eid = ProofTacticsExt.unwrap_single_expr_eid(arena, arm.body)
+                        let ab_txt = syntax.SyntaxFmt.expr_to_text(arena, ab_eid).trim()
+                        return Some(syntax.d85_subst_many(ab_txt, bnames, bvals))
+                    }
+                }
+                ai = v_inc(ai)
+            }
+            return None
+        }
+        if ben.kind.tag() == syntax.ExprKind.ExIf.tag() && ben.stmts.len() == 1 && ben.rhs.is_some() {
+            let ctxt = syntax.d85_subst_many(syntax.SyntaxFmt.expr_to_text(arena, ben.cond).trim(), pnames, args)
+            if ProofTacticsExt.norm_num_proves(ctxt) {
+                match arena_get_stmt(arena, ben.stmts[0]) {
+                    Some(ts) => {
+                        let ttxt = syntax.SyntaxFmt.expr_to_text(arena, ts.expr).trim()
+                        return Some(syntax.d85_subst_many(ttxt, pnames, args))
+                    }
+                    None => { return None }
+                }
+            }
+            if ProofTacticsExt.norm_num_proves("!(" ++ ctxt ++ ")") {
+                let eeid = ProofTacticsExt.unwrap_single_expr_eid(arena, ben.rhs)
+                let etxt = syntax.SyntaxFmt.expr_to_text(arena, eeid).trim()
+                return Some(syntax.d85_subst_many(etxt, pnames, args))
+            }
+            return None
+        }
+        let btxt = syntax.SyntaxFmt.expr_to_text(arena, ueid).trim()
+        let rep = syntax.d85_subst_many(btxt, pnames, args)
+        let needs_p = ben.kind.tag() == syntax.ExprKind.ExBinary.tag()
+        Some(if needs_p { "(" ++ rep ++ ")" } else { rep })
+    }
+
+    /// Performs 1-step definitional unfolding of all non-nested occurrences of `fn_name(...)` in `term`.
+    pure fn unfold_in_text(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        term Text,
+        fn_name Text,
+        revealed List[Text]
+    ) Result[Text, Text] {
+        var found_decl Option[syntax.DeclNode] = None
+        var di = 0
+        while di < prog.decls.len()
+            invariant di >= 0
+        {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => if d.kind.tag() == syntax.DeclKind.DkFn.tag() && d.name == fn_name {
+                    found_decl = Some(d)
+                    break
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        let fd = match found_decl {
+            Some(d) => d
+            None => { return Err("`unfold(" ++ fn_name ++ ")`: unknown function `" ++ fn_name ++ "`") }
+        }
+        if !fd.is_pure {
+            return Err("`unfold(" ++ fn_name ++ ")`: function `" ++ fn_name ++ "` is not `pure`")
+        }
+        if attrs_has(fd.attrs, "verify.opaque") && !list_has_text(revealed, fn_name) {
+            return Err("`unfold(" ++ fn_name ++ ")`: `" ++ fn_name ++ "` is `@verify.opaque`; call `reveal(" ++ fn_name ++ ")` first")
+        }
+        if fd.body.len() != 1 {
+            return Err("`unfold(" ++ fn_name ++ ")`: function `" ++ fn_name ++ "` body is not a single-expression definition")
+        }
+        let body_eid = match arena_get_stmt(arena, fd.body[0]) {
+            Some(bs) => if bs.kind.tag() == syntax.StmtKind.StExpr.tag()
+                || bs.kind.tag() == syntax.StmtKind.StReturn.tag() { bs.expr } else { syntax.ExprId.none() }
+            None => syntax.ExprId.none()
+        }
+        if !body_eid.is_some() {
+            return Err("`unfold(" ++ fn_name ++ ")`: missing body expression for `" ++ fn_name ++ "`")
+        }
+
+        let n = term.len()
+        let fn_len = fn_name.len()
+        if fn_len == 0 || n <= fn_len {
+            return Err("`unfold(" ++ fn_name ++ ")`: no call to `" ++ fn_name ++ "` found in `" ++ term ++ "`")
+        }
+        let limit = n - fn_len
+        let b = text.TextBuilder.new()
+        var i = 0
+        var unfolded_any = false
+        while i < n
+            invariant i >= 0
+        {
+            let prev_ok = i == 0 || !syntax.d85_is_ident_ch(term.byte_at(v_dec(i)))
+            if prev_ok && i < limit
+                && syntax.d85_slice(term, i, i + fn_len) == fn_name
+                && term.byte_at(i + fn_len) == b'(' {
+                let astart = v_inc(i + fn_len)
+                var dep = 1
+                var j = astart
+                while j < n && dep > 0
+                    invariant j >= 0 && dep >= 0
+                {
+                    let ch = term.byte_at(j)
+                    if ch == b'(' { dep = v_inc(dep) } else if ch == b')' { dep = v_dec(dep) }
+                    if dep > 0 { j = v_inc(j) }
+                }
+                if dep == 0 && j < n {
+                    let arg_slice = syntax.d85_slice(term, astart, j)
+                    match ProofTacticsExt.split_top_args(arg_slice) {
+                        Some(args) => match ProofTacticsExt.unfold_single_call(arena, fd, body_eid, args) {
+                            Some(rep) => {
+                                b.push(rep)
+                                unfolded_any = true
+                                i = v_inc(j)
+                                continue
+                            }
+                            None => {}
+                        }
+                        None => {}
+                    }
+                }
+            }
+            b.push(syntax.d85_slice(term, i, v_inc(i)))
+            i = v_inc(i)
+        }
+        if !unfolded_any {
+            return Err("`unfold(" ++ fn_name ++ ")`: no reducible call to `" ++ fn_name ++ "` found in `" ++ term ++ "`")
+        }
+        Ok(b.finish())
+    }
+
+    pure fn step_unfold(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        g D85Subgoal,
+        fn_name Text
+    ) Result[List[D85Subgoal], Text] {
+        let next_tgt = ProofTacticsExt.unfold_in_text(arena, prog, g.target, fn_name, g.revealed_fns)?
+        Ok([g.with_target(next_tgt)])
+    }
+
+    // ============================================================================
+    // 6. Generalized Recursive `enum` Induction + `use(w)` + `specialize(h, x)`
+    // ============================================================================
+
+    pure fn base_type_name(ty Text) Text {
+        let t = ty.trim()
+        match t.find("[") {
+            Some(bp) => syntax.d85_slice(t, 0, bp).trim()
+            None => t
+        }
+    }
+
+    pure fn is_recursive_enum_field(fty Text, enum_name Text) bool {
+        let base = ProofTacticsExt.base_type_name(fty)
+        if base == enum_name { return true }
+        let t = fty.trim()
+        if t.starts_with("Box[") && t.ends_with("]") && t.len() > 5 {
+            let inner = syntax.d85_slice(t, 4, v_dec(t.len())).trim()
+            return ProofTacticsExt.base_type_name(inner) == enum_name
+        }
+        false
+    }
+
+    pure fn find_enum_decl(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        ty_name Text
+    ) Option[syntax.DeclNode] {
+        let base = ProofTacticsExt.base_type_name(ty_name)
+        if base.is_empty() { return None }
+        var di = 0
+        while di < prog.decls.len()
+            invariant di >= 0
+        {
+            match arena_get_decl(arena, prog.decls[di]) {
+                Some(d) => if d.kind.tag() == syntax.DeclKind.DkEnum.tag() && d.name == base {
+                    return Some(d)
+                }
+                None => {}
+            }
+            di = v_inc(di)
+        }
+        None
+    }
+
+    pure fn fresh_binder(base Text, hyps List[D85Hyp], target Text, used List[Text]) Text {
+        if d85_find_hyp(hyps, base).is_none()
+            && !syntax.d85_contains_ident(target, base)
+            && !list_has_text(used, base) {
+            return base
+        }
+        var k = 0
+        while k < 64
+            invariant k >= 0
+        {
+            let cand = base ++ "_" ++ text.from_int(k)
+            if d85_find_hyp(hyps, cand).is_none()
+                && !syntax.d85_contains_ident(target, cand)
+                && !list_has_text(used, cand) {
+                return cand
+            }
+            k = v_inc(k)
+        }
+        base ++ "_v"
+    }
+
+    pure fn step_induction(
+        arena syntax.AstArena,
+        prog syntax.ProgramNode,
+        g D85Subgoal,
+        var_name Text
+    ) Result[List[D85Subgoal], Text] {
+        let h = match d85_find_hyp(g.hyps, var_name) {
+            Some(v) => v
+            None => { return Err("`induction(" ++ var_name ++ ")`: variable `" ++ var_name ++ "` is not introduced in scope") }
+        }
+        match ProofTacticsExt.find_enum_decl(arena, prog, h.prop) {
+            Some(ed) => {
+                if ed.variants.len() == 0 {
+                    return Err("`induction(" ++ var_name ++ ")`: enum `" ++ ed.name ++ "` has 0 variants")
+                }
+                var subs List[D85Subgoal] = []
+                var vi = 0
+                while vi < ed.variants.len()
+                    invariant vi >= 0
+                {
+                    let v = ed.variants[vi]
+                    var f_orig_names List[Text] = []
+                    var f_types List[Text] = []
+                    if v.fields.len() > 0 {
+                        var fi = 0
+                        while fi < v.fields.len()
+                            invariant fi >= 0
+                        {
+                            f_orig_names.push(v.fields[fi].name)
+                            f_types.push(syntax.SyntaxFmt.type_to_text(arena, v.fields[fi].ty).trim())
+                            fi = v_inc(fi)
+                        }
+                    } else {
+                        var pi = 0
+                        while pi < v.payload.len()
+                            invariant pi >= 0
+                        {
+                            let pn = if pi < v.payload_names.len() { v.payload_names[pi] } else { "" }
+                            f_orig_names.push(pn)
+                            f_types.push(syntax.SyntaxFmt.type_to_text(arena, v.payload[pi]).trim())
+                            pi = v_inc(pi)
+                        }
+                    }
+                    var sub_hyps = g.hyps
+                    var binders List[Text] = []
+                    var rec_binders List[Text] = []
+                    var rec_origs List[Text] = []
+                    var k = 0
+                    while k < f_types.len()
+                        invariant k >= 0
+                    {
+                        let orig_nm = if k < f_orig_names.len() { f_orig_names[k] } else { "" }
+                        let seed = if !orig_nm.is_empty() { orig_nm } else { var_name ++ "_" ++ text.from_int(k) }
+                        let bnm = ProofTacticsExt.fresh_binder(seed, sub_hyps, g.target, binders)
+                        binders.push(bnm)
+                        sub_hyps = d85_push_hyp(sub_hyps, D85Hyp { name = bnm, prop = f_types[k], kind = "var" })
+                        if ProofTacticsExt.is_recursive_enum_field(f_types[k], ed.name) {
+                            rec_binders.push(bnm)
+                            rec_origs.push(orig_nm)
+                        }
+                        k = v_inc(k)
+                    }
+                    let ctor_head = ed.name ++ "." ++ v.name
+                    let ctor_term = if binders.len() == 0 {
+                        ctor_head
+                    } else {
+                        ProofTacticsExt.join_call(ctor_head, binders)
+                    }
+                    if rec_binders.len() == 1 {
+                        let ih_prop = syntax.d85_subst_ident(g.target, var_name, rec_binders[0])
+                        sub_hyps = d85_push_hyp(sub_hyps, D85Hyp { name = "ih", prop = ih_prop, kind = "ih" })
+                        if rec_origs.len() > 0 && !rec_origs[0].is_empty() {
+                            sub_hyps = d85_push_hyp(
+                                sub_hyps, D85Hyp { name = "ih_" ++ rec_origs[0], prop = ih_prop, kind = "ih" }
+                            )
+                        }
+                    } else if rec_binders.len() > 1 {
+                        var ri = 0
+                        while ri < rec_binders.len()
+                            invariant ri >= 0
+                        {
+                            let ih_prop = syntax.d85_subst_ident(g.target, var_name, rec_binders[ri])
+                            let onm = if ri < rec_origs.len() { rec_origs[ri] } else { "" }
+                            let ih_nm = if !onm.is_empty() { "ih_" ++ onm } else { "ih_" ++ text.from_int(ri) }
+                            sub_hyps = d85_push_hyp(sub_hyps, D85Hyp { name = ih_nm, prop = ih_prop, kind = "ih" })
+                            ri = v_inc(ri)
+                        }
+                    }
+                    let sub_tgt = syntax.d85_subst_ident(g.target, var_name, ctor_term)
+                    subs.push(g.with_hyps(sub_hyps).with_target(sub_tgt))
+                    vi = v_inc(vi)
+                }
+                return Ok(subs)
+            }
+            None => {}
+        }
+        let cp = canonical_prim_type_name(h.prop)
+        if cp.match("Int" | "Nat") {
+            let sh = d85_push_hyp(g.hyps, D85Hyp { name = "ih", prop = g.target, kind = "ih" })
+            return Ok([
+                    g.with_target(syntax.d85_subst_ident(g.target, var_name, "0")),
+                    g.with_hyps(sh).with_target(syntax.d85_subst_ident(g.target, var_name, "succ(" ++ var_name ++ ")")),
+            ])
+        }
+        Err("`induction(" ++ var_name ++ ")`: type `" ++ h.prop ++ "` is neither `Int` nor a declared `enum`")
+    }
+
+    pure fn split_exists(raw Text) Option[(Text, Text, Text)] {
+        if raw.len() == 0 { return None }
+        let s = syntax.d85_strip_parens(raw)
+        if !s.starts_with("exists ") || !s.ends_with("}") || s.len() <= 9 { return None }
+        let n = s.len()
+        var bpos = -1
+        var dep = 0
+        var i = 7
+        while i < n
+            invariant i >= 7 && dep >= 0
+        {
+            let ch = s.byte_at(i)
+            if ch == b'(' || ch == b'[' { dep = v_inc(dep) }
+            else if ch == b')' || ch == b']' { if dep > 0 { dep = v_dec(dep) } }
+            else if dep == 0 && ch == b'{' {
+                bpos = i
+                break
+            }
+            i = v_inc(i)
+        }
+        if bpos <= 7 || bpos >= v_dec(n) { return None }
+        let hdr = syntax.d85_slice(s, 7, bpos).trim()
+        let body = syntax.d85_slice(s, v_inc(bpos), v_dec(n)).trim()
+        if hdr.is_empty() || body.is_empty() { return None }
+        let hn = hdr.len()
+        var vi = 0
+        while vi < hn
+            invariant vi >= 0
+        {
+            if !syntax.d85_is_ident_ch(hdr.byte_at(vi)) { break }
+            vi = v_inc(vi)
+        }
+        if vi == 0 || vi >= hn { return None }
+        let vname = syntax.d85_slice(hdr, 0, vi)
+        let rest = syntax.d85_slice(hdr, vi, hn).trim()
+        if rest.is_empty() { return None }
+        if rest.starts_with("in ") && rest.len() > 3 {
+            let rng = syntax.d85_slice(rest, 3, rest.len()).trim()
+            match syntax.d85_split_binop(rng, "..=", false) {
+                Some((lo, hi)) => {
+                    let gb = "(" ++ lo ++ " <= " ++ vname ++ " && " ++ vname ++ " <= " ++ hi ++ ") && (" ++ body ++ ")"
+                    return Some((vname, "Int", gb))
+                }
+                None => {}
+            }
+            match syntax.d85_split_binop(rng, "..", false) {
+                Some((lo, hi)) => {
+                    let gb = "(" ++ lo ++ " <= " ++ vname ++ " && " ++ vname ++ " < " ++ hi ++ ") && (" ++ body ++ ")"
+                    return Some((vname, "Int", gb))
+                }
+                None => { return None }
+            }
+        }
+        Some((vname, rest, body))
+    }
+
+    pure fn step_use(g D85Subgoal, witness Text) Result[List[D85Subgoal], Text] {
+        let w = witness.trim()
+        if w.is_empty() { return Err("`use(...)` requires a non-empty witness expression") }
+        let (vname, _ty, body) = match ProofTacticsExt.split_exists(g.target) {
+            Some(p) => p
+            None => { return Err("`use(" ++ w ++ ")` requires an existential goal `exists v T { ... }`, found `" ++ g.target ++ "`") }
+        }
+        let rep = if w.contains(" ") || w.contains("+") || w.contains("-") || w.contains("*") {
+            "(" ++ w ++ ")"
+        } else {
+            w
+        }
+        Ok([g.with_target(syntax.d85_subst_ident(body, vname, rep))])
+    }
+
+    pure fn step_specialize(g D85Subgoal, args List[Text]) Result[List[D85Subgoal], Text] {
+        if args.len() < 2 { return Err("`specialize(h, x, ...)` requires a hypothesis and at least one argument") }
+        let hname = args[0].trim()
+        let h = match d85_find_hyp(g.hyps, hname) {
+            Some(v) => v
+            None => { return Err("`specialize(" ++ hname ++ ", ...)`: unknown hypothesis `" ++ hname ++ "`") }
+        }
+        var cur = syntax.d85_strip_parens(h.prop)
+        var ai = 1
+        while ai < args.len()
+            invariant ai >= 1
+        {
+            let aval = args[ai].trim()
+            match syntax.d85_split_forall(cur) {
+                Some((v, _ty, body)) => {
+                    let rep = if aval.contains(" ") || aval.contains("+") || aval.contains("-") || aval.contains("*") {
+                        "(" ++ aval ++ ")"
+                    } else { aval }
+                    cur = syntax.d85_subst_ident(body, v, rep)
+                }
+                None => match syntax.d85_split_imp(cur) {
+                    Some((ant, con)) => {
+                        let ant_s = syntax.d85_strip_parens(ant)
+                        let ok = match d85_find_hyp(g.hyps, aval) {
+                            Some(ah) => syntax.d85_strip_parens(ah.prop) == ant_s
+                            None => false
+                        }
+                        if !ok {
+                            return Err("`specialize(" ++ hname ++ ", " ++ aval ++ ")`: argument does not prove antecedent `" ++ ant_s ++ "`")
+                        }
+                        cur = con
+                    }
+                    None => {
+                        return Err("`specialize(" ++ hname ++ ", " ++ aval ++ ")`: `" ++ cur ++ "` is neither `forall` nor implication")
+                    }
+                }
+            }
+            ai = v_inc(ai)
+        }
+        let new_kind = if syntax.d85_split_binop(cur, "==", false).is_some() { "eq" } else { "prop" }
+        var nh List[D85Hyp] = []
+        var hi = 0
+        while hi < g.hyps.len()
+            invariant hi >= 0
+        {
+            if g.hyps[hi].name == hname {
+                nh.push(D85Hyp { name = hname, prop = cur, kind = new_kind })
+            } else {
+                nh.push(g.hyps[hi])
+            }
+            hi = v_inc(hi)
+        }
+        Ok([g.with_hyps(nh)])
+    }
+
+    // ============================================================================
+    // 7. Smart Canonical Tactic Suggestions for `VerifierGoalEngine`
+    // ============================================================================
+
+    pure fn suggest_tactics(goal_target Text, hyps List[syntax.CursorHyp]) List[Text] {
+        var out List[Text] = []
+        if goal_target.len() == 0 { return out }
+        let t = syntax.d85_strip_parens(goal_target)
+        if t.is_empty() { return out }
+        if t == "true" {
+            out.push("trivial()")
+            return out
+        }
+        if ProofTacticsExt.is_closed_numeric_or_bool(t) {
+            out.push("norm_num()")
+        }
+        if ProofTacticsExt.split_exists(t).is_some() {
+            out.push("use(w)")
+        }
+        if syntax.d85_split_generic2(t, "And").is_some() || syntax.d85_split_binop(t, "&&", false).is_some() {
+            out.push("split()")
+        }
+        if syntax.d85_split_generic2(t, "Or").is_some() || syntax.d85_split_binop(t, "||", false).is_some() {
+            out.push("left()")
+            out.push("right()")
+        }
+        if syntax.d85_split_imp(t).is_some() { out.push("intro(h)") }
+        match syntax.d85_split_binop(t, "==", false) {
+            Some((gl, gr)) => {
+                out.push("rfl()")
+                out.push("refl()")
+                match ProofTacticsExt.split_call_head_args(gl) {
+                    Some((hl, al)) => match ProofTacticsExt.split_call_head_args(gr) {
+                        Some((hr, ar)) => if hl == hr && al.len() == ar.len() && al.len() > 0 {
+                            out.push("congr()")
+                        }
+                        None => {}
+                    }
+                    None => {}
+                }
+                if ProofTacticsExt.is_ring_poly_goal(t) {
+                    out.push("ring()")
+                }
+                out.push("linarith()")
+                out.push("omega()")
+                out.push("sym()")
+                var pushed_ind = false
+                var pi = 0
+                while pi < hyps.len()
+                    invariant pi >= 0
+                {
+                    let h = hyps[pi]
+                    if !h.name.is_empty() && h.kind.match("param" | "var" | "param_where") {
+                        let pty = ProofTacticsExt.base_type_name(h.prop)
+                        if pty.match("Int" | "int" | "Nat") || (!pty.is_empty() && syntax.is_upper_ident(pty)) {
+                            let cand = "induction(" ++ h.name ++ ")"
+                            if !list_has_text(out, cand) { out.push(cand) }
+                            pushed_ind = true
+                        }
+                    }
+                    pi = v_inc(pi)
+                }
+                if t.contains("+") || t.contains("*") {
+                    if !pushed_ind { out.push("induction(n)") }
+                    out.push("rewrite(ih)")
+                }
+            }
+            None => if syntax.d85_split_binop(t, "<=", false).is_some()
+                || syntax.d85_split_binop(t, "<", false).is_some()
+                || syntax.d85_split_binop(t, ">=", false).is_some()
+                || syntax.d85_split_binop(t, ">", false).is_some() {
+                out.push("linarith()")
+                out.push("omega()")
+            }
+        }
+        var hi = 0
+        while hi < hyps.len()
+            invariant hi >= 0
+        {
+            let h = hyps[hi]
+            if !h.name.is_empty() {
+                if syntax.d85_strip_parens(h.prop) == t {
+                    out.push("exact(" ++ h.name ++ ")")
+                } else if syntax.d85_split_forall(h.prop).is_some() {
+                    out.push("specialize(" ++ h.name ++ ", x)")
+                } else if syntax.d85_split_generic2(h.prop, "And").is_some()
+                    || syntax.d85_split_generic2(h.prop, "Or").is_some() {
+                    out.push("cases(" ++ h.name ++ ")")
+                } else if syntax.d85_split_binop(h.prop, "==", false).is_some() {
+                    out.push("rewrite(" ++ h.name ++ ")")
+                }
+            }
+            hi = v_inc(hi)
+        }
+        if out.len() == 0 {
+            out.push("assumption()")
+            out.push("linarith()")
+            out.push("omega()")
+        }
+        out
+    }
+}
