@@ -1,0 +1,677 @@
+// packages/taut-compiler/verify/v1_ownership_test.taut
+// Comprehensive FTDD Positive + Adversarial Negative Test Suite for Taut 1.0:
+//   - Core decision kernels (`v1_paths_overlap`, `v1_call_modes_conflict`, region & await gates)
+//   - `let` read-only borrow, `var` local mutation, `ref` exclusive mutation, `own` move + UAM + re-init
+//   - Copy scalars vs non-Copy unique containers + explicit `.clone()` + `@deny(clone)`
+//   - Disjoint field `ref s.a` + `ref s.b` allowed vs overlapping `f(ref x, ref x)` & `f(x, ref x)` rejected
+//   - Local `ref` borrow overlap & ASAP expiration; partial field move & field re-initialization
+//   - Returning view/borrow derived from local frame or async/task-owned frame rejected (`E0833`)
+//   - Scoped `region` two-capability model: `build_tree(r)` `left` + `right` allowed vs `reset`/`rewind` with live view rejected (`E0864`)
+//   - Shared `r Region` missing reset permission (`E0863`) vs `ref r Region` allowed; pre-mark live view allowed across `rewind(m)`
+//   - Cross-region `r1.rewind(mark_from_r2)` rejected (`E0865`); escaping view from `region` scope rejected (`E0864`)
+//   - Local/implicit `region`, region view, active `ref`, or `@linear` across `.await` / suspending call rejected (`E0862`)
+//   - `@mem.no_heap` rejects implicit heap alloc / heap-backed `Region` / `FallbackHeap` (`E0866`), allows bounded `FixedBuf`
+//   - Observable destructor timing preservation (`V1LocalDropPlan`) & `@mem.linear` in `region` rejected (`E0867`)
+//   - Preservation of `@verify.{unique_result,gate,requires_gate}` & `@linear` compatibility
+
+import std.testing
+
+const V1_PRELUDE Text = """
+    pub record Pair {
+        pub a List[int]
+        pub b List[int]
+    }
+    pub record Point {
+        pub x int
+        pub y int
+    }
+    pub record Span[T] {
+        pub ptr int
+        pub len int
+    }
+    impl[T] Span[T] {
+        @mem.borrows(b)
+        pub pure fn from_bytes(b Bytes) Span[u8] {
+            Span { ptr = 0, len = b.len() }
+        }
+        pub pure fn len(self) int { self.len }
+    }
+    pub record Region {}
+    pub record RegionMark {}
+    pub record FixedBuf {}
+    pub enum OomPolicy {
+        FailClosed
+        Trap
+        FallbackHeap
+    }
+    @mem.view
+    pub record TreeNode {
+        pub val int
+    }
+    @mem.own(xs)
+    pub fn consume_list(xs List[int]) int {
+        xs.len()
+    }
+    @mem.own(p)
+    pub fn consume_pair(p Pair) int {
+        p.a.len() + p.b.len()
+    }
+    @mem.own(x)
+    pub fn consume_int(x int) int {
+        x + 1
+    }
+    pub fn swap_lists(inout x List[int], inout y List[int]) {
+        x.push(1)
+        y.push(2)
+    }
+    pub fn swap_ints(inout x int, inout y int) {
+        let t = x
+        x = y
+        y = t
+    }
+    pub fn read_and_mut(r List[int], inout w List[int]) int {
+        let n = r.len()
+        w.push(n)
+        n
+    }
+    pub fn pair_and_field(inout p Pair, inout a List[int]) {
+        a.push(1)
+        p.b.push(2)
+    }
+    pub fn read_list(xs List[int]) int {
+        xs.len()
+    }
+    pub fn use_refs(inout a List[int], inout b List[int]) {
+        a.push(1)
+        b.push(2)
+    }
+    pub fn use_one_ref(inout a List[int]) {
+        a.push(1)
+    }
+"""
+
+@test
+pub fn test_v1_verified_decision_kernels() {
+    // 1. Path overlap kernel: exact, ancestor/descendant, dot-boundary, disjoint fields, dynamic indices
+    testing.assert_true(v1_paths_overlap("x", "x"), "equal roots overlap")
+    testing.assert_true(v1_paths_overlap("s.a", "s"), "field overlaps parent")
+    testing.assert_true(v1_paths_overlap("s", "s.a"), "parent overlaps field")
+    testing.assert_true(v1_paths_overlap("s.a", "s.a.x"), "nested field overlaps")
+    testing.assert_true(!v1_paths_overlap("s.a", "s.b"), "disjoint sibling fields do NOT overlap")
+    testing.assert_true(!v1_paths_overlap("s.a", "s.ab"), "prefix without dot boundary does NOT overlap")
+    testing.assert_true(!v1_paths_overlap("xs[0]", "xs[1]"), "distinct const indices do NOT overlap")
+    testing.assert_true(v1_paths_overlap("xs[*]", "xs[0]"), "dynamic index overlaps const index fail-closed")
+    testing.assert_true(v1_paths_overlap("xs[*]", "xs[*]"), "dynamic indices overlap fail-closed")
+    testing.assert_true(!v1_paths_overlap("", "x"), "empty path never overlaps")
+
+    // 2. Call aliasing matrix kernel
+    testing.assert_true(
+        ParamPassMode.PassRef.conflicts_with(ParamPassMode.PassRef, true, false),
+        "ref + ref on overlap MUST conflict"
+    )
+    testing.assert_true(
+        ParamPassMode.PassBorrowRead.conflicts_with(ParamPassMode.PassRef, true, true),
+        "read + ref on overlap MUST conflict even on Copy scalar"
+    )
+    testing.assert_true(
+        !ParamPassMode.PassRef.conflicts_with(ParamPassMode.PassRef, false, false),
+        "ref + ref on disjoint fields MUST NOT conflict"
+    )
+    testing.assert_true(
+        !ParamPassMode.PassBorrowRead.conflicts_with(ParamPassMode.PassBorrowRead, true, false),
+        "read + read on same path MUST NOT conflict"
+    )
+    testing.assert_true(
+        ParamPassMode.PassOwn.conflicts_with(ParamPassMode.PassBorrowRead, true, false),
+        "own + read on non-Copy overlap MUST conflict"
+    )
+    testing.assert_true(
+        !ParamPassMode.PassOwn.conflicts_with(ParamPassMode.PassBorrowRead, true, true),
+        "own + read on Copy scalar MUST NOT conflict"
+    )
+
+    // 3. Region reset/rewind, await crossing, and @mem.no_heap kernels
+    testing.assert_true(v1_region_rewind_allowed(true, 3, 3, false), "same-region rewind with reset perm & no live views allowed")
+    testing.assert_true(!v1_region_rewind_allowed(false, 3, 3, false), "shared region rewind without reset perm rejected")
+    testing.assert_true(!v1_region_rewind_allowed(true, 2, 3, false), "cross-region mark rejected")
+    testing.assert_true(!v1_region_rewind_allowed(true, 3, 3, true), "rewind with live view in range rejected")
+    testing.assert_true(v1_region_reset_allowed(true, false), "reset with perm & no live view allowed")
+    testing.assert_true(!v1_region_reset_allowed(false, false), "reset without perm rejected")
+    testing.assert_true(!v1_region_reset_allowed(true, true), "reset with live view rejected")
+    testing.assert_true(v1_await_crossing_allowed(false, false, false), "clean await allowed")
+    testing.assert_true(!v1_await_crossing_allowed(true, false, false), "active local region across await rejected")
+    testing.assert_true(!v1_await_crossing_allowed(false, true, false), "live region view across await rejected")
+    testing.assert_true(!v1_await_crossing_allowed(false, false, true), "live ref/linear across await rejected")
+    testing.assert_true(
+        v1_no_heap_region_allowed(true, RegionBackingKind.BackingFixedBuf, OomPolicyKind.OomFailClosed),
+        "FixedBuf + FailClosed allowed under @mem.no_heap"
+    )
+    testing.assert_true(
+        !v1_no_heap_region_allowed(true, RegionBackingKind.BackingHeapChunks, OomPolicyKind.OomDefault),
+        "heap-backed region rejected under @mem.no_heap"
+    )
+    testing.assert_true(
+        !v1_no_heap_region_allowed(true, RegionBackingKind.BackingFixedBuf, OomPolicyKind.OomFallbackHeap),
+        "FixedBuf + FallbackHeap rejected under @mem.no_heap"
+    )
+}
+
+@test
+pub fn test_v1_ownership_let_var_ref_own_and_reinit() {
+    // Positive: `let` read-only borrows (multiple simultaneous), `var` local mutation,
+    // `own` move + `var` re-initialization, `.clone()`, and Copy scalar reuse!
+    let pos_src = V1_PRELUDE ++ """
+    pub fn ok_ownership_basics() int {
+        var xs = [1, 2, 3]
+        let r1 = xs
+        let r2 = xs
+        let sum = read_list(r1) + read_list(r2)
+        // r1 and r2 are dead here (ASAP), so mutating & moving xs is allowed!
+        xs.push(4)
+        let cloned = consume_list(xs.clone())
+        let moved_n = consume_list(xs)
+        // Re-initializing `var xs` restores `Owned`!
+        xs = [10, 20]
+        let after_reinit = xs.len()
+        // Copy scalars & POD records remain freely copyable across `own` calls!
+        var k = 7
+        let c1 = consume_int(k)
+        let c2 = consume_int(k)
+        let pt = Point { x = 1, y = 2 }
+        var pt2 = pt
+        sum + cloned + moved_n + after_reinit + c1 + c2 + pt.x + pt2.y
+    }
+    """
+    let r_pos = V1OwnershipRegionChecker.check_source(pos_src)
+    testing.assert_true(r_pos.ok, "positive ownership basics MUST PASS: " ++ r_pos.format_human())
+
+    // Negative 1: Use-after-move (`own` parameter) -> E0830!
+    let neg_uam = V1_PRELUDE ++ """
+    pub fn bad_use_after_move() int {
+        var xs = [1, 2, 3]
+        let n = consume_list(xs)
+        n + xs.len()
+    }
+    """
+    let r_uam = V1OwnershipRegionChecker.check_source(neg_uam)
+    testing.assert_true(!r_uam.ok && r_uam.has_code(V1DiagCode.E0830), "NEG: use-after-move MUST fail with E0830")
+
+    // Negative 2: Use-after-move via `var y = x` (non-Copy unique ownership transfer) -> E0830!
+    let neg_var_mv = V1_PRELUDE ++ """
+    pub fn bad_var_move() int {
+        var xs = [1, 2, 3]
+        var ys = xs
+        xs.len() + ys.len()
+    }
+    """
+    let r_vmv = V1OwnershipRegionChecker.check_source(neg_var_mv)
+    testing.assert_true(!r_vmv.ok && r_vmv.has_code(V1DiagCode.E0830), "NEG: `var ys = xs` then read `xs` MUST fail with E0830")
+
+    // Negative 3: Use-after-move via `List.push(own item)` -> E0830!
+    let neg_push_mv = V1_PRELUDE ++ """
+    pub fn bad_push_move() int {
+        var out List[Bytes] = []
+        var item = Bytes.new(4)
+        out.push(item)
+        item.len()
+    }
+    """
+    let r_pmv = V1OwnershipRegionChecker.check_source(neg_push_mv)
+    testing.assert_true(!r_pmv.ok && r_pmv.has_code(V1DiagCode.E0830), "NEG: use after List.push(item) move MUST fail with E0830")
+
+    // Negative 4: Move while read-borrowed (`let r = xs; consume_list(xs); r.len()`) -> E0832!
+    let neg_mv_brw = V1_PRELUDE ++ """
+    pub fn bad_move_while_borrowed() int {
+        var xs = [1, 2]
+        let r = xs
+        let n = consume_list(xs)
+        n + r.len()
+    }
+    """
+    let r_mb = V1OwnershipRegionChecker.check_source(neg_mv_brw)
+    testing.assert_true(!r_mb.ok && r_mb.has_code(V1DiagCode.E0832), "NEG: move while read-borrowed MUST fail with E0832")
+
+    // Negative 5: Mutating immutable `let` binding -> E0834!
+    let neg_mut_let = V1_PRELUDE ++ """
+    pub fn bad_mut_let() {
+        let xs = [1, 2]
+        xs.push(3)
+    }
+    """
+    let r_ml = V1OwnershipRegionChecker.check_source(neg_mut_let)
+    testing.assert_true(!r_ml.ok && r_ml.has_code(V1DiagCode.E0834), "NEG: mutating `let` binding MUST fail with E0834")
+
+    // Negative 6: Moving outer non-Copy variable inside loop without re-init -> E0830 on iteration 2!
+    let neg_loop_mv = V1_PRELUDE ++ """
+    pub fn bad_loop_move(n int) int {
+        var xs = [1, 2]
+        var acc = 0
+        var i = 0
+        while i < n {
+            acc = acc + consume_list(xs)
+            i = i + 1
+        }
+        acc
+    }
+    """
+    let r_lm = V1OwnershipRegionChecker.check_source(neg_loop_mv)
+    testing.assert_true(!r_lm.ok && r_lm.has_code(V1DiagCode.E0830), "NEG: move in loop without re-init MUST fail with E0830")
+}
+
+@test
+pub fn test_v1_exclusive_ref_aliasing_and_disjoint_field_projection() {
+    // Positive 1: Disjoint field projections `ref s.a` + `ref s.b` simultaneously allowed (both call args & local refs)!
+    let pos_disj = V1_PRELUDE ++ """
+    pub fn ok_disjoint_fields() int {
+        var s = Pair { a = [1, 2], b = [3, 4] }
+        swap_lists(s.a, s.b)
+        let r = read_and_mut(s.a, s.b)
+        let ra = ref_borrow(s.a)
+        let rb = ref_borrow(s.b)
+        use_refs(ra, rb)
+        // Partial field move of `s.a`, read disjoint `s.b`, then re-init `s.a` and use whole `s`!
+        let ma = consume_list(s.a)
+        let mb = s.b.len()
+        s.a = [9]
+        let whole = consume_pair(s)
+        r + ma + mb + whole
+    }
+    """
+    let r_disj = V1OwnershipRegionChecker.check_source(pos_disj)
+    testing.assert_true(r_disj.ok, "disjoint field `ref s.a` + `ref s.b` & partial move re-init MUST PASS: " ++ r_disj.format_human())
+
+    // Negative 1: `f(ref x, ref x)` (overlapping exclusive `ref` args) -> E0831!
+    let neg_ref_ref = V1_PRELUDE ++ """
+    pub fn bad_ref_ref() {
+        var xs = [1, 2]
+        swap_lists(xs, xs)
+    }
+    """
+    let r_rr = V1OwnershipRegionChecker.check_source(neg_ref_ref)
+    testing.assert_true(!r_rr.ok && r_rr.has_code(V1DiagCode.E0831), "NEG: f(ref x, ref x) MUST fail with E0831")
+
+    // Negative 2: `f(x, ref x)` (overlapping read + exclusive `ref` args) -> E0831!
+    let neg_read_ref = V1_PRELUDE ++ """
+    pub fn bad_read_ref() int {
+        var xs = [1, 2]
+        read_and_mut(xs, xs)
+    }
+    """
+    let r_rdr = V1OwnershipRegionChecker.check_source(neg_read_ref)
+    testing.assert_true(!r_rdr.ok && r_rdr.has_code(V1DiagCode.E0831), "NEG: f(x, ref x) MUST fail with E0831")
+
+    // Negative 3: Overlapping `ref s.a` and `ref s` -> E0831!
+    let neg_field_whole = V1_PRELUDE ++ """
+    pub fn bad_field_whole() {
+        var s = Pair { a = [1], b = [2] }
+        pair_and_field(s, s.a)
+    }
+    """
+    let r_fw = V1OwnershipRegionChecker.check_source(neg_field_whole)
+    testing.assert_true(!r_fw.ok && r_fw.has_code(V1DiagCode.E0831), "NEG: f(ref s, ref s.a) MUST fail with E0831")
+
+    // Negative 4: Local `ref ra = s.a` overlapping read of `s.a` while `ra` is live -> E0831!
+    let neg_local_ref_read = V1_PRELUDE ++ """
+    pub fn bad_local_ref_and_read() int {
+        var s = Pair { a = [1], b = [2] }
+        let ra = ref_borrow(s.a)
+        let n = s.a.len()
+        use_one_ref(ra)
+        n
+    }
+    """
+    let r_lrr = V1OwnershipRegionChecker.check_source(neg_local_ref_read)
+    testing.assert_true(!r_lrr.ok && r_lrr.has_code(V1DiagCode.E0831), "NEG: read s.a while local ref s.a live MUST fail with E0831")
+
+    // Negative 5: Partial move `consume_list(s.a)` then use whole `s` without re-init -> E0835!
+    let neg_part_whole = V1_PRELUDE ++ """
+    pub fn bad_partial_move_whole() int {
+        var s = Pair { a = [1], b = [2] }
+        let n = consume_list(s.a)
+        n + consume_pair(s)
+    }
+    """
+    let r_pw = V1OwnershipRegionChecker.check_source(neg_part_whole)
+    testing.assert_true(!r_pw.ok && r_pw.has_code(V1DiagCode.E0835), "NEG: whole use after partial field move MUST fail with E0835")
+}
+
+@test
+pub fn test_v1_local_and_task_frame_view_escape_rejection() {
+    // Positive: synchronous fn returning `@mem.borrows(buf)` view derived from caller param `buf` -> ALLOWED!
+    let pos_param_view = V1_PRELUDE ++ """
+    @mem.borrows(buf)
+    pub fn ok_param_view(buf Bytes) Span[u8] {
+        Span.from_bytes(buf)
+    }
+    """
+    let r_pv = V1OwnershipRegionChecker.check_source(pos_param_view)
+    testing.assert_true(r_pv.ok, "returning @mem.borrows(param) view from sync fn MUST PASS: " ++ r_pv.format_human())
+
+    // Negative 1: Returning view derived from local frame `buf` -> E0833!
+    let neg_local_view = V1_PRELUDE ++ """
+    pub fn bad_local_view() Span[u8] {
+        var buf = Bytes.new(16)
+        let s = Span.from_bytes(buf)
+        s
+    }
+    """
+    let r_lv = V1OwnershipRegionChecker.check_source(neg_local_view)
+    testing.assert_true(!r_lv.ok && r_lv.has_code(V1DiagCode.E0833), "NEG: returning view derived from local frame MUST fail with E0833")
+
+    // Negative 2: Returning view derived from async task-owned frame -> E0833!
+    let neg_task_view = V1_PRELUDE ++ """
+    pub async fn bad_task_view(buf Bytes) Span[u8] {
+        let s = Span.from_bytes(buf)
+        s
+    }
+    """
+    let r_tv = V1OwnershipRegionChecker.check_source(neg_task_view)
+    testing.assert_true(!r_tv.ok && r_tv.has_code(V1DiagCode.E0833), "NEG: returning view from async task frame MUST fail with E0833")
+
+    // Negative 3: Returning second-class exclusive `ref` borrow -> E0833!
+    let neg_ret_ref = V1_PRELUDE ++ """
+    pub fn bad_return_ref(inout xs List[int]) List[int] {
+        let r = ref_borrow(xs)
+        r
+    }
+    """
+    let r_rr = V1OwnershipRegionChecker.check_source(neg_ret_ref)
+    testing.assert_true(!r_rr.ok && r_rr.has_code(V1DiagCode.E0833), "NEG: returning second-class `ref` MUST fail with E0833")
+}
+
+@test
+pub fn test_v1_region_stable_append_vs_destructive_reset_rewind_and_cross_mark() {
+    // Positive: `build_tree(r)` creating `left` then `right` from the SAME shared `r Region` ALLOWED!
+    // Also: `r.reset()` after last use ALLOWED; `r.rewind(m)` keeping pre-mark `kept` live while post-mark `tmp` dead ALLOWED!
+    let pos_reg = V1_PRELUDE ++ """
+    @mem.borrows(r)
+    pub fn build_tree(depth int, r Region) TreeNode {
+        if depth <= 0 {
+            return r.alloc(TreeNode { val = 1 })
+        }
+        let left = build_tree(depth - 1, r)
+        let right = build_tree(depth - 1, r)
+        r.alloc(TreeNode { val = left.val + right.val })
+    }
+    pub fn ok_ref_region_reset(inout r Region) {
+        r.reset()
+    }
+    pub fn ok_region_lifecycle() int {
+        Region.scope(|r| {
+            let kept = build_tree(2, r)
+            let m = r.mark()
+            let tmp = build_tree(1, r)
+            let tv = tmp.val
+            r.rewind(m)
+            let kv = kept.val
+            r.reset()
+            kv + tv
+        })
+    }
+    """
+    let r_pos = V1OwnershipRegionChecker.check_source(pos_reg)
+    testing.assert_true(r_pos.ok, "build_tree(left + right), pre-mark rewind, and ASAP reset MUST PASS: " ++ r_pos.format_human())
+
+    // Negative 1: `r.reset()` while `left` derived from `r` is still live -> E0864!
+    let neg_reset_live = V1_PRELUDE ++ """
+    @mem.borrows(r)
+    pub fn build_tree(depth int, r Region) TreeNode {
+        r.alloc(TreeNode { val = depth })
+    }
+    pub fn bad_reset_live() int {
+        Region.scope(|r| {
+            let left = build_tree(2, r)
+            r.reset()
+            left.val
+        })
+    }
+    """
+    let r_rl = V1OwnershipRegionChecker.check_source(neg_reset_live)
+    testing.assert_true(!r_rl.ok && r_rl.has_code(V1DiagCode.E0864), "NEG: r.reset() with live view `left` MUST fail with E0864")
+
+    // Negative 2: `r.rewind(m)` while post-mark `left` is still live -> E0864!
+    let neg_rewind_live = V1_PRELUDE ++ """
+    @mem.borrows(r)
+    pub fn build_tree(depth int, r Region) TreeNode {
+        r.alloc(TreeNode { val = depth })
+    }
+    pub fn bad_rewind_live() int {
+        Region.scope(|r| {
+            let m = r.mark()
+            let left = build_tree(2, r)
+            r.rewind(m)
+            left.val
+        })
+    }
+    """
+    let r_rwl = V1OwnershipRegionChecker.check_source(neg_rewind_live)
+    testing.assert_true(!r_rwl.ok && r_rwl.has_code(V1DiagCode.E0864), "NEG: r.rewind(m) with live post-mark view MUST fail with E0864")
+
+    // Negative 3: `r.reset()` on shared `r Region` parameter without `ref`/`inout` permission -> E0863!
+    let neg_shared_reset = V1_PRELUDE ++ """
+    pub fn bad_shared_reset(r Region) {
+        r.reset()
+    }
+    """
+    let r_sr = V1OwnershipRegionChecker.check_source(neg_shared_reset)
+    testing.assert_true(!r_sr.ok && r_sr.has_code(V1DiagCode.E0863), "NEG: reset on shared `r Region` MUST fail with E0863")
+
+    // Negative 4: Cross-region `r1.rewind(mark_from_r2)` -> E0865!
+    let neg_xreg = V1_PRELUDE ++ """
+    pub fn bad_cross_region_rewind() {
+        Region.scope(|r1| {
+            Region.scope(|r2| {
+                let m2 = r2.mark()
+                r1.rewind(m2)
+            })
+        })
+    }
+    """
+    let r_xr = V1OwnershipRegionChecker.check_source(neg_xreg)
+    testing.assert_true(!r_xr.ok && r_xr.has_code(V1DiagCode.E0865), "NEG: r1.rewind(mark_from_r2) MUST fail with E0865")
+
+    // Negative 5: Escaping view derived from `Region.scope` block -> E0864!
+    let neg_esc_reg = V1_PRELUDE ++ """
+    @mem.borrows(r)
+    pub fn build_tree(depth int, r Region) TreeNode {
+        r.alloc(TreeNode { val = depth })
+    }
+    pub fn bad_escape_region() TreeNode {
+        Region.scope(|r| {
+            build_tree(1, r)
+        })
+    }
+    """
+    let r_er = V1OwnershipRegionChecker.check_source(neg_esc_reg)
+    testing.assert_true(!r_er.ok && r_er.has_code(V1DiagCode.E0864), "NEG: returning view out of Region.scope MUST fail with E0864")
+}
+
+@test
+pub fn test_v1_cross_await_region_and_view_static_rejection() {
+    // Positive: `region` closes completely BEFORE `.await`, zero region views live across `.await` -> ALLOWED!
+    let pos_await = V1_PRELUDE ++ """
+    @mem.borrows(r)
+    pub fn build_tree(depth int, r Region) TreeNode {
+        r.alloc(TreeNode { val = depth })
+    }
+    pub async fn ok_region_before_await(fut int) int {
+        let sum = Region.scope(|r| {
+            let n = build_tree(2, r)
+            n.val
+        })
+        let x = fut.await
+        sum + x
+    }
+    """
+    let r_pos = V1OwnershipRegionChecker.check_source(pos_await)
+    testing.assert_true(r_pos.ok, "region closed before `.await` MUST PASS: " ++ r_pos.format_human())
+
+    // Negative 1: Active local stack-backed `region` across `.await` -> E0862!
+    let neg_reg_await = V1_PRELUDE ++ """
+    pub async fn bad_local_region_across_await(fut int) int {
+        Region.scope(|r| {
+            let n = r.alloc(TreeNode { val = 1 })
+            let x = fut.await
+            n.val + x
+        })
+    }
+    """
+    let r_ra = V1OwnershipRegionChecker.check_source(neg_reg_await)
+    testing.assert_true(!r_ra.ok && r_ra.has_code(V1DiagCode.E0862), "NEG: active local region across `.await` MUST fail with E0862")
+
+    // Negative 2: Active implicit `region` across transitive `async fn` call -> E0862!
+    let neg_imp_async = V1_PRELUDE ++ """
+    pub async fn remote_step() int { 1 }
+    pub async fn helper_suspends() int {
+        remote_step().await
+    }
+    pub async fn bad_implicit_across_async() int {
+        Region.implicit_scope(|| {
+            helper_suspends()
+        })
+    }
+    """
+    let r_ia = V1OwnershipRegionChecker.check_source(neg_imp_async)
+    testing.assert_true(!r_ia.ok && r_ia.has_code(V1DiagCode.E0862), "NEG: implicit region across suspending call MUST fail with E0862")
+
+    // Negative 3: Region-derived view live across `.await` (even from caller `r Region`) -> E0862!
+    let neg_view_await = V1_PRELUDE ++ """
+    @mem.borrows(r)
+    pub fn build_tree(depth int, r Region) TreeNode {
+        r.alloc(TreeNode { val = depth })
+    }
+    pub async fn bad_view_across_await(r Region, fut int) int {
+        let node = build_tree(1, r)
+        let x = fut.await
+        node.val + x
+    }
+    """
+    let r_va = V1OwnershipRegionChecker.check_source(neg_view_await)
+    testing.assert_true(!r_va.ok && r_va.has_code(V1DiagCode.E0862), "NEG: region-derived view live across `.await` MUST fail with E0862")
+}
+
+@test
+pub fn test_v1_no_heap_strictness_drop_timing_and_preserved_verify_attrs() {
+    // Positive 1: `@mem.no_heap` with stack `[u8; 64]` + bounded `FixedBuf` + `OomPolicy.FailClosed` -> ALLOWED!
+    // Plus preserved `@verify.unique_result`, `@verify.gate`, `@verify.requires_gate`, `@linear`!
+    let pos_nh = V1_PRELUDE ++ """
+    @linear
+    pub record AuthCap {
+        pub level int
+    }
+    @verify.gate
+    pub fn check_auth(ok bool) bool {
+        ok
+    }
+    @verify.requires_gate(check_auth)
+    @verify.unique_result
+    pub pure fn doubled(x int) int
+        ensures result == x + x
+    {
+        x + x
+    }
+    @mem.no_heap
+    pub fn ok_no_heap_fixed_buf() int {
+        var buf [u8; 64] = [0u8; 64]
+        Region.with_allocator(FixedBuf.of(buf, OomPolicy.FailClosed), |r| {
+            let n = r.try_alloc(TreeNode { val = 42 })
+            n.val
+        })
+    }
+    """
+    let r_nh = V1OwnershipRegionChecker.check_source(pos_nh)
+    testing.assert_true(r_nh.ok, "@mem.no_heap with FixedBuf + preserved @verify attrs MUST PASS: " ++ r_nh.format_human())
+
+    // Negative 1: `@mem.no_heap` attempting implicit heap `List` allocation -> E0866!
+    let neg_nh_list = V1_PRELUDE ++ """
+    @mem.no_heap
+    pub fn bad_no_heap_list() int {
+        let xs = [1, 2, 3]
+        xs.len()
+    }
+    """
+    let r_nhl = V1OwnershipRegionChecker.check_source(neg_nh_list)
+    testing.assert_true(!r_nhl.ok && r_nhl.has_code(V1DiagCode.E0866), "NEG: @mem.no_heap implicit List alloc MUST fail with E0866")
+
+    // Negative 2: `@mem.no_heap` using heap-backed `Region.scope` -> E0866!
+    let neg_nh_reg = V1_PRELUDE ++ """
+    @mem.no_heap
+    pub fn bad_no_heap_region() int {
+        Region.scope(|r| {
+            let n = r.alloc(TreeNode { val = 1 })
+            n.val
+        })
+    }
+    """
+    let r_nhr = V1OwnershipRegionChecker.check_source(neg_nh_reg)
+    testing.assert_true(!r_nhr.ok && r_nhr.has_code(V1DiagCode.E0866), "NEG: @mem.no_heap heap-backed Region.scope MUST fail with E0866")
+
+    // Negative 3: `@mem.no_heap` using `FixedBuf` with `OomPolicy.FallbackHeap` -> E0866!
+    let neg_nh_fb = V1_PRELUDE ++ """
+    @mem.no_heap
+    pub fn bad_no_heap_fallback() int {
+        var buf [u8; 64] = [0u8; 64]
+        Region.with_allocator(FixedBuf.of(buf, OomPolicy.FallbackHeap), |r| {
+            let n = r.try_alloc(TreeNode { val = 1 })
+            n.val
+        })
+    }
+    """
+    let r_nhfb = V1OwnershipRegionChecker.check_source(neg_nh_fb)
+    testing.assert_true(!r_nhfb.ok && r_nhfb.has_code(V1DiagCode.E0866), "NEG: @mem.no_heap FixedBuf FallbackHeap MUST fail with E0866")
+
+    // Negative 4: `@mem.linear` allocated into a `region` -> E0867!
+    let neg_lin_reg = V1_PRELUDE ++ """
+    @mem.linear
+    pub record TxToken {
+        pub id int
+    }
+    pub fn bad_linear_in_region() {
+        Region.scope(|r| {
+            let t = TxToken { id = 1 }
+            discard r.alloc(t)
+        })
+    }
+    """
+    let r_lr = V1OwnershipRegionChecker.check_source(neg_lin_reg)
+    testing.assert_true(!r_lr.ok && r_lr.has_code(V1DiagCode.E0867), "NEG: @mem.linear in region MUST fail with E0867")
+
+    // Positive 2: Observable destructor timing preservation — non-trivial `Drop` local is marked
+    // `implicit_region_eligible == false` while trivial POD local is `implicit_region_eligible == true`!
+    let drop_src = V1_PRELUDE ++ """
+    pub record FileGuard {
+        pub fd int
+    }
+    impl Drop for FileGuard {
+        pub fn drop(inout self) {}
+    }
+    pub fn inspect_drop_plans() int {
+        Region.scope(|r| {
+            let fg = FileGuard { fd = 3 }
+            let pt = Point { x = 1, y = 2 }
+            let n = r.alloc(TreeNode { val = fg.fd + pt.x })
+            n.val
+        })
+    }
+    """
+    let r_dp = V1OwnershipRegionChecker.check_source(drop_src)
+    testing.assert_true(r_dp.ok, "drop timing inspection program MUST PASS: " ++ r_dp.format_human())
+    match r_dp.find_drop_plan("inspect_drop_plans", "fg") {
+        Some(dp) => {
+            testing.assert_true(dp.drop_kind.tag() == DropKind.DropNonTrivial.tag(), "FileGuard MUST be DropNonTrivial")
+            testing.assert_true(!dp.implicit_region_eligible, "DropNonTrivial local MUST NOT be delayed into implicit region")
+        }
+        None => {
+            testing.assert_true(false, "expected drop plan for `fg`")
+        }
+    }
+    match r_dp.find_drop_plan("inspect_drop_plans", "pt") {
+        Some(dp) => {
+            testing.assert_true(dp.drop_kind.tag() == DropKind.DropTrivial.tag(), "Point MUST be DropTrivial")
+            testing.assert_true(dp.implicit_region_eligible, "DropTrivial local IS eligible for implicit region")
+        }
+        None => {
+            testing.assert_true(false, "expected drop plan for `pt`")
+        }
+    }
+}

@@ -1,8 +1,8 @@
 {
   "name": "taut-language",
   "displayName": "Taut",
-  "description": "Taut language support: syntax highlighting, L0/L1 formal verification diagnostics, inlay type/parameter/proof hints, one-click Run & native Test Explorer, D-26 cross-package go-to-definition, completion, outline, and formatting via `taut lsp`.",
-  "version": "0.8.0",
+  "description": "Taut language support: syntax highlighting, L0/L1/L3 formal verification diagnostics, 3-mode Proof Display (Default / Math / Programming), live Proof Goals Infoview, inlay hints, one-click Run & native Test Explorer, go-to-definition, completion, outline, and formatting via `taut lsp`.",
+  "version": "0.9.0",
   "publisher": "cpunion",
   "license": "MIT",
   "repository": {
@@ -62,6 +62,11 @@
         "title": "Taut: Open Live Proof Goal Panel (Layer-3)"
       },
       {
+        "command": "taut.switchProofDisplayStyle",
+        "title": "Taut: Switch Proof Display Style (Default / Math / Programming)",
+        "icon": "$(symbol-operator)"
+      },
+      {
         "command": "taut.restartServer",
         "title": "Taut: Restart Language Server"
       }
@@ -96,6 +101,12 @@
         "command": "taut.showProofGoals",
         "key": "ctrl+alt+g",
         "mac": "cmd+alt+g",
+        "when": "editorLangId == taut"
+      },
+      {
+        "command": "taut.switchProofDisplayStyle",
+        "key": "ctrl+alt+m",
+        "mac": "cmd+alt+m",
         "when": "editorLangId == taut"
       }
     ],
@@ -176,6 +187,21 @@
           "type": "boolean",
           "default": true,
           "description": "Show static proof & verification summary CodeLens above functions and methods."
+        },
+        "taut.proofDisplay.style": {
+          "type": "string",
+          "enum": [
+            "default",
+            "math",
+            "programming"
+          ],
+          "enumDescriptions": [
+            "Default: display Taut source directly with no symbol overlays.",
+            "Math: render contracts and proof notation as mathematical symbols (requires -> ⊩, ensures -> ⊢, forall -> ∀, => -> ⇒, && -> ∧, <= -> ≤).",
+            "Programming: render mathematical proof symbols back into canonical ASCII Taut syntax (⊩ -> requires, ⊢ -> ensures, ∀ -> forall, ⇒ -> =>)."
+          ],
+          "default": "default",
+          "description": "Visual display style for Taut contracts, proof blocks, and the Live Proof Goals panel (non-destructive; never modifies files on disk)."
         },
         "taut.trace.server": {
           "type": "string",

@@ -1,16 +1,19 @@
 // packages/taut-rt/sync/poller_core.taut
-// D-74 Wave 4B: Pure-Taut Cross-OS Lazy Async Netpoller & Timer Thread.
-// Replaces ~150 active C11 LOC (`tn_poller_*`) in `crates/taut-rt-src/c/taut_sync.c`.
+// Taut 1.0 V1 Cross-OS Lazy Async Netpoller & Timer Thread.
 //
-// Zero OS `#ifdef`s: delegates fd readiness to Pure-Taut `taut_reactor_*` (`kqueue`/`epoll`/`WSAPoll`)
-// and timers/wakeups to `taut_os_mu_*` / `taut_os_cv_*` / `taut_sched_mono_ns_abi`.
+// Implements `packages/taut-rt/proofs/v1_model/wait_token_protocol.taut`:
+//   - Global monotonic 64-bit `wait_token` (fail-closed rejection on counter exhaustion).
+//   - Open-addressing backward-shift deletion hash table (`wait_token_table.taut`, O(1) lookup,
+//     0 tombstones, 0 stale wakeups even for same-task consecutive waits or cross-task ABA).
+//   - Lock-to-unlock ownership handoff: winner (ready I/O, timeout, or cancel) claims exclusive
+//     `TaskPtr` ownership inside `g_poller_mu` and wakes/releases strictly outside `g_poller_mu`
+//     (zero `malloc`/`calloc`/`free`/dispatch/spawn while holding `g_poller_mu`, A-09).
+//   - Directional per-fd deregistration (`taut_reactor_del_dir`) preserving concurrent R/W waits
+//     on the same fd across macOS `kqueue`, Linux `epoll`, and Windows `WSAPoll`.
 
 import std.ffi
 import std.mem
 import std.verify
-
-const TASK_OFF_WAIT_FD int = 56
-const TASK_OFF_WAIT_IS_WRITE int = 60
 
 @static_global var g_poller_init_state int = 0
 @static_global var g_poller_mu int = 0
@@ -18,7 +21,6 @@ const TASK_OFF_WAIT_IS_WRITE int = 60
 @static_global var g_poller_rfd int = -1
 @static_global var g_poller_started int = 0
 @static_global var g_poller_timer_head int = 0
-@static_global var g_poller_fd_head int = 0
 
 @mem.no_heap
 fn poller_mono_ms() int {
@@ -42,27 +44,6 @@ fn poller_ensure_mu() {
             unsafe { taut_os_yield_abi() }
         }
     }
-}
-
-@mem.no_heap
-fn poller_unlink_fd_locked(target TaskPtr) bool {
-    var prev = NULL_TASK_PTR
-    var cur = TaskPtr.from(unsafe { g_poller_fd_head })
-    while !cur.is_null() {
-        let nxt = TaskPtr.from(cur.field_addr(TASK_OFF_NEXT_WAIT).rd())
-        if cur == target {
-            if prev.is_null() {
-                unsafe { g_poller_fd_head = nxt.raw() }
-            } else {
-                prev.field_addr(TASK_OFF_NEXT_WAIT).wr(nxt.raw())
-            }
-            cur.field_addr(TASK_OFF_NEXT_WAIT).wr(0)
-            return true
-        }
-        prev = cur
-        cur = nxt
-    }
-    false
 }
 
 @mem.no_heap
@@ -110,9 +91,9 @@ fn poller_loop(arg int) int {
     while true {
         let now = poller_mono_ms()
         var next_dl = 9223372036854775807
-        var ready_list = NULL_TASK_PTR
+        var ready_raw = 0
         unsafe { taut_os_mu_lock(mu) }
-        // Drain expired timers
+        // 1. Drain expired timers
         var t_prev = NULL_TASK_PTR
         var t_cur = TaskPtr.from(unsafe { g_poller_timer_head })
         while !t_cur.is_null() {
@@ -124,40 +105,20 @@ fn poller_loop(arg int) int {
                 } else {
                     t_prev.field_addr(TASK_OFF_NEXT_WAIT).wr(nxt.raw())
                 }
-                t_cur.field_addr(TASK_OFF_NEXT_WAIT).wr(ready_list.raw())
-                ready_list = t_cur
+                t_cur.field_addr(TASK_OFF_NEXT_WAIT).wr(ready_raw)
+                ready_raw = t_cur.raw()
             } else {
                 if dl < next_dl { next_dl = dl }
                 t_prev = t_cur
             }
             t_cur = nxt
         }
-        // Drain expired fd waits (50ms safety net)
+        // 2. Drain expired fd waits from WaitTokenTable (50ms safety net)
         let rfd = unsafe { g_poller_rfd }
-        var f_prev = NULL_TASK_PTR
-        var f_cur = TaskPtr.from(unsafe { g_poller_fd_head })
-        while !f_cur.is_null() {
-            let nxt = TaskPtr.from(f_cur.field_addr(TASK_OFF_NEXT_WAIT).rd())
-            let dl = f_cur.field_addr(TASK_OFF_WAIT_DL).rd()
-            if dl <= now {
-                if f_prev.is_null() {
-                    unsafe { g_poller_fd_head = nxt.raw() }
-                } else {
-                    f_prev.field_addr(TASK_OFF_NEXT_WAIT).wr(nxt.raw())
-                }
-                let fd = unsafe { ptr_read(f_cur.field_addr(TASK_OFF_WAIT_FD).raw().as(Ptr[i32])).as(int) }
-                if rfd >= 0 && fd >= 0 { unsafe { discard taut_reactor_del(rfd, fd) } }
-                f_cur.field_addr(TASK_OFF_NEXT_WAIT).wr(ready_list.raw())
-                ready_list = f_cur
-            } else {
-                if dl < next_dl { next_dl = dl }
-                f_prev = f_cur
-            }
-            f_cur = nxt
-        }
-        let has_fds = unsafe { g_poller_fd_head != 0 }
+        next_dl = wt_drain_expired_fds_locked(rfd, now, mut_ptr_of(ready_raw), next_dl)
+        let has_fds = wt_active_count_locked() > 0
         let has_timers = unsafe { g_poller_timer_head != 0 }
-        if !has_fds && ready_list.is_null() {
+        if !has_fds && ready_raw == 0 {
             if !has_timers {
                 unsafe { taut_os_cv_wait(cv, mu) }
             } else {
@@ -172,7 +133,10 @@ fn poller_loop(arg int) int {
             continue
         }
         unsafe { taut_os_mu_unlock(mu) }
-        poller_wake_list(ready_list)
+        // Lock-to-unlock ownership handoff: wake all claimed ready/expired tasks outside lock!
+        if ready_raw != 0 {
+            poller_wake_list(TaskPtr.from(ready_raw))
+        }
 
         if has_fds && rfd >= 0 {
             var wait_ms = 10
@@ -184,19 +148,30 @@ fn poller_loop(arg int) int {
             if n > 0 {
                 var fd_ready = 0
                 unsafe { taut_os_mu_lock(mu) }
-                var i = 0
-                while i < n {
-                    let t_tok = TaskPtr.from(out_p.offset(i * 8).rd())
-                    if !t_tok.is_null() && poller_unlink_fd_locked(t_tok) {
-                        let fd = unsafe { ptr_read(t_tok.field_addr(TASK_OFF_WAIT_FD).raw().as(Ptr[i32])).as(int) }
-                        if fd >= 0 { unsafe { discard taut_reactor_del(rfd, fd) } }
-                        t_tok.field_addr(TASK_OFF_NEXT_WAIT).wr(fd_ready)
-                        fd_ready = t_tok.raw()
+                for i in 0..n {
+                    let ready_tok = out_p.offset(i * 8).rd()
+                    if ready_tok > 0 {
+                        var ev_fd = -1
+                        var ev_dir = 0
+                        let claimed = wt_claim_token_locked(
+                            ready_tok,
+                            mut_ptr_of(ev_fd),
+                            mut_ptr_of(ev_dir),
+                        )
+                        if !claimed.is_null() {
+                            if ev_fd >= 0 {
+                                unsafe { discard taut_reactor_del_dir(rfd, ev_fd, ev_dir, ready_tok) }
+                            }
+                            claimed.field_addr(TASK_OFF_WAIT_TOKEN).wr(0)
+                            claimed.field_addr(TASK_OFF_NEXT_WAIT).wr(fd_ready)
+                            fd_ready = claimed.raw()
+                        }
                     }
-                    i = i + 1
                 }
                 unsafe { taut_os_mu_unlock(mu) }
-                poller_wake_list(TaskPtr.from(fd_ready))
+                if fd_ready != 0 {
+                    poller_wake_list(TaskPtr.from(fd_ready))
+                }
             }
         }
     }
@@ -207,7 +182,7 @@ fn poller_loop(arg int) int {
 fn poller_ensure_started() {
     let st_p = unsafe { static_addr(g_poller_started) }
     if unsafe { atomic_load_raw(st_p, 1) } == 2 { return }
-    // Initialize reactor & spawn poller thread strictly outside `g_poller_mu` (A-08 zero spawn/alloc under lock).
+    // Initialize reactor & spawn poller thread strictly outside `g_poller_mu` (A-08/A-09).
     if unsafe { atomic_cas_raw(st_p, 0, 1, 3, 1) } {
         let rfd = unsafe { taut_reactor_new() }
         unsafe { g_poller_rfd = rfd }
@@ -242,26 +217,46 @@ fn rt_poller_park_timer(t TaskPtr, deadline_ms int) {
     }
 }
 
+/// Registers an fd wait with a globally unique monotonic 64-bit `wait_token`.
+/// Fail-closed: if token counter is exhausted or table/reactor registration fails,
+/// never registers a stale/zero token and wakes the task immediately outside `g_poller_mu`.
 fn rt_poller_park_fd(t TaskPtr, fd i32, is_write int) {
+    let tok = wt_alloc_token()
+    if tok <= 0 {
+        rt_sched_wake_async_task_abi(t.raw())
+        return
+    }
     poller_ensure_mu()
     poller_ensure_started()
+    // Pre-allocate hash-table backing strictly OUTSIDE `g_poller_mu` (A-09 zero alloc under lock!).
+    var pre_cap = 0
+    let pre_buf = wt_prealloc_backing(mut_ptr_of(pre_cap))
     let mu = OsMutexPtr.from(unsafe { g_poller_mu })
     let cv = OsCondvarPtr.from(unsafe { g_poller_cv })
     unsafe { taut_os_mu_lock(mu) }
+    let obsolete = wt_install_backing_locked(pre_cap, pre_buf)
     let rfd = unsafe { g_poller_rfd }
-    unsafe {
-        ptr_write(t.field_addr(TASK_OFF_WAIT_FD).raw().as(MutPtr[i32]), fd)
-        ptr_write(t.field_addr(TASK_OFF_WAIT_IS_WRITE).raw().as(MutPtr[i32]), is_write.as!(i32))
-    }
-    t.field_addr(TASK_OFF_WAIT_DL).wr(poller_mono_ms() + 50)
-    t.field_addr(TASK_OFF_NEXT_WAIT).wr(unsafe { g_poller_fd_head })
-    unsafe { g_poller_fd_head = t.raw() }
-    let mask = if is_write != 0 { 2 } else { 1 }
     let fd_i = fd.as(int)
-    let added = if rfd >= 0 && fd_i >= 0 { unsafe { taut_reactor_add(rfd, fd_i, mask, t.raw()) } } else { 0 }
+    let dl = poller_mono_ms() + 50
+    t.field_addr(TASK_OFF_WAIT_TOKEN).wr(tok)
+    let inserted = wt_insert_locked(tok, t, dl, fd_i, is_write)
+    let mask = if is_write != 0 { 2 } else { 1 }
+    let added = if inserted && rfd >= 0 && fd_i >= 0 {
+        unsafe { taut_reactor_add(rfd, fd_i, mask, tok) }
+    } else {
+        0
+    }
     if added == 0 {
-        discard poller_unlink_fd_locked(t)
+        if inserted {
+            var tmp_fd = -1
+            var tmp_dir = 0
+            discard wt_claim_token_locked(tok, mut_ptr_of(tmp_fd), mut_ptr_of(tmp_dir))
+        }
+        t.field_addr(TASK_OFF_WAIT_TOKEN).wr(0)
         unsafe { taut_os_mu_unlock(mu) }
+        if !obsolete.is_null() {
+            unsafe { free(obsolete.as_mut_cvoid()) }
+        }
         rt_sched_wake_async_task_abi(t.raw())
         return
     }
@@ -269,4 +264,35 @@ fn rt_poller_park_fd(t TaskPtr, fd i32, is_write int) {
         taut_os_cv_signal(cv)
         taut_os_mu_unlock(mu)
     }
+    if !obsolete.is_null() {
+        unsafe { free(obsolete.as_mut_cvoid()) }
+    }
+}
+
+/// Concurrent wait cancellation (`wait_token_protocol.taut`):
+/// claims exclusive `TaskPtr` ownership inside `g_poller_mu`, deregisters ONLY its `(fd, dir)`
+/// direction if `expected_tok` matches, and wakes/cancels strictly OUTSIDE `g_poller_mu`!
+/// Returns `1` iff cancel won the race, `0` if ready/timeout/prior-cancel already won.
+@mem.no_heap
+@ffi.export("taut_poller_cancel_wait_abi")
+pub fn rt_poller_cancel_wait_abi(wait_token int) int {
+    if wait_token <= 0 { return 0 }
+    if unsafe { atomic_load_raw(static_addr(g_poller_init_state), 1) } != 2 { return 0 }
+    let mu = OsMutexPtr.from(unsafe { g_poller_mu })
+    if mu.is_null() { return 0 }
+    var ev_fd = -1
+    var ev_dir = 0
+    unsafe { taut_os_mu_lock(mu) }
+    let rfd = unsafe { g_poller_rfd }
+    let claimed = wt_claim_token_locked(wait_token, mut_ptr_of(ev_fd), mut_ptr_of(ev_dir))
+    if !claimed.is_null() {
+        if rfd >= 0 && ev_fd >= 0 {
+            unsafe { discard taut_reactor_del_dir(rfd, ev_fd, ev_dir, wait_token) }
+        }
+        claimed.field_addr(TASK_OFF_WAIT_TOKEN).wr(0)
+    }
+    unsafe { taut_os_mu_unlock(mu) }
+    if claimed.is_null() { return 0 }
+    rt_sched_wake_async_task_abi(claimed.raw())
+    1
 }

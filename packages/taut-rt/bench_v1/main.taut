@@ -1,0 +1,18 @@
+// packages/taut-rt/bench_v1/main.taut
+// Taut 1.0 Runtime Core (Slot 1) — 4 Real-Runtime Verification & Benchmark Suites.
+
+import std.io
+
+pub fn main() {
+    io.println("===================================================================")
+    io.println("Taut 1.0 Runtime Core (Slot 1) — Live Native Kova -O2 Measurements")
+    io.println("===================================================================")
+    run_suite_a_remote_free()
+    io.println("")
+    run_suite_b_poller_e2e()
+    io.println("")
+    run_suite_c_scenario_4c()
+    io.println("")
+    run_suite_d_memory_contracts()
+    io.println("===================================================================")
+}

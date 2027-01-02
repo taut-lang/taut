@@ -1,10 +1,6 @@
 // packages/taut-compiler/comptime/expand_fmt.taut
 // Pure-Taut `expand` API (`expand_program_to_source`, `expand_modules_to_sources`) (P1 #5):
-//   - Expands comptime blocks, hygienic macros, `@derive_impl`, `comptime for`/`if`/`match`,
-//     and dynamic call-arg / field / variant splices into closed post-expansion AST
-//   - Formats complete, valid, re-parseable `.taut` source preserving `///` doc comments
-//   - Annotates synthesized items with `// @expanded-from <kind> <label> (<file>:<line>:<col>)`
-//     provenance comments keyed by `NodeId` (ready for `tautc-pure expand <file>` CLI wiring)
+// expands comptime blocks/macros/splices into re-parseable `.taut` source with provenance comments.
 
 import std.text
 import taut_compiler.syntax
@@ -177,6 +173,7 @@ impl ExpandFmt {
                         b.push(kn)
                         b.push(" = ")
                     }
+                    ExpandFmt.fmt_call_arg_mode(e, i, b)
                     ExpandFmt.fmt_expr(arena, e.args[i], b, indent, ct_step_inc(depth))
                     i = ct_step_inc(i)
                 }
@@ -198,6 +195,7 @@ impl ExpandFmt {
                         b.push(kn)
                         b.push(" = ")
                     }
+                    ExpandFmt.fmt_call_arg_mode(e, i, b)
                     ExpandFmt.fmt_expr(arena, e.args[i], b, indent, ct_step_inc(depth))
                     i = ct_step_inc(i)
                 }
@@ -301,6 +299,9 @@ impl ExpandFmt {
                     b.push("let ")
                     ExpandFmt.fmt_pat(arena, e.pat, b, ct_step_inc(depth))
                     b.push(" = ")
+                } else if !e.raw_body.is_empty() {
+                    b.push(e.raw_body)
+                    b.push(": ")
                 }
                 ExpandFmt.fmt_expr(arena, e.cond, b, indent, ct_step_inc(depth))
                 b.push(" {\n")
@@ -309,13 +310,7 @@ impl ExpandFmt {
                 b.push("}")
                 if e.rhs.is_some() {
                     b.push(" else ")
-                    let ridx = e.rhs.raw() - 1
-                    if ridx >= 0 && ridx < arena.exprs.len()
-                        && arena.exprs[ridx].kind.tag() == syntax.ExprKind.ExIf.tag() {
-                        ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
-                    } else {
-                        ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
-                    }
+                    ExpandFmt.fmt_expr(arena, e.rhs, b, indent, ct_step_inc(depth))
                 }
             }
             ExMatch => {
@@ -340,6 +335,10 @@ impl ExpandFmt {
                 b.push("}")
             }
             ExBlock => {
+                if e.is_region_block() {
+                    ExpandFmt.fmt_region_block(arena, e, b, indent, depth)
+                    return
+                }
                 // Single-stmt `return` expr block (e.g. `opt ?? return -1`)
                 if e.text == "return" && e.stmts.len() == 1 {
                     let sidx = e.stmts[0].raw() - 1
@@ -424,17 +423,14 @@ impl ExpandFmt {
                             b.push(", ")
                         }
                         let spec = if pi < specs.len() { specs[pi].trim() } else { "" }
-                        let has_inout = spec == "inout" || spec.starts_with("inout ")
-                        if has_inout {
-                            b.push("inout ")
-                        }
+                        let rest_ty = ExpandFmt.fmt_lambda_param_mode_prefix(spec, b)
                         b.push(e.arg_names[pi])
                         if pi < e.param_types.len() && e.param_types[pi].is_some() {
                             b.push(" ")
                             ExpandFmt.fmt_type(arena, e.param_types[pi], b, ct_step_inc(depth))
-                        } else if !spec.is_empty() && spec != "inout" {
+                        } else if !rest_ty.is_empty() {
                             b.push(" ")
-                            b.push(if has_inout { spec[6..spec.len()].trim() } else { spec })
+                            b.push(rest_ty)
                         }
                         pi = ct_step_inc(pi)
                     }
@@ -619,7 +615,7 @@ impl ExpandFmt {
         ExpandFmt.push_indent(b, indent)
         match s.kind {
             StLet | StVar => {
-                b.push(if s.kind.tag() == syntax.StmtKind.StVar.tag() { "var " } else { "let " })
+                b.push(s.effective_binding_mode().keyword_text() ++ " ")
                 if s.pat.is_some() {
                     ExpandFmt.fmt_pat(arena, s.pat, b, ct_step_inc(depth))
                 } else {
@@ -998,7 +994,7 @@ impl ExpandFmt {
                             b.push("...")
                             saw_var = true
                         }
-                        if pm.is_inout { b.push("inout ") }
+                        ExpandFmt.fmt_param_mode(pm.effective_mode(), pm.is_legacy_inout_mode(), b)
                         b.push(pm.name)
                         if pm.ty.is_some() {
                             b.push(" ")
@@ -1031,7 +1027,7 @@ impl ExpandFmt {
                             b.push("...")
                             saw_var = true
                         }
-                        if pm.is_inout { b.push("inout ") }
+                        ExpandFmt.fmt_param_mode(pm.effective_mode(), pm.is_legacy_inout_mode(), b)
                         b.push(pm.name)
                         if pm.ty.is_some() {
                             b.push(" ")
@@ -1051,6 +1047,7 @@ impl ExpandFmt {
                 b.push(")")
                 if d.ret_ty.is_some() {
                     b.push(" ")
+                    if d.is_ref_return() { b.push("ref ") }
                     ExpandFmt.fmt_type(arena, d.ret_ty, b, ct_step_inc(depth))
                 }
                 if d.effects.len() > 0 {

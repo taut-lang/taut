@@ -1,0 +1,226 @@
+// packages/taut-rt/bench_v1/bench_remote_free.taut
+// Suite (a): Single-Op Remote-Free Latency (p50/p95/p99 ns, NOT batch-16 amortized!)
+// Measures EVERY SINGLE remote free individually on live Pure-Taut V1M + 128B-aligned V1SlabPage:
+//   - Clock overhead baseline (`v1_now_ns() - v1_now_ns()`)
+//   - Owner-local M.l1_free[8] single-op alloc+free
+//   - 1P -> 1C single-op remote free (`m2.free(obj)` individually timed, 20,000 ops)
+//   - 1P -> 4C contended single-op remote free (4 OS threads hammering shared pages, 40,000 ops)
+//   - Owner M1 `drain_page_remote` (`AcqRel xchg(0)`) latency
+
+import std.ffi
+import std.io
+import taut_rt_v1
+
+// Worker arg (48 bytes):
+//   +0  ptrs_base
+//   +8  start_idx
+//   +16 count
+//   +24 samples_out
+//   +32 start_barrier (atomic int*)
+//   +40 ready_count (atomic int*)
+fn bench_rf_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
+    let arg = taut_rt_v1.V1Addr.from_cvoid(raw_arg)
+    let ptrs = taut_rt_v1.V1Addr.from(arg.read_i64().wrapping_as(usize))
+    let start_i = arg.add_off(8).read_i64()
+    let cnt = arg.add_off(16).read_i64()
+    let samples = taut_rt_v1.V1Addr.from(arg.add_off(24).read_i64().wrapping_as(usize))
+    let go_p = taut_rt_v1.V1Addr.from(arg.add_off(32).read_i64().wrapping_as(usize)).as_mut_i64()
+    let rdy_p = taut_rt_v1.V1Addr.from(arg.add_off(40).read_i64().wrapping_as(usize)).as_mut_i64()
+
+    let m_rem = taut_rt_v1.V1M.new()
+    unsafe { discard atomic_fetch_add_raw(rdy_p, 1, 3) }
+    while unsafe { atomic_load_raw(go_p, 1) } == 0 {
+        taut_rt_v1.v1_yield()
+    }
+    for i in 0..cnt {
+        let obj = taut_rt_v1.V1Addr.from(ptrs.add_off((start_i + i) * 8).read_i64().wrapping_as(usize))
+        let t0 = taut_rt_v1.v1_now_ns()
+        m_rem.free(obj)
+        let dt = taut_rt_v1.v1_now_ns() - t0
+        samples.add_off((start_i + i) * 8).write_i64(dt)
+    }
+    m_rem.destroy()
+    taut_rt_v1.v1_null_cvoid()
+}
+
+// Un-instrumented single-op remote free worker (measures true per-op wall average with 0 clock calls inside loop)
+fn bench_rf_worker_uninst(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
+    let arg = taut_rt_v1.V1Addr.from_cvoid(raw_arg)
+    let ptrs = taut_rt_v1.V1Addr.from(arg.read_i64().wrapping_as(usize))
+    let start_i = arg.add_off(8).read_i64()
+    let cnt = arg.add_off(16).read_i64()
+    let go_p = taut_rt_v1.V1Addr.from(arg.add_off(32).read_i64().wrapping_as(usize)).as_mut_i64()
+    let rdy_p = taut_rt_v1.V1Addr.from(arg.add_off(40).read_i64().wrapping_as(usize)).as_mut_i64()
+    let m_rem = taut_rt_v1.V1M.new()
+    unsafe { discard atomic_fetch_add_raw(rdy_p, 1, 3) }
+    while unsafe { atomic_load_raw(go_p, 1) } == 0 {
+        taut_rt_v1.v1_yield()
+    }
+    for i in 0..cnt {
+        let obj = taut_rt_v1.V1Addr.from(ptrs.add_off((start_i + i) * 8).read_i64().wrapping_as(usize))
+        m_rem.free(obj)
+    }
+    m_rem.destroy()
+    taut_rt_v1.v1_null_cvoid()
+}
+
+pub fn run_suite_a_remote_free() {
+    io.println("=== Suite (a): Single-Op Remote-Free Latency (Individual Per-Op Timing, NO Batch-16 Amortization) ===")
+    discard taut_rt_v1.V1SlabPool.trim_to_os()
+
+    // 0. Clock overhead baseline (`monotonic_ns` pair)
+    let n_clk = 10000
+    let clk_s = taut_rt_v1.v1_alloc_zeroed(n_clk * 8)
+    for i in 0..n_clk {
+        let t0 = taut_rt_v1.v1_now_ns()
+        let dt = taut_rt_v1.v1_now_ns() - t0
+        clk_s.add_off(i * 8).write_i64(dt)
+    }
+    BenchSummary.compute(clk_s, n_clk).print_row("clock_pair_baseline (ns)")
+    clk_s.free_raw()
+
+    // 1. Owner-local M.l1_free single-op alloc+free (64B class)
+    let m_loc = taut_rt_v1.V1M.new()
+    let warm = m_loc.alloc(64)
+    m_loc.free(warm)
+    let n_loc = 20000
+    let loc_s = taut_rt_v1.v1_alloc_zeroed(n_loc * 8)
+    for i in 0..n_loc {
+        let t0 = taut_rt_v1.v1_now_ns()
+        let p = m_loc.alloc(64)
+        m_loc.free(p)
+        let dt = taut_rt_v1.v1_now_ns() - t0
+        loc_s.add_off(i * 8).write_i64(dt)
+    }
+    BenchSummary.compute(loc_s, n_loc).print_row("M.l1_free single-op alloc+free (64B)")
+    loc_s.free_raw()
+    m_loc.destroy()
+    discard taut_rt_v1.V1SlabPool.trim_to_os()
+
+    // 2. 1P -> 1C single-op remote free (20,000 individual ops, NO batching!)
+    let n_1c = 20000
+    let m1 = taut_rt_v1.V1M.new()
+    let ptrs_1c = taut_rt_v1.v1_alloc_zeroed(n_1c * 8)
+    let samp_1c = taut_rt_v1.v1_alloc_zeroed(n_1c * 8)
+    for i in 0..n_1c {
+        let o = m1.alloc(64)
+        o.write_i64(i)
+        ptrs_1c.add_off(i * 8).write_i64(o.raw().wrapping_as(int))
+    }
+    let go_1c = taut_rt_v1.v1_alloc_zeroed(8)
+    let rdy_1c = taut_rt_v1.v1_alloc_zeroed(8)
+    let arg_1c = taut_rt_v1.v1_alloc_zeroed(48)
+    arg_1c.write_i64(ptrs_1c.raw().wrapping_as(int))
+    arg_1c.add_off(8).write_i64(0)
+    arg_1c.add_off(16).write_i64(n_1c)
+    arg_1c.add_off(24).write_i64(samp_1c.raw().wrapping_as(int))
+    arg_1c.add_off(32).write_i64(go_1c.raw().wrapping_as(int))
+    arg_1c.add_off(40).write_i64(rdy_1c.raw().wrapping_as(int))
+    var tid1 u64 = 0u64
+    let entry = unsafe { c_fn_ptr(bench_rf_worker) }
+    unsafe {
+        discard taut_rt_v1.pthread_create(MutPtr.of(tid1), taut_rt_v1.v1_null_const_cvoid(), entry, arg_1c.as_mut_cvoid())
+    }
+    while unsafe { atomic_load_raw(rdy_1c.as_mut_i64(), 1) } < 1 {
+        taut_rt_v1.v1_yield()
+    }
+    let t_wall0 = taut_rt_v1.v1_now_ns()
+    unsafe { discard atomic_store_raw(go_1c.as_mut_i64(), 1, 2) }
+    var ret1 = taut_rt_v1.v1_null_cvoid()
+    unsafe { discard taut_rt_v1.pthread_join(tid1, MutPtr.of(ret1)) }
+    let t_wall1 = taut_rt_v1.v1_now_ns() - t_wall0
+    BenchSummary.compute(samp_1c, n_1c).print_row("Pure-Taut V1 1P->1C single-op remote_free (per-op timed, incl. 41.67ns clock)")
+    io.println(f"    1P->1C per-op-timed wall_avg={t_wall1 / n_1c}ns/op (total={t_wall1}ns for {n_1c} ops)")
+    let t_dr0 = taut_rt_v1.v1_now_ns()
+    let pages_reclaimed_1c = m1.long_park_reclaim()
+    let t_dr1 = taut_rt_v1.v1_now_ns() - t_dr0
+    io.println(f"    M1 AcqRel xchg(0) drain+reclaim: {pages_reclaimed_1c} pages in {t_dr1}ns ({t_dr1 / pages_reclaimed_1c}ns/page)")
+
+    // 2b. Un-instrumented 1P->1C single-op remote free (zero clock calls inside loop!)
+    for i in 0..n_1c {
+        let o = m1.alloc(64)
+        o.write_i64(i)
+        ptrs_1c.add_off(i * 8).write_i64(o.raw().wrapping_as(int))
+    }
+    go_1c.write_i64(0)
+    rdy_1c.write_i64(0)
+    var tid1u u64 = 0u64
+    let entry_u = unsafe { c_fn_ptr(bench_rf_worker_uninst) }
+    unsafe {
+        discard taut_rt_v1.pthread_create(MutPtr.of(tid1u), taut_rt_v1.v1_null_const_cvoid(), entry_u, arg_1c.as_mut_cvoid())
+    }
+    while unsafe { atomic_load_raw(rdy_1c.as_mut_i64(), 1) } < 1 {
+        taut_rt_v1.v1_yield()
+    }
+    let tu0 = taut_rt_v1.v1_now_ns()
+    unsafe { discard atomic_store_raw(go_1c.as_mut_i64(), 1, 2) }
+    var ret1u = taut_rt_v1.v1_null_cvoid()
+    unsafe { discard taut_rt_v1.pthread_join(tid1u, MutPtr.of(ret1u)) }
+    let tu1 = taut_rt_v1.v1_now_ns() - tu0
+    io.println(f"    1P->1C un-instrumented single-op remote_free: {tu1 / n_1c}ns/op (total={tu1}ns for {n_1c} individual ops)")
+    discard m1.long_park_reclaim()
+    m1.destroy()
+    arg_1c.free_raw()
+    rdy_1c.free_raw()
+    go_1c.free_raw()
+    samp_1c.free_raw()
+    ptrs_1c.free_raw()
+    discard taut_rt_v1.V1SlabPool.trim_to_os()
+
+    // 3. 1P -> 4C contended single-op remote free (4 OS threads hammering shared pages, 40,000 ops!)
+    let n_threads = 4
+    let per_t = 10000
+    let n_4c = n_threads * per_t
+    let m1_4 = taut_rt_v1.V1M.new()
+    let ptrs_4c = taut_rt_v1.v1_alloc_zeroed(n_4c * 8)
+    let samp_4c = taut_rt_v1.v1_alloc_zeroed(n_4c * 8)
+    // Interleave pointers across threads so ALL 4 threads contend on the EXACT SAME slab pages!
+    for i in 0..per_t {
+        for t in 0..n_threads {
+            let o = m1_4.alloc(64)
+            o.write_i64(i * 4 + t)
+            ptrs_4c.add_off((t * per_t + i) * 8).write_i64(o.raw().wrapping_as(int))
+        }
+    }
+    let go_4c = taut_rt_v1.v1_alloc_zeroed(8)
+    let rdy_4c = taut_rt_v1.v1_alloc_zeroed(8)
+    let args_4c = taut_rt_v1.v1_alloc_zeroed(n_threads * 48)
+    let tids_4c = taut_rt_v1.v1_alloc_zeroed(n_threads * 8)
+    for t in 0..n_threads {
+        let a = args_4c.add_off(t * 48)
+        a.write_i64(ptrs_4c.raw().wrapping_as(int))
+        a.add_off(8).write_i64(t * per_t)
+        a.add_off(16).write_i64(per_t)
+        a.add_off(24).write_i64(samp_4c.raw().wrapping_as(int))
+        a.add_off(32).write_i64(go_4c.raw().wrapping_as(int))
+        a.add_off(40).write_i64(rdy_4c.raw().wrapping_as(int))
+        var tid u64 = 0u64
+        unsafe {
+            discard taut_rt_v1.pthread_create(MutPtr.of(tid), taut_rt_v1.v1_null_const_cvoid(), entry, a.as_mut_cvoid())
+        }
+        tids_4c.add_off(t * 8).write_u64(tid)
+    }
+    while unsafe { atomic_load_raw(rdy_4c.as_mut_i64(), 1) } < n_threads {
+        taut_rt_v1.v1_yield()
+    }
+    let tw4_0 = taut_rt_v1.v1_now_ns()
+    unsafe { discard atomic_store_raw(go_4c.as_mut_i64(), 1, 2) }
+    for t in 0..n_threads {
+        var r = taut_rt_v1.v1_null_cvoid()
+        unsafe { discard taut_rt_v1.pthread_join(tids_4c.add_off(t * 8).read_u64(), MutPtr.of(r)) }
+    }
+    let tw4_1 = taut_rt_v1.v1_now_ns() - tw4_0
+    BenchSummary.compute(samp_4c, n_4c).print_row("Pure-Taut V1 1P->4C contended single-op remote_free (incl. clock)")
+    io.println(f"    1P->4C aggregate_wall={tw4_1 / n_4c}ns/op (total={tw4_1}ns for {n_4c} ops across 4 threads)")
+
+    discard m1_4.long_park_reclaim()
+    m1_4.destroy()
+    tids_4c.free_raw()
+    args_4c.free_raw()
+    rdy_4c.free_raw()
+    go_4c.free_raw()
+    samp_4c.free_raw()
+    ptrs_4c.free_raw()
+    discard taut_rt_v1.V1SlabPool.trim_to_os()
+    io.println(f"    os_pages_live_after_trim={taut_rt_v1.V1SlabPool.os_pages_live()} (expected 0)")
+}

@@ -1,0 +1,1294 @@
+// packages/taut-compiler/mir/v1_region_lower.taut
+// Taut 1.0 Escape-Driven 4-Tier Allocation Classifier, Implicit `region` Mark/Rewind Lowering,
+// 0-Byte Empty Container Sentinel Pass, and Transitive On-Demand `ctx(0)` (`M*`) Call-Graph Pass.
+//
+// Strictly classifies every local allocation/container into 4 exact tiers:
+//   1. `Tier0Stack` (`K_OP_STACK_SLOT`): fixed/bounded non-escaping scalar or small POD (NEVER routed to `region`!)
+//   2. `Tier1ImplicitRegion`: dynamically-sized non-escaping temporary container inside a non-suspending function
+//      -> implicit `M.active_region` bump + `mark` on entry & `rewind` on all exits (skipping per-element `free`
+//      ONLY for trivially-droppable payloads, preserving inner-scope destructor timing for non-trivial handles!)
+//   3. `TierEmptyZeroByte`: empty container (`cap == 0`) -> 0-byte null/empty sentinel (0 alloc until first push/insert!)
+//   4. `Tier3OwnedHeap`: escaping/returned owned container -> M-private L1 heap allocator + deterministic `Drop`!
+//
+// Emits `ctx(0)` (`M*` in `x20`/`r13`) on-demand ONLY for functions that transitively need `M`
+// (including `@mem.no_heap` functions using `FixedBuf` `region`s, while pure leaf functions keep 0 ctx overhead!).
+// Strictly ZERO closed-enum `_ =>` wildcards (`H22`) and 100% kernel proof coverage.
+
+import std.ffi
+import std.text
+
+// ============================================================================
+// Pure Formally-Verified Kernel Invariants (`AutoProvedByKernel`)
+// ============================================================================
+
+/// Fixed/bounded non-escaping PODs MUST stay on stack (`Tier0Stack`), NEVER routed to `region`.
+pub pure fn v1_pod_must_stay_on_stack(is_fixed_pod bool, escapes bool) bool
+    ensures result == (is_fixed_pod && !escapes)
+{
+    is_fixed_pod && !escapes
+}
+
+/// Empty containers (`cap == 0`) allocate strictly 0 bytes on heap/region until first push/insert.
+pub pure fn v1_empty_container_alloc_bytes(cap int, elem_bytes int) int
+    requires cap >= 0 && elem_bytes >= 0 && cap <= 1000000 && elem_bytes <= 1024
+    ensures (cap == 0) => result == 0
+    ensures result >= 0
+{
+    if cap == 0 { 0 } else { cap * elem_bytes }
+}
+
+/// Implicit region may skip per-element `free` ONLY when payload is trivially droppable & non-linear.
+pub pure fn v1_region_allows_skip_elem_free(is_trivial_payload bool, is_linear_handle bool) bool
+    ensures result == (is_trivial_payload && !is_linear_handle)
+{
+    is_trivial_payload && !is_linear_handle
+}
+
+/// On-demand `ctx(0)` (`M*`) requirement: true iff function directly uses region/heap/FixedBuf-region
+/// OR transitively calls a callee requiring `ctx(0)`. Pure leaf functions stay `false` (0 overhead!).
+pub pure fn v1_fn_needs_ctx_rule(
+    has_region_op bool,
+    has_heap_op bool,
+    uses_fixed_buf_region bool,
+    callee_needs_ctx bool
+) bool
+    ensures result == (has_region_op || has_heap_op || uses_fixed_buf_region || callee_needs_ctx)
+{
+    has_region_op || has_heap_op || uses_fixed_buf_region || callee_needs_ctx
+}
+
+// ============================================================================
+// @ffi.repr(u8) Allocation Tier, Destructor Timing & Region Scope Enums
+// ============================================================================
+
+@ffi.repr(u8)
+@derive(Eq, EnumName)
+pub enum V1AllocTier {
+    TierNone            = 0
+    Tier0Stack          = 1
+    Tier1ImplicitRegion = 2
+    TierEmptyZeroByte   = 3
+    Tier3OwnedHeap      = 4
+}
+
+impl V1AllocTier {
+    pub pure fn is_zero_heap(self) bool
+        ensures result == (self.tag() != V1AllocTier.Tier3OwnedHeap.tag())
+    {
+        match self {
+            V1AllocTier.TierNone | V1AllocTier.Tier0Stack | V1AllocTier.Tier1ImplicitRegion
+                | V1AllocTier.TierEmptyZeroByte => true
+            V1AllocTier.Tier3OwnedHeap => false
+        }
+    }
+
+    pub pure fn uses_region(self) bool
+        ensures result == (self.tag() == V1AllocTier.Tier1ImplicitRegion.tag())
+    {
+        match self {
+            V1AllocTier.Tier1ImplicitRegion => true
+            V1AllocTier.TierNone | V1AllocTier.Tier0Stack | V1AllocTier.TierEmptyZeroByte
+                | V1AllocTier.Tier3OwnedHeap => false
+        }
+    }
+
+    pub pure fn uses_stack_slot(self) bool
+        ensures result == (self.tag() == V1AllocTier.Tier0Stack.tag())
+    {
+        match self {
+            V1AllocTier.Tier0Stack => true
+            V1AllocTier.TierNone | V1AllocTier.Tier1ImplicitRegion | V1AllocTier.TierEmptyZeroByte
+                | V1AllocTier.Tier3OwnedHeap => false
+        }
+    }
+}
+
+@ffi.repr(u8)
+@derive(Eq, EnumName)
+pub enum V1DropTimingKind {
+    NoDropNeeded            = 0
+    RegionRewindOnly        = 1
+    InnerScopeDropThenRewind = 2
+    DeterministicHeapDrop   = 3
+}
+
+impl V1DropTimingKind {
+    pub pure fn skips_per_elem_free(self) bool
+        ensures result == (self.tag() == V1DropTimingKind.NoDropNeeded.tag() || self.tag() == V1DropTimingKind.RegionRewindOnly.tag())
+    {
+        match self {
+            V1DropTimingKind.NoDropNeeded | V1DropTimingKind.RegionRewindOnly => true
+            V1DropTimingKind.InnerScopeDropThenRewind | V1DropTimingKind.DeterministicHeapDrop => false
+        }
+    }
+}
+
+@ffi.repr(u8)
+@derive(Eq, EnumName)
+pub enum V1RegionScopeKind {
+    NoRegion             = 0
+    FnEntryExitMarkRewind = 1
+    LoopIterMarkRewind   = 2
+    FixedBufNoHeapRegion = 3
+}
+
+impl V1RegionScopeKind {
+    pub pure fn emits_mark_rewind(self) bool
+        ensures result == (self.tag() != V1RegionScopeKind.NoRegion.tag())
+    {
+        match self {
+            V1RegionScopeKind.FnEntryExitMarkRewind | V1RegionScopeKind.LoopIterMarkRewind
+                | V1RegionScopeKind.FixedBufNoHeapRegion => true
+            V1RegionScopeKind.NoRegion => false
+        }
+    }
+}
+
+// ============================================================================
+// Region Lowering Plan Data Structures (Strict OOP `impl` Blocks)
+// ============================================================================
+
+pub record V1AllocSitePlan {
+    pub val                MirValId
+    pub local_id           MirLocalId
+    pub has_local          bool
+    pub op                 MirOpKind
+    pub ty                 MirType
+    pub tier               V1AllocTier
+    pub drop_timing        V1DropTimingKind
+    pub scope_kind         V1RegionScopeKind
+    pub is_trivial_payload bool
+    pub is_fixed_pod       bool
+    pub escapes            bool
+    pub static_cap         int
+    pub block              MirBlockId
+    pub inst_idx           int
+}
+
+impl V1AllocSitePlan {
+    pub pure fn make(
+        val MirValId,
+        local_id MirLocalId,
+        has_local bool,
+        op MirOpKind,
+        ty MirType,
+        tier V1AllocTier,
+        drop_timing V1DropTimingKind,
+        scope_kind V1RegionScopeKind,
+        is_trivial_payload bool,
+        is_fixed_pod bool,
+        escapes bool,
+        static_cap int,
+        block MirBlockId,
+        inst_idx int
+    ) V1AllocSitePlan {
+        V1AllocSitePlan {
+            val = val
+            local_id = local_id
+            has_local = has_local
+            op = op
+            ty = ty
+            tier = tier
+            drop_timing = drop_timing
+            scope_kind = scope_kind
+            is_trivial_payload = is_trivial_payload
+            is_fixed_pod = is_fixed_pod
+            escapes = escapes
+            static_cap = static_cap
+            block = block
+            inst_idx = inst_idx
+        }
+    }
+}
+
+pub record V1FnRegionPlan {
+    pub func_name             Text
+    pub func_idx              int
+    pub is_suspending         bool
+    pub is_no_heap            bool
+    pub uses_fixed_buf_region bool
+    pub needs_region_mark     bool
+    pub needs_loop_mark       bool
+    pub needs_heap_alloc      bool
+    pub needs_ctx             bool
+    pub sites                 List[V1AllocSitePlan]
+    pub val_tiers             List[V1AllocTier]
+    pub val_drop_timing       List[V1DropTimingKind]
+    pub local_tiers           List[V1AllocTier]
+    pub local_drop_timing     List[V1DropTimingKind]
+    pub stack_count           int
+    pub region_count          int
+    pub empty_zero_count      int
+    pub heap_count            int
+}
+
+impl V1FnRegionPlan {
+    pub pure fn empty_for(name Text, fidx int) V1FnRegionPlan {
+        V1FnRegionPlan {
+            func_name = name
+            func_idx = fidx
+            is_suspending = false
+            is_no_heap = false
+            uses_fixed_buf_region = false
+            needs_region_mark = false
+            needs_loop_mark = false
+            needs_heap_alloc = false
+            needs_ctx = false
+            sites = []
+            val_tiers = []
+            val_drop_timing = []
+            local_tiers = []
+            local_drop_timing = []
+            stack_count = 0
+            region_count = 0
+            empty_zero_count = 0
+            heap_count = 0
+        }
+    }
+
+    pub pure fn dump(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("v1_region @")
+        b.push(self.func_name)
+        b.push(" ctx=")
+        b.push(if self.needs_ctx { "ctx(0)" } else { "none" })
+        b.push(" stack=")
+        b.push_int(self.stack_count)
+        b.push(" region=")
+        b.push_int(self.region_count)
+        b.push(" empty0B=")
+        b.push_int(self.empty_zero_count)
+        b.push(" heap=")
+        b.push_int(self.heap_count)
+        b.push(" mark=")
+        b.push(if self.needs_region_mark { "true" } else { "false" })
+        if self.uses_fixed_buf_region {
+            b.push(" fixed_buf_no_heap=true")
+        }
+        b.finish()
+    }
+}
+
+pub record V1ModuleRegionPlan {
+    pub mod_name            Text
+    pub fn_plans            List[V1FnRegionPlan]
+    pub fn_needs_ctx        List[bool]
+    pub ctx_fn_count        int
+    pub leaf_zero_ctx_count int
+}
+
+impl V1ModuleRegionPlan {
+    pub pure fn empty_for(mod_name Text) V1ModuleRegionPlan {
+        V1ModuleRegionPlan {
+            mod_name = mod_name
+            fn_plans = []
+            fn_needs_ctx = []
+            ctx_fn_count = 0
+            leaf_zero_ctx_count = 0
+        }
+    }
+
+    pub pure fn find_fn_plan_idx(self, name Text) int
+        ensures result >= -1 && result < self.fn_plans.len()
+    {
+        var i = 0
+        while i < self.fn_plans.len()
+            invariant i >= 0
+        {
+            if self.fn_plans[i].func_name == name {
+                return i
+            }
+            i = mir_inc(i)
+        }
+        -1
+    }
+
+    pub pure fn dump(self) Text {
+        let b = text.TextBuilder.new()
+        b.push("v1_module_region ")
+        b.push(self.mod_name)
+        b.push(" ctx_fns=")
+        b.push_int(self.ctx_fn_count)
+        b.push(" leaf_zero_ctx=")
+        b.push_int(self.leaf_zero_ctx_count)
+        b.push("\n")
+        var i = 0
+        while i < self.fn_plans.len() {
+            b.push("  ")
+            b.push_line(self.fn_plans[i].dump())
+            i = mir_inc(i)
+        }
+        b.finish()
+    }
+}
+
+// ============================================================================
+// Private Helpers: Trivial Drop, Fixed POD Detection, Escape & Ctx Analysis
+// ============================================================================
+
+pure fn v1_text_list_contains(xs List[Text], target Text) bool {
+    var i = 0
+    while i < xs.len() {
+        if xs[i] == target { return true }
+        i = mir_inc(i)
+    }
+    false
+}
+
+/// True iff type `tname` is a trivially-droppable scalar or POD record (0 heap sub-resources).
+pure fn v1_type_name_is_trivial_drop(m MirModule, tname Text, depth int) bool {
+    if depth > 8 || tname.is_empty() {
+        return false
+    }
+    if KbcEmitter.mir_type_name_is_known_scalar(m, tname) {
+        return true
+    }
+    if tname.match("Text" | "Bytes" | "TextBuilder" | "Map" | "Set")
+        || tname.starts_with("List[") || tname.starts_with("Map[") || tname.starts_with("Set[")
+        || tname.starts_with("Channel[") || tname.starts_with("Frozen[") || tname.starts_with("dyn ")
+        || tname.starts_with("fn(") {
+        return false
+    }
+    let ridx = m.find_record(tname)
+    if ridx >= 0 && ridx < m.records.len() {
+        let rdef = m.records[ridx]
+        var fi = 0
+        while fi < rdef.field_tys.len() {
+            if !v1_mir_type_is_trivial_drop(m, rdef.field_tys[fi], mir_inc(depth)) {
+                return false
+            }
+            fi = mir_inc(fi)
+        }
+        return true
+    }
+    let eidx = m.find_enum(tname)
+    if eidx >= 0 && eidx < m.enums.len() {
+        let edef = m.enums[eidx]
+        var vi = 0
+        while vi < edef.payload_tys.len() {
+            if vi < edef.has_payload.len() && edef.has_payload[vi] {
+                if !v1_mir_type_is_trivial_drop(m, edef.payload_tys[vi], mir_inc(depth)) {
+                    return false
+                }
+            }
+            vi = mir_inc(vi)
+        }
+        return true
+    }
+    false
+}
+
+pure fn v1_mir_type_is_trivial_drop(m MirModule, ty MirType, depth int) bool {
+    if depth > 8 {
+        return false
+    }
+    match ty.kind {
+        MirTypeKind.MtUnit | MirTypeKind.MtInt | MirTypeKind.MtInt8 | MirTypeKind.MtUInt8 | MirTypeKind.MtInt16
+            | MirTypeKind.MtUInt16 | MirTypeKind.MtInt32 | MirTypeKind.MtUInt32 | MirTypeKind.MtUInt64
+            | MirTypeKind.MtBool | MirTypeKind.MtFloat | MirTypeKind.MtPtr => true
+        MirTypeKind.MtArray => v1_type_name_is_trivial_drop(m, ty.elem_name, mir_inc(depth))
+        MirTypeKind.MtRecord => v1_type_name_is_trivial_drop(m, ty.name, mir_inc(depth))
+        MirTypeKind.MtEnum => {
+            m.is_immortal_unit_enum_ty(ty) || v1_type_name_is_trivial_drop(m, ty.name, mir_inc(depth))
+        }
+        MirTypeKind.MtList | MirTypeKind.MtBytes | MirTypeKind.MtText | MirTypeKind.MtTuple
+            | MirTypeKind.MtDyn | MirTypeKind.MtClosure => false
+    }
+}
+
+/// True iff container element payload is trivially droppable (`int`/`float`/`bool`/POD) so
+/// `Tier1ImplicitRegion` can elide per-element `free` and reclaim in O(1) via `rewind`.
+pure fn v1_container_payload_is_trivial(m MirModule, ins MirInst) bool {
+    match ins.op {
+        MirOpKind.OpListNew | MirOpKind.OpListFilled => {
+            if ins.ty.elem_name.is_empty() {
+                false
+            } else {
+                v1_type_name_is_trivial_drop(m, ins.ty.elem_name, 0)
+            }
+        }
+        MirOpKind.OpBytesNew | MirOpKind.OpTextConcat | MirOpKind.OpTextFromInt | MirOpKind.OpTextSlice
+            | MirOpKind.OpTbFinish | MirOpKind.OpTextFromFloat => true
+        MirOpKind.OpAllocRecord => v1_mir_type_is_trivial_drop(m, ins.ty, 0)
+        MirOpKind.OpEnumNew => ins.args.len() == 0 || v1_mir_type_is_trivial_drop(m, ins.ty, 0)
+        MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat => v1_type_name_is_trivial_drop(m, ins.ty.elem_name, 0)
+        MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+            | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
+            | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
+            | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot
+            | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe
+            | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad
+            | MirOpKind.OpLocalStore | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet | MirOpKind.OpEnumTag
+            | MirOpKind.OpEnumPayload | MirOpKind.OpCall | MirOpKind.OpRcInc | MirOpKind.OpRcDec
+            | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf
+            | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpListPush
+            | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpListSet | MirOpKind.OpBytesPush
+            | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextByteAt
+            | MirOpKind.OpTextEq | MirOpKind.OpListPop | MirOpKind.OpBytesSet | MirOpKind.OpTrap
+            | MirOpKind.OpTbPushStr | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
+            | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast
+            | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
+            | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
+            | MirOpKind.OpCallIndirect | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad
+            | MirOpKind.OpClosureNew | MirOpKind.OpIntrin | MirOpKind.OpArrayGet | MirOpKind.OpArraySet
+            | MirOpKind.OpArrayElemAddr => false
+    }
+}
+
+pure fn v1_op_is_alloc_site(op MirOpKind) bool {
+    match op {
+        MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew | MirOpKind.OpListFilled
+            | MirOpKind.OpBytesNew | MirOpKind.OpTextConcat | MirOpKind.OpTextFromInt | MirOpKind.OpTextSlice
+            | MirOpKind.OpTbFinish | MirOpKind.OpTextFromFloat | MirOpKind.OpDynPack | MirOpKind.OpClosureNew
+            | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat => true
+        MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+            | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
+            | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
+            | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot
+            | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe
+            | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad
+            | MirOpKind.OpLocalStore | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet | MirOpKind.OpEnumTag
+            | MirOpKind.OpEnumPayload | MirOpKind.OpCall | MirOpKind.OpRcInc | MirOpKind.OpRcDec
+            | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf
+            | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpListPush
+            | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpListSet | MirOpKind.OpBytesPush
+            | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextByteAt
+            | MirOpKind.OpTextEq | MirOpKind.OpListPop | MirOpKind.OpBytesSet | MirOpKind.OpTrap
+            | MirOpKind.OpTbPushStr | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
+            | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast
+            | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
+            | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
+            | MirOpKind.OpCallIndirect | MirOpKind.OpVtableLoad | MirOpKind.OpIntrin | MirOpKind.OpArrayGet
+            | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => false
+    }
+}
+
+/// True iff instruction allocates a fixed/bounded POD (record/enum/array/small dyn/closure)
+/// that MUST stay on stack (`Tier0Stack`) when non-escaping (NEVER routed to `region`!).
+pure fn v1_inst_is_fixed_pod_alloc(m MirModule, ins MirInst, val_tys List[MirType]) bool {
+    match ins.op {
+        MirOpKind.OpAllocRecord => {
+            if ins.args.len() > 128 { return false }
+            if !v1_mir_type_is_trivial_drop(m, ins.ty, 0) { return false }
+            var fi = 0
+            while fi < ins.args.len() {
+                let ar = ins.args[fi].raw()
+                if ar >= 0 && ar < val_tys.len() && !v1_mir_type_is_trivial_drop(m, val_tys[ar], 0) {
+                    return false
+                }
+                fi = mir_inc(fi)
+            }
+            true
+        }
+        MirOpKind.OpEnumNew => {
+            if ins.args.len() > 64 { return false }
+            var ei = 0
+            while ei < ins.args.len() {
+                let ar = ins.args[ei].raw()
+                if ar >= 0 && ar < val_tys.len() && !v1_mir_type_is_trivial_drop(m, val_tys[ar], 0) {
+                    return false
+                }
+                ei = mir_inc(ei)
+            }
+            true
+        }
+        MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat => true
+        MirOpKind.OpDynPack => {
+            let a0r = ins.a0.raw()
+            a0r < 0 || a0r >= val_tys.len() || v1_mir_type_is_trivial_drop(m, val_tys[a0r], 0)
+        }
+        MirOpKind.OpClosureNew => {
+            if ins.args.len() > 62 { return false }
+            var ci = 0
+            while ci < ins.args.len() {
+                let ar = ins.args[ci].raw()
+                if ar >= 0 && ar < val_tys.len() && !v1_mir_type_is_trivial_drop(m, val_tys[ar], 0) {
+                    return false
+                }
+                ci = mir_inc(ci)
+            }
+            true
+        }
+        MirOpKind.OpListNew | MirOpKind.OpListFilled | MirOpKind.OpBytesNew | MirOpKind.OpTextConcat
+            | MirOpKind.OpTextFromInt | MirOpKind.OpTextSlice | MirOpKind.OpTbFinish | MirOpKind.OpTextFromFloat
+            | MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+            | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd | MirOpKind.OpSub
+            | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd | MirOpKind.OpBitOr
+            | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg | MirOpKind.OpNot
+            | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt | MirOpKind.OpLe
+            | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc | MirOpKind.OpLocalLoad
+            | MirOpKind.OpLocalStore | MirOpKind.OpFieldGet | MirOpKind.OpFieldSet | MirOpKind.OpEnumTag
+            | MirOpKind.OpEnumPayload | MirOpKind.OpCall | MirOpKind.OpRcInc | MirOpKind.OpRcDec
+            | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf
+            | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpListPush
+            | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpListSet | MirOpKind.OpBytesPush
+            | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextByteAt
+            | MirOpKind.OpTextEq | MirOpKind.OpListPop | MirOpKind.OpBytesSet | MirOpKind.OpTrap
+            | MirOpKind.OpTbPushStr | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
+            | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpFloatToF32Bits | MirOpKind.OpIntCast
+            | MirOpKind.OpIntCastChecked | MirOpKind.OpLocalAddr | MirOpKind.OpFieldAddr
+            | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
+            | MirOpKind.OpCallIndirect | MirOpKind.OpVtableLoad | MirOpKind.OpIntrin | MirOpKind.OpArrayGet
+            | MirOpKind.OpArraySet | MirOpKind.OpArrayElemAddr => false
+    }
+}
+
+/// Checks whether function `fname` is a suspending async coroutine (`m.coro_plans`).
+pure fn v1_fn_is_suspending(m MirModule, fname Text) bool {
+    var i = 0
+    while i < m.coro_plans.len() {
+        if m.coro_plans[i].fn_name == fname || m.coro_plans[i].poll_name == fname {
+            return true
+        }
+        i = mir_inc(i)
+    }
+    false
+}
+
+/// Computes intra-procedural escape set `(val_escaped, loc_escaped, val_mutated, loc_mutated, val_single_local)`
+/// for all values and locals in `mf`. Sound & conservative: any return, escaping call arg,
+/// escaping container store, or escaping block-param transfer marks the source as escaping.
+pure fn v1_analyze_fn_escapes(
+    m MirModule,
+    mf MirFunc,
+    cap int,
+    nloc int
+) (List[bool], List[bool], List[bool], List[bool], List[int]) {
+    let safe_cap = if cap > 0 { cap } else { 1 }
+    let loc_cap = if nloc > 0 { nloc } else { 1 }
+    var val_esc = List.filled(safe_cap, false)
+    var loc_esc = List.filled(loc_cap, false)
+    var val_mut = List.filled(safe_cap, false)
+    var loc_mut = List.filled(loc_cap, false)
+    var val_lid = List.filled(safe_cap, -1)
+    var loc_store_cnt = List.filled(loc_cap, 0)
+
+    var li0 = 0
+    while li0 < mf.locals.len() && li0 < loc_esc.len() {
+        if mf.locals[li0].is_inout {
+            loc_esc[li0] = true
+        }
+        li0 = mir_inc(li0)
+    }
+
+    var bi = 0
+    while bi < mf.blocks.len() {
+        let blk = mf.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len() {
+            let ins = blk.insts[ii]
+            match ins.op {
+                MirOpKind.OpLocalStore => {
+                    let lid = ins.local_id.raw()
+                    if lid >= 0 && lid < loc_store_cnt.len() {
+                        loc_store_cnt[lid] = mir_inc(loc_store_cnt[lid])
+                    }
+                    let a0r = ins.a0.raw()
+                    if ins.a0.is_some() && a0r >= 0 && a0r < val_lid.len() && a0r < val_esc.len() {
+                        if val_lid[a0r] < 0 {
+                            val_lid[a0r] = lid
+                        } else {
+                            // Stored into multiple locals -> mark conservative escape
+                            val_esc[a0r] = true
+                        }
+                    }
+                }
+                MirOpKind.OpCall => {
+                    var cai = 0
+                    while cai < ins.args.len() {
+                        if m.callee_param_escapes(ins.imm_str, cai)
+                            || V1ZeroRcVerifier.call_arg_is_cross_fn_ref(m, ins, cai) {
+                            mir_mark_val_flag(val_esc, ins.args[cai])
+                        }
+                        cai = mir_inc(cai)
+                    }
+                }
+                MirOpKind.OpCallIndirect => {
+                    mir_mark_val_flag(val_esc, ins.a0)
+                    mir_mark_val_list_flags(val_esc, ins.args)
+                }
+                MirOpKind.OpListPush | MirOpKind.OpListSet | MirOpKind.OpListPop
+                    | MirOpKind.OpBytesPush | MirOpKind.OpBytesSet | MirOpKind.OpTbPushStr
+                    | MirOpKind.OpFieldSet => {
+                    mir_mark_val_flag(val_mut, ins.a0)
+                }
+                MirOpKind.OpLocalAddr => {
+                    let lid = ins.local_id.raw()
+                    if lid >= 0 && lid < loc_mut.len() {
+                        loc_mut[lid] = true
+                    }
+                }
+                MirOpKind.OpConstInt | MirOpKind.OpConstBool | MirOpKind.OpConstStr | MirOpKind.OpConstUnit
+                    | MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpCopy | MirOpKind.OpAdd
+                    | MirOpKind.OpSub | MirOpKind.OpMul | MirOpKind.OpDiv | MirOpKind.OpRem | MirOpKind.OpBitAnd
+                    | MirOpKind.OpBitOr | MirOpKind.OpBitXor | MirOpKind.OpShl | MirOpKind.OpShr | MirOpKind.OpNeg
+                    | MirOpKind.OpNot | MirOpKind.OpBitNot | MirOpKind.OpEq | MirOpKind.OpNe | MirOpKind.OpLt
+                    | MirOpKind.OpLe | MirOpKind.OpGt | MirOpKind.OpGe | MirOpKind.OpLocalAlloc
+                    | MirOpKind.OpLocalLoad | MirOpKind.OpAllocRecord | MirOpKind.OpFieldGet | MirOpKind.OpEnumNew
+                    | MirOpKind.OpEnumTag | MirOpKind.OpEnumPayload | MirOpKind.OpRcInc | MirOpKind.OpRcDec
+                    | MirOpKind.OpRcDropLocal | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr | MirOpKind.OpAddOvf
+                    | MirOpKind.OpSubOvf | MirOpKind.OpMulOvf | MirOpKind.OpNegOvf | MirOpKind.OpListNew
+                    | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpBytesNew | MirOpKind.OpBytesLen
+                    | MirOpKind.OpBytesGet | MirOpKind.OpTextLen | MirOpKind.OpTextConcat | MirOpKind.OpTextByteAt
+                    | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpListFilled | MirOpKind.OpTrap
+                    | MirOpKind.OpTextSlice | MirOpKind.OpTbFinish | MirOpKind.OpFloatFromInt | MirOpKind.OpFloatParse
+                    | MirOpKind.OpFloatFromF32Bits | MirOpKind.OpTextFromFloat | MirOpKind.OpFloatToF32Bits
+                    | MirOpKind.OpIntCast | MirOpKind.OpIntCastChecked | MirOpKind.OpFieldAddr
+                    | MirOpKind.OpListElemAddr | MirOpKind.OpCowEnsureUnique | MirOpKind.OpFnAddr
+                    | MirOpKind.OpDynPack | MirOpKind.OpVtableLoad | MirOpKind.OpClosureNew | MirOpKind.OpIntrin
+                    | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat | MirOpKind.OpArrayGet | MirOpKind.OpArraySet
+                    | MirOpKind.OpArrayElemAddr => {}
+            }
+            ii = mir_inc(ii)
+        }
+        let tm = blk.term
+        if tm.kind.tag() == MirTermKind.TermReturn.tag() {
+            mir_mark_val_flag(val_esc, tm.ret_val)
+        }
+        bi = mir_inc(bi)
+    }
+
+    // Fixed-point backward propagation of escape and mutation flags across copies, locals, containers & CFG edges
+    var changed = true
+    var iter = 0
+    while changed && iter < 16 {
+        changed = false
+        bi = 0
+        while bi < mf.blocks.len() {
+            let blk = mf.blocks[bi]
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                let dr = ins.dst.raw()
+                if ins.op.tag() == MirOpKind.OpCopy.tag() && ins.dst.is_some() && ins.a0.is_some() {
+                    let sr = ins.a0.raw()
+                    if dr >= 0 && dr < safe_cap && sr >= 0 && sr < safe_cap {
+                        if val_esc[dr] && !val_esc[sr] {
+                            val_esc[sr] = true
+                            changed = true
+                        }
+                        if val_mut[dr] && !val_mut[sr] {
+                            val_mut[sr] = true
+                            changed = true
+                        }
+                    }
+                } else if ins.op.match(MirOpKind.OpLocalLoad | MirOpKind.OpLocalAddr) && ins.dst.is_some() {
+                    let lid = ins.local_id.raw()
+                    if dr >= 0 && dr < safe_cap && lid >= 0 && lid < loc_cap {
+                        if val_esc[dr] && !loc_esc[lid] {
+                            loc_esc[lid] = true
+                            changed = true
+                        }
+                        if val_mut[dr] && !loc_mut[lid] {
+                            loc_mut[lid] = true
+                            changed = true
+                        }
+                    }
+                } else if ins.op.tag() == MirOpKind.OpLocalStore.tag() && ins.a0.is_some() {
+                    let lid = ins.local_id.raw()
+                    let sr = ins.a0.raw()
+                    if sr >= 0 && sr < safe_cap && lid >= 0 && lid < loc_cap {
+                        if loc_esc[lid] && !val_esc[sr] {
+                            val_esc[sr] = true
+                            changed = true
+                        }
+                        if loc_mut[lid] && !val_mut[sr] {
+                            val_mut[sr] = true
+                            changed = true
+                        }
+                    }
+                } else if ins.op.match(
+                    MirOpKind.OpAllocRecord | MirOpKind.OpEnumNew | MirOpKind.OpListNew | MirOpKind.OpClosureNew
+                ) && ins.dst.is_some() && dr >= 0 && dr < safe_cap && val_esc[dr] {
+                    var ai = 0
+                    while ai < ins.args.len() {
+                        let ar = ins.args[ai].raw()
+                        if ar >= 0 && ar < safe_cap && !val_esc[ar] {
+                            val_esc[ar] = true
+                            changed = true
+                        }
+                        ai = mir_inc(ai)
+                    }
+                } else if ins.op.tag() == MirOpKind.OpDynPack.tag() && ins.dst.is_some() && dr >= 0 && dr < safe_cap && val_esc[dr] {
+                    let sr = ins.a0.raw()
+                    if ins.a0.is_some() && sr >= 0 && sr < safe_cap && !val_esc[sr] {
+                        val_esc[sr] = true
+                        changed = true
+                    }
+                } else if (ins.op.tag() == MirOpKind.OpFieldSet.tag() || ins.op.tag() == MirOpKind.OpListPush.tag())
+                    && ins.a0.is_some() && ins.a1.is_some() {
+                    let tr = ins.a0.raw()
+                    let vr = ins.a1.raw()
+                    if tr >= 0 && tr < safe_cap && vr >= 0 && vr < safe_cap && val_esc[tr] && !val_esc[vr] {
+                        val_esc[vr] = true
+                        changed = true
+                    }
+                } else if ins.op.tag() == MirOpKind.OpListSet.tag() && ins.a0.is_some() && ins.args.len() > 0 {
+                    let tr = ins.a0.raw()
+                    let vr = ins.args[0].raw()
+                    if tr >= 0 && tr < safe_cap && vr >= 0 && vr < safe_cap && val_esc[tr] && !val_esc[vr] {
+                        val_esc[vr] = true
+                        changed = true
+                    }
+                }
+                ii = mir_inc(ii)
+            }
+            // Propagate across CFG jump/branch edge arguments
+            let tm = blk.term
+            if tm.kind.tag() == MirTermKind.TermJump.tag() {
+                let tb = tm.target.raw()
+                if tb >= 0 && tb < mf.blocks.len() {
+                    var k = 0
+                    while k < tm.args.len() && k < mf.blocks[tb].params.len() {
+                        let pv = mf.blocks[tb].params[k].val.raw()
+                        let av = tm.args[k].raw()
+                        if pv >= 0 && pv < safe_cap && av >= 0 && av < safe_cap {
+                            if val_esc[pv] && !val_esc[av] {
+                                val_esc[av] = true
+                                changed = true
+                            }
+                            if val_mut[pv] && !val_mut[av] {
+                                val_mut[av] = true
+                                changed = true
+                            }
+                        }
+                        k = mir_inc(k)
+                    }
+                }
+            } else if tm.kind.tag() == MirTermKind.TermBranch.tag() {
+                let tb = tm.target.raw()
+                if tb >= 0 && tb < mf.blocks.len() {
+                    var k = 0
+                    while k < tm.args.len() && k < mf.blocks[tb].params.len() {
+                        let pv = mf.blocks[tb].params[k].val.raw()
+                        let av = tm.args[k].raw()
+                        if pv >= 0 && pv < safe_cap && av >= 0 && av < safe_cap {
+                            if val_esc[pv] && !val_esc[av] {
+                                val_esc[av] = true
+                                changed = true
+                            }
+                            if val_mut[pv] && !val_mut[av] {
+                                val_mut[av] = true
+                                changed = true
+                            }
+                        }
+                        k = mir_inc(k)
+                    }
+                }
+                let eb = tm.else_target.raw()
+                if eb >= 0 && eb < mf.blocks.len() {
+                    var k = 0
+                    while k < tm.else_args.len() && k < mf.blocks[eb].params.len() {
+                        let pv = mf.blocks[eb].params[k].val.raw()
+                        let av = tm.else_args[k].raw()
+                        if pv >= 0 && pv < safe_cap && av >= 0 && av < safe_cap {
+                            if val_esc[pv] && !val_esc[av] {
+                                val_esc[av] = true
+                                changed = true
+                            }
+                            if val_mut[pv] && !val_mut[av] {
+                                val_mut[av] = true
+                                changed = true
+                            }
+                        }
+                        k = mir_inc(k)
+                    }
+                }
+            }
+            bi = mir_inc(bi)
+        }
+        iter = mir_inc(iter)
+    }
+
+    (val_esc, loc_esc, val_mut, loc_mut, val_lid)
+}
+
+/// Updates per-local tier escalation (`Heap > Region > Stack`) and returns the validated `MirLocalId`.
+pure fn v1_update_local_tier(
+    inout loc_tiers List[V1AllocTier],
+    inout loc_dt List[V1DropTimingKind],
+    lid int,
+    has_loc bool,
+    tier V1AllocTier,
+    dt V1DropTimingKind
+) MirLocalId {
+    if lid >= 0 {
+        if lid < loc_tiers.len() && lid < loc_dt.len() {
+            if tier.tag() > loc_tiers[lid].tag() {
+                loc_tiers[lid] = tier
+                loc_dt[lid] = dt
+            }
+        }
+        if has_loc {
+            return MirLocalId.from(lid)
+        }
+    }
+    MirLocalId.zero()
+}
+
+/// Checks if a non-escaping value `vr` (and its local if any) is strictly confined to a single
+/// loop block `def_bi` so per-iteration `mark`/`rewind` can reclaim it before the backedge.
+pure fn v1_val_is_loop_local_temp(mf MirFunc, vr int, lid int, def_bi int) bool {
+    var bi = 0
+    while bi < mf.blocks.len() {
+        if bi != def_bi {
+            let blk = mf.blocks[bi]
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                if ins.a0.is_some() && ins.a0.raw() == vr { return false }
+                if ins.a1.is_some() && ins.a1.raw() == vr { return false }
+                if lid >= 0 && ins.op.uses_local_slot() && ins.local_id.raw() == lid { return false }
+                var ai = 0
+                while ai < ins.args.len() {
+                    if ins.args[ai].is_some() && ins.args[ai].raw() == vr { return false }
+                    ai = mir_inc(ai)
+                }
+                ii = mir_inc(ii)
+            }
+        }
+        bi = mir_inc(bi)
+    }
+    true
+}
+
+// ============================================================================
+// V1RegionLowering — 4-Tier Allocation Lowering & On-Demand `ctx(0)` Pass
+// ============================================================================
+
+pub record V1RegionLowering {
+    pub enable_implicit_region bool
+    pub enable_empty_zero_byte bool
+    pub enable_ctx_pass        bool
+    pub no_heap_fns            List[Text]
+    pub fixed_buf_region_fns   List[Text]
+}
+
+impl V1RegionLowering {
+    pub pure fn new() V1RegionLowering {
+        V1RegionLowering {
+            enable_implicit_region = true
+            enable_empty_zero_byte = true
+            enable_ctx_pass = true
+            no_heap_fns = []
+            fixed_buf_region_fns = []
+        }
+    }
+
+    pub pure fn with_no_heap_fixed_buf(
+        no_heap_fns List[Text],
+        fixed_buf_fns List[Text]
+    ) V1RegionLowering {
+        V1RegionLowering {
+            enable_implicit_region = true
+            enable_empty_zero_byte = true
+            enable_ctx_pass = true
+            no_heap_fns = no_heap_fns
+            fixed_buf_region_fns = fixed_buf_fns
+        }
+    }
+
+    /// Classifies all allocation sites inside a single function `mf` into the 4 exact tiers.
+    pure fn analyze_function(self, m MirModule, mf MirFunc, fidx int) V1FnRegionPlan {
+        if mf.is_extern || mf.blocks.len() == 0 {
+            return V1FnRegionPlan.empty_for(mf.name, fidx)
+        }
+        let cap = if mf.next_val >= 0 { mir_inc(mf.next_val) } else { 1 }
+        let nloc = mf.locals.len()
+        let loc_cap = if nloc > 0 { nloc } else { 1 }
+        let is_susp = v1_fn_is_suspending(m, mf.name)
+        let is_nh = v1_text_list_contains(self.no_heap_fns, mf.name)
+        let uses_fb = v1_text_list_contains(self.fixed_buf_region_fns, mf.name)
+        let (const_has, const_vals) = mir_collect_const_ints(mf)
+        let loop_blks = v1_compute_loop_blocks(mf)
+
+        // Collect SSA value types for POD classification
+        var val_tys = List.filled(cap, MirType.unit())
+        var pi = 0
+        while pi < mf.params.len() {
+            let pv = mf.params[pi].val.raw()
+            if pv >= 0 && pv < val_tys.len() { val_tys[pv] = mf.params[pi].ty }
+            pi = mir_inc(pi)
+        }
+        var bi = 0
+        while bi < mf.blocks.len() {
+            let blk = mf.blocks[bi]
+            var bpi = 0
+            while bpi < blk.params.len() {
+                let pv = blk.params[bpi].val.raw()
+                if pv >= 0 && pv < val_tys.len() { val_tys[pv] = blk.params[bpi].ty }
+                bpi = mir_inc(bpi)
+            }
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                let dr0 = ins.dst.raw()
+                if ins.dst.is_some() && dr0 >= 0 && dr0 < val_tys.len() {
+                    val_tys[dr0] = ins.ty
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+
+        let (val_esc, loc_esc, val_mut, loc_mut, val_lid) = v1_analyze_fn_escapes(m, mf, cap, nloc)
+
+        var val_tiers = List.filled(cap, V1AllocTier.TierNone)
+        var val_dt = List.filled(cap, V1DropTimingKind.NoDropNeeded)
+        var loc_tiers = List.filled(loc_cap, V1AllocTier.TierNone)
+        var loc_dt = List.filled(loc_cap, V1DropTimingKind.NoDropNeeded)
+        var sites List[V1AllocSitePlan] = []
+        var stack_cnt = 0
+        var region_cnt = 0
+        var empty0_cnt = 0
+        var heap_cnt = 0
+        var needs_reg_mark = uses_fb
+        var needs_lp_mark = false
+        var needs_heap = false
+
+        // Also check whether this function drops any owned heap value obtained from a callee (`OpCall`)
+        // so `needs_ctx` propagates to functions that free Tier-3 values returned by callees!
+        var drops_external_heap = false
+        bi = 0
+        while bi < mf.blocks.len() {
+            let blk = mf.blocks[bi]
+            var ii = 0
+            while ii < blk.insts.len() {
+                let ins = blk.insts[ii]
+                if ins.op.match(MirOpKind.OpRcDec | MirOpKind.OpRcDropLocal) && v1_type_is_owned_heap(m, ins.ty) {
+                    if ins.op.tag() == MirOpKind.OpRcDec.tag() && ins.a0.is_some() {
+                        let vr = ins.a0.raw()
+                        if vr >= 0 && vr < val_tiers.len() && val_tiers[vr].tag() == V1AllocTier.TierNone.tag() {
+                            drops_external_heap = true
+                        }
+                    }
+                }
+                if V1ZeroRcVerifier.inst_pushes_non_region_container(mf, val_tiers, loc_tiers, uses_fb, ins) {
+                    drops_external_heap = true
+                }
+                if ins.dst.is_some() && v1_op_is_alloc_site(ins.op) {
+                    let dr = ins.dst.raw()
+                    if dr >= 0 && dr < cap && dr < val_esc.len() && dr < val_lid.len()
+                        && dr < val_mut.len() && dr < val_tiers.len() && dr < val_dt.len() {
+                        let escapes = val_esc[dr]
+                        let lid = val_lid[dr]
+                        let has_loc = lid >= 0 && lid < nloc && lid < loc_tiers.len() && lid < loc_dt.len()
+                        let mutated = val_mut[dr] || (has_loc && lid >= 0 && lid < loc_mut.len() && loc_mut[lid])
+                        let is_pod = v1_inst_is_fixed_pod_alloc(m, ins, val_tys)
+                        let is_triv = v1_container_payload_is_trivial(m, ins)
+                        // Determine static initial capacity (`0` = empty container, `>0` = literal/filled, `-1` = dynamic)
+                        var scap = -1
+                        if ins.op.tag() == MirOpKind.OpListNew.tag() {
+                            scap = ins.args.len()
+                        } else if ins.op.tag() == MirOpKind.OpBytesNew.tag() {
+                            scap = 0
+                        } else if ins.op.tag() == MirOpKind.OpListFilled.tag() {
+                            let a0r = ins.a0.raw()
+                            if ins.a0.is_some() && a0r >= 0 && a0r < const_has.len() && a0r < const_vals.len()
+                                && const_has[a0r] {
+                                scap = const_vals[a0r]
+                            }
+                        } else if ins.op.tag() == MirOpKind.OpAllocRecord.tag() && ins.ty.name == "Map" {
+                            // Empty `Map.new()` whose backing lists are all empty & never inserted into
+                            var all_empty_args = true
+                            var mi = 0
+                            while mi < ins.args.len() {
+                                let ar = ins.args[mi].raw()
+                                if ar >= 0 && ar < val_tiers.len() && ar < val_tys.len()
+                                    && val_tiers[ar].tag() != V1AllocTier.TierEmptyZeroByte.tag()
+                                    && !val_tys[ar].kind.is_int() {
+                                    all_empty_args = false
+                                }
+                                mi = mir_inc(mi)
+                            }
+                            if all_empty_args { scap = 0 }
+                        }
+
+                        var tier = V1AllocTier.Tier3OwnedHeap
+                        var dt = V1DropTimingKind.DeterministicHeapDrop
+                        var sk = V1RegionScopeKind.NoRegion
+
+                        if v1_pod_must_stay_on_stack(is_pod, escapes) {
+                            // Tier 0: Fixed/bounded non-escaping POD -> Stack (`K_OP_STACK_SLOT`), NEVER region!
+                            tier = V1AllocTier.Tier0Stack
+                            dt = V1DropTimingKind.NoDropNeeded
+                            sk = V1RegionScopeKind.NoRegion
+                            stack_cnt = mir_inc(stack_cnt)
+                        } else if self.enable_empty_zero_byte && scap == 0 && !mutated && !escapes {
+                            // Tier Empty 0B: Empty container (`cap == 0`), never grown -> 0-byte sentinel!
+                            tier = V1AllocTier.TierEmptyZeroByte
+                            dt = V1DropTimingKind.NoDropNeeded
+                            sk = V1RegionScopeKind.NoRegion
+                            empty0_cnt = mir_inc(empty0_cnt)
+                        } else if self.enable_implicit_region && !escapes && !is_susp {
+                            // Tier 1: Dynamically-sized non-escaping container inside non-suspending fn -> implicit region!
+                            tier = V1AllocTier.Tier1ImplicitRegion
+                            dt = if v1_region_allows_skip_elem_free(is_triv, false) {
+                                V1DropTimingKind.RegionRewindOnly
+                            } else {
+                                V1DropTimingKind.InnerScopeDropThenRewind
+                            }
+                            let in_lp = bi < loop_blks.len() && loop_blks[bi]
+                            let lp_local = in_lp && v1_val_is_loop_local_temp(mf, dr, lid, bi)
+                            sk = if uses_fb {
+                                V1RegionScopeKind.FixedBufNoHeapRegion
+                            } else if lp_local {
+                                needs_lp_mark = true
+                                V1RegionScopeKind.LoopIterMarkRewind
+                            } else {
+                                V1RegionScopeKind.FnEntryExitMarkRewind
+                            }
+                            needs_reg_mark = true
+                            region_cnt = mir_inc(region_cnt)
+                        } else {
+                            // Tier 3: Escaping/returned owned container or suspending fn -> M-private L1 heap + Drop!
+                            tier = V1AllocTier.Tier3OwnedHeap
+                            dt = V1DropTimingKind.DeterministicHeapDrop
+                            sk = V1RegionScopeKind.NoRegion
+                            needs_heap = true
+                            heap_cnt = mir_inc(heap_cnt)
+                        }
+
+                        val_tiers[dr] = tier
+                        val_dt[dr] = dt
+                        let safe_lid = v1_update_local_tier(loc_tiers, loc_dt, lid, has_loc, tier, dt)
+                        sites.push(V1AllocSitePlan.make(
+                                ins.dst,
+                                safe_lid,
+                                has_loc,
+                                ins.op,
+                                ins.ty,
+                                tier,
+                                dt,
+                                sk,
+                                is_triv,
+                                is_pod,
+                                escapes,
+                                scap,
+                                blk.id,
+                                ii
+                        ))
+                    }
+                }
+                ii = mir_inc(ii)
+            }
+            bi = mir_inc(bi)
+        }
+
+        // Check if any owned non-param local holds a returned Tier-3 owned container from an `OpCall` and drops it
+        var li_ext = 0
+        while li_ext < mf.locals.len() && li_ext < loc_tiers.len() && li_ext < loc_dt.len() {
+            if !mf.locals[li_ext].is_inout && !v1_local_is_borrowed_param(mf, li_ext)
+                && v1_type_is_owned_heap(m, mf.locals[li_ext].ty)
+                && loc_tiers[li_ext].tag() == V1AllocTier.TierNone.tag() {
+                // Local received owned value from a call -> Tier-3 owned heap drop!
+                loc_tiers[li_ext] = V1AllocTier.Tier3OwnedHeap
+                loc_dt[li_ext] = V1DropTimingKind.DeterministicHeapDrop
+                drops_external_heap = true
+            }
+            li_ext = mir_inc(li_ext)
+        }
+        if drops_external_heap {
+            needs_heap = true
+        }
+
+        let direct_ctx = v1_fn_needs_ctx_rule(needs_reg_mark, needs_heap, uses_fb, false)
+
+        V1FnRegionPlan {
+            func_name = mf.name
+            func_idx = fidx
+            is_suspending = is_susp
+            is_no_heap = is_nh
+            uses_fixed_buf_region = uses_fb
+            needs_region_mark = needs_reg_mark
+            needs_loop_mark = needs_lp_mark
+            needs_heap_alloc = needs_heap
+            needs_ctx = direct_ctx
+            sites = sites
+            val_tiers = val_tiers
+            val_drop_timing = val_dt
+            local_tiers = loc_tiers
+            local_drop_timing = loc_dt
+            stack_count = stack_cnt
+            region_count = region_cnt
+            empty_zero_count = empty0_cnt
+            heap_count = heap_cnt
+        }
+    }
+
+    /// Runs 4-tier escape classification + transitive on-demand `ctx(0)` call-graph closure across `m`,
+    /// then audits the entire plan fail-closed via `V1RegionLowering.verify_region_plan`.
+    pub pure fn analyze_module(self, m MirModule) Result[V1ModuleRegionPlan, Text]
+        ensures match result {
+        Ok(p) => p.ctx_fn_count >= 0 && p.leaf_zero_ctx_count >= 0
+        Err(_) => true
+    }
+    {
+        let nf = m.funcs.len()
+        var fn_plans List[V1FnRegionPlan] = []
+        var needs_ctx = List.filled(nf, false)
+        var fi = 0
+        while fi < nf
+            invariant fi >= 0 && fi <= nf && fn_plans.len() == fi
+        {
+            let mf = m.funcs[fi]
+            let fp = self.analyze_function(m, mf, fi)
+            if self.enable_ctx_pass && !mf.is_extern && !mf.is_ffi_export && mf.name != "main" {
+                needs_ctx[fi] = fp.needs_ctx
+            }
+            fn_plans.push(fp)
+            fi = fi + 1
+        }
+
+        // Transitive fixed-point call-graph propagation for on-demand `ctx(0)`:
+        // If `caller` calls `callee` and `callee` needs `ctx(0)`, then `caller` needs `ctx(0)` too!
+        // Note: C-ABI entry `main` and `@ffi.export` functions NEVER receive `ctx(0)` as a parameter
+        // (they supply `M*` to callees instead).
+        if self.enable_ctx_pass {
+            var changed = true
+            var iter = 0
+            while changed && iter <= nf {
+                changed = false
+                var ci = 0
+                while ci < nf {
+                    let cf = m.funcs[ci]
+                    if !cf.is_extern && !cf.is_ffi_export && cf.name != "main" && !needs_ctx[ci] {
+                        var bi = 0
+                        while bi < cf.blocks.len() && !needs_ctx[ci] {
+                            let blk = cf.blocks[bi]
+                            var ii = 0
+                            while ii < blk.insts.len() {
+                                let ins = blk.insts[ii]
+                                if ins.op.tag() == MirOpKind.OpCall.tag() {
+                                    let callee_i = if ins.imm_int >= 0 && ins.imm_int < nf {
+                                        ins.imm_int
+                                    } else {
+                                        m.find_func(ins.imm_str)
+                                    }
+                                    if callee_i >= 0 && callee_i < nf && needs_ctx[callee_i] {
+                                        needs_ctx[ci] = true
+                                        changed = true
+                                        break
+                                    }
+                                }
+                                ii = mir_inc(ii)
+                            }
+                            bi = mir_inc(bi)
+                        }
+                    }
+                    ci = mir_inc(ci)
+                }
+                iter = mir_inc(iter)
+            }
+        }
+
+        var ctx_cnt = 0
+        var leaf_cnt = 0
+        fi = 0
+        while fi < nf && fi < fn_plans.len() && fi < needs_ctx.len()
+            invariant ctx_cnt >= 0 && leaf_cnt >= 0
+        {
+            var fp = fn_plans[fi]
+            if m.funcs[fi].name == "main" || m.funcs[fi].is_extern || m.funcs[fi].is_ffi_export {
+                fp.needs_ctx = false
+                needs_ctx[fi] = false
+            } else {
+                fp.needs_ctx = needs_ctx[fi]
+                if fp.needs_ctx {
+                    ctx_cnt = mir_inc(ctx_cnt)
+                } else {
+                    leaf_cnt = mir_inc(leaf_cnt)
+                }
+            }
+            fn_plans[fi] = fp
+            fi = mir_inc(fi)
+        }
+
+        let plan = V1ModuleRegionPlan {
+            mod_name = m.name
+            fn_plans = fn_plans
+            fn_needs_ctx = needs_ctx
+            ctx_fn_count = ctx_cnt
+            leaf_zero_ctx_count = leaf_cnt
+        }
+        discard V1RegionLowering.verify_region_plan(m, plan)?
+        Ok(plan)
+    }
+
+    /// Fail-closed auditor for `V1ModuleRegionPlan` verifying ALL 4-tier + `ctx(0)` invariants:
+    ///   1. Non-escaping fixed PODs MUST be `Tier0Stack`, NEVER `Tier1ImplicitRegion` (`[V1_POD_IN_REGION]`)
+    ///   2. Escaping allocations MUST be `Tier3OwnedHeap`, NEVER stack or region (`[V1_ESCAPED_IN_REGION]`)
+    ///   3. Suspending coroutines MUST NOT use `Tier1ImplicitRegion` (`[V1_SUSPENDING_REGION]`)
+    ///   4. Non-trivial payloads in `Tier1ImplicitRegion` MUST preserve inner-scope destructor timing (`[V1_DTOR_TIMING_VIOLATION]`)
+    ///   5. Empty containers (`TierEmptyZeroByte`) MUST have `static_cap == 0` (`[V1_EMPTY_NONZERO_CAP]`)
+    ///   6. Transitive `ctx(0)` closure + `@mem.no_heap` `FixedBuf` `region` coverage (`[V1_CTX_CLOSURE_BROKEN]`)
+    pub pure fn verify_region_plan(m MirModule, plan V1ModuleRegionPlan) Result[bool, Text]
+        ensures match result { Ok(_) => plan.fn_plans.len() == m.funcs.len(), Err(_) => true }
+    {
+        let nf = m.funcs.len()
+        if plan.fn_plans.len() != nf || plan.fn_needs_ctx.len() != nf {
+            return Err("V1_REGION FAIL: function plan count mismatch")
+        }
+        var fi = 0
+        while fi < nf {
+            let mf = m.funcs[fi]
+            let fp = plan.fn_plans[fi]
+            if fp.needs_ctx != plan.fn_needs_ctx[fi] {
+                return Err("V1_REGION FAIL [V1_CTX_CLOSURE_BROKEN] in `" ++ mf.name ++ "`: fn_plans.needs_ctx out of sync with fn_needs_ctx")
+            }
+            if fp.uses_fixed_buf_region && !mf.is_extern && !mf.is_ffi_export && mf.name != "main" && !fp.needs_ctx {
+                return Err("V1_REGION FAIL [V1_CTX_CLOSURE_BROKEN] in `" ++ mf.name ++ "`: FixedBuf @mem.no_heap region requires ctx(0)")
+            }
+            var si = 0
+            while si < fp.sites.len() {
+                let s = fp.sites[si]
+                if v1_pod_must_stay_on_stack(s.is_fixed_pod, s.escapes) && !s.tier.uses_stack_slot() {
+                    return Err("V1_REGION FAIL [V1_POD_IN_REGION] in `" ++ mf.name ++ "`: non-escaping fixed POD must stay on stack, not region")
+                }
+                if s.escapes && s.tier.is_zero_heap() {
+                    return Err("V1_REGION FAIL [V1_ESCAPED_IN_REGION] in `" ++ mf.name ++ "`: escaping value cannot use stack or implicit region")
+                }
+                if fp.is_suspending && s.tier.uses_region() {
+                    return Err("V1_REGION FAIL [V1_SUSPENDING_REGION] in `" ++ mf.name ++ "`: suspending coroutine cannot use implicit region across await")
+                }
+                if s.tier.uses_region() && !s.is_trivial_payload
+                    && s.drop_timing.tag() != V1DropTimingKind.InnerScopeDropThenRewind.tag() {
+                    return Err("V1_REGION FAIL [V1_DTOR_TIMING_VIOLATION] in `" ++ mf.name ++ "`: non-trivial payload must run inner-scope drop before rewind")
+                }
+                if s.tier.tag() == V1AllocTier.TierEmptyZeroByte.tag() && s.static_cap != 0 {
+                    return Err("V1_REGION FAIL [V1_EMPTY_NONZERO_CAP] in `" ++ mf.name ++ "`: TierEmptyZeroByte requires static_cap == 0")
+                }
+                si = mir_inc(si)
+            }
+            discard V1ZeroRcVerifier.verify_ref_arg_tier_isolation(m, mf, fp)?
+            // Check transitive `ctx(0)` call-graph closure
+            if !mf.is_extern && !mf.is_ffi_export && mf.name != "main" {
+                var bi = 0
+                while bi < mf.blocks.len() {
+                    let blk = mf.blocks[bi]
+                    var ii = 0
+                    while ii < blk.insts.len() {
+                        let ins = blk.insts[ii]
+                        if ins.op.tag() == MirOpKind.OpCall.tag() {
+                            let ci = if ins.imm_int >= 0 && ins.imm_int < nf {
+                                ins.imm_int
+                            } else {
+                                m.find_func(ins.imm_str)
+                            }
+                            if ci >= 0 && ci < nf && plan.fn_needs_ctx[ci] && !plan.fn_needs_ctx[fi] {
+                                return Err(
+                                    "V1_REGION FAIL [V1_CTX_CLOSURE_BROKEN] in `" ++ mf.name
+                                        ++ "`: calls ctx(0) callee `" ++ m.funcs[ci].name ++ "` without ctx(0)"
+                                )
+                            }
+                        }
+                        ii = mir_inc(ii)
+                    }
+                    bi = mir_inc(bi)
+                }
+            }
+            fi = mir_inc(fi)
+        }
+        Ok(true)
+    }
+}

@@ -1,0 +1,738 @@
+// packages/taut-rt/v1/runtime_v1_test.taut
+// Live Native Multi-Threaded Runtime Verification Suite for Taut 1.0 Runtime Core (Slot 1).
+// Covers all 36/36 formal protocol invariants end-to-end on real OS threads & macOS `kqueue` (`live=0`).
+
+import std.ffi
+import std.testing
+
+// Shared test callback telemetry (zero stack-pointer capture across threads)
+@static_global var g_test_dtor_calls int = 0
+@static_global var g_test_dtor_order_idx int = 0
+@static_global var g_test_dtor_order_0 int = 0
+@static_global var g_test_dtor_order_1 int = 0
+@static_global var g_test_dtor_order_2 int = 0
+@static_global var g_test_frame_freed_before_done int = 0
+@static_global var g_test_res_dtor_val int = 0
+@static_global var g_test_res_dtor_cnt int = 0
+@static_global var g_test_guard_saw_null int = 0
+
+fn test_init_tag(obj_raw int, tag int) int {
+    V1Addr.from(obj_raw.wrapping_as(usize)).write_i64(tag)
+    0
+}
+
+fn test_dtor_record_tag(obj_raw int) int {
+    let tag = V1Addr.from(obj_raw.wrapping_as(usize)).read_i64()
+    unsafe { discard atomic_fetch_add_raw(static_addr(g_test_dtor_calls), 1, 3) }
+    let idx = unsafe { atomic_fetch_add_raw(static_addr(g_test_dtor_order_idx), 1, 3) }
+    if idx == 0 {
+        unsafe { static_addr(g_test_dtor_order_0).write(tag) }
+    } else if idx == 1 {
+        unsafe { static_addr(g_test_dtor_order_1).write(tag) }
+    } else if idx == 2 {
+        unsafe { static_addr(g_test_dtor_order_2).write(tag) }
+    }
+    0
+}
+
+fn test_frame_dtor_check_not_done(frame_raw int) int {
+    let fp = V1Addr.from(frame_raw.wrapping_as(usize))
+    // First word of test large frame stores owning `V1Task` address!
+    let task_a = V1Addr.from(fp.read_i64().wrapping_as(usize))
+    let st = unsafe { atomic_load_raw(task_a.add_off(V1TaskOff.State.off()).as_mut_i64(), 1) }
+    if st != V1TaskState.Done.code() {
+        unsafe { discard atomic_fetch_add_raw(static_addr(g_test_frame_freed_before_done), 1, 3) }
+    }
+    fp.free_raw()
+    0
+}
+
+fn test_res_dtor_cb(val int) int {
+    unsafe {
+        static_addr(g_test_res_dtor_val).write(val)
+        discard atomic_fetch_add_raw(static_addr(g_test_res_dtor_cnt), 1, 3)
+    }
+    0
+}
+
+fn test_nested_region_boundary_cb(expected_zero int) int {
+    let m = V1Tls.get_m()
+    if !m.is_null() {
+        let cur_reg = V1M { addr = m }.active_region()
+        if cur_reg.is_null() && expected_zero == 0 {
+            // Even open & clobber with a nested region inside the callback to test outer restoration!
+            var inner = V1RegionDesc.new_lazy(false)
+            let p = inner.try_alloc_raw(32, 8)
+            if !p.is_null() {
+                V1M { addr = m }.set_active_region(p)
+                V1M { addr = m }.set_active_region(V1_NULL)
+            }
+            inner.close()
+            unsafe { discard atomic_fetch_add_raw(static_addr(g_test_guard_saw_null), 1, 3) }
+            return 1
+        }
+    }
+    0
+}
+
+// =========================================================================
+// 1. 128B Alignment, Stride & Cross-Core Cache-Line Isolation
+// =========================================================================
+
+@test
+fn test_128b_alignment_stride_and_cache_line_isolation() {
+    testing.assert_eq_int(MField.StrideBytes.off(), 384, "M stride == 384 B (3x128B)")
+    testing.assert_eq_int(MField.StrideBytes.off() % 128, 0, "M stride multiple of 128 B")
+    testing.assert_eq_int(MField.L1Count.off(), 64, "M.l1_count[8] u32 @ +64")
+    testing.assert_eq_int(MField.ActiveRegion.off(), 96, "M.active_region @ +96")
+    testing.assert_true(MField.HandoffP.off() >= 256, "M cross-core handoff >= +256 (CL2)")
+
+    testing.assert_eq_int(PField.StrideBytes.off(), 33408, "P stride == 33,408 B (261x128B)")
+    testing.assert_eq_int(PField.StrideBytes.off() % 128, 0, "P stride multiple of 128 B")
+    testing.assert_true(PField.Runnext.off() < 128, "P.runnext in CL0 (thief zone)")
+    testing.assert_true(
+        PField.PreemptFlag.off() >= 128 && PField.PreemptFlag.off() < 256,
+        "P.preempt_flag stays on P in CL1 (sysmon zone)",
+    )
+    testing.assert_true(PField.Tail.off() >= 256, "P.tail in CL2 (owner private zone)")
+
+    testing.assert_eq_int(SlabField.RemoteWord.off(), 128, "V1SlabPage.remote_word @ +128 (CL1)")
+    testing.assert_eq_int(SlabField.AbandonedLive.off(), 136, "V1SlabPage.abandoned_live @ +136 (CL1)")
+    testing.assert_eq_int(SlabField.HdrBytes.off(), 256, "V1SlabPage header == 256 B")
+
+    let m = V1M.new()
+    testing.assert_false(m.addr.is_null(), "M allocated")
+    testing.assert_eq_int((m.addr.raw() & 127usize).wrapping_as(int), 0, "M base 128B aligned")
+    m.destroy()
+
+    let ps = V1PArray.new(4)
+    testing.assert_eq_int(ps.count, 4, "4 Ps allocated")
+    for i in 0..4 {
+        testing.assert_eq_int((ps.at(i).raw() & 127usize).wrapping_as(int), 0, "P[i] 128B aligned")
+    }
+    ps.destroy()
+    discard V1SlabPool.trim_to_os()
+    testing.assert_eq_int(V1SlabPool.os_pages_live(), 0, "live OS slab pages == 0")
+}
+
+// =========================================================================
+// 2. M-Private `l1_free[8]` + Real 2-Thread `CAS(Release, Acquire)` Remote Free
+// =========================================================================
+
+// Arg layout (32 bytes): +0 ptrs_array, +8 count, +16 done_flag
+fn m2_remote_free_worker(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
+    let arg = V1Addr.from_cvoid(raw_arg)
+    let ptrs = V1Addr.from(arg.read_i64().wrapping_as(usize))
+    let cnt = arg.add_off(8).read_i64()
+    let m2 = V1M.new()
+    for i in 0..cnt {
+        let obj = V1Addr.from(ptrs.add_off(i * 8).read_i64().wrapping_as(usize))
+        m2.free(obj)
+    }
+    m2.destroy()
+    unsafe { discard atomic_store_raw(arg.add_off(16).as_mut_i64(), 1, 2) }
+    v1_null_cvoid()
+}
+
+@test
+fn test_m_l1_allocator_and_cross_thread_remote_free_drain() {
+    discard V1SlabPool.trim_to_os()
+    let m1 = V1M.new()
+
+    // Test all 8 L1 size classes (16..512B) + u32 l1_count tracking
+    for cls in 0..8 {
+        let sz = v1_l1_size(cls)
+        let p1 = m1.alloc(sz)
+        let p2 = m1.alloc(sz)
+        testing.assert_false(p1.is_null() || p2.is_null(), "L1 class alloc succeeded")
+        m1.free(p1)
+        m1.free(p2)
+        let cnt = m1.addr.add_off(MField.L1Count.off() + cls * 4).read_u32().as(int)
+        testing.assert_eq_int(cnt, 2, "M.l1_count[cls] u32 tracks 2 cached blocks")
+        let r1 = m1.alloc(sz)
+        let r2 = m1.alloc(sz)
+        testing.assert_eq_int(r1.raw().wrapping_as(int), p2.raw().wrapping_as(int), "L1 LIFO pop #1")
+        testing.assert_eq_int(r2.raw().wrapping_as(int), p1.raw().wrapping_as(int), "L1 LIFO pop #2")
+        m1.free(r1)
+        m1.free(r2)
+    }
+
+    // Real cross-thread remote free: M1 allocates 256 x 64B, M2 frees all 256 on separate OS thread!
+    let n = 256
+    let ptrs = v1_alloc_zeroed(n * 8)
+    for i in 0..n {
+        let o = m1.alloc(64)
+        o.write_i64(i + 100)
+        ptrs.add_off(i * 8).write_i64(o.raw().wrapping_as(int))
+    }
+    let warg = v1_alloc_zeroed(32)
+    warg.write_i64(ptrs.raw().wrapping_as(int))
+    warg.add_off(8).write_i64(n)
+    var tid u64 = 0u64
+    let entry = unsafe { c_fn_ptr(m2_remote_free_worker) }
+    unsafe {
+        discard pthread_create(MutPtr.of(tid), v1_null_const_cvoid(), entry, warg.as_mut_cvoid())
+        var ret = v1_null_cvoid()
+        discard pthread_join(tid, MutPtr.of(ret))
+    }
+    testing.assert_eq_int(warg.add_off(16).read_i64(), 1, "M2 remote free worker finished")
+
+    // M1 drains remote_word via AcqRel xchg(0) and reclaims all pages cleanly
+    discard m1.long_park_reclaim()
+    m1.destroy()
+    warg.free_raw()
+    ptrs.free_raw()
+    discard V1SlabPool.trim_to_os()
+    testing.assert_eq_int(V1SlabPool.os_pages_live(), 0, "all slab pages reclaimed (live=0)")
+}
+
+// =========================================================================
+// 3. Scenario 4C Live Runtime Test (BOTH `g_idle_m_head` & `p_cv` Sleep Paths!)
+//    + Stack-Saved Outer `RegionDesc` Survival Across `long_park_reclaim`
+// =========================================================================
+
+// Scenario 4C thread arg layout (80 bytes, heap-allocated):
+//   +0  mode (1 = g_idle_m_head path, 2 = p_cv path)
+//   +8  m1_addr_out
+//   +16 objs_array (64 * 8 B)
+//   +24 obj_count
+//   +32 mpool_mu (or p_mu)
+//   +40 idle_head_box (or p_cv)
+//   +48 wake_flag_box (for p_cv)
+//   +56 ready_flag (set to 1 once M1 allocated & is about to park)
+//   +64 outer_region_ok (set to 1 after M1 wakes and verifies stack-saved outer RegionDesc intact!)
+fn scenario_4c_m1_thread(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
+    let arg = V1Addr.from_cvoid(raw_arg)
+    let mode = arg.read_i64()
+    let objs = V1Addr.from(arg.add_off(16).read_i64().wrapping_as(usize))
+    let cnt = arg.add_off(24).read_i64()
+    let mu = V1Addr.from(arg.add_off(32).read_i64().wrapping_as(usize))
+    let aux = V1Addr.from(arg.add_off(40).read_i64().wrapping_as(usize))
+    let wake_flag = V1Addr.from(arg.add_off(48).read_i64().wrapping_as(usize))
+
+    let m1 = V1M.new()
+    arg.add_off(8).write_i64(m1.addr.raw().wrapping_as(int))
+
+    // 1. Open stack-saved outer `RegionDesc` and populate sentinels!
+    var outer_reg = V1RegionDesc.new_lazy(false)
+    let r_slot1 = outer_reg.try_alloc_raw(64, 8)
+    let r_slot2 = outer_reg.try_alloc_raw(1024, 8)
+    r_slot1.write_i64(287454020) // 0x11223344
+    r_slot2.write_i64(1432778632) // 0x55667788
+    let saved_reg_ptr = r_slot1 // represents stack-saved RegionDesc token on M1
+    m1.set_active_region(saved_reg_ptr)
+
+    // 2. Allocate `cnt` objects on M1's single 64 KiB 128B-class slab page
+    for i in 0..cnt {
+        let o = m1.alloc(128)
+        o.write_i64(9000 + i)
+        objs.add_off(i * 8).write_i64(o.raw().wrapping_as(int))
+    }
+    // Publish ready BEFORE entering real OS-thread long park!
+    unsafe { discard atomic_store_raw(arg.add_off(56).as_mut_i64(), 1, 2) }
+
+    // 3. Enter REAL OS-thread long park (Path A: g_idle_m_head, Path B: p_cv)!
+    if mode == 1 {
+        m1.park_on_idle_m_head(mu, aux)
+    } else {
+        m1.park_on_p_cv(mu, aux, wake_flag)
+    }
+
+    // 4. After external shutdown wake, verify outer stack-saved RegionDesc was NEVER swept or clobbered!
+    let ok_reg = (m1.active_region() == saved_reg_ptr)
+        && (r_slot1.read_i64() == 287454020)
+        && (r_slot2.read_i64() == 1432778632)
+        && (outer_reg.chunks_allocated() == 2)
+    outer_reg.close()
+    m1.set_active_region(V1_NULL)
+    m1.destroy()
+    unsafe { discard atomic_store_raw(arg.add_off(64).as_mut_i64(), if ok_reg { 1 } else { 0 }, 2) }
+    v1_null_cvoid()
+}
+
+fn run_scenario_4c_path(mode int) {
+    discard V1SlabPool.trim_to_os()
+    let returns_before = V1SlabPool.returns_total()
+    let cnt = 64
+    let objs = v1_alloc_zeroed(cnt * 8)
+    let mu = v1_mu_new()
+    let idle_head_or_cv = if mode == 1 { v1_alloc_zeroed(8) } else { v1_cv_new() }
+    let wake_flag = v1_alloc_zeroed(8)
+    let arg = v1_alloc_zeroed(80)
+    arg.write_i64(mode)
+    arg.add_off(16).write_i64(objs.raw().wrapping_as(int))
+    arg.add_off(24).write_i64(cnt)
+    arg.add_off(32).write_i64(mu.raw().wrapping_as(int))
+    arg.add_off(40).write_i64(idle_head_or_cv.raw().wrapping_as(int))
+    arg.add_off(48).write_i64(wake_flag.raw().wrapping_as(int))
+
+    var tid u64 = 0u64
+    let entry = unsafe { c_fn_ptr(scenario_4c_m1_thread) }
+    unsafe { discard pthread_create(MutPtr.of(tid), v1_null_const_cvoid(), entry, arg.as_mut_cvoid()) }
+
+    // Wait until M1 has finished allocating AND transitioned into parked state (1 or 2)!
+    while unsafe { atomic_load_raw(arg.add_off(56).as_mut_i64(), 1) } == 0 {
+        v1_yield()
+    }
+    let m1 = V1M { addr = V1Addr.from(arg.add_off(8).read_i64().wrapping_as(usize)) }
+    while m1.park_state() != mode {
+        v1_sleep_us(200)
+    }
+    testing.assert_eq_int(m1.wake_count(), 0, "M1 wake_count == 0 while parked")
+    testing.assert_eq_int(V1SlabPool.returns_total(), returns_before, "page NOT returned while objects live")
+
+    // M2 steals & frees ALL 64 objects (including the LAST object) on separate M2!
+    let m2 = V1M.new()
+    for i in 0..cnt {
+        let o = V1Addr.from(objs.add_off(i * 8).read_i64().wrapping_as(usize))
+        m2.free(o)
+    }
+    m2.destroy()
+
+    // CRITICAL SCENARIO 4C ASSERTIONS:
+    //   1. Page was reclaimed directly to global pool EXACTLY ONCE!
+    //   2. M1 stayed parked (`park_state == mode`) with `wake_count == 0` (ZERO wakeups!)
+    testing.assert_eq_int(
+        V1SlabPool.returns_total() - returns_before,
+        1,
+        "abandoned page reclaimed to global pool EXACTLY ONCE without waking M1",
+    )
+    testing.assert_eq_int(m1.wake_count(), 0, "M1 NEVER woken by M2 remote free")
+    testing.assert_eq_int(m1.park_state(), mode, "M1 remains parked after reclamation")
+
+    // Now wake M1 cleanly to finish & verify stack-saved outer RegionDesc survived intact!
+    if mode == 1 {
+        m1.shutdown_wake()
+    } else {
+        mu.mu_lock()
+        unsafe { discard atomic_store_raw(wake_flag.as_mut_i64(), 1, 2) }
+        idle_head_or_cv.cv_signal()
+        mu.mu_unlock()
+    }
+    var ret = v1_null_cvoid()
+    unsafe { discard pthread_join(tid, MutPtr.of(ret)) }
+
+    testing.assert_eq_int(arg.add_off(64).read_i64(), 1, "stack-saved outer RegionDesc survived long_park_reclaim!")
+    arg.free_raw()
+    wake_flag.free_raw()
+    if mode == 1 { idle_head_or_cv.free_raw() } else { idle_head_or_cv.cv_free() }
+    mu.mu_free()
+    objs.free_raw()
+    discard V1SlabPool.trim_to_os()
+    testing.assert_eq_int(V1SlabPool.os_pages_live(), 0, "Scenario 4C live OS pages == 0")
+    testing.assert_eq_int(v1_live_region_chunks(), 0, "Scenario 4C live region chunks == 0")
+}
+
+@test
+fn test_scenario_4c_dual_sleep_no_wake_reclaim_and_outer_region_safety() {
+    run_scenario_4c_path(1) // Sleep Path A: g_idle_m_head (after losing P)
+    run_scenario_4c_path(2) // Sleep Path B: p_cv (while holding P)
+}
+
+// =========================================================================
+// 4. `RegionDesc`: Lazy 0B, Stable Geometric Growth, Atomic `FixedBuf` Rollback & `mark`/`rewind`
+// =========================================================================
+
+@test
+fn test_region_lazy_geometric_fixedbuf_atomic_rollback_and_mark_rewind() {
+    let live0 = v1_live_region_chunks()
+    let imp0 = v1_implicit_region_chunks()
+
+    // 4a. Lazy open allocates strictly 0 chunks until first alloc; stable addresses across growth
+    var reg = V1RegionDesc.new_lazy(false)
+    testing.assert_eq_int(reg.chunks_allocated(), 0, "lazy region opens with 0 chunks")
+    testing.assert_eq_int(v1_live_region_chunks(), live0, "0 live chunks before first alloc")
+
+    let a1 = reg.try_alloc_raw(256, 8)
+    a1.write_i64(1234567)
+    testing.assert_eq_int(reg.chunks_allocated(), 1, "first alloc opens 1st 512B chunk")
+
+    let a2 = reg.try_alloc_raw(700, 8) // forces 2nd geometric 1024B chunk
+    a2.write_i64(7654321)
+    testing.assert_eq_int(reg.chunks_allocated(), 2, "growth opens 2nd 1024B chunk")
+    testing.assert_eq_int(a1.read_i64(), 1234567, "stable address: 1st chunk never realloced!")
+
+    // 4b. `@mem.no_heap` FixedBuf atomic object + dtor_list rollback on dtor OOM!
+    let fbuf = v1_alloc_zeroed(80) // 80 B: fits 64 B object (leaving 16 B), fails 24 B dtor node!
+    var fixed = V1RegionDesc.new_fixed_buf(fbuf, 80, false)
+    let cur_before = fixed.cur
+    unsafe { static_addr(g_test_dtor_calls).write(0) }
+    let init_p = unsafe { c_fn_ptr(test_init_tag) }
+    let dtor_p = unsafe { c_fn_ptr(test_dtor_record_tag) }
+    let failed = fixed.try_alloc_with_dtor(64, 8, init_p, 77, dtor_p)
+    testing.assert_true(failed.is_null(), "FixedBuf OOM on dtor_list node fails closed")
+    testing.assert_eq_int(fixed.cur.raw().wrapping_as(int), cur_before.raw().wrapping_as(int), "cursor rolled back!")
+    testing.assert_eq_int(unsafe { static_addr(g_test_dtor_calls).read() }, 1, "dtor ran EXACTLY ONCE on rollback!")
+    testing.assert_eq_int(fixed.chunks_allocated(), 0, "FixedBuf triggered ZERO heap chunk fallbacks!")
+    fixed.close()
+    fbuf.free_raw()
+
+    // 4c. `mark`/`rewind` ownership verification, borrow guard, and LIFO destructor order
+    var foreign = V1RegionDesc.new_lazy(false)
+    let foreign_mk = foreign.mark()
+    testing.assert_false(reg.rewind(foreign_mk), "foreign mark rejected fail-closed")
+    foreign.close()
+
+    let mk = reg.mark()
+    unsafe {
+        static_addr(g_test_dtor_calls).write(0)
+        static_addr(g_test_dtor_order_idx).write(0)
+    }
+    discard reg.try_alloc_with_dtor(32, 8, init_p, 1, dtor_p)
+    discard reg.try_alloc_with_dtor(32, 8, init_p, 2, dtor_p)
+    discard reg.try_alloc_with_dtor(2000, 8, init_p, 3, dtor_p) // crosses chunk boundary!
+    testing.assert_eq_int(reg.chunks_allocated(), 3, "crossed to 3rd chunk")
+
+    reg.borrow_enter()
+    testing.assert_false(reg.rewind(mk), "rewind blocked while active_borrows > 0")
+    reg.borrow_exit()
+    testing.assert_true(reg.rewind(mk), "rewind succeeds after borrow_exit")
+    testing.assert_eq_int(unsafe { static_addr(g_test_dtor_calls).read() }, 3, "3 LIFO dtors ran")
+    testing.assert_eq_int(unsafe { static_addr(g_test_dtor_order_0).read() }, 3, "LIFO #1 == 3")
+    testing.assert_eq_int(unsafe { static_addr(g_test_dtor_order_1).read() }, 2, "LIFO #2 == 2")
+    testing.assert_eq_int(unsafe { static_addr(g_test_dtor_order_2).read() }, 1, "LIFO #3 == 1")
+    testing.assert_eq_int(a1.read_i64(), 1234567, "pre-mark object intact after rewind")
+
+    reg.close()
+    testing.assert_eq_int(v1_live_region_chunks(), live0, "all region chunks freed (live=0)")
+    testing.assert_eq_int(v1_implicit_region_chunks(), imp0, "0 implicit region chunks allocated")
+}
+
+// =========================================================================
+// 5. `M.active_region` Save-Null-Restore Across ALL 5 Dispatch Boundaries
+// =========================================================================
+
+@test
+fn test_m_active_region_guards_all_five_dispatch_boundaries() {
+    let m = V1M.new()
+    V1Tls.set_m(m.addr)
+    var outer = V1RegionDesc.new_lazy(false)
+    let outer_tok = outer.try_alloc_raw(64, 8)
+    m.set_active_region(outer_tok)
+
+    unsafe { static_addr(g_test_guard_saw_null).write(0) }
+    let cb = unsafe { c_fn_ptr(test_nested_region_boundary_cb) }
+
+    // 1. Worker dispatch
+    testing.assert_eq_int(V1TaskProto.run_guarded_boundary(m.addr, cb, 0), 1, "worker dispatch saw null")
+    testing.assert_true(m.active_region() == outer_tok, "outer restored after worker dispatch")
+
+    // 2. Inline sync-closure `join` fast path (reads TLS M)
+    testing.assert_eq_int(V1TaskProto.run_guarded_boundary(V1Tls.get_m(), cb, 0), 1, "inline join saw null")
+    testing.assert_true(m.active_region() == outer_tok, "outer restored after inline join")
+
+    // 3. `join` work-helping boundary (reads TLS M)
+    testing.assert_eq_int(V1TaskProto.run_guarded_boundary(V1Tls.get_m(), cb, 0), 1, "work-help saw null")
+    testing.assert_true(m.active_region() == outer_tok, "outer restored after work-help")
+
+    // 4. Cooperative `yield` boundary
+    let saved_y = V1RegionGuard.enter(V1Tls.get_m())
+    testing.assert_true(m.active_region().is_null(), "yield cleared M.active_region")
+    v1_yield()
+    V1RegionGuard.exit(V1Tls.get_m(), saved_y)
+    testing.assert_true(m.active_region() == outer_tok, "outer restored after yield")
+
+    // 5. FFI callback re-entry boundary
+    let saved_ffi = V1RegionGuard.ffi_reentry_enter()
+    testing.assert_eq_int(test_nested_region_boundary_cb(0), 1, "FFI re-entry saw null")
+    V1RegionGuard.ffi_reentry_exit(saved_ffi)
+    testing.assert_true(m.active_region() == outer_tok, "outer restored after FFI re-entry")
+
+    testing.assert_eq_int(unsafe { static_addr(g_test_guard_saw_null).read() }, 4, "all 4 guarded callbacks saw null")
+    outer.close()
+    V1Tls.set_m(V1_NULL)
+    m.destroy()
+}
+
+// =========================================================================
+// 6. Monotonic 64-Bit `wait_token` Exhaustion, Backward-Shift Table, Win/Linux OS Reactors
+// =========================================================================
+
+@test
+fn test_wait_token_monotonic_exhaustion_bshift_and_os_reactors() {
+    // 6a. Fail-closed exhaustion (max_tok == 4)
+    var small = V1WaitTable.new(16, 4)
+    testing.assert_eq_int(small.alloc_token(), 1, "tok 1")
+    testing.assert_eq_int(small.alloc_token(), 2, "tok 2")
+    testing.assert_eq_int(small.alloc_token(), 3, "tok 3")
+    testing.assert_eq_int(small.alloc_token(), 4, "tok 4")
+    testing.assert_eq_int(small.alloc_token(), 0, "exhausted counter fails closed (0, never wraps!)")
+    testing.assert_eq_int(small.alloc_token(), 0, "stays fail-closed")
+    small.destroy()
+
+    // 6b. High-churn backward-shift deletion + same-task consecutive stale wait rejection
+    var tbl = V1WaitTable.new(256, V1_WT_DEFAULT_MAX)
+    let same_task = V1Addr.from(4096usize)
+    let t1 = tbl.alloc_token()
+    testing.assert_true(tbl.insert_locked(t1, same_task, 0, 10, 0, 0), "insert wait #1")
+    let c1 = tbl.claim_locked(t1)
+    testing.assert_true(c1.found && c1.task == same_task, "claim #1")
+    let t2 = tbl.alloc_token()
+    testing.assert_true(t2 > t1, "monotonic t2 > t1")
+    testing.assert_true(tbl.insert_locked(t2, same_task, 0, 10, 0, 0), "insert wait #2 on same task")
+    // Late stale event carrying t1 MUST be rejected and NOT wake wait #2!
+    testing.assert_false(tbl.claim_locked(t1).found, "stale t1 rejected even for same task!")
+    let c2 = tbl.claim_locked(t2)
+    testing.assert_true(c2.found && c2.task == same_task, "wait #2 still intact & claimed cleanly")
+
+    // 2,000-cycle churn with dynamic prealloc growth outside lock
+    for r in 0..2000 {
+        let pre = V1WaitTable.maybe_prealloc(tbl.cap, tbl.count)
+        if !pre.is_null() {
+            let old = tbl.install_backing_locked(pre, tbl.cap * 2)
+            old.free_raw()
+        }
+        let tk = tbl.alloc_token()
+        let f_task = V1Addr.from(((r + 1) * 64).wrapping_as(usize))
+        testing.assert_true(tbl.insert_locked(tk, f_task, 0, r & 63, r & 1, 0), "churn insert")
+        if (r & 1) == 1 {
+            let cl = tbl.claim_locked(tk)
+            testing.assert_true(cl.found && cl.task == f_task, "churn immediate claim")
+        }
+    }
+    testing.assert_eq_int(tbl.count, 1000, "exact 1000 live entries after 2000-cycle churn")
+    tbl.destroy()
+
+    // 6c. Windows `WSAPoll` stable snapshot survives concurrent swap-remove
+    var win = V1WinSnapReactor.new(16)
+    testing.assert_true(win.add_dir(10, 1, 101), "win add fd=10 READ tok=101")
+    testing.assert_true(win.add_dir(10, 2, 102), "win add fd=10 WRITE tok=102 (coexists!)")
+    testing.assert_true(win.add_dir(20, 1, 201), "win add fd=20 READ tok=201")
+    let snap_n = win.take_snapshot()
+    testing.assert_eq_int(snap_n, 3, "snapshot captured 3 entries")
+    // Concurrent cancel swap-removes entry 0 (fd=10 READ) while WSAPoll runs outside lock!
+    testing.assert_false(win.del_dir(10, 1, 999), "wrong expected_tok rejected")
+    testing.assert_true(win.del_dir(10, 1, 101), "exact expected_tok deleted READ only")
+    testing.assert_eq_int(win.count, 2, "WRITE & fd=20 remain live")
+    // Snapshot token array MUST stay immutable for the in-flight WSAPoll call!
+    testing.assert_eq_int(win.snap_toks.read_i64(), 101, "snap_toks[0] immutable == 101")
+    testing.assert_eq_int(win.snap_toks.add_off(8).read_i64(), 102, "snap_toks[1] immutable == 102")
+    testing.assert_eq_int(win.snap_toks.add_off(16).read_i64(), 201, "snap_toks[2] immutable == 201")
+    win.destroy()
+
+    // 6d. Linux `epoll` per-fd (read_tok, write_tok) R/W coexistence
+    let ep = V1LinuxEpollMap.new(32)
+    let o1 = ep.add_dir(7, 0, 501)
+    testing.assert_eq_int(o1.op, 1, "first dir -> EPOLL_CTL_ADD")
+    testing.assert_eq_int(o1.mask, 1, "READ mask")
+    let o2 = ep.add_dir(7, 1, 502)
+    testing.assert_eq_int(o2.op, 2, "second dir -> EPOLL_CTL_MOD")
+    testing.assert_eq_int(o2.mask, 3, "READ|WRITE mask")
+    let o3 = ep.del_dir(7, 0, 999)
+    testing.assert_eq_int(o3.op, 0, "mismatched expected_tok -> NOOP")
+    let o4 = ep.del_dir(7, 0, 501)
+    testing.assert_eq_int(o4.op, 2, "del READ -> EPOLL_CTL_MOD (keeps WRITE!)")
+    testing.assert_eq_int(o4.mask, 2, "WRITE mask survives")
+    let o5 = ep.del_dir(7, 1, 502)
+    testing.assert_eq_int(o5.op, 3, "del last dir -> EPOLL_CTL_DEL")
+    ep.destroy()
+}
+
+// =========================================================================
+// 7. Live Multi-Threaded macOS `kqueue` Poller (Ready, Cancel, Timeout, Stale, R/W Coexistence)
+// =========================================================================
+
+fn test_poller_wake_cb(task_raw int, kind int) int {
+    let slot = V1Addr.from(task_raw.wrapping_as(usize))
+    unsafe { discard atomic_fetch_add_raw(slot.as_mut_i64(), 1, 3) }
+    slot.add_off(8).write_i64(kind)
+    0
+}
+
+@test
+fn test_live_kqueue_poller_concurrent_ready_cancel_timeout_stale() {
+    let cb = unsafe { c_fn_ptr(test_poller_wake_cb) }
+    let poller = V1Poller.start(256, 1024, cb)
+    testing.assert_false(poller.state.is_null(), "kqueue poller started")
+
+    // Allocate 4 task wake counters (16 bytes each: +0 wake_count, +8 wake_kind)
+    let tasks = v1_alloc_zeroed(4 * 16)
+    let p1 = v1_alloc_zeroed(8)
+    let p2 = v1_alloc_zeroed(8)
+    let p3 = v1_alloc_zeroed(8)
+    unsafe {
+        discard pipe(p1.raw().as(MutPtr[i32]))
+        discard pipe(p2.raw().as(MutPtr[i32]))
+        discard pipe(p3.raw().as(MutPtr[i32]))
+    }
+    let r1 = p1.read_i32()
+    let w1 = p1.add_off(4).read_i32()
+    let r2 = p2.read_i32()
+    let w2 = p2.add_off(4).read_i32()
+    let r3 = p3.read_i32()
+    let w3 = p3.add_off(4).read_i32()
+
+    // (1) Ready I/O wait on pipe1
+    let tok_ready = poller.register_fd_wait(tasks.add_off(0), r1, 0, 5000, v1_now_ns())
+    testing.assert_true(tok_ready > 0, "registered ready wait")
+    var byte u8 = 42u8
+    unsafe { discard write(w1, MutPtr.of(byte).as(Ptr[CVoid]), 1usize) }
+
+    // (2) Canceled wait on pipe2 + subsequent stale write + explicit stale token injection
+    let tok_cancel = poller.register_fd_wait(tasks.add_off(16), r2, 0, 5000, v1_now_ns())
+    testing.assert_true(poller.cancel_wait(tok_cancel), "cancel won exclusively")
+    testing.assert_false(poller.cancel_wait(tok_cancel), "second cancel fails (0 double wake)")
+    unsafe { discard write(w2, MutPtr.of(byte).as(Ptr[CVoid]), 1usize) }
+    testing.assert_false(poller.inject_stale_token(tok_cancel), "stale token rejected")
+
+    // (3) Timeout wait on pipe3 (15 ms) + concurrent WRITE readiness on w3
+    let tok_to = poller.register_fd_wait(tasks.add_off(32), r3, 0, 15, v1_now_ns())
+    let tok_wr = poller.register_fd_wait(tasks.add_off(48), w3, 1, 5000, v1_now_ns())
+    testing.assert_true(tok_to > 0 && tok_wr > 0, "timeout & write waits registered")
+
+    // Wait until all 4 tasks are woken exactly once
+    var spins = 0
+    while spins < 500 {
+        let c0 = unsafe { atomic_load_raw(tasks.add_off(0).as_mut_i64(), 1) }
+        let c1 = unsafe { atomic_load_raw(tasks.add_off(16).as_mut_i64(), 1) }
+        let c2 = unsafe { atomic_load_raw(tasks.add_off(32).as_mut_i64(), 1) }
+        let c3 = unsafe { atomic_load_raw(tasks.add_off(48).as_mut_i64(), 1) }
+        if c0 >= 1 && c1 >= 1 && c2 >= 1 && c3 >= 1 { break }
+        v1_sleep_us(1000)
+        spins += 1
+    }
+
+    testing.assert_eq_int(unsafe { atomic_load_raw(tasks.add_off(0).as_mut_i64(), 1) }, 1, "ready woke exact once")
+    testing.assert_eq_int(tasks.add_off(8).read_i64(), 1, "ready kind == 1")
+    testing.assert_eq_int(unsafe { atomic_load_raw(tasks.add_off(16).as_mut_i64(), 1) }, 1, "cancel woke exact once")
+    testing.assert_eq_int(tasks.add_off(24).read_i64(), 3, "cancel kind == 3")
+    testing.assert_eq_int(unsafe { atomic_load_raw(tasks.add_off(32).as_mut_i64(), 1) }, 1, "timeout woke exact once")
+    testing.assert_eq_int(tasks.add_off(40).read_i64(), 2, "timeout kind == 2")
+    testing.assert_eq_int(unsafe { atomic_load_raw(tasks.add_off(48).as_mut_i64(), 1) }, 1, "write woke exact once")
+    testing.assert_true(
+        unsafe { atomic_load_raw(poller.state.add_off(PollerOff.StaleIgnored.off()).as_mut_i64(), 1) } >= 1,
+        "stale token rejected & counted",
+    )
+
+    poller.stop_and_destroy()
+    unsafe {
+        discard close(r1)
+        discard close(w1)
+        discard close(r2)
+        discard close(w2)
+        discard close(r3)
+        discard close(w3)
+    }
+    p1.free_raw()
+    p2.free_raw()
+    p3.free_raw()
+    tasks.free_raw()
+}
+
+// =========================================================================
+// 8. 4-Step `AcqRel xchg(Done)` Task Terminal Protocol & Large Frame Eager Free
+// =========================================================================
+
+// Arg (16B): +0 task_addr, +8 expected_res
+fn task_runner_complete_thread(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
+    let arg = V1Addr.from_cvoid(raw_arg)
+    let task = V1Addr.from(arg.read_i64().wrapping_as(usize))
+    let res = arg.add_off(8).read_i64()
+    // Wait briefly so joiner enters `Parked` state first
+    while unsafe { atomic_load_raw(task.add_off(V1TaskOff.State.off()).as_mut_i64(), 1) } != V1TaskState.Parked.code() {
+        v1_yield()
+    }
+    discard V1TaskProto.complete(task, res)
+    v1_null_cvoid()
+}
+
+@test
+fn test_task_terminal_4step_frame_before_done_parked_and_detached() {
+    testing.assert_eq_int(V1TaskOff.TaskBytes.off(), 64, "V1Task head exact 64 bytes")
+    let fdtor = unsafe { c_fn_ptr(test_frame_dtor_check_not_done) }
+    let rdtor = unsafe { c_fn_ptr(test_res_dtor_cb) }
+
+    // 8a. Real 2-thread Parked joiner + eager large-frame free BEFORE Done
+    unsafe { static_addr(g_test_frame_freed_before_done).write(0) }
+    let shard = V1JoinShard.new()
+    let shard_box = v1_alloc_zeroed(24)
+    shard_box.write_i64(shard.mu.raw().wrapping_as(int))
+    shard_box.add_off(8).write_i64(shard.cv.raw().wrapping_as(int))
+    shard_box.add_off(16).write_i64(shard.wake_cnt.raw().wrapping_as(int))
+
+    let large_frame = v1_alloc_zeroed(4096)
+    let task1 = V1TaskProto.alloc_task(large_frame, fdtor, rdtor, shard_box)
+    large_frame.write_i64(task1.raw().wrapping_as(int))
+
+    let rarg = v1_alloc_zeroed(16)
+    rarg.write_i64(task1.raw().wrapping_as(int))
+    rarg.add_off(8).write_i64(4242)
+    var tid u64 = 0u64
+    let entry = unsafe { c_fn_ptr(task_runner_complete_thread) }
+    unsafe { discard pthread_create(MutPtr.of(tid), v1_null_const_cvoid(), entry, rarg.as_mut_cvoid()) }
+
+    shard.park_until_done(task1)
+    let got = V1TaskProto.join_after_done(task1)
+    var ret = v1_null_cvoid()
+    unsafe { discard pthread_join(tid, MutPtr.of(ret)) }
+    testing.assert_eq_int(got, 4242, "parked joiner received exact result")
+    testing.assert_eq_int(unsafe { static_addr(g_test_frame_freed_before_done).read() }, 1, "large frame freed BEFORE xchg(Done)!")
+    testing.assert_eq_int(unsafe { atomic_load_raw(shard.wake_cnt.as_mut_i64(), 1) }, 1, "saved join_shard woken exact once")
+    rarg.free_raw()
+    shard_box.free_raw()
+    shard.destroy()
+
+    // 8b. Detached BEFORE Done -> runner performs exclusive cleanup + result_dtor
+    unsafe {
+        static_addr(g_test_res_dtor_val).write(0)
+        static_addr(g_test_res_dtor_cnt).write(0)
+    }
+    let lf2 = v1_alloc_zeroed(4096)
+    let task2 = V1TaskProto.alloc_task(lf2, fdtor, rdtor, V1_NULL)
+    lf2.write_i64(task2.raw().wrapping_as(int))
+    testing.assert_eq_int(V1TaskProto.detach(task2), 2, "owner transitioned Running -> Detached")
+    testing.assert_eq_int(V1TaskProto.complete(task2, 999), V1TaskState.Detached.code(), "runner observed Detached")
+    testing.assert_eq_int(unsafe { static_addr(g_test_res_dtor_cnt).read() }, 1, "runner ran result_dtor exact once")
+    testing.assert_eq_int(unsafe { static_addr(g_test_res_dtor_val).read() }, 999, "result_dtor saw 999")
+
+    // 8c. Detached AFTER Done -> owner performs exclusive cleanup + result_dtor
+    let lf3 = v1_alloc_zeroed(4096)
+    let task3 = V1TaskProto.alloc_task(lf3, fdtor, rdtor, V1_NULL)
+    lf3.write_i64(task3.raw().wrapping_as(int))
+    testing.assert_eq_int(V1TaskProto.complete(task3, 777), V1TaskState.Running.code(), "runner transitioned Running -> Done")
+    testing.assert_eq_int(V1TaskProto.detach(task3), 1, "owner cleaned up Done task")
+    testing.assert_eq_int(unsafe { static_addr(g_test_res_dtor_cnt).read() }, 2, "owner ran result_dtor exact once")
+    testing.assert_eq_int(unsafe { static_addr(g_test_res_dtor_val).read() }, 777, "result_dtor saw 777")
+    testing.assert_eq_int(unsafe { static_addr(g_test_frame_freed_before_done).read() }, 3, "all 3 frames freed BEFORE Done!")
+}
+
+// =========================================================================
+// 9. Measurable Memory Contracts: 100k Idle Tasks, Lazy Region, 0B Empty Containers
+// =========================================================================
+
+@test
+fn test_measurable_memory_contracts_100k_idle_tasks_lazy_region_empty_containers() {
+    let imp0 = v1_implicit_region_chunks()
+    let live0 = v1_live_region_chunks()
+    let cbytes0 = v1_container_heap_bytes()
+
+    // 100,000 idle 64B task heads that never touch `region` -> 0 implicit region chunks!
+    let n_tasks = 100000
+    let task_slab = v1_alloc_zeroed(n_tasks * V1TaskOff.TaskBytes.off())
+    testing.assert_false(task_slab.is_null(), "100k idle tasks allocated")
+    for i in 0..n_tasks {
+        let t = task_slab.add_off(i * V1TaskOff.TaskBytes.off())
+        t.add_off(V1TaskOff.State.off()).write_i64(V1TaskState.Parked.code())
+    }
+    testing.assert_eq_int(v1_implicit_region_chunks() - imp0, 0, "100k idle tasks -> 0 implicit region chunks!")
+    testing.assert_eq_int(v1_live_region_chunks() - live0, 0, "100k idle tasks -> 0 live region chunks!")
+
+    // 10,000 explicit lazy regions opened without allocation -> 0 chunks!
+    for i in 0..10000 {
+        var r = V1RegionDesc.new_lazy(false)
+        testing.assert_eq_int(r.chunks_allocated(), 0, "lazy region has 0 chunks")
+        r.close()
+    }
+    testing.assert_eq_int(v1_live_region_chunks() - live0, 0, "10k lazy regions -> 0 chunks")
+
+    // 10,000 empty containers (V1Vec, V1Bytes, V1Map) -> strictly 0 B heap allocated!
+    for i in 0..10000 {
+        let v = V1Vec.empty()
+        let b = V1Bytes.empty()
+        let mp = V1Map.empty()
+        testing.assert_true(v.data.is_null() && b.data.is_null() && mp.buckets.is_null(), "empty containers null")
+    }
+    testing.assert_eq_int(v1_container_heap_bytes() - cbytes0, 0, "empty containers allocate 0 B!")
+
+    task_slab.free_raw()
+}

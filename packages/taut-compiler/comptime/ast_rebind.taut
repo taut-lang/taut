@@ -337,7 +337,11 @@ impl AstRebinder {
             }
             ExBlock | ExUnsafe | ExWrapping => {
                 AstRebinder.collect_free_vars_expr(arena, e.lhs, bound, out, ct_step_inc(depth))
-                AstRebinder.collect_free_vars_stmts(arena, e.stmts, bound, out, ct_step_inc(depth))
+                var inner_b = bound
+                if e.is_region_block() && !e.raw_body.is_empty() {
+                    inner_b.push(e.raw_body)
+                }
+                AstRebinder.collect_free_vars_stmts(arena, e.stmts, inner_b, out, ct_step_inc(depth))
             }
             ExBinary | ExUnary | ExImplies | ExRange | ExCoalesce | ExCast | ExCall | ExMethodCall | ExField
                 | ExTupleIdx | ExIndex | ExSlice | ExTry | ExAwait | ExMacroCall | ExTuple | ExList | ExArrayRepeat
@@ -839,6 +843,28 @@ impl AstRebinder {
             }
             ExBlock | ExUnsafe | ExWrapping => {
                 let nlhs = self.rebind_expr_m(arena, e.lhs, froms, tos, ct_step_inc(depth))?
+                if e.is_region_block() && !e.raw_body.is_empty() {
+                    let saved_r = self.renames.len()
+                    let repl_fvs = AstRebinder.compute_active_repl_fvs(arena, tos)
+                    let rn = e.raw_body
+                    let new_rn = if list_contains_name(repl_fvs, rn) {
+                        self.alloc_fresh_binder(rn)
+                    } else {
+                        self.renames.push(NameRename { from_name = rn, to_name = rn })
+                        rn
+                    }
+                    let filt = AstRebinder.filter_shadowed_map(froms, tos, [rn])
+                    let st_res = self.rebind_stmts_m(arena, e.stmts, filt.0, filt.1, ct_step_inc(depth))
+                    self.restore_renames(saved_r)
+                    discard st_res?
+                    if idx < arena.exprs.len() {
+                        var ne = arena.exprs[idx]
+                        ne.lhs = nlhs
+                        ne.raw_body = new_rn
+                        arena.exprs[idx] = ne
+                    }
+                    return Ok(eid)
+                }
                 discard self.rebind_stmts_m(arena, e.stmts, froms, tos, ct_step_inc(depth))?
                 if idx < len(arena.exprs) {
                     var ne = arena.exprs[idx]

@@ -212,6 +212,7 @@ pure fn refine_env_method_or_binary_pre(
     if cn.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
         refine_env_from_option_cond(arena, eff_eid, polarity, env)
         refine_env_float_cond(arena, eff_eid, polarity, eff_snames, eff_sexprs, env)
+        refine_env_from_is_empty_cond(arena, cn, polarity, eff_snames, eff_sexprs, env)
         return false
     }
     if cn.kind.tag() != syntax.ExprKind.ExBinary.tag() {

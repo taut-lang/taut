@@ -5,37 +5,6 @@
 import std.text
 import taut_compiler.syntax
 
-/// Checks if an AST expression references an identifier `target`.
-pure fn expr_mentions_ident(arena syntax.AstArena, eid syntax.ExprId, target Text, depth int) bool {
-    if depth > VERIFY_MAX_DEPTH {
-        return false
-    }
-    let en = match arena_get_expr(arena, eid) {
-        Some(n) => n
-        None => { return false }
-    }
-    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == target {
-        return true
-    }
-    if en.lhs.is_some() && expr_mentions_ident(arena, en.lhs, target, v_inc(depth)) {
-        return true
-    }
-    if en.rhs.is_some() && expr_mentions_ident(arena, en.rhs, target, v_inc(depth)) {
-        return true
-    }
-    if en.cond.is_some() && expr_mentions_ident(arena, en.cond, target, v_inc(depth)) {
-        return true
-    }
-    var i = 0
-    while i < en.args.len() {
-        if expr_mentions_ident(arena, en.args[i], target, v_inc(depth)) {
-            return true
-        }
-        i = v_inc(i)
-    }
-    false
-}
-
 /// Extracts simple linear bounds from a predicate expression (`x >= c`, `x <= c`, `a && b`, etc.)
 /// into an `L0Env`, supporting both `true` and negated (`false`) branch polarities.
 pure fn refine_env_from_cond(
@@ -62,6 +31,10 @@ pure fn refine_env_from_cond(
     }
     if cn.kind.tag() == syntax.ExprKind.ExUnary.tag() && cn.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
         refine_env_from_cond(arena, cn.lhs, !polarity, env, v_inc(depth))
+        return
+    }
+    if cn.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+        refine_env_from_is_empty_cond(arena, cn, polarity, [], [], env)
         return
     }
     if cn.kind.tag() != syntax.ExprKind.ExBinary.tag() {

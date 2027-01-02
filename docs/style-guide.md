@@ -510,3 +510,11 @@ When executing an ecosystem-wide cleanup pass across multiple repositories in pa
    - **Pass 1 (Structural)**: Introduce typed views/accessors (`R05`), replace parallel lists/giant tuples/sentinels (`R06`), deduplicate 3+ copy-pasted loops (`R07`), remove trivial `*_inner` wrappers (`R08`), and clean up milestone filenames / God Records (`R10`).
    - **Pass 2 (Syntactic & Layout)**: Convert bounded/indexed loops to `for` & strip cargo-cult `wrapping { i + 1 }` (`R01`), simplify `match` fallbacks to `??`/`?` (`R02`), expand inline control-flow `if` (`R03`), eliminate `;` statement packing (`R04`), modernize byte literals/`.is_empty()`/`f"..."` (`R09`), normalize lowercase primitives (`R11`), and flatten deep pyramids & obsolete `@allow`s (`R12`).
 4. **Mandatory exit gate**: Every refactored repository MUST pass `taut fmt --check`, `lint_style --strict --deny-warnings`, full `taut check` (zero proof-coverage regression), `verify-proofs`, and full `taut test` before PR submission.
+
+### 10.4 Proven L0 Verifier & 100% Proof-Coverage (`E0791`) Guardrails (Live `taut-lean` Pilot)
+
+Verified across all 312 files of `taut-lean` (`5,757` automated `R01`–`R09` fixes with `0 E0410`, `0 E0411`, `0 E0791`):
+1. **`R01` (`while` -> `for`) on `v0.9.x`**: Restrict automated rewrites to literal bounds (`0..64`) or `.len()` bounds (`0..xs.len()`) without lockstep-push / multi-container `eq_len` dependencies so `AutoCountedLoop` proof coverage is preserved.
+2. **`R02` (`match` -> `??`) on `v0.9.x`**: Do not rewrite diverging `?? return`/`break`/`continue` inside uncontracted `pub pure fn` on `v0.9.x` (native `ExCoalesce` delegation lands in `1.0`).
+3. **`R09` (`.len() == 0` -> `.is_empty()`) on `v0.9.x`**: Preserve `.len()` inside functions with `ensures` `.len()` clauses, same-expression `[0]` short-circuits (`xs.len() > 0 && xs[0] == ...`), and `if xs.len() == 0 { xs.push(...) }` blocks (native `.is_empty()` L0 refinement lands in `1.0`).
+4. **`R08` (`*_inner` removal)**: Keep `*_inner` wrappers when removing them drops an uncontracted `pub pure fn` below 100% proof coverage (`cov_pub_transparent_ext`), unless an explicit `ensures` contract is added.

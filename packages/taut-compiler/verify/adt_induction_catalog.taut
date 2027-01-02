@@ -1,0 +1,887 @@
+// packages/taut-compiler/verify/adt_induction_catalog.taut
+// Stage-3 Pure-Taut ADT Purity Check, Strict Subterm Decrease Guard (with Anti-Shadowing),
+// and Total-Termination Pure Function Catalog (`AdtFnCatalog` with Kahn Cycle Pruning).
+// Zero `taut_kernel` / `BigInt` imports -> 100% self-hostable in `compiler_selfhost_main.taut`.
+// Zero closed-enum `_ =>` wildcards (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 4. Purity Check & Strict Subterm Decrease Guard (0 Closed-Enum Wildcards)
+// ============================================================================
+
+/// Fail-closed check: returns `true` iff `stmts` contains ONLY pure, side-effect-free,
+/// non-wrapping, non-trapping, loop-free constructs.
+pure fn adt_stmts_are_pure(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    allow_assert_discard bool,
+    depth int
+) bool {
+    if depth > ADT_MAX_DEPTH {
+        return false
+    }
+    var i = 0
+    while i < stmts.len() {
+        let st = match arena_get_stmt(arena, stmts[i]) {
+            Some(s) => s
+            None => { return false }
+        }
+        match st.kind {
+            syntax.StmtKind.StLet => {
+                if !st.expr.is_some() || !adt_expr_is_pure(arena, st.expr, allow_assert_discard, v_inc(depth)) {
+                    return false
+                }
+            }
+            syntax.StmtKind.StExpr => {
+                if !st.expr.is_some() || !adt_expr_is_pure(arena, st.expr, allow_assert_discard, v_inc(depth)) {
+                    return false
+                }
+            }
+            syntax.StmtKind.StDiscard | syntax.StmtKind.StAssert => {
+                if !allow_assert_discard || !st.expr.is_some()
+                    || !adt_expr_is_pure(arena, st.expr, allow_assert_discard, v_inc(depth)) {
+                    return false
+                }
+            }
+            syntax.StmtKind.StVar | syntax.StmtKind.StAssign | syntax.StmtKind.StReturn | syntax.StmtKind.StWhile
+                | syntax.StmtKind.StFor | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
+                | syntax.StmtKind.StDefer | syntax.StmtKind.StGhost | syntax.StmtKind.StProof
+                | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => {
+                return false
+            }
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+pure fn adt_expr_is_pure(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    allow_assert_discard bool,
+    depth int
+) bool {
+    if depth > ADT_MAX_DEPTH || !eid.is_some() {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(e) => e
+        None => { return false }
+    }
+    match en.kind {
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExBool | syntax.ExprKind.ExIdent => true
+        syntax.ExprKind.ExField => adt_expr_is_pure(arena, en.lhs, allow_assert_discard, v_inc(depth))
+        syntax.ExprKind.ExUnary => {
+            en.un_op.match(syntax.UnOpKind.UnNeg | syntax.UnOpKind.UnNot)
+                && adt_expr_is_pure(arena, en.lhs, allow_assert_discard, v_inc(depth))
+        }
+        syntax.ExprKind.ExBinary => {
+            let op_ok = match en.bin_op {
+                syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul
+                    | syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe
+                    | syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe
+                    | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe
+                    | syntax.BinOpKind.BinAnd | syntax.BinOpKind.BinOr => true
+                syntax.BinOpKind.BinNone | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+                    | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+                    | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+                    | syntax.BinOpKind.BinMatMul => false
+            }
+            op_ok && adt_expr_is_pure(arena, en.lhs, allow_assert_discard, v_inc(depth))
+                && adt_expr_is_pure(arena, en.rhs, allow_assert_discard, v_inc(depth))
+        }
+        syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall => {
+            if !adt_expr_is_pure(arena, en.lhs, allow_assert_discard, v_inc(depth)) {
+                return false
+            }
+            var ai = 0
+            while ai < en.args.len() {
+                if !adt_expr_is_pure(arena, en.args[ai], allow_assert_discard, v_inc(depth)) {
+                    return false
+                }
+                ai = v_inc(ai)
+            }
+            true
+        }
+        syntax.ExprKind.ExIf => {
+            if !adt_expr_is_pure(arena, en.cond, allow_assert_discard, v_inc(depth)) {
+                return false
+            }
+            if !adt_stmts_are_pure(arena, en.stmts, allow_assert_discard, v_inc(depth)) {
+                return false
+            }
+            if en.rhs.is_some() && !adt_expr_is_pure(arena, en.rhs, allow_assert_discard, v_inc(depth)) {
+                return false
+            }
+            true
+        }
+        syntax.ExprKind.ExMatch => {
+            if !adt_expr_is_pure(arena, en.lhs, allow_assert_discard, v_inc(depth)) {
+                return false
+            }
+            var mi = 0
+            while mi < en.arms.len() {
+                if en.arms[mi].guard.is_some() {
+                    return false
+                }
+                if !adt_expr_is_pure(arena, en.arms[mi].body, allow_assert_discard, v_inc(depth)) {
+                    return false
+                }
+                mi = v_inc(mi)
+            }
+            true
+        }
+        syntax.ExprKind.ExBlock => adt_stmts_are_pure(arena, en.stmts, allow_assert_discard, v_inc(depth))
+        syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+            | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+            | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx
+            | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+            | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExTuple
+            | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+            | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+            | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+            | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
+    }
+}
+
+pure fn adt_remove_name(xs List[Text], nm Text) List[Text] {
+    var out List[Text] = []
+    var i = 0
+    while i < xs.len() {
+        if xs[i] != nm {
+            out.push(xs[i])
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+/// Checks if a call expression `en` targets `self_qname` (`owner_ty` + `short_name`),
+/// and if so returns the AST `ExprId` passed at inductive parameter slot `rec_param_idx`.
+pure fn adt_extract_self_call_rec_arg(
+    arena syntax.AstArena,
+    en syntax.ExprNode,
+    self_short Text,
+    owner_ty Text,
+    has_self bool,
+    rec_param_idx int
+) Option[syntax.ExprId] {
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+        if owner_ty.is_empty() {
+            match arena_get_expr(arena, en.lhs) {
+                Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() && cn.text == self_short {
+                    if rec_param_idx >= 0 && rec_param_idx < en.args.len() {
+                        return Some(en.args[rec_param_idx])
+                    }
+                    return Some(syntax.ExprId.none())
+                }
+                None => {}
+            }
+        } else {
+            match arena_get_expr(arena, en.lhs) {
+                Some(fn_n) => if fn_n.kind.tag() == syntax.ExprKind.ExField.tag() && fn_n.text == self_short {
+                    match arena_get_expr(arena, fn_n.lhs) {
+                        Some(on) => if on.kind.tag() == syntax.ExprKind.ExIdent.tag() && on.text == owner_ty {
+                            if rec_param_idx >= 0 && rec_param_idx < en.args.len() {
+                                return Some(en.args[rec_param_idx])
+                            }
+                            return Some(syntax.ExprId.none())
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+    } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && !owner_ty.is_empty() && en.text == self_short {
+        if has_self {
+            if rec_param_idx == 0 {
+                return Some(en.lhs)
+            }
+            let aidx = rec_param_idx - 1
+            if aidx >= 0 && aidx < en.args.len() {
+                return Some(en.args[aidx])
+            }
+            return Some(syntax.ExprId.none())
+        }
+        match arena_get_expr(arena, en.lhs) {
+            Some(on) => if on.kind.tag() == syntax.ExprKind.ExIdent.tag() && on.text == owner_ty {
+                if rec_param_idx >= 0 && rec_param_idx < en.args.len() {
+                    return Some(en.args[rec_param_idx])
+                }
+                return Some(syntax.ExprId.none())
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Fail-closed Strict Subterm Decrease Guard:
+/// Verifies EVERY recursive self-call anywhere in `stmts` passes a bare identifier currently
+/// in `strict_subterms` (accounting for anti-shadowing on `let` and nested `match` bindings).
+/// Also sets `saw_self_call = true` whenever any self-call occurs.
+pure fn adt_check_decrease_stmts(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    self_short Text,
+    owner_ty Text,
+    has_self bool,
+    ind_enum_name Text,
+    rec_param_idx int,
+    strict_subterms List[Text],
+    enums AdtEnumTable,
+    inout saw_self_call bool,
+    depth int
+) bool {
+    if depth > ADT_MAX_DEPTH {
+        return false
+    }
+    var cur_subs = strict_subterms
+    var i = 0
+    while i < stmts.len() {
+        let st = match arena_get_stmt(arena, stmts[i]) {
+            Some(s) => s
+            None => { return false }
+        }
+        match st.kind {
+            syntax.StmtKind.StLet => {
+                if !adt_check_decrease_expr(
+                    arena, st.expr, self_short, owner_ty, has_self, ind_enum_name,
+                    rec_param_idx, cur_subs, enums, saw_self_call, v_inc(depth)
+                ) {
+                    return false
+                }
+                if !st.name.is_empty() {
+                    cur_subs = adt_remove_name(cur_subs, st.name)
+                }
+            }
+            syntax.StmtKind.StExpr | syntax.StmtKind.StDiscard | syntax.StmtKind.StAssert => {
+                if !adt_check_decrease_expr(
+                    arena, st.expr, self_short, owner_ty, has_self, ind_enum_name,
+                    rec_param_idx, cur_subs, enums, saw_self_call, v_inc(depth)
+                ) {
+                    return false
+                }
+            }
+            syntax.StmtKind.StVar | syntax.StmtKind.StAssign | syntax.StmtKind.StReturn | syntax.StmtKind.StWhile
+                | syntax.StmtKind.StFor | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
+                | syntax.StmtKind.StDefer | syntax.StmtKind.StGhost | syntax.StmtKind.StProof
+                | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => {
+                return false
+            }
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+pure fn adt_check_decrease_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    self_short Text,
+    owner_ty Text,
+    has_self bool,
+    ind_enum_name Text,
+    rec_param_idx int,
+    strict_subterms List[Text],
+    enums AdtEnumTable,
+    inout saw_self_call bool,
+    depth int
+) bool {
+    if depth > ADT_MAX_DEPTH || !eid.is_some() {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(e) => e
+        None => { return false }
+    }
+    match en.kind {
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExBool | syntax.ExprKind.ExIdent => true
+        syntax.ExprKind.ExField | syntax.ExprKind.ExUnary => adt_check_decrease_expr(
+            arena, en.lhs, self_short, owner_ty, has_self, ind_enum_name,
+            rec_param_idx, strict_subterms, enums, saw_self_call, v_inc(depth)
+        )
+        syntax.ExprKind.ExBinary => {
+            adt_check_decrease_expr(
+                arena, en.lhs, self_short, owner_ty, has_self, ind_enum_name,
+                rec_param_idx, strict_subterms, enums, saw_self_call, v_inc(depth)
+            ) && adt_check_decrease_expr(
+                arena, en.rhs, self_short, owner_ty, has_self, ind_enum_name,
+                rec_param_idx, strict_subterms, enums, saw_self_call, v_inc(depth)
+            )
+        }
+        syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall => {
+            match adt_extract_self_call_rec_arg(arena, en, self_short, owner_ty, has_self, rec_param_idx) {
+                Some(rec_arg_eid) => {
+                    saw_self_call = true
+                    if !rec_arg_eid.is_some() || call_has_named_args(en.arg_names) {
+                        return false
+                    }
+                    let arg_ok = match arena_get_expr(arena, rec_arg_eid) {
+                        Some(an) => an.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && list_has_text(strict_subterms, an.text)
+                        None => false
+                    }
+                    if !arg_ok {
+                        return false
+                    }
+                }
+                None => {}
+            }
+            if !adt_check_decrease_expr(
+                arena, en.lhs, self_short, owner_ty, has_self, ind_enum_name,
+                rec_param_idx, strict_subterms, enums, saw_self_call, v_inc(depth)
+            ) {
+                return false
+            }
+            var ai = 0
+            while ai < en.args.len() {
+                if !adt_check_decrease_expr(
+                    arena, en.args[ai], self_short, owner_ty, has_self, ind_enum_name,
+                    rec_param_idx, strict_subterms, enums, saw_self_call, v_inc(depth)
+                ) {
+                    return false
+                }
+                ai = v_inc(ai)
+            }
+            true
+        }
+        syntax.ExprKind.ExIf => {
+            if !adt_check_decrease_expr(
+                arena, en.cond, self_short, owner_ty, has_self, ind_enum_name,
+                rec_param_idx, strict_subterms, enums, saw_self_call, v_inc(depth)
+            ) {
+                return false
+            }
+            if !adt_check_decrease_stmts(
+                arena, en.stmts, self_short, owner_ty, has_self, ind_enum_name,
+                rec_param_idx, strict_subterms, enums, saw_self_call, v_inc(depth)
+            ) {
+                return false
+            }
+            if en.rhs.is_some() && !adt_check_decrease_expr(
+                arena, en.rhs, self_short, owner_ty, has_self, ind_enum_name,
+                rec_param_idx, strict_subterms, enums, saw_self_call, v_inc(depth)
+            ) {
+                return false
+            }
+            true
+        }
+        syntax.ExprKind.ExBlock => adt_check_decrease_stmts(
+            arena, en.stmts, self_short, owner_ty, has_self, ind_enum_name,
+            rec_param_idx, strict_subterms, enums, saw_self_call, v_inc(depth)
+        )
+        syntax.ExprKind.ExMatch => {
+            if !adt_check_decrease_expr(
+                arena, en.lhs, self_short, owner_ty, has_self, ind_enum_name,
+                rec_param_idx, strict_subterms, enums, saw_self_call, v_inc(depth)
+            ) {
+                return false
+            }
+            let scrut_is_sub = match arena_get_expr(arena, en.lhs) {
+                Some(sn) => sn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                    && list_has_text(strict_subterms, sn.text)
+                None => false
+            }
+            var mi = 0
+            while mi < en.arms.len() {
+                let arm = en.arms[mi]
+                if arm.guard.is_some() {
+                    return false
+                }
+                var arm_subs = strict_subterms
+                let pat_names = collect_pat_bound_names(arena, arm.pat, 0)
+                var pni = 0
+                while pni < pat_names.len() {
+                    arm_subs = adt_remove_name(arm_subs, pat_names[pni])
+                    pni = v_inc(pni)
+                }
+                // Transitive subterm: matching on an existing strict subterm of `ind_enum_name`
+                // introduces its recursive payload variables as strict subterms as well.
+                if scrut_is_sub && !ind_enum_name.is_empty() {
+                    match enums.find_enum(ind_enum_name) {
+                        Some(es) => {
+                            var vi = 0
+                            while vi < es.variants.len() {
+                                let pm = adt_match_pat_for_variant(arena, arm.pat, es, es.variants[vi], enums)
+                                if pm.matched && !pm.is_catchall {
+                                    var bi = 0
+                                    while bi < pm.binds.len() {
+                                        if pm.binds[bi].is_rec_subterm
+                                            && !list_has_text(arm_subs, pm.binds[bi].var_name) {
+                                            arm_subs.push(pm.binds[bi].var_name)
+                                        }
+                                        bi = v_inc(bi)
+                                    }
+                                    break
+                                }
+                                vi = v_inc(vi)
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                if !adt_check_decrease_expr(
+                    arena, arm.body, self_short, owner_ty, has_self, ind_enum_name,
+                    rec_param_idx, arm_subs, enums, saw_self_call, v_inc(depth)
+                ) {
+                    return false
+                }
+                mi = v_inc(mi)
+            }
+            true
+        }
+        syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+            | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+            | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx
+            | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+            | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExTuple
+            | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+            | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+            | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+            | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
+    }
+}
+
+// ============================================================================
+// 5. Total-Termination Pure Function Catalog (`AdtFnCatalog`)
+// ============================================================================
+
+record AdtFnEntry {
+    qname               Text
+    owner_ty            Text
+    short_name          Text
+    has_self            bool
+    decl_idx            int
+    method_idx          int
+    param_names         List[Text]
+    param_tys           List[Text]
+    ret_ty              Text
+    is_pure             bool
+    is_opaque           bool
+    is_axiom            bool
+    has_sorry           bool
+    has_inout           bool
+    has_type_params     bool
+    is_verified_ensures bool
+    is_failed_ensures   bool
+    requires_eids       List[syntax.ExprId]
+    ensures_eids        List[syntax.ExprId]
+    can_unfold          bool
+    rec_param_idx       int
+}
+
+record AdtFnCatalog {
+    entries List[AdtFnEntry]
+}
+
+impl AdtFnEntry {
+    pure fn get_decl(self, arena syntax.AstArena) Option[syntax.DeclNode] {
+        if self.decl_idx < 0 || self.decl_idx >= arena.decls.len() {
+            return None
+        }
+        let top = arena.decls[self.decl_idx]
+        if self.method_idx < 0 {
+            return Some(top)
+        }
+        if self.method_idx >= 0 && self.method_idx < top.methods.len() {
+            return arena_get_decl(arena, top.methods[self.method_idx])
+        }
+        None
+    }
+}
+
+pure fn adt_collect_non_self_callees_stmts(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    self_qname Text,
+    owner_ty Text,
+    inout out List[Text],
+    depth int
+) {
+    if depth > ADT_MAX_DEPTH {
+        return
+    }
+    var i = 0
+    while i < stmts.len() {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                if st.expr.is_some() {
+                    adt_collect_non_self_callees_expr(arena, st.expr, self_qname, owner_ty, out, v_inc(depth))
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+}
+
+pure fn adt_collect_non_self_callees_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    self_qname Text,
+    owner_ty Text,
+    inout out List[Text],
+    depth int
+) {
+    if depth > ADT_MAX_DEPTH || !eid.is_some() {
+        return
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(e) => e
+        None => { return }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+        match arena_get_expr(arena, en.lhs) {
+            Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                if cn.text != self_qname && !list_has_text(out, cn.text) {
+                    out.push(cn.text)
+                }
+            }
+            None => {}
+        }
+    } else if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+        let m_cand = if !owner_ty.is_empty() { owner_ty ++ "." ++ en.text } else { "" }
+        if !m_cand.is_empty() && m_cand != self_qname && !list_has_text(out, m_cand) {
+            out.push(m_cand)
+        }
+        if !list_has_text(out, "#m:" ++ en.text) {
+            out.push("#m:" ++ en.text)
+        }
+    }
+    if en.lhs.is_some() { adt_collect_non_self_callees_expr(arena, en.lhs, self_qname, owner_ty, out, v_inc(depth)) }
+    if en.rhs.is_some() { adt_collect_non_self_callees_expr(arena, en.rhs, self_qname, owner_ty, out, v_inc(depth)) }
+    if en.cond.is_some() { adt_collect_non_self_callees_expr(arena, en.cond, self_qname, owner_ty, out, v_inc(depth)) }
+    adt_collect_non_self_callees_stmts(arena, en.stmts, self_qname, owner_ty, out, v_inc(depth))
+    var ai = 0
+    while ai < en.args.len() {
+        adt_collect_non_self_callees_expr(arena, en.args[ai], self_qname, owner_ty, out, v_inc(depth))
+        ai = v_inc(ai)
+    }
+    var mi = 0
+    while mi < en.arms.len() {
+        adt_collect_non_self_callees_expr(arena, en.arms[mi].body, self_qname, owner_ty, out, v_inc(depth))
+        mi = v_inc(mi)
+    }
+}
+
+/// Checks if a pure function's body is either non-recursive OR directly structurally decreasing
+/// on an exhaustive match over an inductive enum parameter. Returns `(ok, rec_param_idx)`.
+pure fn adt_check_fn_struct_termination(
+    arena syntax.AstArena,
+    d syntax.DeclNode,
+    owner_ty Text,
+    has_self bool,
+    pnames List[Text],
+    ptys List[Text],
+    enums AdtEnumTable
+) (bool, int) {
+    // First test non-recursive (empty strict_subterms => rejects ANY self-call).
+    var saw_self = false
+    let non_rec_ok = adt_check_decrease_stmts(
+        arena, d.body, d.name, owner_ty, has_self, "", -1, [], enums, saw_self, 0
+    )
+    if non_rec_ok && !saw_self {
+        return (true, -1)
+    }
+    // Must be a single trailing `match param_k { ... }` on an inductive enum parameter.
+    if d.body.len() != 1 {
+        return (false, -1)
+    }
+    let st0 = match arena_get_stmt(arena, d.body[0]) {
+        Some(s) => s
+        None => { return (false, -1) }
+    }
+    if st0.kind.tag() != syntax.StmtKind.StExpr.tag() {
+        return (false, -1)
+    }
+    let me = match arena_get_expr(arena, st0.expr) {
+        Some(e) => if e.kind.tag() == syntax.ExprKind.ExMatch.tag() { e } else { return (false, -1) }
+        None => { return (false, -1) }
+    }
+    let scrut_nm = match arena_get_expr(arena, me.lhs) {
+        Some(sn) => if sn.kind.tag() == syntax.ExprKind.ExIdent.tag() { sn.text } else { "" }
+        None => ""
+    }
+    var rec_idx = -1
+    var pi = 0
+    while pi < pnames.len() {
+        if pnames[pi] == scrut_nm {
+            rec_idx = pi
+            break
+        }
+        pi = v_inc(pi)
+    }
+    if rec_idx < 0 || rec_idx >= ptys.len() {
+        return (false, -1)
+    }
+    let ind_ty = ptys[rec_idx]
+    let es = match enums.find_enum(ind_ty) {
+        Some(e) => if e.is_inductive { e } else { return (false, -1) }
+        None => { return (false, -1) }
+    }
+    if !adt_match_is_exhaustive(arena, me.arms, es, enums) {
+        return (false, -1)
+    }
+    var vi = 0
+    while vi < es.variants.len() {
+        let v = es.variants[vi]
+        let (arm_i, pm) = match adt_find_first_arm_for_variant(arena, me.arms, es, v, enums) {
+            Some(p) => p
+            None => { return (false, -1) }
+        }
+        if arm_i < 0 || arm_i >= me.arms.len() {
+            return (false, -1)
+        }
+        var subs List[Text] = []
+        if !pm.is_catchall {
+            var bi = 0
+            while bi < pm.binds.len() {
+                if pm.binds[bi].is_rec_subterm && !list_has_text(subs, pm.binds[bi].var_name) {
+                    subs.push(pm.binds[bi].var_name)
+                }
+                bi = v_inc(bi)
+            }
+        }
+        var arm_saw = false
+        if !adt_check_decrease_expr(
+            arena, me.arms[arm_i].body, d.name, owner_ty, has_self, ind_ty,
+            rec_idx, subs, enums, arm_saw, 0
+        ) {
+            return (false, -1)
+        }
+        vi = v_inc(vi)
+    }
+    (true, rec_idx)
+}
+
+pure fn adt_build_fn_entry(
+    arena syntax.AstArena,
+    d syntax.DeclNode,
+    owner_ty Text,
+    decl_idx int,
+    method_idx int,
+    enums AdtEnumTable,
+    verified_ensures List[Text],
+    failed_ensures List[Text],
+    has_std_proof bool
+) AdtFnEntry {
+    let qname = if owner_ty.is_empty() { d.name } else { owner_ty ++ "." ++ d.name }
+    var pnames List[Text] = []
+    var ptys List[Text] = []
+    var has_self = false
+    var has_inout = false
+    var pi = 0
+    while pi < d.params.len() {
+        let p = d.params[pi]
+        if p.is_inout {
+            has_inout = true
+        }
+        pnames.push(p.name)
+        if pi == 0 && p.name == "self" && !owner_ty.is_empty() {
+            has_self = true
+            ptys.push(owner_ty)
+        } else {
+            ptys.push(adt_canonical_ty_name(arena, p.ty))
+        }
+        pi = v_inc(pi)
+    }
+    let ret_ty = if d.ret_ty.is_some() { adt_canonical_ty_name(arena, d.ret_ty) } else { "Unit" }
+    let is_opaque = attrs_has(d.attrs, "verify.opaque")
+    let is_axiom = attrs_has(d.attrs, "proof.axiom")
+    let has_sorry = has_std_proof && SorryTaintAnalyzer.decl_has_direct_sorry(arena, d)
+    var reqs List[syntax.ExprId] = []
+    var enss List[syntax.ExprId] = []
+    var ci = 0
+    while ci < d.clauses.len() && ci < d.clause_kinds.len() {
+        if d.clause_kinds[ci] == "requires" {
+            reqs.push(d.clauses[ci])
+        } else if d.clause_kinds[ci] == "ensures" {
+            enss.push(d.clauses[ci])
+        }
+        ci = v_inc(ci)
+    }
+    var can_unfold = d.is_pure && !d.is_unsafe && !is_opaque && !is_axiom && !has_sorry
+        && !has_inout && d.type_params.len() == 0 && d.body.len() >= 1 && reqs.len() == 0
+        && adt_stmts_are_pure(arena, d.body, false, 0)
+    var rec_idx = -1
+    if can_unfold {
+        let (term_ok, ridx) = adt_check_fn_struct_termination(arena, d, owner_ty, has_self, pnames, ptys, enums)
+        if term_ok {
+            rec_idx = ridx
+        } else {
+            can_unfold = false
+        }
+    }
+    AdtFnEntry {
+        qname = qname
+        owner_ty = owner_ty
+        short_name = d.name
+        has_self = has_self
+        decl_idx = decl_idx
+        method_idx = method_idx
+        param_names = pnames
+        param_tys = ptys
+        ret_ty = ret_ty
+        is_pure = d.is_pure && !d.is_unsafe
+        is_opaque = is_opaque
+        is_axiom = is_axiom
+        has_sorry = has_sorry
+        has_inout = has_inout
+        has_type_params = d.type_params.len() > 0
+        is_verified_ensures = list_has_text(verified_ensures, qname)
+        is_failed_ensures = list_has_text(failed_ensures, qname)
+        requires_eids = reqs
+        ensures_eids = enss
+        can_unfold = can_unfold
+        rec_param_idx = rec_idx
+    }
+}
+
+impl AdtFnCatalog {
+    pure fn from_arena(
+        arena syntax.AstArena,
+        enums AdtEnumTable,
+        verified_ensures List[Text],
+        failed_ensures List[Text],
+        has_std_proof bool
+    ) AdtFnCatalog {
+        var entries List[AdtFnEntry] = []
+        var di = 0
+        while di < arena.decls.len() {
+            let d = arena.decls[di]
+            if d.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                entries.push(
+                    adt_build_fn_entry(arena, d, "", di, -1, enums, verified_ensures, failed_ensures, has_std_proof)
+                )
+            } else if d.kind.tag() == syntax.DeclKind.DkImpl.tag() && d.type_params.len() == 0 {
+                var mi = 0
+                while mi < d.methods.len() {
+                    match arena_get_decl(arena, d.methods[mi]) {
+                        Some(md) => if md.kind.tag() == syntax.DeclKind.DkFn.tag() {
+                            entries.push(
+                                adt_build_fn_entry(
+                                    arena, md, d.name, di, mi, enums, verified_ensures, failed_ensures, has_std_proof
+                                )
+                            )
+                        }
+                        None => {}
+                    }
+                    mi = v_inc(mi)
+                }
+            }
+            di = v_inc(di)
+        }
+        // Fail-closed mutual-recursion cycle killer via Kahn's DAG pruning:
+        // Any function in a non-self call cycle (mutual recursion) gets `can_unfold = false`!
+        let n = entries.len()
+        if n > 0 {
+            var rev_edges List[List[int]] = []
+            var outdeg = List.filled(n, 0)
+            var i = 0
+            while i < n {
+                rev_edges.push([])
+                i = v_inc(i)
+            }
+            i = 0
+            while i < n {
+                let ent = entries[i]
+                var callees List[Text] = []
+                match ent.get_decl(arena) {
+                    Some(fd) => {
+                        adt_collect_non_self_callees_stmts(arena, fd.body, ent.qname, ent.owner_ty, callees, 0)
+                    }
+                    None => {}
+                }
+                var j = 0
+                while j < n {
+                    if j != i {
+                        let tj = entries[j]
+                        let hit = list_has_text(callees, tj.qname)
+                            || (!tj.owner_ty.is_empty() && list_has_text(callees, "#m:" ++ tj.short_name))
+                        if hit {
+                            outdeg[i] = v_inc(outdeg[i])
+                            rev_edges[j].push(i)
+                        }
+                    }
+                    j = v_inc(j)
+                }
+                i = v_inc(i)
+            }
+            var acyclic = List.filled(n, false)
+            var q List[int] = []
+            i = 0
+            while i < n && i < outdeg.len() && i < acyclic.len() {
+                if outdeg[i] == 0 {
+                    acyclic[i] = true
+                    q.push(i)
+                }
+                i = v_inc(i)
+            }
+            var qh = 0
+            let max_q = v_inc(n)
+            while qh < q.len() && qh < max_q {
+                let cur = q[qh]
+                qh = v_inc(qh)
+                if cur >= 0 && cur < rev_edges.len() {
+                    var ri = 0
+                    while ri < rev_edges[cur].len() {
+                        let caller_i = rev_edges[cur][ri]
+                        if caller_i >= 0 && caller_i < outdeg.len() && caller_i < acyclic.len() {
+                            outdeg[caller_i] = v_dec(outdeg[caller_i])
+                            if outdeg[caller_i] == 0 && !acyclic[caller_i] {
+                                acyclic[caller_i] = true
+                                q.push(caller_i)
+                            }
+                        }
+                        ri = v_inc(ri)
+                    }
+                }
+            }
+            i = 0
+            while i < n && i < acyclic.len() {
+                if !acyclic[i] {
+                    entries[i].can_unfold = false
+                }
+                i = v_inc(i)
+            }
+        }
+        AdtFnCatalog { entries = entries }
+    }
+
+    pure fn find_fn(self, qname Text) Option[AdtFnEntry] {
+        var i = 0
+        while i < self.entries.len() {
+            if self.entries[i].qname == qname {
+                return Some(self.entries[i])
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn find_method(self, owner_ty Text, method_name Text) Option[AdtFnEntry] {
+        if !owner_ty.is_empty() {
+            return self.find_fn(owner_ty ++ "." ++ method_name)
+        }
+        var hit = -1
+        var hits = 0
+        var i = 0
+        while i < self.entries.len() {
+            if !self.entries[i].owner_ty.is_empty() && self.entries[i].short_name == method_name {
+                hit = i
+                hits = v_inc(hits)
+            }
+            i = v_inc(i)
+        }
+        if hits == 1 && hit >= 0 && hit < self.entries.len() {
+            return Some(self.entries[hit])
+        }
+        None
+    }
+}

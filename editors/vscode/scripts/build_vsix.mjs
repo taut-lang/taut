@@ -132,6 +132,8 @@ function main() {
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension=".json" ContentType="application/json"/>
   <Default Extension=".js" ContentType="application/javascript"/>
+  <Default Extension=".cjs" ContentType="application/javascript"/>
+  <Default Extension=".mjs" ContentType="application/javascript"/>
   <Default Extension=".md" ContentType="text/markdown"/>
   <Default Extension=".txt" ContentType="text/plain"/>
   <Default Extension=".wasm" ContentType="application/wasm"/>
@@ -183,6 +185,49 @@ function main() {
       name: `extension/${rel}`,
       data: fs.readFileSync(abs),
     });
+  }
+
+  // Bundle production `node_modules` runtime files when present so the `.vsix`
+  // is 100% self-contained and immediately installable in VS Code.
+  const nmRoot = path.join(EXT_DIR, 'node_modules');
+  if (fs.existsSync(nmRoot)) {
+    const allowedExts = new Set(['.js', '.cjs', '.mjs', '.json', '.md', '.txt']);
+    const walkNodeModules = (dir) => {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) {
+          if (
+            ent.name === '.bin' ||
+            ent.name === '.github' ||
+            ent.name === 'test' ||
+            ent.name === 'tests' ||
+            ent.name === 'docs'
+          ) {
+            continue;
+          }
+          walkNodeModules(full);
+        } else if (ent.isFile()) {
+          if (
+            ent.name === '.package-lock.json' ||
+            ent.name.endsWith('.d.ts') ||
+            ent.name.endsWith('.map') ||
+            ent.name === '.DS_Store'
+          ) {
+            continue;
+          }
+          const ext = path.extname(ent.name).toLowerCase();
+          if (!allowedExts.has(ext)) {
+            continue;
+          }
+          const relPosix = path.relative(EXT_DIR, full).split(path.sep).join('/');
+          entries.push({
+            name: `extension/${relPosix}`,
+            data: fs.readFileSync(full),
+          });
+        }
+      }
+    };
+    walkNodeModules(nmRoot);
   }
 
   const zipBuf = buildZip(entries);

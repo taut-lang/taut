@@ -1041,6 +1041,12 @@ pub fn rt_reactor_del(rfd int, fd int) int {
     pal_reactor_del(PalReactorId.from(rfd), PalSockFd.from(fd))
 }
 
+@ffi.export("taut_reactor_del_dir")
+pub fn rt_reactor_del_dir(rfd int, fd int, is_write int, expected_tok int) int {
+    if rfd < 0 || fd < 0 { return 0 }
+    pal_reactor_del_dir(PalReactorId.from(rfd), PalSockFd.from(fd), is_write, expected_tok)
+}
+
 @ffi.export("taut_reactor_wait")
 pub fn rt_reactor_wait(rfd int, timeout_ms int, max_events int) int {
     if rfd < 0 {

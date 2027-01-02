@@ -374,8 +374,611 @@ function readLspConfig(vscode) {
         enabled: cfg.get('codeLens.enabled', true),
         proofSummary: cfg.get('codeLens.proofSummary', true),
       },
+      proofDisplay: {
+        style: normalizeProofDisplayStyle(cfg.get('proofDisplay.style', 'default')),
+      },
     },
   };
+}
+
+const PROOF_DISPLAY_STYLES = ['default', 'math', 'programming'];
+
+function normalizeProofDisplayStyle(style) {
+  const s = String(style || 'default').trim().toLowerCase();
+  return PROOF_DISPLAY_STYLES.includes(s) ? s : 'default';
+}
+
+function getProofDisplayStatusLabel(style) {
+  const norm = normalizeProofDisplayStyle(style);
+  if (norm === 'math') return '$(symbol-operator) Taut: Math (∀⊢⇒)';
+  if (norm === 'programming') return '$(symbol-operator) Taut: Code (forall/=>)';
+  return '$(symbol-operator) Taut: Default';
+}
+
+function isIdentChar(ch) {
+  if (!ch) return false;
+  const c = ch.charCodeAt(0);
+  return (
+    (c >= 97 && c <= 122) ||
+    (c >= 65 && c <= 90) ||
+    (c >= 48 && c <= 57) ||
+    c === 95
+  );
+}
+
+function isIdentStart(ch) {
+  if (!ch) return false;
+  const c = ch.charCodeAt(0);
+  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 95;
+}
+
+const MATH_KEYWORD_MAP = {
+  requires: { glyph: '⊩', kind: 'clause' },
+  ensures: { glyph: '⊢', kind: 'clause' },
+  invariant: { glyph: '□', kind: 'clause' },
+  decreases: { glyph: '↓', kind: 'clause' },
+  forall: { glyph: '∀', kind: 'quantifier' },
+  exists: { glyph: '∃', kind: 'quantifier' },
+};
+
+const MATH_OP_RULES = [
+  ['==>', '⇒'],
+  ['=>', '⇒'],
+  ['->', '→'],
+  ['&&', '∧'],
+  ['||', '∨'],
+  ['!=', '≠'],
+  ['<=', '≤'],
+  ['>=', '≥'],
+  ['==', '='],
+];
+
+const PROG_SYMBOL_RULES = [
+  { sym: '⊢ₚ', rep: 'requires', kind: 'clause', wordSpace: true },
+  { sym: '⊩', rep: 'requires', kind: 'clause', wordSpace: true },
+  { sym: '⊢', rep: 'ensures', kind: 'clause', wordSpace: true },
+  { sym: '⊨', rep: 'ensures', kind: 'clause', wordSpace: true },
+  { sym: '□', rep: 'invariant', kind: 'clause', wordSpace: true },
+  { sym: '↓', rep: 'decreases', kind: 'clause', wordSpace: true },
+  { sym: '∀', rep: 'forall', kind: 'quantifier', wordSpace: true },
+  { sym: '∃', rep: 'exists', kind: 'quantifier', wordSpace: true },
+  { sym: '⇒', rep: '=>', kind: 'operator', wordSpace: false },
+  { sym: '→', rep: '->', kind: 'operator', wordSpace: false },
+  { sym: '∧', rep: '&&', kind: 'operator', wordSpace: false },
+  { sym: '∨', rep: '||', kind: 'operator', wordSpace: false },
+  { sym: '≠', rep: '!=', kind: 'operator', wordSpace: false },
+  { sym: '≤', rep: '<=', kind: 'operator', wordSpace: false },
+  { sym: '≥', rep: '>=', kind: 'operator', wordSpace: false },
+  { sym: '¬', rep: '!', kind: 'operator', wordSpace: false },
+];
+
+/**
+ * Pure, deterministic proof-text transformer used by the Proof Goals Infoview,
+ * hover summaries, and tests. Strictly preserves string literals and comments.
+ */
+function formatProofText(text, style) {
+  const raw = String(text == null ? '' : text);
+  const mode = normalizeProofDisplayStyle(style);
+  if (mode === 'default' || raw.length === 0) {
+    return raw;
+  }
+
+  let out = '';
+  let i = 0;
+  const n = raw.length;
+  let inBlockComment = false;
+  let inTripleString = false;
+
+  while (i < n) {
+    if (inBlockComment) {
+      if (raw[i] === '*' && raw[i + 1] === '/') {
+        out += '*/';
+        i += 2;
+        inBlockComment = false;
+      } else {
+        out += raw[i++];
+      }
+      continue;
+    }
+    if (inTripleString) {
+      if (raw.startsWith('"""', i)) {
+        out += '"""';
+        i += 3;
+        inTripleString = false;
+      } else {
+        out += raw[i++];
+      }
+      continue;
+    }
+
+    // Comments
+    if (raw[i] === '/' && raw[i + 1] === '/') {
+      const nl = raw.indexOf('\n', i);
+      if (nl === -1) {
+        out += raw.slice(i);
+        break;
+      }
+      out += raw.slice(i, nl + 1);
+      i = nl + 1;
+      continue;
+    }
+    if (raw[i] === '/' && raw[i + 1] === '*') {
+      out += '/*';
+      i += 2;
+      inBlockComment = true;
+      continue;
+    }
+
+    // Triple-quoted strings
+    if (raw.startsWith('"""', i)) {
+      out += '"""';
+      i += 3;
+      inTripleString = true;
+      continue;
+    }
+
+    // Prefixed or standard string literals (`"`, `c"`, `b"`, `f"`)
+    if (
+      raw[i] === '"' ||
+      ((raw[i] === 'c' || raw[i] === 'b' || raw[i] === 'f') &&
+        raw[i + 1] === '"' &&
+        (i === 0 || !isIdentChar(raw[i - 1])))
+    ) {
+      if (raw[i] !== '"') {
+        out += raw[i++];
+      }
+      out += raw[i++]; // opening "
+      while (i < n) {
+        if (raw[i] === '\\' && i + 1 < n) {
+          out += raw[i] + raw[i + 1];
+          i += 2;
+          continue;
+        }
+        const ch = raw[i++];
+        out += ch;
+        if (ch === '"' || ch === '\n') break;
+      }
+      continue;
+    }
+
+    // Byte char literals (`b'x'`)
+    if (raw[i] === 'b' && raw[i + 1] === "'" && (i === 0 || !isIdentChar(raw[i - 1]))) {
+      out += "b'";
+      i += 2;
+      while (i < n) {
+        if (raw[i] === '\\' && i + 1 < n) {
+          out += raw[i] + raw[i + 1];
+          i += 2;
+          continue;
+        }
+        const ch = raw[i++];
+        out += ch;
+        if (ch === "'" || ch === '\n') break;
+      }
+      continue;
+    }
+
+    if (mode === 'math') {
+      // `proof fn` -> `Theorem`
+      if (raw.startsWith('proof', i) && (i === 0 || !isIdentChar(raw[i - 1]))) {
+        const afterProof = i + 5;
+        if (afterProof < n && !isIdentChar(raw[afterProof])) {
+          let ws = afterProof;
+          while (ws < n && (raw[ws] === ' ' || raw[ws] === '\t')) ws++;
+          if (ws > afterProof && raw.startsWith('fn', ws) && !isIdentChar(raw[ws + 2])) {
+            out += 'Theorem';
+            i = ws + 2;
+            continue;
+          }
+        }
+      }
+
+      // Identifiers / contract keywords
+      if (isIdentStart(raw[i])) {
+        let j = i + 1;
+        while (j < n && isIdentChar(raw[j])) j++;
+        const word = raw.slice(i, j);
+        const mapped = MATH_KEYWORD_MAP[word];
+        out += mapped ? mapped.glyph : word;
+        i = j;
+        continue;
+      }
+
+      // Multi-char math operators (longest match first)
+      let opMatched = false;
+      for (const [asciiOp, mathGlyph] of MATH_OP_RULES) {
+        if (raw.startsWith(asciiOp, i)) {
+          out += mathGlyph;
+          i += asciiOp.length;
+          opMatched = true;
+          break;
+        }
+      }
+      if (opMatched) continue;
+
+      // Logical negation `!` before ident or `(` (never macro `foo!(` or `as!(` or `!=`)
+      if (
+        raw[i] === '!' &&
+        raw[i + 1] !== '=' &&
+        (isIdentStart(raw[i + 1]) || raw[i + 1] === '(') &&
+        (i === 0 || (!isIdentChar(raw[i - 1]) && raw[i - 1] !== ')' && raw[i - 1] !== ']'))
+      ) {
+        out += '¬';
+        i += 1;
+        continue;
+      }
+
+      out += raw[i++];
+    } else {
+      // mode === 'programming': reverse mathematical symbols -> canonical Taut ASCII syntax
+      if (
+        raw.startsWith('Theorem', i) &&
+        (i === 0 || !isIdentChar(raw[i - 1])) &&
+        !isIdentChar(raw[i + 7])
+      ) {
+        out += 'proof fn';
+        i += 7;
+        continue;
+      }
+
+      let symMatched = false;
+      for (const rule of PROG_SYMBOL_RULES) {
+        if (raw.startsWith(rule.sym, i)) {
+          out += rule.rep;
+          const nextCh = raw[i + rule.sym.length];
+          if (rule.wordSpace && isIdentChar(nextCh)) {
+            out += ' ';
+          }
+          i += rule.sym.length;
+          symMatched = true;
+          break;
+        }
+      }
+      if (symMatched) continue;
+
+      out += raw[i++];
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Non-destructive in-editor decoration scanner for VS Code (`default` / `math` / `programming`).
+ * NEVER modifies source text on disk. Respects `options.excludeLine` (active cursor line)
+ * and scopes `"math"` overlays strictly to contract clauses, `proof fn`, `proof { ... }`,
+ * `assert ... by { ... }`, and `calc { ... }`, skipping strings, comments, and imperative `=`.
+ */
+function computeProofStyleDecorations(sourceText, style, options = {}) {
+  const mode = normalizeProofDisplayStyle(style);
+  if (mode === 'default') {
+    return [];
+  }
+  const src = String(sourceText == null ? '' : sourceText);
+  if (!src) return [];
+
+  const excludeLine = typeof options.excludeLine === 'number' ? options.excludeLine : -1;
+  const lines = src.split(/\r?\n/);
+  const decos = [];
+
+  let inBlockComment = false;
+  let inTripleString = false;
+  let braceDepth = 0;
+
+  // Proof-scope state (used in `"math"` mode)
+  let pendingProofFn = false;
+  let proofFnDepth = -1; // brace depth where `proof fn` body opened
+  const proofBlockDepths = []; // stack of brace depths where `proof {` / `by {` / `calc {` opened
+  let pendingProofBrace = false; // saw `proof` / `by` / `calc` expecting `{`
+  let inContractClause = false;
+  let clauseParenDepth = 0;
+  let clauseExpectsMore = false;
+
+  const isInProofScope = () => proofFnDepth >= 0 || proofBlockDepths.length > 0;
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx];
+    const n = line.length;
+    const emitLine = lineIdx !== excludeLine;
+
+    // Single-line contract clauses (`requires`, `ensures`, `invariant`, `decreases`, `where`, `assert`)
+    // end at newline unless parens are still open or the previous line ended with a continuation operator.
+    if (inContractClause && clauseParenDepth === 0 && !clauseExpectsMore) {
+      inContractClause = false;
+    }
+    clauseExpectsMore = false;
+
+    let i = 0;
+    while (i < n) {
+      if (inBlockComment) {
+        const end = line.indexOf('*/', i);
+        if (end === -1) break;
+        i = end + 2;
+        inBlockComment = false;
+        continue;
+      }
+      if (inTripleString) {
+        const end = line.indexOf('"""', i);
+        if (end === -1) break;
+        i = end + 3;
+        inTripleString = false;
+        continue;
+      }
+
+      const ch = line[i];
+
+      // Whitespace
+      if (ch === ' ' || ch === '\t') {
+        i++;
+        continue;
+      }
+
+      // Line comment
+      if (ch === '/' && line[i + 1] === '/') {
+        break;
+      }
+      // Block comment
+      if (ch === '/' && line[i + 1] === '*') {
+        inBlockComment = true;
+        i += 2;
+        continue;
+      }
+      // Triple string
+      if (line.startsWith('"""', i)) {
+        inTripleString = true;
+        i += 3;
+        continue;
+      }
+      // String literal
+      if (
+        ch === '"' ||
+        ((ch === 'c' || ch === 'b' || ch === 'f') &&
+          line[i + 1] === '"' &&
+          (i === 0 || !isIdentChar(line[i - 1])))
+      ) {
+        if (ch !== '"') i++;
+        i++; // skip opening "
+        while (i < n) {
+          if (line[i] === '\\' && i + 1 < n) {
+            i += 2;
+            continue;
+          }
+          if (line[i++] === '"') break;
+        }
+        continue;
+      }
+      // Byte char literal
+      if (ch === 'b' && line[i + 1] === "'" && (i === 0 || !isIdentChar(line[i - 1]))) {
+        i += 2;
+        while (i < n) {
+          if (line[i] === '\\' && i + 1 < n) {
+            i += 2;
+            continue;
+          }
+          if (line[i++] === "'") break;
+        }
+        continue;
+      }
+
+      if (mode === 'programming') {
+        // Whole-word `Theorem` -> `proof fn`
+        if (
+          line.startsWith('Theorem', i) &&
+          (i === 0 || !isIdentChar(line[i - 1])) &&
+          !isIdentChar(line[i + 7])
+        ) {
+          if (emitLine) {
+            decos.push({
+              line: lineIdx,
+              startCol: i,
+              endCol: i + 7,
+              replacementGlyph: 'proof fn',
+              kind: 'keyword',
+            });
+          }
+          i += 7;
+          continue;
+        }
+        let matched = false;
+        for (const rule of PROG_SYMBOL_RULES) {
+          if (line.startsWith(rule.sym, i)) {
+            if (emitLine) {
+              decos.push({
+                line: lineIdx,
+                startCol: i,
+                endCol: i + rule.sym.length,
+                replacementGlyph: rule.rep,
+                kind: rule.kind,
+              });
+            }
+            i += rule.sym.length;
+            matched = true;
+            break;
+          }
+        }
+        if (matched) continue;
+        i++;
+        continue;
+      }
+
+      // === mode === 'math' ===
+      if (ch === '(' || ch === '[') {
+        if (inContractClause) clauseParenDepth++;
+        i++;
+        continue;
+      }
+      if (ch === ')' || ch === ']') {
+        if (inContractClause && clauseParenDepth > 0) clauseParenDepth--;
+        i++;
+        continue;
+      }
+      if (ch === '{') {
+        if (pendingProofBrace) {
+          proofBlockDepths.push(braceDepth);
+          pendingProofBrace = false;
+          inContractClause = false;
+          clauseParenDepth = 0;
+        } else if (pendingProofFn && proofFnDepth < 0) {
+          proofFnDepth = braceDepth;
+          pendingProofFn = false;
+          inContractClause = false;
+          clauseParenDepth = 0;
+        } else if (inContractClause && clauseParenDepth === 0) {
+          // Check whether `{` belongs to `forall x T { ... }` / `exists x T { ... }` inside a contract
+          // vs opening a function/while body.
+          const before = line.slice(0, i);
+          if (!/\b(?:forall|exists)\b/.test(before)) {
+            inContractClause = false;
+          }
+        }
+        braceDepth++;
+        i++;
+        continue;
+      }
+      if (ch === '}') {
+        if (braceDepth > 0) braceDepth--;
+        if (proofBlockDepths.length > 0 && proofBlockDepths[proofBlockDepths.length - 1] === braceDepth) {
+          proofBlockDepths.pop();
+        }
+        if (proofFnDepth === braceDepth) {
+          proofFnDepth = -1;
+        }
+        i++;
+        continue;
+      }
+
+      // `proof fn` declaration header
+      if (line.startsWith('proof', i) && (i === 0 || !isIdentChar(line[i - 1])) && !isIdentChar(line[i + 5])) {
+        let ws = i + 5;
+        while (ws < n && (line[ws] === ' ' || line[ws] === '\t')) ws++;
+        if (ws > i + 5 && line.startsWith('fn', ws) && !isIdentChar(line[ws + 2])) {
+          pendingProofFn = true;
+          if (emitLine) {
+            decos.push({
+              line: lineIdx,
+              startCol: i,
+              endCol: ws + 2,
+              replacementGlyph: 'Theorem',
+              kind: 'keyword',
+            });
+          }
+          i = ws + 2;
+          continue;
+        }
+        // `proof {`
+        if (ws < n && line[ws] === '{') {
+          pendingProofBrace = true;
+          i += 5;
+          continue;
+        }
+      }
+
+      // Identifiers & keywords
+      if (isIdentStart(ch)) {
+        let j = i + 1;
+        while (j < n && isIdentChar(line[j])) j++;
+        const word = line.slice(i, j);
+
+        if (word === 'calc' || word === 'by') {
+          let ws = j;
+          while (ws < n && (line[ws] === ' ' || line[ws] === '\t')) ws++;
+          if (ws < n && line[ws] === '{') {
+            pendingProofBrace = true;
+          }
+          i = j;
+          continue;
+        }
+        if (word === 'assert' || word === 'where') {
+          inContractClause = true;
+          clauseParenDepth = 0;
+          i = j;
+          continue;
+        }
+        if (word === 'requires' || word === 'ensures' || word === 'invariant' || word === 'decreases') {
+          inContractClause = true;
+          clauseParenDepth = 0;
+          if (emitLine) {
+            const m = MATH_KEYWORD_MAP[word];
+            decos.push({
+              line: lineIdx,
+              startCol: i,
+              endCol: j,
+              replacementGlyph: m.glyph,
+              kind: m.kind,
+            });
+          }
+          i = j;
+          continue;
+        }
+        if ((word === 'forall' || word === 'exists') && (inContractClause || isInProofScope() || pendingProofFn)) {
+          if (emitLine) {
+            const m = MATH_KEYWORD_MAP[word];
+            decos.push({
+              line: lineIdx,
+              startCol: i,
+              endCol: j,
+              replacementGlyph: m.glyph,
+              kind: m.kind,
+            });
+          }
+          i = j;
+          continue;
+        }
+        i = j;
+        continue;
+      }
+
+      const activeScope = inContractClause || isInProofScope();
+      if (activeScope) {
+        let opMatched = false;
+        for (const [asciiOp, mathGlyph] of MATH_OP_RULES) {
+          if (line.startsWith(asciiOp, i)) {
+            if (emitLine) {
+              decos.push({
+                line: lineIdx,
+                startCol: i,
+                endCol: i + asciiOp.length,
+                replacementGlyph: mathGlyph,
+                kind: 'operator',
+              });
+            }
+            // If a contract clause line ends with a logical operator, continue onto next line
+            const rest = line.slice(i + asciiOp.length).trim();
+            if (inContractClause && (rest === '' || rest.startsWith('//'))) {
+              clauseExpectsMore = true;
+            }
+            i += asciiOp.length;
+            opMatched = true;
+            break;
+          }
+        }
+        if (opMatched) continue;
+
+        if (
+          ch === '!' &&
+          line[i + 1] !== '=' &&
+          (isIdentStart(line[i + 1]) || line[i + 1] === '(') &&
+          (i === 0 || (!isIdentChar(line[i - 1]) && line[i - 1] !== ')' && line[i - 1] !== ']'))
+        ) {
+          if (emitLine) {
+            decos.push({
+              line: lineIdx,
+              startCol: i,
+              endCol: i + 1,
+              replacementGlyph: '¬',
+              kind: 'operator',
+            });
+          }
+          i++;
+          continue;
+        }
+      }
+
+      i++;
+    }
+  }
+
+  return decos;
 }
 
 function formatCounterexampleHint(diag) {
@@ -402,55 +1005,204 @@ function escapeHtml(raw) {
     .replace(/"/g, '&quot;');
 }
 
-function renderProofGoalsHtml(resp) {
+function renderProofGoalsHtml(resp, style = 'default') {
+  const mode = normalizeProofDisplayStyle(style);
+  const turnstile = mode === 'programming' ? 'ensures:' : '⊢';
+  const fmt = (s) => formatProofText(s, mode);
+  const nonce = 'tautProofViewNonce1';
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">`;
+
+  const btnStyle = (active) =>
+    active
+      ? 'padding:3px 9px;border-radius:4px;font-size:11px;font-weight:600;cursor:pointer;border:1px solid var(--vscode-button-background,#0e639c);background:var(--vscode-button-background,#0e639c);color:var(--vscode-button-foreground,#fff);'
+      : 'padding:3px 9px;border-radius:4px;font-size:11px;cursor:pointer;border:1px solid var(--vscode-panel-border,#444);background:transparent;color:var(--vscode-foreground);opacity:0.85;';
+
+  const styleBar = `<div role="toolbar" aria-label="Proof display style" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--vscode-panel-border,#333);">
+      <span style="font-size:11px;opacity:0.75;margin-right:2px;">Style:</span>
+      <button type="button" data-proof-style="default" aria-pressed="${mode === 'default'}" style="${btnStyle(mode === 'default')}">Default</button>
+      <button type="button" data-proof-style="math" aria-pressed="${mode === 'math'}" style="${btnStyle(mode === 'math')}">Math (∀ ⊢ ⇒)</button>
+      <button type="button" data-proof-style="programming" aria-pressed="${mode === 'programming'}" style="${btnStyle(mode === 'programming')}">Programming (forall / =&gt;)</button>
+    </div>`;
+
+  const interactiveScript = `<script nonce="${nonce}">
+    (function () {
+      const vscodeApi = typeof acquireVsCodeApi === 'function' ? acquireVsCodeApi() : null;
+      document.querySelectorAll('[data-proof-style]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          const next = btn.getAttribute('data-proof-style');
+          if (vscodeApi && next) {
+            vscodeApi.postMessage({ type: 'setProofStyle', style: next });
+          }
+        });
+      });
+    })();
+  </script>`;
+
   if (!resp || !resp.inProof) {
-    return `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:12px;">
+    return `<!DOCTYPE html><html><head>${csp}</head><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:12px;">
+      ${styleBar}
       <h3 style="margin:0 0 8px 0;">Taut Layer-3 Proof Goals</h3>
-      <p style="opacity:0.75;">Place your cursor inside a <code>proof { ... }</code> tactic block to inspect live hypotheses, open goals (<code>⊢</code>), and kernel status.</p>
+      <p style="opacity:0.75;">Place your cursor inside a <code>proof fn</code>, <code>proof { ... }</code>, <code>assert ... by { ... }</code>, or <code>calc { ... }</code> block to inspect live hypotheses, open goals (<code>${escapeHtml(turnstile)}</code>), step history, and kernel status.</p>
+      ${interactiveScript}
     </body></html>`;
   }
-  const status = resp.status || 'open';
-  const badgeColor = status === 'proved'
+
+  const status = String(resp.status || 'open');
+  const isProved = status === 'proved';
+  const isError = status === 'error' || status === 'refuted';
+  const isWarning = status === 'unfinished' || Boolean(resp.hasSorry) || Boolean(resp.transitivelyTainted);
+  const badgeColor = isProved
     ? 'var(--vscode-testing-iconPassed, #2ea043)'
-    : status === 'error'
+    : isError
       ? 'var(--vscode-errorForeground, #f85149)'
-      : 'var(--vscode-editorInfo-foreground, #3794ff)';
-  const badgeLabel = status === 'proved'
+      : isWarning
+        ? 'var(--vscode-editorWarning-foreground, #cca700)'
+        : 'var(--vscode-editorInfo-foreground, #3794ff)';
+
+  const rawGoals = Array.isArray(resp.goals) ? resp.goals : [];
+  const outstandingGoals = Array.isArray(resp.outstandingGoals) ? resp.outstandingGoals : null;
+  const openCount = outstandingGoals ? outstandingGoals.length : rawGoals.length;
+
+  const badgeLabel = isProved
     ? 'Q.E.D. (Kernel Verified)'
-    : status === 'error'
-      ? 'Tactic Error'
-      : `Open Goals (${(resp.goals || []).length})`;
-  const stepInfo = typeof resp.stepIndex === 'number'
-    ? ` · after tactic #${resp.stepIndex + 1}`
-    : ' · initial goal';
+    : status === 'refuted'
+      ? 'Refuted'
+      : status === 'error'
+        ? 'Tactic Error'
+        : status === 'pinned'
+          ? 'Lean Pinned'
+          : `Open Goals (${openCount})`;
+
+  const stepIdx = typeof resp.activeStepIndex === 'number' && resp.activeStepIndex >= 0
+    ? resp.activeStepIndex
+    : typeof resp.stepIndex === 'number'
+      ? resp.stepIndex
+      : null;
+  const stepInfo = stepIdx !== null
+    ? ` · after step #${stepIdx + 1}${resp.stepTactic ? ` (${resp.stepTactic})` : ''}`
+    : resp.branch
+      ? ` · branch: ${resp.branch}`
+      : ' · live proof state';
+
+  const statusPills = [];
+  if (resp.depKernelReplayed) {
+    statusPills.push('<span style="padding:1px 7px;border-radius:999px;font-size:10px;border:1px solid #2ea043;color:#2ea043;">DepKernel Replayed</span>');
+  }
+  if (resp.hasSorry) {
+    statusPills.push('<span style="padding:1px 7px;border-radius:999px;font-size:10px;border:1px solid #f85149;color:#f85149;">sorry() Tainted</span>');
+  } else if (resp.transitivelyTainted) {
+    statusPills.push('<span style="padding:1px 7px;border-radius:999px;font-size:10px;border:1px solid #cca700;color:#cca700;">Transitively Tainted</span>');
+  }
+  if (resp.pinTarget) {
+    statusPills.push(`<span style="padding:1px 7px;border-radius:999px;font-size:10px;border:1px solid #3794ff;color:#3794ff;">@verify.lean: ${escapeHtml(fmt(resp.pinTarget))}</span>`);
+  }
+
   const errorBlock = resp.error
-    ? `<div style="margin:10px 0;padding:8px 10px;border-left:3px solid var(--vscode-errorForeground,#f85149);background:rgba(248,81,73,0.1);font-family:var(--vscode-editor-font-family);font-size:12px;">${escapeHtml(resp.error)}</div>`
+    ? `<div style="margin:10px 0;padding:8px 10px;border-left:3px solid var(--vscode-errorForeground,#f85149);background:rgba(248,81,73,0.1);font-family:var(--vscode-editor-font-family);font-size:12px;">${escapeHtml(fmt(resp.error))}</div>`
     : '';
-  const goals = Array.isArray(resp.goals) ? resp.goals : [];
+
+  // Top-level hypotheses (from `CursorProofGoals.hypotheses`)
+  const topHyps = Array.isArray(resp.hypotheses) ? resp.hypotheses : [];
+  const topHypsBlock = topHyps.length > 0
+    ? `<div style="margin-top:10px;padding:8px 10px;border-radius:6px;border:1px solid var(--vscode-panel-border,#333);font-family:var(--vscode-editor-font-family);font-size:12px;">
+        <div style="font-size:11px;opacity:0.7;margin-bottom:4px;">Hypotheses (${topHyps.length})</div>
+        ${topHyps.map((h) => {
+          const propTxt = fmt(h.prop != null ? h.prop : h.predicate != null ? h.predicate : h.ty || '');
+          const kindTag = h.kind ? ` <span style="opacity:0.55;font-size:11px;">(${escapeHtml(h.kind)})</span>` : '';
+          return `<div>${h.name ? `<span style="color:var(--vscode-symbolIcon-variableForeground,#9cdcfe);">${escapeHtml(h.name)}</span> : ` : ''}<span>${escapeHtml(propTxt)}</span>${kindTag}</div>`;
+        }).join('')}
+      </div>`
+    : '';
+
+  // Branch assumptions (`CursorProofGoals.branchAssumptions`)
+  const branchAssumps = Array.isArray(resp.branchAssumptions) ? resp.branchAssumptions : [];
+  const branchBlock = branchAssumps.length > 0
+    ? `<div style="margin-top:8px;padding:8px 10px;border-radius:6px;border:1px solid var(--vscode-panel-border,#333);font-family:var(--vscode-editor-font-family);font-size:12px;">
+        <div style="font-size:11px;opacity:0.7;margin-bottom:4px;">Branch Assumptions</div>
+        ${branchAssumps.map((a) => `<div>• ${escapeHtml(fmt(a))}</div>`).join('')}
+      </div>`
+    : '';
+
+  // Goals list (handles both `CursorProofGoals` and legacy `{ hyps, target }` shape)
+  const displayGoals = outstandingGoals && outstandingGoals.length > 0 ? outstandingGoals : rawGoals;
   let goalsHtml = '';
-  if (goals.length === 0 && status === 'proved') {
-    goalsHtml = `<div style="margin-top:12px;padding:10px 12px;border-radius:6px;border:1px solid ${badgeColor};font-weight:600;color:${badgeColor};">✓ No goals remaining — Q.E.D.</div>`;
+  if ((displayGoals.length === 0 || (outstandingGoals && outstandingGoals.length === 0)) && isProved) {
+    const provedDetails = rawGoals.length > 0
+      ? `<div style="margin-top:6px;font-family:var(--vscode-editor-font-family);font-size:12px;opacity:0.85;">${rawGoals.map((g) => `<div>${escapeHtml(turnstile)} ${escapeHtml(fmt(g.specializedTarget || g.target || ''))}</div>`).join('')}</div>`
+      : '';
+    goalsHtml = `<div style="margin-top:12px;padding:10px 12px;border-radius:6px;border:1px solid ${badgeColor};font-weight:600;color:${badgeColor};">✓ No goals remaining — Q.E.D.${provedDetails}</div>`;
   } else {
-    goalsHtml = goals.map((g, i) => {
+    goalsHtml = displayGoals.map((g, i) => {
       const hyps = Array.isArray(g.hyps) ? g.hyps : [];
       const hypsHtml = hyps.length === 0
-        ? '<div style="opacity:0.6;font-style:italic;">(no local hypotheses)</div>'
-        : hyps.map((h) => `<div><span style="color:var(--vscode-symbolIcon-variableForeground,#9cdcfe);">${escapeHtml(h.name)}</span> : <span>${escapeHtml(h.ty)}</span></div>`).join('');
+        ? (topHyps.length > 0 ? '' : '<div style="opacity:0.6;font-style:italic;">(no local hypotheses)</div>')
+        : hyps.map((h) => `<div><span style="color:var(--vscode-symbolIcon-variableForeground,#9cdcfe);">${escapeHtml(h.name)}</span> : <span>${escapeHtml(fmt(h.ty != null ? h.ty : h.prop || ''))}</span></div>`).join('');
+      const targetText = fmt(g.specializedTarget || g.target || '');
+      const kindLabel = g.kind ? ` · ${escapeHtml(fmt(g.kind))}` : '';
+      const statusLabel = g.status ? ` [${escapeHtml(g.status)}]` : '';
+      const reasonHtml = g.reason ? `<div style="margin-top:4px;font-size:11px;opacity:0.8;">${escapeHtml(fmt(g.reason))}</div>` : '';
       return `<div style="margin-top:10px;padding:10px 12px;border-radius:6px;border:1px solid var(--vscode-panel-border,#333);font-family:var(--vscode-editor-font-family);font-size:13px;">
-        <div style="font-size:11px;opacity:0.7;margin-bottom:6px;">Goal #${i + 1}</div>
+        <div style="font-size:11px;opacity:0.7;margin-bottom:6px;">Goal #${i + 1}${kindLabel}${statusLabel}</div>
         ${hypsHtml}
-        <div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--vscode-panel-border,#444);font-weight:600;">⊢ ${escapeHtml(g.target)}</div>
+        <div style="margin-top:6px;padding-top:6px;border-top:1px dashed var(--vscode-panel-border,#444);font-weight:600;">${escapeHtml(turnstile)} ${escapeHtml(targetText)}</div>
+        ${reasonHtml}
       </div>`;
     }).join('');
   }
-  return `<!DOCTYPE html><html><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:12px;line-height:1.45;">
+
+  // Suggested tactics (`CursorProofGoals.suggestedTactics`)
+  const suggested = Array.isArray(resp.suggestedTactics) ? resp.suggestedTactics : [];
+  const suggestedBlock = suggested.length > 0
+    ? `<div style="margin-top:10px;font-size:12px;">
+        <div style="font-size:11px;opacity:0.7;margin-bottom:4px;">Suggested Tactics (D-85)</div>
+        <div style="display:flex;flex-wrap:wrap;gap:5px;">
+          ${suggested.map((t) => `<code style="padding:2px 6px;border-radius:4px;border:1px solid var(--vscode-panel-border,#444);font-size:11px;">${escapeHtml(t)}</code>`).join('')}
+        </div>
+      </div>`
+    : '';
+
+  // Step history (`CursorProofGoals.stepHistory`)
+  const stepHistory = Array.isArray(resp.stepHistory) ? resp.stepHistory : [];
+  const stepHistoryBlock = stepHistory.length > 0
+    ? `<div style="margin-top:10px;padding:8px 10px;border-radius:6px;border:1px solid var(--vscode-panel-border,#333);font-family:var(--vscode-editor-font-family);font-size:12px;">
+        <div style="font-size:11px;opacity:0.7;margin-bottom:4px;">Step History (${stepHistory.length})</div>
+        ${stepHistory.map((sh) => {
+          const stMark = sh.status === 'proved' ? '✓' : sh.status === 'failed' ? '✗' : '•';
+          const rule = sh.kernelRule ? ` <span style="opacity:0.65;">[${escapeHtml(sh.kernelRule)}]</span>` : '';
+          return `<div style="margin-bottom:4px;">${stMark} <strong>${escapeHtml(sh.tactic || '')}</strong>${rule}: <span>${escapeHtml(fmt(sh.goalBefore || ''))}</span> → <span>${escapeHtml(fmt(sh.goalAfter || ''))}</span></div>`;
+        }).join('')}
+      </div>`
+    : '';
+
+  // Calc edges (`CursorProofGoals.calcEdges`)
+  const calcEdges = Array.isArray(resp.calcEdges) ? resp.calcEdges : [];
+  const calcBlock = calcEdges.length > 0
+    ? `<div style="margin-top:10px;padding:8px 10px;border-radius:6px;border:1px solid var(--vscode-panel-border,#333);font-family:var(--vscode-editor-font-family);font-size:12px;">
+        <div style="font-size:11px;opacity:0.7;margin-bottom:4px;">Calc Chain (${calcEdges.length})</div>
+        ${calcEdges.map((ce) => {
+          const stMark = ce.status === 'proved' ? '✓' : '✗';
+          const opDisp = fmt(ce.op || '==');
+          return `<div style="margin-bottom:3px;">${stMark} ${escapeHtml(fmt(ce.lhs || ''))} ${escapeHtml(opDisp)} ${escapeHtml(fmt(ce.rhs || ''))} <span style="opacity:0.7;">: ${escapeHtml(ce.justification || '')}</span>${ce.reason ? ` <span style="color:#f85149;">(${escapeHtml(fmt(ce.reason))})</span>` : ''}</div>`;
+        }).join('')}
+      </div>`
+    : '';
+
+  return `<!DOCTYPE html><html><head>${csp}</head><body style="font-family:var(--vscode-font-family);color:var(--vscode-foreground);padding:12px;line-height:1.45;">
+    ${styleBar}
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
       <h3 style="margin:0;"><code>${escapeHtml(resp.theorem || 'proof')}</code><span style="font-weight:400;font-size:12px;opacity:0.75;">${escapeHtml(stepInfo)}</span></h3>
       <span style="padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid ${badgeColor};color:${badgeColor};">${escapeHtml(badgeLabel)}</span>
     </div>
-    ${resp.goalType ? `<div style="margin-top:6px;font-family:var(--vscode-editor-font-family);font-size:12px;opacity:0.85;">Statement: <code>${escapeHtml(resp.goalType)}</code></div>` : ''}
+    ${statusPills.length > 0 ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">${statusPills.join('')}</div>` : ''}
+    ${resp.goalType ? `<div style="margin-top:6px;font-family:var(--vscode-editor-font-family);font-size:12px;opacity:0.85;">Statement: <code>${escapeHtml(fmt(resp.goalType))}</code></div>` : ''}
     ${errorBlock}
+    ${topHypsBlock}
+    ${branchBlock}
     ${goalsHtml}
+    ${suggestedBlock}
+    ${stepHistoryBlock}
+    ${calcBlock}
+    ${interactiveScript}
   </body></html>`;
 }
 
@@ -822,13 +1574,170 @@ async function activate(context) {
     })
   );
 
-  const watcher = await startClient(vscode, outputChannel);
-  context.subscriptions.push(watcher);
+  try {
+    const watcher = await startClient(vscode, outputChannel);
+    context.subscriptions.push(watcher);
+  } catch (err) {
+    outputChannel.appendLine(
+      `[taut] Language Server unavailable (proof display & commands remain active): ${err && err.message ? err.message : String(err)}`
+    );
+  }
 
   setupTestController(vscode, context, outputChannel);
 
+  function getActiveProofDisplayStyle() {
+    return normalizeProofDisplayStyle(
+      vscode.workspace.getConfiguration('taut').get('proofDisplay.style', 'default')
+    );
+  }
+
+  const proofStyleDecoTypes = {
+    clause: vscode.window.createTextEditorDecorationType({
+      textDecoration: 'none; display: none',
+      before: {
+        color: new vscode.ThemeColor('symbolIcon.keywordForeground'),
+        fontWeight: '600',
+      },
+    }),
+    keyword: vscode.window.createTextEditorDecorationType({
+      textDecoration: 'none; display: none',
+      before: {
+        color: new vscode.ThemeColor('symbolIcon.classForeground'),
+        fontWeight: '600',
+      },
+    }),
+    quantifier: vscode.window.createTextEditorDecorationType({
+      textDecoration: 'none; display: none',
+      before: {
+        color: new vscode.ThemeColor('symbolIcon.operatorForeground'),
+        fontWeight: '600',
+      },
+    }),
+    operator: vscode.window.createTextEditorDecorationType({
+      textDecoration: 'none; display: none',
+      before: {
+        color: new vscode.ThemeColor('symbolIcon.operatorForeground'),
+      },
+    }),
+  };
+  context.subscriptions.push(
+    proofStyleDecoTypes.clause,
+    proofStyleDecoTypes.keyword,
+    proofStyleDecoTypes.quantifier,
+    proofStyleDecoTypes.operator
+  );
+
+  const proofStyleStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+  proofStyleStatusBar.command = 'taut.switchProofDisplayStyle';
+  context.subscriptions.push(proofStyleStatusBar);
+
+  function updateProofStyleStatusBar(editor) {
+    const style = getActiveProofDisplayStyle();
+    proofStyleStatusBar.text = getProofDisplayStatusLabel(style);
+    proofStyleStatusBar.tooltip = `Taut Proof Display Style: ${style} (click or press Cmd/Ctrl+Alt+M to switch between Default / Math / Programming)`;
+    if (editor && editor.document && editor.document.languageId === 'taut') {
+      proofStyleStatusBar.show();
+    } else {
+      proofStyleStatusBar.hide();
+    }
+  }
+
+  function refreshProofStyleDecorations(editor) {
+    if (!editor || !editor.document || editor.document.languageId !== 'taut') {
+      return;
+    }
+    const style = getActiveProofDisplayStyle();
+    const excludeLine = editor.selection && editor.selection.active ? editor.selection.active.line : -1;
+    const spans = computeProofStyleDecorations(editor.document.getText(), style, { excludeLine });
+    const buckets = { clause: [], keyword: [], quantifier: [], operator: [] };
+    for (const sp of spans) {
+      const bucket = buckets[sp.kind] || buckets.operator;
+      bucket.push({
+        range: new vscode.Range(
+          new vscode.Position(sp.line, sp.startCol),
+          new vscode.Position(sp.line, sp.endCol)
+        ),
+        renderOptions: {
+          before: { contentText: sp.replacementGlyph },
+        },
+      });
+    }
+    editor.setDecorations(proofStyleDecoTypes.clause, buckets.clause);
+    editor.setDecorations(proofStyleDecoTypes.keyword, buckets.keyword);
+    editor.setDecorations(proofStyleDecoTypes.quantifier, buckets.quantifier);
+    editor.setDecorations(proofStyleDecoTypes.operator, buckets.operator);
+  }
+
+  function refreshAllVisibleProofDecorations() {
+    for (const ed of vscode.window.visibleTextEditors || []) {
+      if (ed && ed.document && ed.document.languageId === 'taut') {
+        refreshProofStyleDecorations(ed);
+      }
+    }
+    updateProofStyleStatusBar(vscode.window.activeTextEditor);
+  }
+
+  let lastProofGoalsResp = null;
+
+  async function applyProofDisplayStyle(nextStyle) {
+    const norm = normalizeProofDisplayStyle(nextStyle);
+    const cfg = vscode.workspace.getConfiguration('taut');
+    const target = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders.length > 0
+      ? vscode.ConfigurationTarget.Workspace
+      : vscode.ConfigurationTarget.Global;
+    await cfg.update('proofDisplay.style', norm, target);
+    refreshAllVisibleProofDecorations();
+    if (proofGoalsPanel) {
+      proofGoalsPanel.webview.html = renderProofGoalsHtml(lastProofGoalsResp, norm);
+    }
+  }
+
+  const switchProofStyleCmd = vscode.commands.registerCommand('taut.switchProofDisplayStyle', async (styleArg) => {
+    if (typeof styleArg === 'string' && PROOF_DISPLAY_STYLES.includes(styleArg.trim().toLowerCase())) {
+      await applyProofDisplayStyle(styleArg);
+      return;
+    }
+    const cur = getActiveProofDisplayStyle();
+    const picked = await vscode.window.showQuickPick(
+      [
+        {
+          label: `${cur === 'default' ? '$(check) ' : ''}Default`,
+          description: 'Direct source display (no overlays)',
+          detail: 'Displays raw Taut syntax verbatim: requires, ensures, forall, =>, &&, <=',
+          value: 'default',
+        },
+        {
+          label: `${cur === 'math' ? '$(check) ' : ''}Math (∀ ⊢ ⇒)`,
+          description: 'Mathematical proof notation (non-destructive overlay)',
+          detail: 'Renders requires → ⊩, ensures → ⊢, invariant → □, decreases → ↓, proof fn → Theorem, forall → ∀, => → ⇒',
+          value: 'math',
+        },
+        {
+          label: `${cur === 'programming' ? '$(check) ' : ''}Programming (forall / =>)`,
+          description: 'ASCII programming syntax (converts math symbols back)',
+          detail: 'Renders ⊩ → requires, ⊢ → ensures, ∀ → forall, ∃ → exists, ⇒ → =>, ∧ → &&, ≤ → <=',
+          value: 'programming',
+        },
+      ],
+      {
+        title: 'Taut: Select Proof Display Style',
+        placeHolder: `Current style: ${cur} (cursor line always reveals raw source)`,
+      }
+    );
+    if (picked && picked.value) {
+      await applyProofDisplayStyle(picked.value);
+    }
+  });
+  context.subscriptions.push(switchProofStyleCmd);
+
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((ev) => {
+      if (ev.affectsConfiguration('taut.proofDisplay.style')) {
+        refreshAllVisibleProofDecorations();
+        if (proofGoalsPanel) {
+          proofGoalsPanel.webview.html = renderProofGoalsHtml(lastProofGoalsResp, getActiveProofDisplayStyle());
+        }
+      }
       if (ev.affectsConfiguration('taut') && client) {
         client.sendNotification('workspace/didChangeConfiguration', {
           settings: readLspConfig(vscode),
@@ -995,8 +1904,9 @@ async function activate(context) {
         textDocument: { uri: editor.document.uri.toString() },
         position: { line: pos.line, character: pos.character },
       });
+      lastProofGoalsResp = resp;
       if (proofGoalsPanel) {
-        proofGoalsPanel.webview.html = renderProofGoalsHtml(resp);
+        proofGoalsPanel.webview.html = renderProofGoalsHtml(resp, getActiveProofDisplayStyle());
       }
     } catch (err) {
       outputChannel.appendLine(`[taut] taut/proofGoals request failed: ${err && err.message ? err.message : String(err)}`);
@@ -1018,7 +1928,16 @@ async function activate(context) {
         'tautProofGoals',
         'Taut Proof Goals',
         { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true },
-        { enableScripts: false, retainContextWhenHidden: true }
+        { enableScripts: true, retainContextWhenHidden: true }
+      );
+      proofGoalsPanel.webview.onDidReceiveMessage(
+        async (msg) => {
+          if (msg && msg.type === 'setProofStyle' && typeof msg.style === 'string') {
+            await applyProofDisplayStyle(msg.style);
+          }
+        },
+        null,
+        context.subscriptions
       );
       proofGoalsPanel.onDidDispose(() => {
         proofGoalsPanel = null;
@@ -1026,7 +1945,7 @@ async function activate(context) {
     } else {
       proofGoalsPanel.reveal(vscode.ViewColumn.Beside, true);
     }
-    proofGoalsPanel.webview.html = renderProofGoalsHtml(null);
+    proofGoalsPanel.webview.html = renderProofGoalsHtml(lastProofGoalsResp, getActiveProofDisplayStyle());
     await refreshProofGoals(vscode.window.activeTextEditor);
   });
   context.subscriptions.push(showProofGoalsCmd);
@@ -1075,22 +1994,27 @@ async function activate(context) {
     vscode.window.onDidChangeTextEditorSelection((ev) => {
       if (ev.textEditor && ev.textEditor.document.languageId === 'taut') {
         scheduleRefreshProofGoals(ev.textEditor);
+        refreshProofStyleDecorations(ev.textEditor);
       }
     }),
     vscode.window.onDidChangeActiveTextEditor((ed) => {
+      updateProofStyleStatusBar(ed);
       if (ed && ed.document.languageId === 'taut') {
         scheduleRefreshProofGoals(ed);
         refreshCounterexampleDecorations(ed);
+        refreshProofStyleDecorations(ed);
       }
     }),
     vscode.workspace.onDidChangeTextDocument((ev) => {
       const ed = vscode.window.activeTextEditor;
       if (ed && ev.document === ed.document && ed.document.languageId === 'taut') {
         scheduleRefreshProofGoals(ed);
+        refreshProofStyleDecorations(ed);
       }
     })
   );
   refreshCounterexampleDecorations(vscode.window.activeTextEditor);
+  refreshAllVisibleProofDecorations();
 }
 
 async function deactivate() {
@@ -1115,6 +2039,10 @@ module.exports = {
   discoverTestsFallback,
   readLspConfig,
   resolveTautExecutable,
+  normalizeProofDisplayStyle,
+  getProofDisplayStatusLabel,
+  formatProofText,
+  computeProofStyleDecorations,
   renderProofGoalsHtml,
   formatCounterexampleHint,
 };

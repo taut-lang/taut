@@ -1,0 +1,1319 @@
+// packages/taut-compiler/mir/cli/v1_zero_rc_test.taut
+// FTDD Positive + Adversarial Negative Verification & Real Apples-to-Apples Native ARM64 Kova A/B Benchmark
+// for Taut 1.0 0-RC Deterministic Destructor Planner (`v1_zero_rc_plan.taut`, `v1_zero_rc_verify.taut`),
+// 4-Tier Escape / Implicit `region` / 0B Empty Container / On-Demand `ctx(0)` Pass (`v1_region_lower.taut`),
+// and Taut 1.0 KBC Native Emitter (`v1_kbc_rt_abi.taut`, `v1_kbc_emit.taut`).
+
+import std.os.env
+import std.os.fs
+import std.os.io
+import std.os.process
+import std.text
+import taut_compiler.mir
+
+fn v1_find_kova_bin() Text {
+    let env_bin = env.Env.get("TAUT_KOVA_BIN") ?? ""
+    if !env_bin.is_empty() && fs.is_file(env_bin) {
+        return env_bin
+    }
+    let kova_env = env.Env.get("KOVA_BIN") ?? ""
+    if !kova_env.is_empty() && fs.is_file(kova_env) {
+        return kova_env
+    }
+    if fs.is_file("/tmp/kova160/bin/kova") {
+        return "/tmp/kova160/bin/kova"
+    }
+    "kova"
+}
+
+fn v1_detect_target() Text {
+    let ur = process.Process.spawn_capture("uname", ["-sm"])
+    let s = ur.stdout
+    let is_arm = s.contains("arm64") || s.contains("aarch64")
+    if s.contains("Darwin") {
+        if is_arm { "aarch64-macos" } else { "x86_64-macos" }
+    } else if is_arm {
+        "aarch64-linux"
+    } else {
+        "x86_64-linux"
+    }
+}
+
+fn v1_count_mir_op(m mir.MirModule, op mir.MirOpKind) int {
+    var cnt = 0
+    var fi = 0
+    while fi < m.funcs.len() {
+        let f = m.funcs[fi]
+        var bi = 0
+        while bi < f.blocks.len() {
+            let blk = f.blocks[bi]
+            var ii = 0
+            while ii < blk.insts.len() {
+                if blk.insts[ii].op.tag() == op.tag() {
+                    cnt = cnt + 1
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        fi = fi + 1
+    }
+    cnt
+}
+
+fn v1_find_fn_plan(plans List[mir.V1ZeroRcPlan], fname Text) (bool, mir.V1ZeroRcPlan) {
+    var i = 0
+    while i < plans.len() {
+        if plans[i].func_name == fname {
+            return (true, plans[i])
+        }
+        i = i + 1
+    }
+    (false, mir.V1ZeroRcPlan.empty_for(fname))
+}
+
+fn v1_find_reg_plan(rp mir.V1ModuleRegionPlan, fname Text) (bool, mir.V1FnRegionPlan) {
+    var i = 0
+    while i < rp.fn_plans.len() {
+        if rp.fn_plans[i].func_name == fname {
+            return (true, rp.fn_plans[i])
+        }
+        i = i + 1
+    }
+    (false, mir.V1FnRegionPlan.empty_for(fname, -1))
+}
+
+fn v1_compile_and_run_kbc(tag Text, kbc Bytes, keep_bin bool) (int, Text, Text) {
+    let kova = v1_find_kova_bin()
+    assert kova == "kova" || fs.is_file(kova)
+    let target = v1_detect_target()
+    let base = "/tmp/taut_mir_v1_" ++ tag
+    let kbc_p = base ++ ".kbc"
+    let obj_p = base ++ ".o"
+    let bin_p = base ++ ".bin"
+    match fs.write_bytes(kbc_p, kbc) {
+        Ok(_) => {}
+        Err(_) => {
+            io.println("write kbc failed (" ++ tag ++ ")")
+            assert false
+        }
+    }
+    let kr = process.Process.spawn_capture(kova, ["compile", kbc_p, target, obj_p, "-O2"])
+    if !kr.is_ok() {
+        io.println("kova compile failed (" ++ tag ++ "): " ++ kr.stderr ++ kr.stdout)
+    }
+    assert kr.is_ok()
+    let lr = process.Process.spawn_capture("cc", [obj_p, "-o", bin_p, "-lm"])
+    if !lr.is_ok() {
+        io.println("cc link failed (" ++ tag ++ "): " ++ lr.stderr ++ lr.stdout)
+    }
+    assert lr.is_ok()
+    let rr = process.Process.spawn_capture(bin_p, [])
+    if !keep_bin && rr.exit_code == 0 {
+        discard fs.remove_file(kbc_p)
+        discard fs.remove_file(obj_p)
+        discard fs.remove_file(bin_p)
+    }
+    (rr.exit_code, rr.stdout, bin_p)
+}
+
+fn v1_compile_source_v1(
+    mod_name Text,
+    src Text,
+    instrument bool,
+    noinline_fn Text
+) (mir.MirModule, List[mir.V1ZeroRcPlan], mir.V1ModuleRegionPlan, Bytes) {
+    var m = match mir.AstLowerer.lower_source(mod_name, src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower_source failed (" ++ mod_name ++ "): " ++ e)
+            assert false
+            mir.MirModule.new(mod_name)
+        }
+    }
+    if !noinline_fn.is_empty() {
+        var fi = 0
+        while fi < m.funcs.len() {
+            if m.funcs[fi].name == noinline_fn {
+                m.funcs[fi].is_noinline = true
+            }
+            fi = fi + 1
+        }
+    }
+    let plans = match mir.MirV1ZeroRcPlanner.new().run_module(m) {
+        Ok(ps) => ps
+        Err(e) => {
+            io.println("MirV1ZeroRcPlanner failed (" ++ mod_name ++ "): " ++ e)
+            assert false
+            []
+        }
+    }
+    let rplan = match mir.V1RegionLowering.new().analyze_module(m) {
+        Ok(rp) => rp
+        Err(e) => {
+            io.println("V1RegionLowering failed (" ++ mod_name ++ "): " ++ e)
+            assert false
+            mir.V1ModuleRegionPlan.empty_for(mod_name)
+        }
+    }
+    let target = v1_detect_target()
+    let emitter = if instrument { mir.V1KbcEmitter.with_stats() } else { mir.V1KbcEmitter.new() }
+    let kbc = match emitter.emit_module_for_target(m, rplan, target) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("V1KbcEmitter failed (" ++ mod_name ++ "): " ++ e)
+            assert false
+            Bytes.new()
+        }
+    }
+    (m, plans, rplan, kbc)
+}
+
+@test
+fn test_v1_zero_rc_list_and_map_mutations_zero_rc_inc_zero_cow() {
+    let src = """
+import std.collections
+
+pub fn mutate_list() int {
+    var xs = [10, 20, 30]
+    xs.push(40)
+    xs[0] = 99
+    xs[1] = xs[1] + 5
+    xs[0] + xs[1] + xs[2] + xs[3]
+}
+
+pub fn mutate_map() int {
+    var mp = collections.Map[int, int].new()
+    mp.set(1, 100)
+    mp.set(2, 200)
+    mp.set(1, 150)
+    let a = match mp.get(1) {
+        Some(v) => v
+        None => 0
+    }
+    let b = match mp.get(2) {
+        Some(v) => v
+        None => 0
+    }
+    a + b
+}
+
+pub fn main() int {
+    let a = mutate_list()
+    let b = mutate_map()
+    println(a + b)
+    0
+}
+"""
+    // Verify raw lowered MIR DOES contain OpCowEnsureUnique BEFORE V1 0-RC stripping
+    let raw_m = match mir.AstLowerer.lower_source("v1_mut_raw", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower raw failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    let raw_cows = v1_count_mir_op(raw_m, mir.MirOpKind.OpCowEnsureUnique)
+    assert raw_cows >= 3
+
+    // Compile through V1 0-RC pipeline
+    let (m, plans, _rplan, kbc) = v1_compile_source_v1("v1_mut_mod", src, false, "")
+    // Strict 0-RC guarantees on materialized MIR
+    assert v1_count_mir_op(m, mir.MirOpKind.OpRcInc) == 0
+    assert v1_count_mir_op(m, mir.MirOpKind.OpCowEnsureUnique) == 0
+
+    let (ok_ml, p_ml) = v1_find_fn_plan(plans, "mutate_list")
+    assert ok_ml
+    assert p_ml.rc_inc_count == 0
+    assert p_ml.cow_check_count == 0
+    assert p_ml.cow_eliminated_count >= 3
+    assert p_ml.direct_muts.len() >= 3
+
+    let (ok_mm, p_mm) = v1_find_fn_plan(plans, "mutate_map")
+    assert ok_mm
+    assert p_mm.rc_inc_count == 0
+    assert p_mm.cow_check_count == 0
+    var total_cow_elim = 0
+    var pi = 0
+    while pi < plans.len() {
+        total_cow_elim = total_cow_elim + plans[pi].cow_eliminated_count
+        pi = pi + 1
+    }
+    assert total_cow_elim == raw_cows
+
+    match mir.V1ZeroRcVerifier.verify_materialized_mir(m) {
+        Ok(ok) => { assert ok }
+        Err(e) => {
+            io.println("verify_materialized_mir failed: " ++ e)
+            assert false
+        }
+    }
+
+    // Native ARM64 execution check: (99 + 25 + 30 + 40) + (150 + 200) = 194 + 350 = 544
+    let (rc, out, _bp) = v1_compile_and_run_kbc("list_map_mut", kbc, false)
+    if rc != 0 || out.trim() != "544" {
+        io.println("TEST1 FAIL: rc=" ++ text.from_int(rc) ++ " out=`" ++ out ++ "`")
+    }
+    assert rc == 0
+    assert out.trim() == "544"
+    io.println("PASS_T1_LIST_MAP_MUT")
+}
+
+@test
+fn test_v1_zero_rc_move_skips_drop_and_early_return_conserves_ownership() {
+    let src = """
+pub record Point {
+    pub x int
+    pub y int
+}
+
+pub fn make_owned(x int) List[int] {
+    var xs = [x, x + 1, x + 2]
+    xs
+}
+
+pub fn early_exit(x int) int {
+    let a = [x, x + 1]
+    let b = [x + 2, x + 3]
+    if x < 0 {
+        return a[0]
+    }
+    if x == 0 {
+        return b[0]
+    }
+    a[1] + b[1]
+}
+
+pub fn trivial_scalar(x int) int {
+    let a = x + 10
+    let b = a * 2
+    a + b
+}
+
+pub fn trivial_pod(x int) int {
+    let p = Point { x = x, y = x + 10 }
+    p.x + p.y
+}
+
+pub fn main() int {
+    let xs = make_owned(5)
+    let r = xs[0] + xs[1] + xs[2] + early_exit(-1) + early_exit(0) + early_exit(4) + trivial_pod(3) + trivial_scalar(1)
+    println(r)
+    0
+}
+"""
+    let (m, plans, rplan, kbc) = v1_compile_source_v1("v1_move_mod", src, false, "")
+    assert v1_count_mir_op(m, mir.MirOpKind.OpRcInc) == 0
+    assert v1_count_mir_op(m, mir.MirOpKind.OpCowEnsureUnique) == 0
+
+    // `make_owned` moves `xs` out -> moved_out=true, dropped_at_exit=false, 0 OpRcDropLocal emitted!
+    let (ok_mo, p_mo) = v1_find_fn_plan(plans, "make_owned")
+    assert ok_mo
+    if p_mo.skipped_moved_count() < 1 {
+        io.println("TEST2 FAIL make_owned: " ++ p_mo.dump())
+    }
+    assert p_mo.skipped_moved_count() >= 1
+    var saw_moved_local = false
+    var i = 0
+    while i < p_mo.local_exit_states.len() {
+        let st = p_mo.local_exit_states[i]
+        if st.moved_out {
+            assert !st.dropped_at_exit
+            saw_moved_local = true
+        }
+        i = i + 1
+    }
+    assert saw_moved_local
+
+    // `early_exit` has 3 returns and 2 owned locals -> exact-once deterministic drop on all exits
+    let (ok_ee, p_ee) = v1_find_fn_plan(plans, "early_exit")
+    assert ok_ee
+    if p_ee.return_count != 3 || p_ee.owned_locals.len() != 2 || !p_ee.has_shared_epilog {
+        io.println("TEST2 FAIL early_exit: " ++ p_ee.dump())
+    }
+    assert p_ee.return_count == 3
+    assert p_ee.owned_locals.len() == 2
+    assert p_ee.has_shared_epilog
+
+    // `trivial_scalar` has 0 owned locals and 0 active drops (TrivialCopy skipped completely!)
+    let (ok_ts, p_ts) = v1_find_fn_plan(plans, "trivial_scalar")
+    assert ok_ts
+    assert p_ts.owned_locals.len() == 0
+    assert p_ts.active_drop_count() == 0
+
+    // `trivial_pod` stays on stack (Tier0Stack, NoDropNeeded -> 0 runtime drops, 0 ctx)
+    let (ok_tp, fp_tp) = v1_find_reg_plan(rplan, "trivial_pod")
+    assert ok_tp
+    assert fp_tp.stack_count >= 1
+    assert fp_tp.region_count == 0
+    assert fp_tp.heap_count == 0
+    assert !fp_tp.needs_ctx
+
+    // Native execution: (5+6+7) + (-1) + (2) + (5+7) + (3+13) + (11+22) = 18 - 1 + 2 + 12 + 16 + 33 = 80
+    let (rc, out, _bp) = v1_compile_and_run_kbc("move_early", kbc, false)
+    if rc != 0 || out.trim() != "80" {
+        io.println("TEST2 FAIL exec: rc=" ++ text.from_int(rc) ++ " out=`" ++ out ++ "`")
+    }
+    assert rc == 0
+    assert out.trim() == "80"
+    io.println("PASS_T2_MOVE_EARLY")
+}
+
+@test
+fn test_v1_zero_rc_verifier_rejects_adversarial_plans_fail_closed() {
+    let src = """
+pub fn sample(x int) int {
+    let xs = [x, x + 1]
+    let tmp = [x + 2, x + 3]
+    xs[0] + tmp[0]
+}
+"""
+    var m = match mir.AstLowerer.lower_source("v1_adv_mod", src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let f = m.funcs[0]
+    let base_plan = mir.MirV1ZeroRcPlanner.new().plan_function_in_module(m, f)
+    match mir.V1ZeroRcVerifier.verify_plan(f, base_plan) {
+        Ok(ok) => { assert ok }
+        Err(e) => {
+            io.println("unexpected base plan err: " ++ e)
+            assert false
+        }
+    }
+
+    // 1. Forbidden OpRcInc
+    var p_rc = base_plan
+    p_rc.rc_inc_count = 1
+    match mir.V1ZeroRcVerifier.verify_plan(f, p_rc) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_RC_INC_FORBIDDEN]") }
+    }
+
+    // 2. Forbidden OpCowEnsureUnique
+    var p_cow = base_plan
+    p_cow.cow_check_count = 1
+    match mir.V1ZeroRcVerifier.verify_plan(f, p_cow) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_COW_CHECK_FORBIDDEN]") }
+    }
+
+    // 3. Borrow UAF (parent lifetime shorter than borrowed child)
+    var p_uaf = base_plan
+    p_uaf.borrow_edges.push(mir.BorrowEdge { child = mir.MirValId.from(2), parent = mir.MirValId.from(1) })
+    if p_uaf.effective_last_use.len() >= 3 {
+        p_uaf.effective_last_use[1] = 1
+        p_uaf.effective_last_use[2] = 10
+    }
+    match mir.V1ZeroRcVerifier.verify_plan(f, p_uaf) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_BORROW_UAF]") }
+    }
+
+    // 4. Double-drop on an owned SSA value
+    var p_dd = base_plan
+    let fake_v = mir.MirValId.from(1)
+    if p_dd.val_ownership.len() > 1 {
+        p_dd.val_ownership[1] = mir.V1OwnershipKind.OwnedUnique
+    }
+    p_dd.drops.push(mir.V1DropAction.temp_drop(fake_v, mir.MirType.list_of("int"), mir.MirBlockId.entry(), 100, 0))
+    p_dd.drops.push(mir.V1DropAction.temp_drop(fake_v, mir.MirType.list_of("int"), mir.MirBlockId.entry(), 101, 1))
+    match mir.V1ZeroRcVerifier.verify_plan(f, p_dd) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_DOUBLE_DROP]") }
+    }
+
+    // 5. Use-after-drop (drop_pos < effective_last_use)
+    var p_uad = base_plan
+    if p_uad.val_ownership.len() > 1 {
+        p_uad.val_ownership[1] = mir.V1OwnershipKind.OwnedUnique
+    }
+    if p_uad.effective_last_use.len() > 1 {
+        p_uad.effective_last_use[1] = 50
+    }
+    p_uad.drops.push(mir.V1DropAction.temp_drop(fake_v, mir.MirType.list_of("int"), mir.MirBlockId.entry(), 10, 0))
+    match mir.V1ZeroRcVerifier.verify_plan(f, p_uad) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_USE_AFTER_DROP]") }
+    }
+
+    // 6. Use-after-move (move_pos < effective_last_use)
+    var p_uam = base_plan
+    if p_uam.val_ownership.len() > 1 {
+        p_uam.val_ownership[1] = mir.V1OwnershipKind.OwnedUnique
+    }
+    if p_uam.effective_last_use.len() > 1 {
+        p_uam.effective_last_use[1] = 50
+    }
+    p_uam.moves.push(mir.V1MoveAction.val_move(fake_v, mir.V1MoveKind.MoveToReturn, mir.MirBlockId.entry(), 5))
+    match mir.V1ZeroRcVerifier.verify_plan(f, p_uam) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_USE_AFTER_MOVE]") }
+    }
+
+    // 7. Drop-after-move (owned value both moved and dropped)
+    var p_dam = base_plan
+    if p_dam.val_ownership.len() > 1 {
+        p_dam.val_ownership[1] = mir.V1OwnershipKind.OwnedUnique
+    }
+    if p_dam.effective_last_use.len() > 1 {
+        p_dam.effective_last_use[1] = 5
+    }
+    p_dam.moves.push(mir.V1MoveAction.val_move(fake_v, mir.V1MoveKind.MoveToReturn, mir.MirBlockId.entry(), 10))
+    p_dam.drops.push(mir.V1DropAction.temp_drop(fake_v, mir.MirType.list_of("int"), mir.MirBlockId.entry(), 12, 0))
+    match mir.V1ZeroRcVerifier.verify_plan(f, p_dam) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_DROP_AFTER_MOVE]") }
+    }
+
+    // 8. Leaked owned SSA value (neither moved nor dropped)
+    var p_lk = base_plan
+    if p_lk.val_ownership.len() > 1 {
+        p_lk.val_ownership[1] = mir.V1OwnershipKind.OwnedUnique
+    }
+    if p_lk.effective_last_use.len() > 1 {
+        p_lk.effective_last_use[1] = 10
+    }
+    match mir.V1ZeroRcVerifier.verify_plan(f, p_lk) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_LEAKED_OWNED_VALUE]") }
+    }
+
+    // 9. Leaked owned local at exit (`live_at_exit = true`, neither moved nor dropped)
+    var p_llk = base_plan
+    assert p_llk.local_exit_states.len() > 0
+    p_llk.local_exit_states[0].moved_out = false
+    p_llk.local_exit_states[0].dropped_at_exit = false
+    match mir.V1ZeroRcVerifier.verify_plan(f, p_llk) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_LEAKED_OWNED_LOCAL]") }
+    }
+
+    // 10. Double-drop on local at same exit edge
+    var p_ldd = base_plan
+    let st0 = p_ldd.local_exit_states[0]
+    p_ldd.drops.push(mir.V1DropAction.local_exit_drop(st0.local_id, mir.MirType.list_of("int"), st0.block, 99))
+    match mir.V1ZeroRcVerifier.verify_plan(f, p_ldd) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_DOUBLE_DROP]") }
+    }
+
+    // 11. Post-materialization verifier rejects injected OpRcInc / OpCowEnsureUnique
+    discard match mir.MirV1ZeroRcPlanner.new().run_module(m) {
+        Ok(ps) => ps
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var bad_m = m
+    var bad_inc = mir.MirInst.make(mir.MirValId.none(), mir.MirOpKind.OpRcInc, mir.MirType.list_of("int"))
+    bad_inc.a0 = mir.MirValId.from(0)
+    bad_m.funcs[0].blocks[0].insts.push(bad_inc)
+    match mir.V1ZeroRcVerifier.verify_materialized_mir(bad_m) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_RC_INC_FORBIDDEN]") }
+    }
+
+    // 12. FTDD regression: verifier MUST reject dropping a borrowed by-value parameter!
+    let borrow_src = """
+pub fn sum_borrowed(xs List[int]) int {
+    xs[0] + xs[1]
+}
+"""
+    let bm = match mir.AstLowerer.lower_source("v1_borrow_param_mod", borrow_src) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let bf = bm.funcs[0]
+    var bp = mir.MirV1ZeroRcPlanner.new().plan_function_in_module(bm, bf)
+    assert bp.owned_locals.len() == 0
+    assert bp.active_drop_count() == 0
+    bp.drops.push(mir.V1DropAction.local_exit_drop(mir.MirLocalId.zero(), mir.MirType.list_of("int"), mir.MirBlockId.entry(), 10))
+    match mir.V1ZeroRcVerifier.verify_plan(bf, bp) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_NON_OWNED_DROP]") }
+    }
+    io.println("PASS_T3_ADVERSARIAL_VERIFIER")
+}
+
+@test
+fn test_v1_region_four_tiers_and_ctx_pass_positive_and_negative() {
+    let src = """
+pub record Pair {
+    pub a int
+    pub b int
+}
+
+pub fn pure_leaf(x int, y int) int {
+    x * 3 + y
+}
+
+pub fn stack_pod(x int) int {
+    let p = Pair { a = x, b = x + 1 }
+    p.a + p.b
+}
+
+pub fn empty_containers() int {
+    let a List[int] = []
+    let b = Bytes.new()
+    a.len() + b.len()
+}
+
+pub fn region_temp_list(i int) int {
+    var xs = [i, i + 1, i + 2, i + 3]
+    xs[0] + xs[1] + xs[2] + xs[3]
+}
+
+pub fn region_caller(n int) int {
+    var s = 0
+    var i = 0
+    while i < n {
+        s = s + region_temp_list(i)
+        i = i + 1
+    }
+    s
+}
+
+pub fn escaping_owned_list(i int) List[int] {
+    var xs = [i, i + 1, i + 2, i + 3]
+    xs
+}
+
+pub fn non_trivial_region_list(i int) int {
+    let a = [i, i + 1]
+    let b = [i + 2, i + 3]
+    let outer = [a, b]
+    outer[0][0] + outer[1][1]
+}
+
+pub fn fixed_buf_no_heap(i int) int {
+    let xs = [i, i + 1]
+    xs[0] + xs[1]
+}
+"""
+    var m = match mir.AstLowerer.lower_source("v1_tiers_mod", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower tiers failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    discard match mir.MirV1ZeroRcPlanner.new().run_module(m) {
+        Ok(ps) => ps
+        Err(e) => {
+            io.println("0-RC planner failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    let lowering = mir.V1RegionLowering.with_no_heap_fixed_buf(["fixed_buf_no_heap"], ["fixed_buf_no_heap"])
+    let rp = match lowering.analyze_module(m) {
+        Ok(r) => r
+        Err(e) => {
+            io.println("analyze_module failed: " ++ e)
+            assert false
+            return
+        }
+    }
+
+    // 1. Pure leaf: 0 allocations, 0 ctx(0) overhead
+    let (ok_lf, fp_lf) = v1_find_reg_plan(rp, "pure_leaf")
+    assert ok_lf
+    assert !fp_lf.needs_ctx
+    assert !fp_lf.needs_region_mark
+    assert !fp_lf.needs_heap_alloc
+
+    // 2. Fixed/bounded non-escaping POD -> Tier 0 Stack (NEVER region!), 0 ctx(0)
+    let (ok_sp, fp_sp) = v1_find_reg_plan(rp, "stack_pod")
+    assert ok_sp
+    assert fp_sp.stack_count >= 1
+    assert fp_sp.region_count == 0
+    assert fp_sp.heap_count == 0
+    assert !fp_sp.needs_ctx
+
+    // 3. Empty containers (cap == 0) -> Tier Empty 0B sentinel, 0 region, 0 heap, 0 ctx(0)
+    let (ok_ec, fp_ec) = v1_find_reg_plan(rp, "empty_containers")
+    assert ok_ec
+    assert fp_ec.empty_zero_count >= 2
+    assert fp_ec.region_count == 0
+    assert fp_ec.heap_count == 0
+    assert !fp_ec.needs_ctx
+
+    // 4. Non-escaping dynamic List -> Tier 1 Implicit Region + mark/rewind + ctx(0), 0 heap
+    let (ok_rt, fp_rt) = v1_find_reg_plan(rp, "region_temp_list")
+    assert ok_rt
+    assert fp_rt.region_count >= 1
+    assert fp_rt.heap_count == 0
+    assert fp_rt.needs_region_mark
+    assert fp_rt.needs_ctx
+    assert fp_rt.sites.len() >= 1
+    assert fp_rt.sites[0].tier.tag() == mir.V1AllocTier.Tier1ImplicitRegion.tag()
+    assert fp_rt.sites[0].drop_timing.tag() == mir.V1DropTimingKind.RegionRewindOnly.tag()
+
+    // 5. Transitive caller of region_temp_list receives ctx(0) automatically
+    let (ok_rc, fp_rc) = v1_find_reg_plan(rp, "region_caller")
+    assert ok_rc
+    assert fp_rc.needs_ctx
+
+    // 6. Escaping returned List -> Tier 3 Owned Heap + DeterministicHeapDrop + ctx(0)
+    let (ok_eo, fp_eo) = v1_find_reg_plan(rp, "escaping_owned_list")
+    assert ok_eo
+    assert fp_eo.heap_count >= 1
+    assert fp_eo.region_count == 0
+    assert fp_eo.needs_heap_alloc
+    assert fp_eo.needs_ctx
+
+    // 7. Non-trivial payload inside Tier 1 region preserves InnerScopeDropThenRewind timing!
+    let (ok_nt, fp_nt) = v1_find_reg_plan(rp, "non_trivial_region_list")
+    assert ok_nt
+    var saw_inner_drop = false
+    var si = 0
+    while si < fp_nt.sites.len() {
+        if fp_nt.sites[si].drop_timing.tag() == mir.V1DropTimingKind.InnerScopeDropThenRewind.tag() {
+            saw_inner_drop = true
+        }
+        si = si + 1
+    }
+    assert saw_inner_drop
+
+    // 8. @mem.no_heap FixedBuf region function receives ctx(0) with FixedBufNoHeapRegion scope
+    let (ok_fb, fp_fb) = v1_find_reg_plan(rp, "fixed_buf_no_heap")
+    assert ok_fb
+    assert fp_fb.is_no_heap
+    assert fp_fb.uses_fixed_buf_region
+    assert fp_fb.needs_ctx
+    assert fp_fb.sites.len() >= 1
+    assert fp_fb.sites[0].scope_kind.tag() == mir.V1RegionScopeKind.FixedBufNoHeapRegion.tag()
+
+    // 9. Suspending coroutine rejects implicit region (escalates to Tier 3 Owned Heap)
+    var m_susp = m
+    let cp = mir.CoroLowerPlan {
+        fn_name = "region_temp_list"
+        frame_record_name = "__coro_frame"
+        ctor_name = "region_temp_list__ctor"
+        poll_name = "region_temp_list__poll"
+        cancel_name = "region_temp_list__cancel"
+        drop_name = "region_temp_list__drop"
+        suspend_count = 1
+        slots = []
+        frame_bytes = 32
+        naive_frame_bytes = 32
+        obs_compressed = false
+        xor_lhs_name = ""
+        xor_rhs_name = ""
+        naive_states = 2
+        min_states_l_raw = 2
+        actual_states_u = 2
+        initial_resources = 0
+        has_normal_release = true
+        has_cancel_release = true
+        cancel_idempotent = true
+        verdict = mir.CoroObsVerdict.OptimalWithinZero
+    }
+    m_susp.coro_plans.push(cp)
+    let rp_susp = match mir.V1RegionLowering.new().analyze_module(m_susp) {
+        Ok(r) => r
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let (ok_sr, fp_sr) = v1_find_reg_plan(rp_susp, "region_temp_list")
+    assert ok_sr
+    assert fp_sr.is_suspending
+    assert fp_sr.region_count == 0
+    assert fp_sr.heap_count >= 1
+
+    // 10. Adversarial negative controls on V1RegionLowering.verify_region_plan
+    // 10a. POD routed to region -> [V1_POD_IN_REGION]
+    var rp_pod = rp
+    rp_pod.fn_plans[fp_sp.func_idx].sites[0].tier = mir.V1AllocTier.Tier1ImplicitRegion
+    match mir.V1RegionLowering.verify_region_plan(m, rp_pod) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_POD_IN_REGION]") }
+    }
+
+    // 10b. Escaping alloc routed to region -> [V1_ESCAPED_IN_REGION]
+    var rp_esc = rp
+    rp_esc.fn_plans[fp_eo.func_idx].sites[0].tier = mir.V1AllocTier.Tier1ImplicitRegion
+    match mir.V1RegionLowering.verify_region_plan(m, rp_esc) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_ESCAPED_IN_REGION]") }
+    }
+
+    // 10c. Suspending fn with implicit region -> [V1_SUSPENDING_REGION]
+    var rp_sus_bad = rp
+    rp_sus_bad.fn_plans[fp_rt.func_idx].is_suspending = true
+    match mir.V1RegionLowering.verify_region_plan(m, rp_sus_bad) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_SUSPENDING_REGION]") }
+    }
+
+    // 10d. Non-trivial payload using RegionRewindOnly -> [V1_DTOR_TIMING_VIOLATION]
+    var rp_dt = rp
+    var nti = 0
+    while nti < rp_dt.fn_plans[fp_nt.func_idx].sites.len() {
+        if !rp_dt.fn_plans[fp_nt.func_idx].sites[nti].is_trivial_payload {
+            rp_dt.fn_plans[fp_nt.func_idx].sites[nti].drop_timing = mir.V1DropTimingKind.RegionRewindOnly
+        }
+        nti = nti + 1
+    }
+    match mir.V1RegionLowering.verify_region_plan(m, rp_dt) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_DTOR_TIMING_VIOLATION]") }
+    }
+
+    // 10e. Non-empty container routed to TierEmptyZeroByte -> [V1_EMPTY_NONZERO_CAP]
+    var rp_emp = rp
+    rp_emp.fn_plans[fp_rt.func_idx].sites[0].tier = mir.V1AllocTier.TierEmptyZeroByte
+    match mir.V1RegionLowering.verify_region_plan(m, rp_emp) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_EMPTY_NONZERO_CAP]") }
+    }
+
+    // 10f. Missing transitive ctx(0) on caller -> [V1_CTX_CLOSURE_BROKEN]
+    var rp_ctx = rp
+    rp_ctx.fn_plans[fp_rc.func_idx].needs_ctx = false
+    rp_ctx.fn_needs_ctx[fp_rc.func_idx] = false
+    match mir.V1RegionLowering.verify_region_plan(m, rp_ctx) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_CTX_CLOSURE_BROKEN]") }
+    }
+    io.println("PASS_T4_FOUR_TIERS_AND_CTX")
+}
+
+@test
+fn test_v1_native_execution_all_four_tiers_and_exact_stats() {
+    // 1. Empty 0B containers + Stack POD -> 0 heap allocs, 0 region bumps, 0 drops!
+    let src_zero = """
+pub record Vec2 {
+    pub x int
+    pub y int
+}
+
+pub fn run_zero() int {
+    var acc = 0
+    var i = 0
+    while i < 1000 {
+        let a List[int] = []
+        let b = Bytes.new()
+        let v = Vec2 { x = i, y = i + 1 }
+        acc = acc + a.len() + b.len() + v.x + v.y
+        i = i + 1
+    }
+    acc
+}
+
+pub fn main() int {
+    println(run_zero())
+    0
+}
+"""
+    let (_m0, _p0, _r0, kbc0) = v1_compile_source_v1("v1_zero_stats", src_zero, true, "")
+    let (rc0, out0, _b0) = v1_compile_and_run_kbc("stats_zero", kbc0, false)
+    if rc0 != 0 || !out0.contains("V1_STATS|heap_allocs=0|region_bumps=0|drops=0") {
+        io.println("TEST5.1 FAIL: rc=" ++ text.from_int(rc0) ++ " out=`" ++ out0 ++ "`")
+    }
+    assert rc0 == 0
+    assert out0.contains("1000000")
+    assert out0.contains("V1_STATS|heap_allocs=0|region_bumps=0|drops=0")
+
+    // 2. Non-escaping temporary List (make_and_sum x 10_000) -> 0 heap allocs, 10_000 region bumps, 0 drops!
+    let src_reg = """
+pub fn make_and_sum(i int) int {
+    var xs = [i, i + 1, i + 2, i + 3]
+    xs[0] + xs[1] + xs[2] + xs[3]
+}
+
+pub fn main() int {
+    var acc = 0
+    var i = 0
+    while i < 10000 {
+        acc = acc + make_and_sum(i)
+        i = i + 1
+    }
+    println(acc)
+    0
+}
+"""
+    let (_m1, _p1, _r1, kbc1) = v1_compile_source_v1("v1_reg_stats", src_reg, true, "make_and_sum")
+    let (rc1, out1, _b1) = v1_compile_and_run_kbc("stats_reg", kbc1, false)
+    if rc1 != 0 || !out1.contains("V1_STATS|heap_allocs=0|region_bumps=10000|drops=0") {
+        io.println("TEST5.2 FAIL: rc=" ++ text.from_int(rc1) ++ " out=`" ++ out1 ++ "`")
+    }
+    assert rc1 == 0
+    // sum_{i=0}^{9999} (4*i + 6) = 4 * 49_995_000 + 60_000 = 200_040_000
+    assert out1.contains("200040000")
+    assert out1.contains("V1_STATS|heap_allocs=0|region_bumps=10000|drops=0")
+
+    // 3. Escaping returned List (make_list x 10_000) -> M-private L1 heap + exact 1:1 deterministic drop (0 leaks)!
+    let src_esc = """
+pub fn make_list(i int) List[int] {
+    var xs = [i, i + 1, i + 2, i + 3]
+    xs
+}
+
+pub fn main() int {
+    var acc = 0
+    var i = 0
+    while i < 10000 {
+        let xs = make_list(i)
+        acc = acc + xs[0] + xs[1] + xs[2] + xs[3]
+        i = i + 1
+    }
+    println(acc)
+    0
+}
+"""
+    let (_m2, _p2, _r2, kbc2) = v1_compile_source_v1("v1_esc_stats", src_esc, true, "make_list")
+    let (rc2, out2, _b2) = v1_compile_and_run_kbc("stats_esc", kbc2, false)
+    if rc2 != 0 || !out2.contains("V1_STATS|heap_allocs=20000|region_bumps=0|drops=20000") {
+        io.println("TEST5.3 FAIL: rc=" ++ text.from_int(rc2) ++ " out=`" ++ out2 ++ "`")
+    }
+    assert rc2 == 0
+    assert out2.contains("200040000")
+    // 10_000 hdr + 10_000 dat = 20_000 heap_allocs, 20_000 deterministic L1 frees (exact 0 leaks!)
+    assert out2.contains("V1_STATS|heap_allocs=20000|region_bumps=0|drops=20000")
+
+    // 4. Loop-local dynamic `push` list over 20_000 iterations (tests LoopIterMarkRewind doesn't overflow 64 KiB chunk!)
+    let src_lp = """
+pub fn loop_push_sum(n int) int {
+    var acc = 0
+    var i = 0
+    while i < n {
+        var xs List[int] = []
+        xs.push(i)
+        xs.push(i + 1)
+        xs.push(i + 2)
+        xs.push(i + 3)
+        acc = acc + xs[0] + xs[1] + xs[2] + xs[3]
+        i = i + 1
+    }
+    acc
+}
+
+pub fn main() int {
+    println(loop_push_sum(20000))
+    0
+}
+"""
+    let (_m3, _p3, _r3, kbc3) = v1_compile_source_v1("v1_lp_stats", src_lp, true, "")
+    let (rc3, out3, _b3) = v1_compile_and_run_kbc("stats_lp", kbc3, false)
+    if rc3 != 0 || !out3.contains("800080000") || !out3.contains("V1_STATS|heap_allocs=0|") {
+        io.println("TEST5.4 FAIL: rc=" ++ text.from_int(rc3) ++ " out=`" ++ out3 ++ "`")
+    }
+    assert rc3 == 0
+    // sum_{i=0}^{19999} (4*i + 6) = 4 * 199_990_000 + 120_000 = 800_080_000
+    assert out3.contains("800080000")
+    assert out3.contains("V1_STATS|heap_allocs=0|")
+    assert out3.contains("|drops=0")
+
+    // 5. Case 14 (Gap 5 — Cross-Function Static Allocation Tier Isolation, LIVE Native Kova!):
+    //    `fn append(ref xs List[int], v int) { xs.push(v) }` called inside `region { ... }` on outer `out`
+    //    MUST allocate `out` on Tier-3 M-private heap (NOT Tier1ImplicitRegion / TierEmptyZeroByte),
+    //    while `tmp` inside `region { ... }` stays on Tier-1 implicit region — 0 UAF, 0 leaks!
+    let src_c14 = """
+pub fn append(ref xs List[int], v int) {
+    xs.push(v)
+}
+
+pub fn case14_step(i int) int {
+    var out List[int] = []
+    region {
+        var tmp = [i, i + 1, i + 2, i + 3]
+        append(ref out, tmp[0] + tmp[3])
+        append(ref out, 42)
+    }
+    out[0] + out[1]
+}
+
+pub fn main() int {
+    var acc = 0
+    var i = 0
+    while i < 1000 {
+        acc = acc + case14_step(i)
+        i = i + 1
+    }
+    println(acc)
+    0
+}
+"""
+    let (m14, _p14, rp14, kbc14) = v1_compile_source_v1("v1_case14_tier_iso", src_c14, true, "append")
+    let (ok_ap, fp_ap) = v1_find_reg_plan(rp14, "append")
+    assert ok_ap && fp_ap.needs_heap_alloc && fp_ap.needs_ctx && !fp_ap.needs_region_mark
+    let (ok_st, fp_st) = v1_find_reg_plan(rp14, "case14_step")
+    assert ok_st && fp_st.heap_count >= 1 && fp_st.region_count >= 1
+    // Negative control: corrupting `out` to Tier1ImplicitRegion MUST fail closed with [V1_REF_ARG_IN_REGION]!
+    var rp14_bad = rp14
+    var li14 = 0
+    while li14 < rp14_bad.fn_plans[fp_st.func_idx].local_tiers.len() {
+        if rp14_bad.fn_plans[fp_st.func_idx].local_tiers[li14].tag() == mir.V1AllocTier.Tier3OwnedHeap.tag() {
+            rp14_bad.fn_plans[fp_st.func_idx].local_tiers[li14] = mir.V1AllocTier.Tier1ImplicitRegion
+        }
+        li14 = li14 + 1
+    }
+    match mir.V1RegionLowering.verify_region_plan(m14, rp14_bad) {
+        Ok(_) => { assert false }
+        Err(e) => { assert e.contains("[V1_REF_ARG_IN_REGION]") }
+    }
+    // Live native ARM64 Kova execution: exact checksum + 0 UAF + exact 1:1 heap alloc == drop (0 leaks)!
+    let (rc14, out14, _b14) = v1_compile_and_run_kbc("stats_case14", kbc14, false)
+    if rc14 != 0 || !out14.contains("1044000") || !out14.contains("V1_STATS|heap_allocs=2000|region_bumps=1000|drops=2000") {
+        io.println("TEST5.5 CASE14 FAIL: rc=" ++ text.from_int(rc14) ++ " out=`" ++ out14 ++ "`")
+    }
+    assert rc14 == 0
+    // sum_{i=0}^{999} ((2*i + 3) + 42) = 2 * 499_500 + 45_000 = 1_044_000
+    assert out14.contains("1044000")
+    // 1000 * (1 hdr + 1 dat on Tier-3 heap) = 2000 heap_allocs == 2000 drops (0 leaks!), 1000 region_bumps for `tmp`!
+    assert out14.contains("V1_STATS|heap_allocs=2000|region_bumps=1000|drops=2000")
+    io.println("PASS_T5_NATIVE_STATS_AND_CASE14")
+}
+
+@test
+fn test_v1_apples_to_apples_make_and_sum_kova_ab_benchmark() {
+    // EXACT SAME Taut source compiled through BOTH:
+    //   Pipeline A (0.9 Perceus): PerceusPlanner -> KbcEmitter -> kova compile -O2 -> cc
+    //   Pipeline B (1.0 0-RC + Region + ctx(0)): MirV1ZeroRcPlanner -> V1RegionLowering -> V1KbcEmitter -> kova compile -O2 -> cc
+    let src = """
+import std.text
+import std.time as time
+
+pub fn make_and_sum(i int) int {
+    var xs = [i, i + 1, i + 2, i + 3]
+    xs[0] + xs[1] + xs[2] + xs[3]
+}
+
+pub fn run_list_churn(n int) int {
+    var acc = 0
+    var i = 0
+    while i < n {
+        acc = acc + make_and_sum(i)
+        i = i + 1
+    }
+    acc
+}
+
+pub fn main() int {
+    let n = 2000000
+    let t0 = time.monotonic_ns()
+    let s = run_list_churn(n)
+    let t1 = time.monotonic_ns()
+    println("CHECKSUM=" ++ text.from_int(s))
+    println("ELAPSED_NS=" ++ text.from_int(t1 - t0))
+    0
+}
+"""
+    let target = v1_detect_target()
+
+    // --- Pipeline A: Existing 0.9 Perceus MIR -> KBC -> Kova -O2 ---
+    var m09 = match mir.AstLowerer.lower_source("ab_make_and_sum_09", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("0.9 lower failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    var fi09 = 0
+    while fi09 < m09.funcs.len() {
+        if m09.funcs[fi09].name == "make_and_sum" {
+            m09.funcs[fi09].is_noinline = true
+        }
+        fi09 = fi09 + 1
+    }
+    discard match mir.PerceusPlanner.new().run_module(m09) {
+        Ok(ps) => ps
+        Err(e) => {
+            io.println("0.9 Perceus failed: " ++ e)
+            assert false
+            return
+        }
+    }
+    let rc_inc_09 = v1_count_mir_op(m09, mir.MirOpKind.OpRcInc)
+    let cow_09 = v1_count_mir_op(m09, mir.MirOpKind.OpCowEnsureUnique)
+    let drop_09 = v1_count_mir_op(m09, mir.MirOpKind.OpRcDec) + v1_count_mir_op(m09, mir.MirOpKind.OpRcDropLocal)
+    let kbc_09 = match mir.KbcEmitter.new().emit_module_for_target(m09, target) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("0.9 KbcEmitter failed: " ++ e)
+            assert false
+            return
+        }
+    }
+
+    // --- Pipeline B: New Taut 1.0 0-RC + Implicit Region + On-Demand ctx(0) -> Kova -O2 ---
+    let (m10, _p10, rp10, kbc_10) = v1_compile_source_v1("ab_make_and_sum_10", src, false, "make_and_sum")
+    let rc_inc_10 = v1_count_mir_op(m10, mir.MirOpKind.OpRcInc)
+    let cow_10 = v1_count_mir_op(m10, mir.MirOpKind.OpCowEnsureUnique)
+    assert rc_inc_10 == 0
+    assert cow_10 == 0
+    let (ok_ms, fp_ms) = v1_find_reg_plan(rp10, "make_and_sum")
+    assert ok_ms
+    assert fp_ms.region_count == 1
+    assert fp_ms.heap_count == 0
+    assert fp_ms.needs_region_mark
+    assert fp_ms.needs_ctx
+
+    // Execute BOTH native ARM64 binaries across 5 interleaved trials and verify bit-identical checksum!
+    // sum_{i=0}^{1_999_999} (4*i + 6) = 8_000_008_000_000
+    let (exit_09, out_09, bin_09) = v1_compile_and_run_kbc("ab_09", kbc_09, true)
+    let (exit_10, out_10, bin_10) = v1_compile_and_run_kbc("ab_10", kbc_10, true)
+    assert exit_09 == 0
+    assert exit_10 == 0
+    assert out_09.contains("CHECKSUM=8000008000000")
+    assert out_10.contains("CHECKSUM=8000008000000")
+
+    // Interleaved trials 2..5 on the exact compiled native ARM64 binaries
+    var trial = 2
+    while trial <= 5 {
+        let r09 = process.Process.spawn_capture(bin_09, [])
+        let r10 = process.Process.spawn_capture(bin_10, [])
+        assert r09.exit_code == 0 && r09.stdout.contains("CHECKSUM=8000008000000")
+        assert r10.exit_code == 0 && r10.stdout.contains("CHECKSUM=8000008000000")
+        io.println("AB_TRIAL_" ++ text.from_int(trial) ++ "_09: " ++ r09.stdout.replace_all("\n", " "))
+        io.println("AB_TRIAL_" ++ text.from_int(trial) ++ "_10: " ++ r10.stdout.replace_all("\n", " "))
+        trial = trial + 1
+    }
+
+    // Verify with objdump that `_make_and_sum` is genuinely NOT inlined in BOTH binaries, and V1 uses `x20` (`ctx(0)`)
+    let od09 = process.Process.spawn_capture("objdump", ["-d", bin_09])
+    let od10 = process.Process.spawn_capture("objdump", ["-d", bin_10])
+    if od09.is_ok() && od10.is_ok() && target == "aarch64-macos" {
+        let has_bl_09 = od09.stdout.contains("<_make_and_sum>") && od09.stdout.contains("bl\t")
+        let has_bl_10 = od10.stdout.contains("<_make_and_sum>") && od10.stdout.contains("bl\t")
+        let has_x20_10 = od10.stdout.contains("x20")
+        let has_str_10 = od10.stdout.contains("stp\t") || od10.stdout.contains("str\t")
+        assert has_bl_09
+        assert has_bl_10
+        assert has_x20_10
+        assert has_str_10
+        // Extract `_make_and_sum` & `_run_list_churn` disassembly lines for audit transparency
+        let lines10 = od10.stdout.split("\n")
+        var in_fn = false
+        var printed = 0
+        var li = 0
+        while li < lines10.len() && printed < 60 {
+            let ln = lines10[li]
+            if ln.contains("<_make_and_sum>:") || ln.contains("<_run_list_churn>:") {
+                in_fn = true
+            } else if in_fn && ln.trim().is_empty() {
+                in_fn = false
+            }
+            if in_fn {
+                io.println("V1_ASM: " ++ ln)
+                printed = printed + 1
+            }
+            li = li + 1
+        }
+        io.println(
+            "OBJDUMP_AUDIT: 09_has_make_and_sum=" ++ (if has_bl_09 { "true" } else { "false" })
+                ++ " 10_has_make_and_sum=" ++ (if has_bl_10 { "true" } else { "false" })
+                ++ " 10_uses_x20=" ++ (if has_x20_10 { "true" } else { "false" })
+        )
+    }
+
+    // Instrumented V1 run for exact runtime allocation accounting on N=2,000,000
+    let (_m10s, _p10s, _rp10s, kbc_10s) = v1_compile_source_v1("ab_make_and_sum_10s", src, true, "make_and_sum")
+    let (es10, os10, _bs10) = v1_compile_and_run_kbc("ab_10s", kbc_10s, false)
+    assert es10 == 0
+    assert os10.contains("V1_STATS|heap_allocs=0|region_bumps=2000000|drops=0")
+
+    io.println(
+        "AB_MAKE_AND_SUM_09: rc_inc=" ++ text.from_int(rc_inc_09)
+            ++ " cow=" ++ text.from_int(cow_09)
+            ++ " drops=" ++ text.from_int(drop_09)
+            ++ " | " ++ out_09.replace_all("\n", " ")
+    )
+    io.println(
+        "AB_MAKE_AND_SUM_10: rc_inc=" ++ text.from_int(rc_inc_10)
+            ++ " cow=" ++ text.from_int(cow_10)
+            ++ " region_sites=" ++ text.from_int(fp_ms.region_count)
+            ++ " heap_sites=" ++ text.from_int(fp_ms.heap_count)
+            ++ " | " ++ out_10.replace_all("\n", " ")
+    )
+    io.println("AB_MAKE_AND_SUM_10_STATS: " ++ os10.replace_all("\n", " "))
+
+    // Clean up temporary benchmark artifacts
+    discard fs.remove_file("/tmp/taut_mir_v1_ab_09.kbc")
+    discard fs.remove_file("/tmp/taut_mir_v1_ab_09.o")
+    discard fs.remove_file(bin_09)
+    discard fs.remove_file("/tmp/taut_mir_v1_ab_10.kbc")
+    discard fs.remove_file("/tmp/taut_mir_v1_ab_10.o")
+    discard fs.remove_file(bin_10)
+
+    // --- Benchmark 2: Escaping Tier-3 Owned Heap (`make_list` x 2,000,000) A/B ---
+    let src_esc = """
+import std.text
+import std.time as time
+
+pub fn make_list(i int) List[int] {
+    var xs = [i, i + 1, i + 2, i + 3]
+    xs
+}
+
+pub fn run_esc_churn(n int) int {
+    var acc = 0
+    var i = 0
+    while i < n {
+        let xs = make_list(i)
+        acc = acc + xs[0] + xs[1] + xs[2] + xs[3]
+        i = i + 1
+    }
+    acc
+}
+
+pub fn main() int {
+    let n = 2000000
+    let t0 = time.monotonic_ns()
+    let s = run_esc_churn(n)
+    let t1 = time.monotonic_ns()
+    println("CHECKSUM=" ++ text.from_int(s))
+    println("ELAPSED_NS=" ++ text.from_int(t1 - t0))
+    0
+}
+"""
+    var me09 = match mir.AstLowerer.lower_source("ab_esc_09", src_esc) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var fei = 0
+    while fei < me09.funcs.len() {
+        if me09.funcs[fei].name == "make_list" { me09.funcs[fei].is_noinline = true }
+        fei = fei + 1
+    }
+    discard match mir.PerceusPlanner.new().run_module(me09) {
+        Ok(ps) => ps
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let kbc_e09 = match mir.KbcEmitter.new().emit_module_for_target(me09, target) {
+        Ok(bs) => bs
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let (_me10, _pe10, _rpe10, kbc_e10) = v1_compile_source_v1("ab_esc_10", src_esc, false, "make_list")
+    let (ee09, oe09, be09) = v1_compile_and_run_kbc("ab_e09", kbc_e09, true)
+    let (ee10, oe10, be10) = v1_compile_and_run_kbc("ab_e10", kbc_e10, true)
+    assert ee09 == 0 && oe09.contains("CHECKSUM=8000008000000")
+    assert ee10 == 0 && oe10.contains("CHECKSUM=8000008000000")
+    io.println("AB_ESC_LIST_09_T1: " ++ oe09.replace_all("\n", " "))
+    io.println("AB_ESC_LIST_10_T1: " ++ oe10.replace_all("\n", " "))
+    var et = 2
+    while et <= 5 {
+        let re09 = process.Process.spawn_capture(be09, [])
+        let re10 = process.Process.spawn_capture(be10, [])
+        assert re09.exit_code == 0 && re09.stdout.contains("CHECKSUM=8000008000000")
+        assert re10.exit_code == 0 && re10.stdout.contains("CHECKSUM=8000008000000")
+        io.println("AB_ESC_LIST_09_T" ++ text.from_int(et) ++ ": " ++ re09.stdout.replace_all("\n", " "))
+        io.println("AB_ESC_LIST_10_T" ++ text.from_int(et) ++ ": " ++ re10.stdout.replace_all("\n", " "))
+        et = et + 1
+    }
+    discard fs.remove_file("/tmp/taut_mir_v1_ab_e09.kbc")
+    discard fs.remove_file("/tmp/taut_mir_v1_ab_e09.o")
+    discard fs.remove_file(be09)
+    discard fs.remove_file("/tmp/taut_mir_v1_ab_e10.kbc")
+    discard fs.remove_file("/tmp/taut_mir_v1_ab_e10.o")
+    discard fs.remove_file(be10)
+
+    // --- Benchmark 3: Dynamic Runtime Push Loop (`make_and_sum_push(i, 4)` x 2,000,000) A/B ---
+    // Isolates pure 0-RC + region bump + ctx(0) when BOTH 0.9 and 1.0 execute 4 dynamic `.push()` calls!
+    let src_push = """
+import std.text
+import std.time as time
+
+pub fn make_and_sum_push(i int, m int) int {
+    var xs List[int] = []
+    var k = 0
+    while k < m {
+        xs.push(i + k)
+        k = k + 1
+    }
+    xs[0] + xs[1] + xs[2] + xs[3]
+}
+
+pub fn run_push_churn(n int) int {
+    var acc = 0
+    var i = 0
+    while i < n {
+        acc = acc + make_and_sum_push(i, 4)
+        i = i + 1
+    }
+    acc
+}
+
+pub fn main() int {
+    let n = 2000000
+    let t0 = time.monotonic_ns()
+    let s = run_push_churn(n)
+    let t1 = time.monotonic_ns()
+    println("CHECKSUM=" ++ text.from_int(s))
+    println("ELAPSED_NS=" ++ text.from_int(t1 - t0))
+    0
+}
+"""
+    var mp09 = match mir.AstLowerer.lower_source("ab_push_09", src_push) {
+        Ok(mm) => mm
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    var fpi = 0
+    while fpi < mp09.funcs.len() {
+        if mp09.funcs[fpi].name == "make_and_sum_push" { mp09.funcs[fpi].is_noinline = true }
+        fpi = fpi + 1
+    }
+    discard match mir.PerceusPlanner.new().run_module(mp09) {
+        Ok(ps) => ps
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let kbc_p09 = match mir.KbcEmitter.new().emit_module_for_target(mp09, target) {
+        Ok(bs) => bs
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let (_mp10, _pp10, _rpp10, kbc_p10) = v1_compile_source_v1("ab_push_10", src_push, false, "make_and_sum_push")
+    let (ep09, op09, bp09) = v1_compile_and_run_kbc("ab_p09", kbc_p09, true)
+    let (ep10, op10, bp10) = v1_compile_and_run_kbc("ab_p10", kbc_p10, true)
+    assert ep09 == 0 && op09.contains("CHECKSUM=8000008000000")
+    assert ep10 == 0 && op10.contains("CHECKSUM=8000008000000")
+    io.println("AB_DYN_PUSH_09_T1: " ++ op09.replace_all("\n", " "))
+    io.println("AB_DYN_PUSH_10_T1: " ++ op10.replace_all("\n", " "))
+    var pt = 2
+    while pt <= 5 {
+        let rp09 = process.Process.spawn_capture(bp09, [])
+        let rp10 = process.Process.spawn_capture(bp10, [])
+        assert rp09.exit_code == 0 && rp09.stdout.contains("CHECKSUM=8000008000000")
+        assert rp10.exit_code == 0 && rp10.stdout.contains("CHECKSUM=8000008000000")
+        io.println("AB_DYN_PUSH_09_T" ++ text.from_int(pt) ++ ": " ++ rp09.stdout.replace_all("\n", " "))
+        io.println("AB_DYN_PUSH_10_T" ++ text.from_int(pt) ++ ": " ++ rp10.stdout.replace_all("\n", " "))
+        pt = pt + 1
+    }
+    discard fs.remove_file("/tmp/taut_mir_v1_ab_p09.kbc")
+    discard fs.remove_file("/tmp/taut_mir_v1_ab_p09.o")
+    discard fs.remove_file(bp09)
+    discard fs.remove_file("/tmp/taut_mir_v1_ab_p10.kbc")
+    discard fs.remove_file("/tmp/taut_mir_v1_ab_p10.o")
+    discard fs.remove_file(bp10)
+}

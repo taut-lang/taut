@@ -70,10 +70,14 @@ pub record ForHoistedRelBound {
 
 /// Complete range-bound hoisting summary computed once before entering a `for i in lo..hi` loop.
 pub record ForRangeHoistPlan {
-    pub has_tight_hi bool
-    pub tight_hi     Interval
-    pub lt_arr       Text
-    pub rel_bounds   List[ForHoistedRelBound]
+    pub has_tight_hi   bool
+    pub tight_hi       Interval
+    pub lt_arr         Text
+    pub extra_lt_arrs  List[Text]
+    pub rel_bounds     List[ForHoistedRelBound]
+    pub lockstep_arr   Text
+    pub lockstep_lim   Text
+    pub lockstep_hi_iv Interval
 }
 
 impl ForRangeHoistPlan {
@@ -84,7 +88,11 @@ impl ForRangeHoistPlan {
             has_tight_hi = false
             tight_hi = Interval.top()
             lt_arr = ""
+            extra_lt_arrs = []
             rel_bounds = []
+            lockstep_arr = ""
+            lockstep_lim = ""
+            lockstep_hi_iv = Interval.top()
         }
     }
 }
@@ -258,7 +266,103 @@ impl L0Verifier {
         plan
     }
 
-    /// Seeds mutation-safe hoisted upper-bound relational facts into a `for` loop body environment.
+    /// Collects all mutation-safe `eq_len` / `le_len` containers bounded by `for i in lo..rlim`,
+    /// plus sound lockstep-push length inference for `for _ in 0..n { xs.push(pure_val) }`.
+    pure fn enrich_for_range_hoist_plan(
+        self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        iter_e syntax.ExprNode,
+        lo_iv Interval,
+        hi_iv Interval,
+        env L0Env,
+        inout plan ForRangeHoistPlan
+    ) {
+        if iter_e.flag || !iter_e.rhs.is_some()
+            || iter_e.kind.tag() != syntax.ExprKind.ExRange.tag() {
+            return
+        }
+        // 1. Multi-container `eq_len` / `le_len` propagation (`for i in 0..n` when `n == a.len() && n == b.len()`)
+        match extract_ident_or_raw_in_env(arena, iter_e.rhs, env) {
+            Some(rlim) => {
+                var ei = 0
+                while ei < env.eq_len.len()
+                    invariant ei >= 0
+                {
+                    if env.eq_len[ei].idx_var == rlim {
+                        let av = env.eq_len[ei].arr_var
+                        if !av.is_empty() && !list_has_text(plan.extra_lt_arrs, av)
+                            && !loop_body_mutates_container_len(
+                            arena, st.body, av, self.frame_index, self.non_inout_fns, self.has_inout_fns
+                        ) {
+                            plan.extra_lt_arrs.push(av)
+                        }
+                    }
+                    ei = v_inc(ei)
+                }
+                var li = 0
+                while li < env.le_len.len()
+                    invariant li >= 0
+                {
+                    if env.le_len[li].idx_var == rlim {
+                        let av = env.le_len[li].arr_var
+                        if !av.is_empty() && !list_has_text(plan.extra_lt_arrs, av)
+                            && !loop_body_mutates_container_len(
+                            arena, st.body, av, self.frame_index, self.non_inout_fns, self.has_inout_fns
+                        ) {
+                            plan.extra_lt_arrs.push(av)
+                        }
+                    }
+                    li = v_inc(li)
+                }
+            }
+            None => {}
+        }
+        // 2. Sound lockstep-push length inference: `for _ in 0..n { xs.push(v) }` with empty `xs` on entry
+        if lo_iv.lo == 0 && lo_iv.hi == 0 && !hi_iv.empty && hi_iv.lo >= 0 && hi_iv.hi <= MAX_ALLOC_LEN
+            && st.body.len() == 1 {
+            match arena_get_stmt(arena, st.body[0]) {
+                Some(bs) => if bs.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                    match arena_get_expr(arena, bs.expr) {
+                        Some(be) => {
+                            let bargs = be.args
+                            if be.kind.tag() == syntax.ExprKind.ExMethodCall.tag()
+                                && be.text == "push" && bargs.len() == 1 {
+                                let arg_pure = match arena_get_expr(arena, bargs[0]) {
+                                    Some(ae) => ae.kind.match(
+                                        syntax.ExprKind.ExInt | syntax.ExprKind.ExBool
+                                            | syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr
+                                            | syntax.ExprKind.ExIdent | syntax.ExprKind.ExField
+                                    )
+                                    None => false
+                                }
+                                if arg_pure {
+                                    match expr_arr_key_in_env(arena, be.lhs, env) {
+                                        Some(arr_k) => {
+                                            let pre_len = env.get_len(arr_k)
+                                            if !pre_len.empty && pre_len.lo == 0 && pre_len.hi == 0 {
+                                                plan.lockstep_arr = arr_k
+                                                plan.lockstep_hi_iv = hi_iv
+                                                match extract_ident_or_raw_in_env(arena, iter_e.rhs, env) {
+                                                    Some(rlim) => { plan.lockstep_lim = rlim }
+                                                    None => {}
+                                                }
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Seeds mutation-safe hoisted upper-bound relational & multi-container length facts into a `for` loop body.
     pure fn apply_for_range_hoist_plan(
         plan ForRangeHoistPlan,
         idx_name Text,
@@ -266,8 +370,15 @@ impl L0Verifier {
         for_writes List[Text],
         inout target_env L0Env
     ) {
-        if idx_name.is_empty() || plan.rel_bounds.len() == 0 {
+        if idx_name.is_empty() {
             return
+        }
+        var ai = 0
+        while ai < plan.extra_lt_arrs.len()
+            invariant ai >= 0
+        {
+            target_env.add_lt_len(idx_name, plan.extra_lt_arrs[ai])
+            ai = v_inc(ai)
         }
         var i = 0
         while i < plan.rel_bounds.len()
@@ -282,6 +393,21 @@ impl L0Verifier {
                 target_env.add_local_rel_le(idx_name, rb.target_key, rb.max_diff)
             }
             i = v_inc(i)
+        }
+    }
+
+    /// Applies verified post-loop lockstep-push list length (`xs.len() == n`) after `for _ in 0..n { xs.push(v) }`.
+    pure fn apply_for_range_lockstep_post(
+        plan ForRangeHoistPlan,
+        has_break bool,
+        inout post_env L0Env
+    ) {
+        if has_break || plan.lockstep_arr.is_empty() {
+            return
+        }
+        post_env.set_len(plan.lockstep_arr, plan.lockstep_hi_iv)
+        if !plan.lockstep_lim.is_empty() {
+            seed_eq_len_with_lin_facts(plan.lockstep_lim, plan.lockstep_arr, post_env)
         }
     }
 

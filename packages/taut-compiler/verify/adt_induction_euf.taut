@@ -1,0 +1,827 @@
+// packages/taut-compiler/verify/adt_induction_euf.taut
+// Stage-3 Pure-Taut ADT E-Graph Congruence Closure, Bounded-Fuel Total Definition Unfolding,
+// and Linear Numeric Measure Prover (`LinExpr` + `KernelProofBridge` Farkas certification).
+// Zero `taut_kernel` / `BigInt` imports -> 100% self-hostable in `compiler_selfhost_main.taut`.
+// Zero closed-enum `_ =>` wildcards (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Pure-Taut E-Graph Union-Find & Congruence Closure (`AdtEufGraph`)
+// ============================================================================
+
+record AdtEufGraph {
+    parent List[int]
+}
+
+impl AdtEufGraph {
+    pure fn new() AdtEufGraph {
+        AdtEufGraph { parent = [] }
+    }
+
+    pure fn clone_graph(self) AdtEufGraph {
+        var ps List[int] = []
+        var i = 0
+        while i < self.parent.len() {
+            ps.push(self.parent[i])
+            i = v_inc(i)
+        }
+        AdtEufGraph { parent = ps }
+    }
+
+    pure fn sync(inout self, n int) {
+        var cur = self.parent.len()
+        while cur < n && cur < ADT_MAX_TERMS {
+            self.parent.push(cur)
+            cur = v_inc(cur)
+        }
+    }
+
+    pure fn find_ro(self, tid AdtTermId) AdtTermId {
+        let n = self.parent.len()
+        var cur = tid.raw()
+        if cur < 0 || cur >= n {
+            return AdtTermId.from(0)
+        }
+        var steps = 0
+        while cur >= 0 && cur < n && self.parent[cur] != cur && steps < n {
+            cur = self.parent[cur]
+            steps = v_inc(steps)
+        }
+        if cur >= 0 && cur < n { AdtTermId.from(cur) } else { AdtTermId.from(0) }
+    }
+
+    pure fn find(inout self, tid AdtTermId) AdtTermId {
+        let n = self.parent.len()
+        let start = tid.raw()
+        if start < 0 || start >= n {
+            return AdtTermId.from(0)
+        }
+        var cur = start
+        var steps = 0
+        while cur >= 0 && cur < n && self.parent[cur] != cur && steps < n {
+            cur = self.parent[cur]
+            steps = v_inc(steps)
+        }
+        let root = if cur >= 0 && cur < n { cur } else { start }
+        var p = start
+        var csteps = 0
+        while p >= 0 && p < n && self.parent[p] != root && csteps < n {
+            let nxt = self.parent[p]
+            self.parent[p] = root
+            p = nxt
+            csteps = v_inc(csteps)
+        }
+        AdtTermId.from(root)
+    }
+
+    pure fn merge(inout self, a AdtTermId, b AdtTermId) bool {
+        let n = self.parent.len()
+        let ra = self.find(a).raw()
+        let rb = self.find(b).raw()
+        if ra == rb || ra < 0 || ra >= n || rb < 0 || rb >= n {
+            return false
+        }
+        if ra < rb {
+            self.parent[rb] = ra
+        } else {
+            self.parent[ra] = rb
+        }
+        true
+    }
+
+    pure fn are_equal(inout self, a AdtTermId, b AdtTermId) bool {
+        self.find(a).raw() == self.find(b).raw()
+    }
+
+    /// Computes fixed-point congruence closure across all interned compound terms in `arena`.
+    pure fn close_congruence(inout self, arena AdtTermArena) bool {
+        let n = arena.nodes.len()
+        self.sync(n)
+        var any_merged = false
+        var iter = 0
+        while iter < 24 {
+            var changed = false
+            var i = 0
+            while i < n && i < arena.nodes.len() {
+                let ni = arena.nodes[i]
+                let alen = ni.args.len()
+                if ni.kind.is_compound() && alen > 0 {
+                    var j = v_inc(i)
+                    while j < n && j < arena.nodes.len() {
+                        let nj = arena.nodes[j]
+                        if nj.kind.tag() == ni.kind.tag()
+                            && nj.name == ni.name
+                            && nj.bin_op.tag() == ni.bin_op.tag()
+                            && nj.un_op.tag() == ni.un_op.tag()
+                            && nj.args.len() == alen {
+                            let id_i = AdtTermId.from(i)
+                            let id_j = AdtTermId.from(j)
+                            if self.find(id_i).raw() != self.find(id_j).raw() {
+                                var all_eq = true
+                                var k = 0
+                                while k < alen && k < ni.args.len() && k < nj.args.len() {
+                                    if self.find(ni.args[k]).raw() != self.find(nj.args[k]).raw() {
+                                        all_eq = false
+                                        break
+                                    }
+                                    k = v_inc(k)
+                                }
+                                if all_eq && self.merge(id_i, id_j) {
+                                    changed = true
+                                    any_merged = true
+                                }
+                            }
+                        }
+                        j = v_inc(j)
+                    }
+                }
+                i = v_inc(i)
+            }
+            if !changed {
+                break
+            }
+            iter = v_inc(iter)
+        }
+        any_merged
+    }
+
+    pure fn find_ctor_in_class(self, arena AdtTermArena, tid AdtTermId) Option[AdtTermId] {
+        let rep = self.find_ro(tid).raw()
+        var i = 0
+        while i < arena.nodes.len() {
+            if arena.nodes[i].kind.tag() == AdtTermKind.AtCtor.tag() {
+                let cand = AdtTermId.from(i)
+                if self.find_ro(cand).raw() == rep {
+                    return Some(cand)
+                }
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn find_int_in_class(self, arena AdtTermArena, tid AdtTermId) Option[int] {
+        let rep = self.find_ro(tid).raw()
+        var i = 0
+        while i < arena.nodes.len() {
+            if arena.nodes[i].kind.tag() == AdtTermKind.AtIntLit.tag() {
+                if self.find_ro(AdtTermId.from(i)).raw() == rep {
+                    return Some(arena.nodes[i].int_val)
+                }
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn find_bool_in_class(self, arena AdtTermArena, tid AdtTermId) Option[bool] {
+        let rep = self.find_ro(tid).raw()
+        var i = 0
+        while i < arena.nodes.len() {
+            if arena.nodes[i].kind.tag() == AdtTermKind.AtBoolLit.tag() {
+                if self.find_ro(AdtTermId.from(i)).raw() == rep {
+                    return Some(arena.nodes[i].bool_val)
+                }
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pure fn find_lin_expand_in_class(self, arena AdtTermArena, tid AdtTermId) Option[AdtTermId] {
+        let rep = self.find_ro(tid).raw()
+        var i = 0
+        while i < arena.nodes.len() {
+            let nd = arena.nodes[i]
+            let is_lin = (nd.kind.tag() == AdtTermKind.AtBinOp.tag()
+                    && nd.bin_op.match(syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul))
+                || (nd.kind.tag() == AdtTermKind.AtUnOp.tag()
+                    && nd.un_op.tag() == syntax.UnOpKind.UnNeg.tag())
+            if is_lin && self.find_ro(AdtTermId.from(i)).raw() == rep {
+                return Some(AdtTermId.from(i))
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+}
+
+// ============================================================================
+// 2. Per-Arm Symbolic Proof Context (`AdtArmCtx`)
+// ============================================================================
+
+record AdtIneqHyp {
+    lhs AdtTermId
+    op  syntax.BinOpKind
+    rhs AdtTermId
+}
+
+record AdtArmCtx {
+    arena         AdtTermArena
+    euf           AdtEufGraph
+    unfolded      List[bool]
+    subst_names   List[Text]
+    subst_terms   List[AdtTermId]
+    subst_tys     List[Text]
+    eq_hyps       List[(AdtTermId, AdtTermId)]
+    ineq_hyps     List[AdtIneqHyp]
+    bool_hyps     List[(AdtTermId, bool)]
+    total_unfolds int
+    const_table   L0ConstTable
+}
+
+impl AdtArmCtx {
+    pure fn new(const_table L0ConstTable) AdtArmCtx {
+        AdtArmCtx {
+            arena = AdtTermArena.new()
+            euf = AdtEufGraph.new()
+            unfolded = []
+            subst_names = []
+            subst_terms = []
+            subst_tys = []
+            eq_hyps = []
+            ineq_hyps = []
+            bool_hyps = []
+            total_unfolds = 0
+            const_table = const_table
+        }
+    }
+
+    pure fn clone_ctx(self) AdtArmCtx {
+        var unf List[bool] = []
+        var i = 0
+        while i < self.unfolded.len() {
+            unf.push(self.unfolded[i])
+            i = v_inc(i)
+        }
+        var sn List[Text] = []
+        var st List[AdtTermId] = []
+        var sy List[Text] = []
+        i = 0
+        while i < self.subst_names.len() && i < self.subst_terms.len() && i < self.subst_tys.len() {
+            sn.push(self.subst_names[i])
+            st.push(self.subst_terms[i])
+            sy.push(self.subst_tys[i])
+            i = v_inc(i)
+        }
+        var eh List[(AdtTermId, AdtTermId)] = []
+        i = 0
+        while i < self.eq_hyps.len() {
+            eh.push(self.eq_hyps[i])
+            i = v_inc(i)
+        }
+        var ih List[AdtIneqHyp] = []
+        i = 0
+        while i < self.ineq_hyps.len() {
+            ih.push(self.ineq_hyps[i])
+            i = v_inc(i)
+        }
+        var bh List[(AdtTermId, bool)] = []
+        i = 0
+        while i < self.bool_hyps.len() {
+            bh.push(self.bool_hyps[i])
+            i = v_inc(i)
+        }
+        AdtArmCtx {
+            arena = self.arena.clone_arena()
+            euf = self.euf.clone_graph()
+            unfolded = unf
+            subst_names = sn
+            subst_terms = st
+            subst_tys = sy
+            eq_hyps = eh
+            ineq_hyps = ih
+            bool_hyps = bh
+            total_unfolds = self.total_unfolds
+            const_table = self.const_table
+        }
+    }
+
+    pure fn sync(inout self) {
+        let n = self.arena.nodes.len()
+        self.euf.sync(n)
+        while self.unfolded.len() < n && self.unfolded.len() < ADT_MAX_TERMS {
+            self.unfolded.push(false)
+        }
+    }
+
+    pure fn bind(inout self, name Text, tid AdtTermId, ty_name Text) {
+        if name.is_empty() || name == "_" {
+            return
+        }
+        var i = 0
+        while i < self.subst_names.len() && i < self.subst_terms.len() && i < self.subst_tys.len() {
+            if self.subst_names[i] == name {
+                self.subst_terms[i] = tid
+                self.subst_tys[i] = ty_name
+                return
+            }
+            i = v_inc(i)
+        }
+        self.subst_names.push(name)
+        self.subst_terms.push(tid)
+        self.subst_tys.push(ty_name)
+    }
+
+    pure fn lookup(self, name Text) Option[(AdtTermId, Text)] {
+        var i = self.subst_names.len()
+        while i > 0 {
+            i = v_dec(i)
+            if i < self.subst_names.len() && i < self.subst_terms.len() && i < self.subst_tys.len() {
+                if self.subst_names[i] == name {
+                    return Some((self.subst_terms[i], self.subst_tys[i]))
+                }
+            }
+        }
+        None
+    }
+
+    pure fn add_eq(inout self, a AdtTermId, b AdtTermId) {
+        self.sync()
+        discard self.euf.merge(a, b)
+        self.eq_hyps.push((a, b))
+    }
+
+    pure fn add_ineq(inout self, lhs AdtTermId, op syntax.BinOpKind, rhs AdtTermId) {
+        self.sync()
+        self.ineq_hyps.push(AdtIneqHyp { lhs = lhs, op = op, rhs = rhs })
+    }
+
+    pure fn add_bool(inout self, b_tid AdtTermId, val bool) {
+        self.add_bool_d(b_tid, val, 0)
+    }
+
+    pure fn add_bool_d(inout self, b_tid AdtTermId, val bool, depth int) {
+        if depth > 12 {
+            return
+        }
+        let lit = self.arena.intern_bool(val)
+        self.sync()
+        discard self.euf.merge(b_tid, lit)
+        self.bool_hyps.push((b_tid, val))
+        let nd = self.arena.get(b_tid)
+        if nd.kind.tag() == AdtTermKind.AtBinOp.tag() && nd.args.len() == 2 {
+            let op_t = if val { nd.bin_op.tag() } else { flip_cmp_op(nd.bin_op.tag()) }
+            if op_t == syntax.BinOpKind.BinEq.tag() {
+                self.add_eq(nd.args[0], nd.args[1])
+            } else if op_t == syntax.BinOpKind.BinLt.tag() {
+                self.add_ineq(nd.args[0], syntax.BinOpKind.BinLt, nd.args[1])
+            } else if op_t == syntax.BinOpKind.BinLe.tag() {
+                self.add_ineq(nd.args[0], syntax.BinOpKind.BinLe, nd.args[1])
+            } else if op_t == syntax.BinOpKind.BinGt.tag() {
+                self.add_ineq(nd.args[0], syntax.BinOpKind.BinGt, nd.args[1])
+            } else if op_t == syntax.BinOpKind.BinGe.tag() {
+                self.add_ineq(nd.args[0], syntax.BinOpKind.BinGe, nd.args[1])
+            } else if op_t == syntax.BinOpKind.BinNe.tag() {
+                self.add_ineq(nd.args[0], syntax.BinOpKind.BinNe, nd.args[1])
+            } else if val && nd.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+                self.add_bool_d(nd.args[0], true, v_inc(depth))
+                self.add_bool_d(nd.args[1], true, v_inc(depth))
+            } else if !val && nd.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
+                self.add_bool_d(nd.args[0], false, v_inc(depth))
+                self.add_bool_d(nd.args[1], false, v_inc(depth))
+            }
+        } else if nd.kind.tag() == AdtTermKind.AtUnOp.tag()
+            && nd.un_op.tag() == syntax.UnOpKind.UnNot.tag() && nd.args.len() == 1 {
+            self.add_bool_d(nd.args[0], !val, v_inc(depth))
+        }
+    }
+}
+
+// ============================================================================
+// 3. Constructor Argument Reordering & Pure AST -> Symbolic Term Lowering
+// ============================================================================
+
+/// Reorders constructor call arguments (supporting BOTH positional and named `head = h, tail = t`)
+/// into the canonical positional order of `v.field_tys`. Fail-closed on duplicate/missing/unknown fields.
+pure fn adt_reorder_ctor_args(
+    v AdtVariantSpec,
+    args List[syntax.ExprId],
+    arg_names List[Text]
+) Option[List[syntax.ExprId]] {
+    let n = v.field_tys.len()
+    if args.len() != n {
+        return None
+    }
+    if !call_has_named_args(arg_names) {
+        return Some(args)
+    }
+    var out = List.filled(n, syntax.ExprId.none())
+    var filled = List.filled(n, false)
+    var i = 0
+    while i < args.len() {
+        let anm = if i < arg_names.len() { arg_names[i] } else { "" }
+        var slot = -1
+        if anm.is_empty() {
+            slot = i
+        } else {
+            var fi = 0
+            while fi < v.field_names.len() {
+                if v.field_names[fi] == anm {
+                    slot = fi
+                    break
+                }
+                fi = v_inc(fi)
+            }
+        }
+        if slot < 0 || slot >= n || slot >= filled.len() || slot >= out.len() || filled[slot] {
+            return None
+        }
+        filled[slot] = true
+        out[slot] = args[i]
+        i = v_inc(i)
+    }
+    var fi = 0
+    while fi < filled.len() {
+        if !filled[fi] {
+            return None
+        }
+        fi = v_inc(fi)
+    }
+    Some(out)
+}
+
+pure fn adt_binop_result_ty(op syntax.BinOpKind) Text {
+    match op {
+        syntax.BinOpKind.BinAdd | syntax.BinOpKind.BinSub | syntax.BinOpKind.BinMul => "Int"
+        syntax.BinOpKind.BinEq | syntax.BinOpKind.BinNe | syntax.BinOpKind.BinLt | syntax.BinOpKind.BinLe
+            | syntax.BinOpKind.BinGt | syntax.BinOpKind.BinGe | syntax.BinOpKind.BinAnd
+            | syntax.BinOpKind.BinOr => "Bool"
+        syntax.BinOpKind.BinNone | syntax.BinOpKind.BinBitOr | syntax.BinOpKind.BinBitXor
+            | syntax.BinOpKind.BinBitAnd | syntax.BinOpKind.BinShl | syntax.BinOpKind.BinShr
+            | syntax.BinOpKind.BinConcat | syntax.BinOpKind.BinDiv | syntax.BinOpKind.BinRem
+            | syntax.BinOpKind.BinMatMul => ""
+    }
+}
+
+/// Lowers a pure expression AST node into an interned `AdtTermId` inside `ctx`.
+/// Exhaustive over all 42 `ExprKind` variants (0 `_ =>`).
+pure fn adt_lower_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    enums AdtEnumTable,
+    fns AdtFnCatalog,
+    inout ctx AdtArmCtx,
+    depth int
+) Option[AdtTermId] {
+    if depth > ADT_MAX_DEPTH || !eid.is_some() || ctx.arena.overflowed {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(e) => e
+        None => { return None }
+    }
+    match en.kind {
+        syntax.ExprKind.ExInt => match parse_int_lit(en.text) {
+            Some(v) => {
+                let id = ctx.arena.intern_int(v)
+                ctx.sync()
+                Some(id)
+            }
+            None => None
+        }
+        syntax.ExprKind.ExBool => {
+            let id = ctx.arena.intern_bool(en.text == "true")
+            ctx.sync()
+            Some(id)
+        }
+        syntax.ExprKind.ExIdent => {
+            match ctx.lookup(en.text) {
+                Some((tid, _)) => { return Some(tid) }
+                None => {}
+            }
+            match enums.find_unique_ctor(en.text) {
+                Some(v) => if v.field_tys.len() == 0 {
+                    let id = ctx.arena.intern_ctor(v.full_name, v.enum_name, [])
+                    ctx.sync()
+                    return Some(id)
+                }
+                None => {}
+            }
+            match ctx.const_table.get_int(en.text) {
+                Some(cv) => {
+                    let id = ctx.arena.intern_int(cv)
+                    ctx.sync()
+                    return Some(id)
+                }
+                None => {}
+            }
+            None
+        }
+        syntax.ExprKind.ExField => {
+            let lhs_nm = match arena_get_expr(arena, en.lhs) {
+                Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { ln.text } else { "" }
+                None => ""
+            }
+            if !lhs_nm.is_empty() {
+                match enums.find_ctor_qualified(lhs_nm, en.text) {
+                    Some(v) => if v.field_tys.len() == 0 {
+                        let id = ctx.arena.intern_ctor(v.full_name, v.enum_name, [])
+                        ctx.sync()
+                        return Some(id)
+                    }
+                    None => {}
+                }
+            }
+            None
+        }
+        syntax.ExprKind.ExUnary => {
+            let arg = adt_lower_expr(arena, en.lhs, enums, fns, ctx, v_inc(depth))?
+            if en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+                let id = ctx.arena.intern_unop(syntax.UnOpKind.UnNeg, "Int", arg)
+                ctx.sync()
+                return Some(id)
+            }
+            if en.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+                let id = ctx.arena.intern_unop(syntax.UnOpKind.UnNot, "Bool", arg)
+                ctx.sync()
+                return Some(id)
+            }
+            None
+        }
+        syntax.ExprKind.ExBinary => {
+            let rty = adt_binop_result_ty(en.bin_op)
+            if rty.is_empty() {
+                return None
+            }
+            let l = adt_lower_expr(arena, en.lhs, enums, fns, ctx, v_inc(depth))?
+            let r = adt_lower_expr(arena, en.rhs, enums, fns, ctx, v_inc(depth))?
+            let id = ctx.arena.intern_binop(en.bin_op, rty, l, r)
+            ctx.sync()
+            Some(id)
+        }
+        syntax.ExprKind.ExCall => {
+            let cal = match arena_get_expr(arena, en.lhs) {
+                Some(c) => c
+                None => { return None }
+            }
+            if cal.kind.tag() == syntax.ExprKind.ExField.tag() {
+                let enum_nm = match arena_get_expr(arena, cal.lhs) {
+                    Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { ln.text } else { "" }
+                    None => ""
+                }
+                if !enum_nm.is_empty() {
+                    match enums.find_ctor_qualified(enum_nm, cal.text) {
+                        Some(v) => {
+                            let ord = adt_reorder_ctor_args(v, en.args, en.arg_names)?
+                            var atids List[AdtTermId] = []
+                            var ai = 0
+                            while ai < ord.len() {
+                                atids.push(adt_lower_expr(arena, ord[ai], enums, fns, ctx, v_inc(depth))?)
+                                ai = v_inc(ai)
+                            }
+                            let id = ctx.arena.intern_ctor(v.full_name, v.enum_name, atids)
+                            ctx.sync()
+                            return Some(id)
+                        }
+                        None => {}
+                    }
+                    // Static associated function call `Type.fn(...)`
+                    if !call_has_named_args(en.arg_names) {
+                        match fns.find_fn(enum_nm ++ "." ++ cal.text) {
+                            Some(fe) => if fe.param_names.len() == en.args.len() {
+                                var atids List[AdtTermId] = []
+                                var ai = 0
+                                while ai < en.args.len() {
+                                    atids.push(adt_lower_expr(arena, en.args[ai], enums, fns, ctx, v_inc(depth))?)
+                                    ai = v_inc(ai)
+                                }
+                                let id = ctx.arena.intern_call(fe.qname, fe.ret_ty, atids)
+                                ctx.sync()
+                                return Some(id)
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                return None
+            }
+            if cal.kind.tag() != syntax.ExprKind.ExIdent.tag() {
+                return None
+            }
+            // Check unqualified constructor first (when not shadowed by a local/fn)
+            if ctx.lookup(cal.text).is_none() && fns.find_fn(cal.text).is_none() {
+                match enums.find_unique_ctor(cal.text) {
+                    Some(v) => {
+                        let ord = adt_reorder_ctor_args(v, en.args, en.arg_names)?
+                        var atids List[AdtTermId] = []
+                        var ai = 0
+                        while ai < ord.len() {
+                            atids.push(adt_lower_expr(arena, ord[ai], enums, fns, ctx, v_inc(depth))?)
+                            ai = v_inc(ai)
+                        }
+                        let id = ctx.arena.intern_ctor(v.full_name, v.enum_name, atids)
+                        ctx.sync()
+                        return Some(id)
+                    }
+                    None => {}
+                }
+            }
+            if call_has_named_args(en.arg_names) {
+                return None
+            }
+            let ret_ty = match fns.find_fn(cal.text) {
+                Some(fe) => {
+                    if fe.param_names.len() != en.args.len() {
+                        return None
+                    }
+                    fe.ret_ty
+                }
+                None => if cal.text == "len" && en.args.len() == 1 { "Int" } else { return None }
+            }
+            var atids List[AdtTermId] = []
+            var ai = 0
+            while ai < en.args.len() {
+                atids.push(adt_lower_expr(arena, en.args[ai], enums, fns, ctx, v_inc(depth))?)
+                ai = v_inc(ai)
+            }
+            let id = ctx.arena.intern_call(cal.text, ret_ty, atids)
+            ctx.sync()
+            Some(id)
+        }
+        syntax.ExprKind.ExMethodCall => {
+            // Case 1: Qualified enum constructor `MyList.Cons(h, t)` or `MyList.Cons(head = h, tail = t)`
+            let recv_ident = match arena_get_expr(arena, en.lhs) {
+                Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { ln.text } else { "" }
+                None => ""
+            }
+            if !recv_ident.is_empty() && ctx.lookup(recv_ident).is_none() {
+                match enums.find_ctor_qualified(recv_ident, en.text) {
+                    Some(v) => {
+                        let ord = adt_reorder_ctor_args(v, en.args, en.arg_names)?
+                        var atids List[AdtTermId] = []
+                        var ai = 0
+                        while ai < ord.len() {
+                            atids.push(adt_lower_expr(arena, ord[ai], enums, fns, ctx, v_inc(depth))?)
+                            ai = v_inc(ai)
+                        }
+                        let id = ctx.arena.intern_ctor(v.full_name, v.enum_name, atids)
+                        ctx.sync()
+                        return Some(id)
+                    }
+                    None => {}
+                }
+                // Static associated method `MyList.from_foo(...)`
+                if !call_has_named_args(en.arg_names) {
+                    match fns.find_fn(recv_ident ++ "." ++ en.text) {
+                        Some(fe) => if !fe.has_self && fe.param_names.len() == en.args.len() {
+                            var atids List[AdtTermId] = []
+                            var ai = 0
+                            while ai < en.args.len() {
+                                atids.push(adt_lower_expr(arena, en.args[ai], enums, fns, ctx, v_inc(depth))?)
+                                ai = v_inc(ai)
+                            }
+                            let id = ctx.arena.intern_call(fe.qname, fe.ret_ty, atids)
+                            ctx.sync()
+                            return Some(id)
+                        }
+                        None => {}
+                    }
+                }
+            }
+            // Case 2: Instance method call `recv.method(args...)` -> canonical `Owner.method(recv, args...)`
+            if call_has_named_args(en.arg_names) {
+                return None
+            }
+            let recv_tid = adt_lower_expr(arena, en.lhs, enums, fns, ctx, v_inc(depth))?
+            let recv_ty = ctx.arena.get(recv_tid).ty_name
+            match fns.find_method(recv_ty, en.text) {
+                Some(fe) => {
+                    if !fe.has_self || fe.param_names.len() != v_inc(en.args.len()) {
+                        return None
+                    }
+                    var atids List[AdtTermId] = [recv_tid]
+                    var ai = 0
+                    while ai < en.args.len() {
+                        atids.push(adt_lower_expr(arena, en.args[ai], enums, fns, ctx, v_inc(depth))?)
+                        ai = v_inc(ai)
+                    }
+                    let id = ctx.arena.intern_call(fe.qname, fe.ret_ty, atids)
+                    ctx.sync()
+                    Some(id)
+                }
+                None => {
+                    if en.text == "len" && en.args.len() == 0 {
+                        let id = ctx.arena.intern_call("len", "Int", [recv_tid])
+                        ctx.sync()
+                        return Some(id)
+                    }
+                    None
+                }
+            }
+        }
+        syntax.ExprKind.ExIf => {
+            if en.stmts.len() != 1 || !en.rhs.is_some() {
+                return None
+            }
+            let cond_tid = adt_lower_expr(arena, en.cond, enums, fns, ctx, v_inc(depth))?
+            let then_st = match arena_get_stmt(arena, en.stmts[0]) {
+                Some(s) => s
+                None => { return None }
+            }
+            if then_st.kind.tag() != syntax.StmtKind.StExpr.tag() {
+                return None
+            }
+            let t_tid = adt_lower_expr(arena, then_st.expr, enums, fns, ctx, v_inc(depth))?
+            let e_tid = adt_lower_expr(arena, en.rhs, enums, fns, ctx, v_inc(depth))?
+            let ty_t = ctx.arena.get(t_tid).ty_name
+            let res_ty = if !ty_t.is_empty() { ty_t } else { ctx.arena.get(e_tid).ty_name }
+            let id = ctx.arena.intern_if(res_ty, cond_tid, t_tid, e_tid)
+            ctx.sync()
+            Some(id)
+        }
+        syntax.ExprKind.ExBlock => {
+            let saved_n = ctx.subst_names
+            let saved_t = ctx.subst_terms
+            let saved_y = ctx.subst_tys
+            let res = adt_lower_stmts_value(arena, en.stmts, enums, fns, ctx, v_inc(depth))
+            ctx.subst_names = saved_n
+            ctx.subst_terms = saved_t
+            ctx.subst_tys = saved_y
+            res
+        }
+        syntax.ExprKind.ExMatch => {
+            // Sound 1-step match evaluation when scrutinee is EUF-equivalent to a known constructor!
+            let scrut_tid = adt_lower_expr(arena, en.lhs, enums, fns, ctx, v_inc(depth))?
+            ctx.sync()
+            let ctor_tid = ctx.euf.find_ctor_in_class(ctx.arena, scrut_tid)?
+            let cnode = ctx.arena.get(ctor_tid)
+            let es = enums.find_enum(cnode.ty_name)?
+            let vspec = es.find_variant_by_pat(cnode.name)?
+            if vspec.field_tys.len() != cnode.args.len() {
+                return None
+            }
+            let (arm_i, pm) = adt_find_first_arm_for_variant(arena, en.arms, es, vspec, enums)?
+            if arm_i < 0 || arm_i >= en.arms.len() {
+                return None
+            }
+            let saved_n = ctx.subst_names
+            let saved_t = ctx.subst_terms
+            let saved_y = ctx.subst_tys
+            if pm.is_catchall {
+                if !pm.catch_var.is_empty() && pm.catch_var != "_" {
+                    ctx.bind(pm.catch_var, ctor_tid, es.name)
+                }
+            } else {
+                var bi = 0
+                while bi < pm.binds.len() {
+                    let b = pm.binds[bi]
+                    if b.var_name != "_" && b.field_idx >= 0 && b.field_idx < cnode.args.len() {
+                        ctx.bind(b.var_name, cnode.args[b.field_idx], b.ty_name)
+                    }
+                    bi = v_inc(bi)
+                }
+            }
+            let res = adt_lower_expr(arena, en.arms[arm_i].body, enums, fns, ctx, v_inc(depth))
+            ctx.subst_names = saved_n
+            ctx.subst_terms = saved_t
+            ctx.subst_tys = saved_y
+            res
+        }
+        syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+            | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+            | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx
+            | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+            | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExTuple
+            | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+            | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+            | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+            | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => None
+    }
+}
+
+pure fn adt_lower_stmts_value(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    enums AdtEnumTable,
+    fns AdtFnCatalog,
+    inout ctx AdtArmCtx,
+    depth int
+) Option[AdtTermId] {
+    if depth > ADT_MAX_DEPTH || stmts.len() == 0 {
+        return None
+    }
+    var i = 0
+    while i < stmts.len() {
+        let st = match arena_get_stmt(arena, stmts[i]) {
+            Some(s) => s
+            None => { return None }
+        }
+        let is_last = v_inc(i) == stmts.len()
+        if st.kind.tag() == syntax.StmtKind.StLet.tag() && !is_last {
+            let v_tid = adt_lower_expr(arena, st.expr, enums, fns, ctx, v_inc(depth))?
+            if !st.name.is_empty() && st.name != "_" {
+                ctx.bind(st.name, v_tid, ctx.arena.get(v_tid).ty_name)
+            }
+        } else if st.kind.tag() == syntax.StmtKind.StExpr.tag() && is_last {
+            return adt_lower_expr(arena, st.expr, enums, fns, ctx, v_inc(depth))
+        } else {
+            return None
+        }
+        i = v_inc(i)
+    }
+    None
+}

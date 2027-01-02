@@ -1,0 +1,782 @@
+// packages/taut-rt/v1/m_slab.taut
+// Live-Runnable Zero-Legacy Pure-Taut V1 M-Private Allocator, 128B M/P/SlabPage Layouts,
+// Dual-Sleep No-Wake Reclamation (`g_idle_m_head` AND `p_cv`), & Zero-Alloc Empty Containers.
+//
+// Faithfully executes all invariants from:
+//   - `remote_free_reclamation.taut` (`CAS(Release=2, Acquire=1)`, `AcqRel xchg(0)`, zero post-publish deref)
+//   - `long_park_reclaim_and_region_safety.taut` (dual sleep hooks, `M1.wake_count == 0`, stack-saved outer region survival)
+//   - `RESULTS.md` Apple Silicon 128B cache-line alignment & `[u32; 8]` count findings.
+
+import std.ffi
+import std.mem
+
+/// 128B-aligned `V1M` field offsets (3 x 128 B = 384 B).
+@ffi.repr(i32)
+pub enum MField {
+    // CL0 (+0..+127): M-private single-writer hot allocator & region state
+    L1Free = 0           // 8 x 8B pointers (16..512 B)
+    L1Count = 64         // 8 x 4B u32 counts (avoids Apple M4 2.7x u16 stall)
+    ActiveRegion = 96    // single pointer `V1RegionDesc*`
+    OwnerTid = 104       // immutable owner M id
+    CurrentP = 112       // current attached V1P*
+    SlabLivePages = 120
+    // CL1 (+128..+255): M-private slab page list heads & park telemetry
+    SlabPages = 128      // 8 x 8B active 64 KiB V1SlabPage* heads
+    LongParkCount = 192
+    WakeCount = 200
+    ParkState = 208      // 0=Running, 1=ParkedIdleM, 2=ParkedPCv
+    IsMain = 216
+    LastReclaimNs = 224
+    // CL2 (+256..+383): Cross-core handoff & sleep sync (>= 128 B from CL0 & CL1!)
+    HandoffP = 256
+    InIdle = 264
+    Shutdown = 272
+    WakeMu = 280
+    WakeCv = 288
+    NextIdle = 296
+    StrideBytes = 384
+}
+
+impl MField {
+    @inline
+    @mem.no_heap
+    pub pure fn off(self) int { self.tag().as(int) }
+}
+
+/// 128B-aligned `V1P` field offsets (261 x 128 B = 33,408 B stride).
+@ffi.repr(i32)
+pub enum PField {
+    // CL0 (+0..+127): Cross-core thief zone
+    Head = 0
+    Runnext = 8
+    // CL1 (+128..+255): Sysmon & handoff control zone (`PreemptFlag` stays on P!)
+    Status = 128
+    PreemptFlag = 136
+    RunEpoch = 144
+    OwnerM = 176
+    Sleeping = 184
+    Id = 192
+    WakeMu = 200
+    WakeCv = 208
+    // CL2 (+256..+383): Owner-P hot private zone
+    Tail = 256
+    CachedHead = 264
+    PrivCount = 272
+    LocalCompleted = 280
+    // CL3+ (+384..+33407): Owner private buffer & 4096-entry Chase-Lev ring
+    Priv = 384
+    Ring = 640
+    StrideBytes = 33408
+}
+
+impl PField {
+    @inline
+    @mem.no_heap
+    pub pure fn off(self) int { self.tag().as(int) }
+}
+
+/// 64 KiB `V1SlabPage` 256 B header offsets (CL0 owner local, CL1 +128 cross-core remote/abandon).
+@ffi.repr(i32)
+pub enum SlabField {
+    LocalFree = 0
+    BumpCur = 8
+    BumpEnd = 16
+    Next = 24
+    Prev = 32
+    LocalUsed = 40
+    BlockSize = 44
+    SizeClass = 48
+    BlockCount = 52
+    Magic = 56
+    OwnerTid = 64
+    PoolNext = 72
+    RemoteWord = 128
+    AbandonedLive = 136
+    HdrBytes = 256
+}
+
+impl SlabField {
+    @inline
+    @mem.no_heap
+    pub pure fn off(self) int { self.tag().as(int) }
+}
+
+@ffi.repr(i32)
+pub enum SlabConst {
+    PageBytes = 65536
+    PageMask = 65535
+    L1Classes = 8
+    L1MaxCached = 64
+    MagicVal = 1446064972 // "V1SL"
+    AbandonedBit = 1
+}
+
+impl SlabConst {
+    @inline
+    @mem.no_heap
+    pub pure fn val(self) int { self.tag().as(int) }
+}
+
+@static_global var g_pool_lock int = 0
+@static_global var g_pool_head int = 0
+@static_global var g_pool_count int = 0
+@static_global var g_pool_returns int = 0
+@static_global var g_os_pages_live int = 0
+@static_global var g_next_m_tid int = 1
+@static_global var g_tls_inited int = 0
+@static_global var g_tls_key u64 = 0u64
+
+@mem.no_heap
+pub pure fn v1_l1_size(cls int) int
+    ensures 16 <= result && result <= 512
+{
+    match cls {
+        0 => 16
+        1 => 32
+        2 => 64
+        3 => 96
+        4 => 128
+        5 => 192
+        6 => 256
+        _ => 512
+    }
+}
+
+@mem.no_heap
+pub pure fn v1_l1_class(bytes int) int {
+    if bytes <= 0 || bytes > 512 {
+        -1
+    } else if bytes <= 16 {
+        0
+    } else if bytes <= 32 {
+        1
+    } else if bytes <= 64 {
+        2
+    } else if bytes <= 96 {
+        3
+    } else if bytes <= 128 {
+        4
+    } else if bytes <= 192 {
+        5
+    } else if bytes <= 256 {
+        6
+    } else {
+        7
+    }
+}
+
+@mem.no_heap
+fn v1_ensure_tls_key() {
+    let sp = unsafe { static_addr(g_tls_inited) }
+    if unsafe { atomic_load_raw(sp, 1) } == 2 { return }
+    if unsafe { atomic_cas_raw(sp, 0, 1, 3, 1) } {
+        var k u64 = 0u64
+        unsafe { discard pthread_key_create(MutPtr.of(k), v1_null_const_cvoid()) }
+        unsafe { static_addr(g_tls_key).write(k) }
+        unsafe { discard atomic_store_raw(sp, 2, 2) }
+    } else {
+        while unsafe { atomic_load_raw(sp, 1) } != 2 {
+            v1_yield()
+        }
+    }
+}
+
+pub record V1Tls {}
+
+impl V1Tls {
+    @mem.no_heap
+    pub fn get_m() V1Addr {
+        v1_ensure_tls_key()
+        let k = unsafe { static_addr(g_tls_key).read() }
+        V1Addr.from_cvoid(unsafe { pthread_getspecific(k.wrapping_as(u64)) })
+    }
+
+    @mem.no_heap
+    pub fn set_m(m V1Addr) {
+        v1_ensure_tls_key()
+        let k = unsafe { static_addr(g_tls_key).read() }
+        unsafe { discard pthread_setspecific(k.wrapping_as(u64), m.raw().as(Ptr[CVoid])) }
+    }
+}
+
+/// Global reusable 64 KiB `V1SlabPage` pool (spinlock protects list pointers only; zero OS alloc under lock!).
+pub record V1SlabPool {}
+
+impl V1SlabPool {
+    @mem.no_heap
+    fn lock() {
+        let lp = unsafe { static_addr(g_pool_lock) }
+        while unsafe { atomic_xchg_raw(lp, 1, 1) } != 0 {}
+    }
+
+    @mem.no_heap
+    fn unlock() {
+        unsafe { discard atomic_store_raw(unsafe { static_addr(g_pool_lock) }, 0, 2) }
+    }
+
+    @mem.no_heap
+    pub fn push(page V1Addr) {
+        if page.is_null() { return }
+        page.add_off(SlabField.Next.off()).write_i64(0)
+        page.add_off(SlabField.Prev.off()).write_i64(0)
+        page.add_off(SlabField.LocalFree.off()).write_i64(0)
+        page.add_off(SlabField.LocalUsed.off()).write_u32(0u32)
+        unsafe {
+            discard atomic_store_raw(page.add_off(SlabField.OwnerTid.off()).as_mut_i64(), 0, 2)
+            discard atomic_store_raw(page.add_off(SlabField.RemoteWord.off()).as_mut_i64(), 0, 2)
+            discard atomic_store_raw(page.add_off(SlabField.AbandonedLive.off()).as_mut_i64(), 0, 2)
+        }
+        V1SlabPool.lock()
+        let head = unsafe { atomic_load_raw(static_addr(g_pool_head), 0) }
+        page.add_off(SlabField.PoolNext.off()).write_i64(head)
+        unsafe {
+            discard atomic_store_raw(static_addr(g_pool_head), page.raw().wrapping_as(int), 2)
+            discard atomic_fetch_add_raw(static_addr(g_pool_count), 1, 3)
+            discard atomic_fetch_add_raw(static_addr(g_pool_returns), 1, 3)
+        }
+        V1SlabPool.unlock()
+    }
+
+    @mem.no_heap
+    pub fn pop() V1Addr {
+        V1SlabPool.lock()
+        let head = unsafe { atomic_load_raw(static_addr(g_pool_head), 0) }
+        if head == 0 {
+            V1SlabPool.unlock()
+            return V1_NULL
+        }
+        let page = V1Addr.from(head.wrapping_as(usize))
+        let nxt = page.add_off(SlabField.PoolNext.off()).read_i64()
+        page.add_off(SlabField.PoolNext.off()).write_i64(0)
+        unsafe {
+            discard atomic_store_raw(static_addr(g_pool_head), nxt, 2)
+            discard atomic_fetch_sub_raw(static_addr(g_pool_count), 1, 3)
+        }
+        V1SlabPool.unlock()
+        page
+    }
+
+    @mem.no_heap
+    pub fn returns_total() int {
+        unsafe { atomic_load_raw(static_addr(g_pool_returns), 1) }
+    }
+
+    @mem.no_heap
+    pub fn pooled_count() int {
+        unsafe { atomic_load_raw(static_addr(g_pool_count), 1) }
+    }
+
+    @mem.no_heap
+    pub fn os_pages_live() int {
+        unsafe { atomic_load_raw(static_addr(g_os_pages_live), 1) }
+    }
+
+    /// Frees every currently pooled 64 KiB page back to the OS so tests assert `os_pages_live == 0`.
+    @mem.no_heap
+    pub fn trim_to_os() int {
+        var freed = 0
+        while true {
+            let p = V1SlabPool.pop()
+            if p.is_null() { break }
+            p.free_raw()
+            unsafe { discard atomic_fetch_sub_raw(static_addr(g_os_pages_live), 1, 3) }
+            freed += 1
+        }
+        freed
+    }
+}
+
+/// Wrapper over a 128B-aligned `V1M` instance (`384 B`).
+pub record V1M {
+    pub addr V1Addr
+}
+
+impl V1M {
+    @mem.no_heap
+    pub fn new() V1M {
+        let a = v1_alloc_aligned(128, MField.StrideBytes.off())
+        if a.is_null() { return V1M { addr = V1_NULL } }
+        let tid = unsafe { atomic_fetch_add_raw(static_addr(g_next_m_tid), 1, 0) }
+        a.add_off(MField.OwnerTid.off()).write_i64(tid)
+        a.add_off(MField.WakeMu.off()).write_i64(v1_mu_new().raw().wrapping_as(int))
+        a.add_off(MField.WakeCv.off()).write_i64(v1_cv_new().raw().wrapping_as(int))
+        V1M { addr = a }
+    }
+
+    @mem.no_heap
+    pub fn destroy(self) {
+        if self.addr.is_null() { return }
+        discard self.long_park_reclaim()
+        let mu = V1Addr.from(self.addr.add_off(MField.WakeMu.off()).read_i64().wrapping_as(usize))
+        let cv = V1Addr.from(self.addr.add_off(MField.WakeCv.off()).read_i64().wrapping_as(usize))
+        cv.cv_free()
+        mu.mu_free()
+        self.addr.free_raw()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn tid(self) int {
+        self.addr.add_off(MField.OwnerTid.off()).read_i64()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn wake_count(self) int {
+        unsafe { atomic_load_raw(self.addr.add_off(MField.WakeCount.off()).as_mut_i64(), 1) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn park_state(self) int {
+        unsafe { atomic_load_raw(self.addr.add_off(MField.ParkState.off()).as_mut_i64(), 1) }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn active_region(self) V1Addr {
+        V1Addr.from(self.addr.add_off(MField.ActiveRegion.off()).read_i64().wrapping_as(usize))
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_active_region(self, reg V1Addr) {
+        self.addr.add_off(MField.ActiveRegion.off()).write_i64(reg.raw().wrapping_as(int))
+    }
+
+    @mem.no_heap
+    fn acquire_page(self, cls int) V1Addr {
+        if cls < 0 || cls >= 8 { return V1_NULL }
+        let bs = v1_l1_size(cls)
+        var page = V1SlabPool.pop()
+        if page.is_null() {
+            page = v1_alloc_aligned(SlabConst.PageBytes.val(), SlabConst.PageBytes.val())
+            if page.is_null() { return V1_NULL }
+            unsafe { discard atomic_fetch_add_raw(static_addr(g_os_pages_live), 1, 3) }
+        }
+        let cnt = (SlabConst.PageBytes.val() - SlabField.HdrBytes.off()) / bs
+        let start = page.raw().wrapping_as(int) + SlabField.HdrBytes.off()
+        let end = start + cnt * bs
+        page.add_off(SlabField.LocalFree.off()).write_i64(0)
+        page.add_off(SlabField.BumpCur.off()).write_i64(start)
+        page.add_off(SlabField.BumpEnd.off()).write_i64(end)
+        page.add_off(SlabField.PoolNext.off()).write_i64(0)
+        page.add_off(SlabField.LocalUsed.off()).write_u32(0u32)
+        page.add_off(SlabField.BlockSize.off()).write_u32(bs.wrapping_as(u32))
+        page.add_off(SlabField.SizeClass.off()).write_u32(cls.wrapping_as(u32))
+        page.add_off(SlabField.BlockCount.off()).write_u32(cnt.wrapping_as(u32))
+        page.add_off(SlabField.Magic.off()).write_u32(SlabConst.MagicVal.val().wrapping_as(u32))
+        unsafe {
+            discard atomic_store_raw(page.add_off(SlabField.AbandonedLive.off()).as_mut_i64(), 0, 0)
+            discard atomic_store_raw(page.add_off(SlabField.RemoteWord.off()).as_mut_i64(), 0, 2)
+            discard atomic_store_raw(page.add_off(SlabField.OwnerTid.off()).as_mut_i64(), self.tid(), 2)
+        }
+        let head_slot = self.addr.add_off(MField.SlabPages.off() + cls * 8)
+        let old_head = V1Addr.from(head_slot.read_i64().wrapping_as(usize))
+        page.add_off(SlabField.Prev.off()).write_i64(0)
+        page.add_off(SlabField.Next.off()).write_i64(old_head.raw().wrapping_as(int))
+        if !old_head.is_null() {
+            old_head.add_off(SlabField.Prev.off()).write_i64(page.raw().wrapping_as(int))
+        }
+        head_slot.write_i64(page.raw().wrapping_as(int))
+        let lp = self.addr.add_off(MField.SlabLivePages.off()).read_i64()
+        self.addr.add_off(MField.SlabLivePages.off()).write_i64(lp + 1)
+        page
+    }
+
+    /// Owner-M drain of `remote_word` via `AcqRel xchg(0)`.
+    @mem.no_heap
+    pub fn drain_page_remote(page V1Addr) int {
+        let rw_p = page.add_off(SlabField.RemoteWord.off()).as_mut_i64()
+        if unsafe { atomic_load_raw(rw_p, 0) } == 0 { return 0 }
+        let head_raw = unsafe { atomic_xchg_raw(rw_p, 0, 3) }
+        var cur = V1Addr.from((head_raw & (-2)).wrapping_as(usize))
+        var count = 0
+        while !cur.is_null() && count < 4096 {
+            let nxt = V1Addr.from(cur.read_i64().wrapping_as(usize))
+            cur.write_i64(page.add_off(SlabField.LocalFree.off()).read_i64())
+            page.add_off(SlabField.LocalFree.off()).write_i64(cur.raw().wrapping_as(int))
+            cur = nxt
+            count += 1
+        }
+        if count > 0 {
+            let used = page.add_off(SlabField.LocalUsed.off()).read_u32().as(int)
+            let nu = if used >= count { used - count } else { 0 }
+            page.add_off(SlabField.LocalUsed.off()).write_u32(nu.wrapping_as(u32))
+        }
+        count
+    }
+
+    @mem.no_heap
+    fn take_block(page V1Addr) V1Addr {
+        let lf = V1Addr.from(page.add_off(SlabField.LocalFree.off()).read_i64().wrapping_as(usize))
+        if !lf.is_null() {
+            page.add_off(SlabField.LocalFree.off()).write_i64(lf.read_i64())
+            let u = page.add_off(SlabField.LocalUsed.off()).read_u32()
+            page.add_off(SlabField.LocalUsed.off()).write_u32(u.wrapping_add(1u32))
+            return lf
+        }
+        let cur = page.add_off(SlabField.BumpCur.off()).read_i64()
+        let end = page.add_off(SlabField.BumpEnd.off()).read_i64()
+        if cur < end {
+            let bs = page.add_off(SlabField.BlockSize.off()).read_u32().as(int)
+            page.add_off(SlabField.BumpCur.off()).write_i64(cur + bs)
+            let u = page.add_off(SlabField.LocalUsed.off()).read_u32()
+            page.add_off(SlabField.LocalUsed.off()).write_u32(u.wrapping_add(1u32))
+            return V1Addr.from(cur.wrapping_as(usize))
+        }
+        V1_NULL
+    }
+
+    /// M-private fast allocation: 1-hop `M.l1_free[cls]` + `u32 M.l1_count[cls]`.
+    @mem.no_heap
+    pub fn alloc(self, bytes int) V1Addr {
+        if self.addr.is_null() || bytes <= 0 { return V1_NULL }
+        let cls = v1_l1_class(bytes)
+        if cls < 0 {
+            return v1_alloc_aligned(128, bytes)
+        }
+        let l1_slot = self.addr.add_off(MField.L1Free.off() + cls * 8)
+        let cached = V1Addr.from(l1_slot.read_i64().wrapping_as(usize))
+        if !cached.is_null() {
+            l1_slot.write_i64(cached.read_i64())
+            let cnt_a = self.addr.add_off(MField.L1Count.off() + cls * 4)
+            let c = cnt_a.read_u32()
+            if c > 0u32 { cnt_a.write_u32(c.wrapping_sub(1u32)) }
+            return cached
+        }
+        let head_slot = self.addr.add_off(MField.SlabPages.off() + cls * 8)
+        var page = V1Addr.from(head_slot.read_i64().wrapping_as(usize))
+        var steps = 0
+        while !page.is_null() && steps < 32 {
+            var blk = V1M.take_block(page)
+            if blk.is_null() {
+                discard V1M.drain_page_remote(page)
+                blk = V1M.take_block(page)
+            }
+            if !blk.is_null() { return blk }
+            page = V1Addr.from(page.add_off(SlabField.Next.off()).read_i64().wrapping_as(usize))
+            steps += 1
+        }
+        let fresh = self.acquire_page(cls)
+        if fresh.is_null() { return V1_NULL }
+        V1M.take_block(fresh)
+    }
+
+    /// Lock-free cross-thread remote free:
+    ///   - `Active`: `Relaxed` load -> `obj.next = head` -> **`CAS(Release=2, Acquire=1)`**
+    ///   - `Abandoned`: `Acquire` HB -> **`AcqRel fetch_sub(abandoned_live, 1)`** -> direct pool return WITHOUT waking M1!
+    @mem.no_heap
+    pub fn remote_free_page(page V1Addr, obj V1Addr) {
+        let rw_p = page.add_off(SlabField.RemoteWord.off()).as_mut_i64()
+        let ab_bit = SlabConst.AbandonedBit.val()
+        var old_rw = unsafe { atomic_load_raw(rw_p, 0) }
+        var has_acq = false
+        while true {
+            if (old_rw & ab_bit) == 0 {
+                obj.write_i64(old_rw)
+                let prev = unsafe { atomic_cas_val_raw(rw_p, old_rw, obj.raw().wrapping_as(int), 2, 1) }
+                if prev == old_rw {
+                    return
+                }
+                old_rw = prev
+                has_acq = true
+            } else {
+                if !has_acq {
+                    old_rw = unsafe { atomic_load_raw(rw_p, 1) }
+                    has_acq = true
+                    if (old_rw & ab_bit) == 0 { continue }
+                }
+                let ab_p = page.add_off(SlabField.AbandonedLive.off()).as_mut_i64()
+                let prev_live = unsafe { atomic_fetch_sub_raw(ab_p, 1, 3) }
+                if prev_live == 1 {
+                    V1SlabPool.push(page)
+                }
+                return
+            }
+        }
+    }
+
+    @mem.no_heap
+    pub fn free(self, ptr V1Addr) {
+        if ptr.is_null() { return }
+        let page_mask = (0usize).wrapping_sub(SlabConst.PageBytes.val().wrapping_as(usize))
+        let page = V1Addr.from(ptr.raw() & page_mask)
+        let magic = page.add_off(SlabField.Magic.off()).read_u32().as(int)
+        if magic != SlabConst.MagicVal.val() {
+            ptr.free_raw()
+            return
+        }
+        let my_tid = if !self.addr.is_null() { self.tid() } else { 0 }
+        let own_tid = unsafe { atomic_load_raw(page.add_off(SlabField.OwnerTid.off()).as_mut_i64(), 0) }
+        if my_tid != 0 && my_tid == own_tid {
+            let cls = page.add_off(SlabField.SizeClass.off()).read_u32().as(int)
+            if cls >= 0 && cls < 8 {
+                let cnt_a = self.addr.add_off(MField.L1Count.off() + cls * 4)
+                let c = cnt_a.read_u32().as(int)
+                if c < SlabConst.L1MaxCached.val() {
+                    let l1_slot = self.addr.add_off(MField.L1Free.off() + cls * 8)
+                    ptr.write_i64(l1_slot.read_i64())
+                    l1_slot.write_i64(ptr.raw().wrapping_as(int))
+                    cnt_a.write_u32((c + 1).wrapping_as(u32))
+                    return
+                }
+            }
+            ptr.write_i64(page.add_off(SlabField.LocalFree.off()).read_i64())
+            page.add_off(SlabField.LocalFree.off()).write_i64(ptr.raw().wrapping_as(int))
+            let u = page.add_off(SlabField.LocalUsed.off()).read_u32()
+            if u > 0u32 { page.add_off(SlabField.LocalUsed.off()).write_u32(u.wrapping_sub(1u32)) }
+            return
+        }
+        V1M.remote_free_page(page, ptr)
+    }
+
+    /// Dual-sleep `Active -> Abandoned` page handoff (NEVER touches `M.active_region` or stack-saved outer `RegionDesc`!).
+    @mem.no_heap
+    pub fn long_park_reclaim(self) int {
+        if self.addr.is_null() { return 0 }
+        let my_tid = self.tid()
+        let page_mask = (0usize).wrapping_sub(SlabConst.PageBytes.val().wrapping_as(usize))
+        let ab_bit = SlabConst.AbandonedBit.val()
+        for cls in 0..8 {
+            let l1_slot = self.addr.add_off(MField.L1Free.off() + cls * 8)
+            var cur = V1Addr.from(l1_slot.read_i64().wrapping_as(usize))
+            l1_slot.write_i64(0)
+            self.addr.add_off(MField.L1Count.off() + cls * 4).write_u32(0u32)
+            var steps = 0
+            while !cur.is_null() && steps < 4096 {
+                let nxt = V1Addr.from(cur.read_i64().wrapping_as(usize))
+                let page = V1Addr.from(cur.raw() & page_mask)
+                let own_tid = unsafe { atomic_load_raw(page.add_off(SlabField.OwnerTid.off()).as_mut_i64(), 0) }
+                if my_tid != 0 && own_tid == my_tid {
+                    cur.write_i64(page.add_off(SlabField.LocalFree.off()).read_i64())
+                    page.add_off(SlabField.LocalFree.off()).write_i64(cur.raw().wrapping_as(int))
+                    let u = page.add_off(SlabField.LocalUsed.off()).read_u32()
+                    if u > 0u32 { page.add_off(SlabField.LocalUsed.off()).write_u32(u.wrapping_sub(1u32)) }
+                } else {
+                    V1M.remote_free_page(page, cur)
+                }
+                cur = nxt
+                steps += 1
+            }
+        }
+        var handoffs = 0
+        for cls in 0..8 {
+            let head_slot = self.addr.add_off(MField.SlabPages.off() + cls * 8)
+            var page = V1Addr.from(head_slot.read_i64().wrapping_as(usize))
+            head_slot.write_i64(0)
+            var guard = 0
+            while !page.is_null() && guard < 65536 {
+                let nxt = V1Addr.from(page.add_off(SlabField.Next.off()).read_i64().wrapping_as(usize))
+                page.add_off(SlabField.Next.off()).write_i64(0)
+                page.add_off(SlabField.Prev.off()).write_i64(0)
+                discard V1M.drain_page_remote(page)
+                let used = page.add_off(SlabField.LocalUsed.off()).read_u32().as(int)
+                if used == 0 {
+                    V1SlabPool.push(page)
+                } else {
+                    let own_p = page.add_off(SlabField.OwnerTid.off()).as_mut_i64()
+                    let ab_p = page.add_off(SlabField.AbandonedLive.off()).as_mut_i64()
+                    let rw_p = page.add_off(SlabField.RemoteWord.off()).as_mut_i64()
+                    unsafe {
+                        discard atomic_store_raw(own_p, 0, 2)
+                        discard atomic_store_raw(ab_p, used, 0)
+                    }
+                    let prev_rw = unsafe { atomic_xchg_raw(rw_p, ab_bit, 3) }
+                    var caught = 0
+                    var c = V1Addr.from((prev_rw & (-2)).wrapping_as(usize))
+                    while !c.is_null() && caught < 4096 {
+                        c = V1Addr.from(c.read_i64().wrapping_as(usize))
+                        caught += 1
+                    }
+                    if caught > 0 {
+                        let prev_live = unsafe { atomic_fetch_sub_raw(ab_p, caught, 3) }
+                        if prev_live == caught {
+                            V1SlabPool.push(page)
+                        }
+                    }
+                }
+                handoffs += 1
+                page = nxt
+                guard += 1
+            }
+        }
+        self.addr.add_off(MField.SlabLivePages.off()).write_i64(0)
+        if handoffs > 0 {
+            let lp = self.addr.add_off(MField.LongParkCount.off()).read_i64()
+            self.addr.add_off(MField.LongParkCount.off()).write_i64(lp + 1)
+        }
+        handoffs
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn last_reclaim_ns(self) int {
+        unsafe { atomic_load_raw(self.addr.add_off(MField.LastReclaimNs.off()).as_mut_i64(), 1) }
+    }
+
+    /// Sleep Path A (`g_idle_m_head` after losing `P`): abandons pages before parking on `m_cv`.
+    pub fn park_on_idle_m_head(self, mpool_mu V1Addr, idle_head_p V1Addr) {
+        let t0 = v1_now_ns()
+        discard self.long_park_reclaim()
+        let dt = v1_now_ns() - t0
+        unsafe { discard atomic_store_raw(self.addr.add_off(MField.LastReclaimNs.off()).as_mut_i64(), dt, 2) }
+        mpool_mu.mu_lock()
+        let prev = idle_head_p.read_i64()
+        self.addr.add_off(MField.NextIdle.off()).write_i64(prev)
+        idle_head_p.write_i64(self.addr.raw().wrapping_as(int))
+        self.addr.add_off(MField.InIdle.off()).write_i64(1)
+        mpool_mu.mu_unlock()
+
+        let m_mu = V1Addr.from(self.addr.add_off(MField.WakeMu.off()).read_i64().wrapping_as(usize))
+        let m_cv = V1Addr.from(self.addr.add_off(MField.WakeCv.off()).read_i64().wrapping_as(usize))
+        m_mu.mu_lock()
+        unsafe { discard atomic_store_raw(self.addr.add_off(MField.ParkState.off()).as_mut_i64(), 1, 2) }
+        while self.addr.add_off(MField.HandoffP.off()).read_i64() == 0
+            && self.addr.add_off(MField.Shutdown.off()).read_i64() == 0
+        {
+            m_cv.cv_wait(m_mu)
+        }
+        unsafe {
+            discard atomic_store_raw(self.addr.add_off(MField.ParkState.off()).as_mut_i64(), 0, 2)
+            discard atomic_fetch_add_raw(self.addr.add_off(MField.WakeCount.off()).as_mut_i64(), 1, 3)
+        }
+        m_mu.mu_unlock()
+    }
+
+    /// Sleep Path B (`p_cv` while holding `P`): abandons pages outside `p_mu` before parking on `p_cv`.
+    pub fn park_on_p_cv(self, p_mu V1Addr, p_cv V1Addr, wake_flag_p V1Addr) {
+        let t0 = v1_now_ns()
+        discard self.long_park_reclaim()
+        let dt = v1_now_ns() - t0
+        unsafe { discard atomic_store_raw(self.addr.add_off(MField.LastReclaimNs.off()).as_mut_i64(), dt, 2) }
+        p_mu.mu_lock()
+        unsafe { discard atomic_store_raw(self.addr.add_off(MField.ParkState.off()).as_mut_i64(), 2, 2) }
+        while unsafe { atomic_load_raw(wake_flag_p.as_mut_i64(), 1) } == 0 {
+            p_cv.cv_wait(p_mu)
+        }
+        unsafe {
+            discard atomic_store_raw(self.addr.add_off(MField.ParkState.off()).as_mut_i64(), 0, 2)
+            discard atomic_fetch_add_raw(self.addr.add_off(MField.WakeCount.off()).as_mut_i64(), 1, 3)
+        }
+        p_mu.mu_unlock()
+    }
+
+    /// Wakes an M parked on `m_cv` (Sleep Path A) by setting `Shutdown = 1` and signaling `m_cv`.
+    @mem.no_heap
+    pub fn shutdown_wake(self) {
+        let m_mu = V1Addr.from(self.addr.add_off(MField.WakeMu.off()).read_i64().wrapping_as(usize))
+        let m_cv = V1Addr.from(self.addr.add_off(MField.WakeCv.off()).read_i64().wrapping_as(usize))
+        m_mu.mu_lock()
+        self.addr.add_off(MField.Shutdown.off()).write_i64(1)
+        m_cv.cv_signal()
+        m_mu.mu_unlock()
+    }
+}
+
+/// 128B-aligned `V1P` array wrapper (`33,408 B` stride per P).
+pub record V1PArray {
+    pub base  V1Addr
+    pub count int
+}
+
+impl V1PArray {
+    @mem.no_heap
+    pub fn new(count int) V1PArray {
+        let a = v1_alloc_aligned(128, count * PField.StrideBytes.off())
+        V1PArray { base = a, count = if a.is_null() { 0 } else { count } }
+    }
+
+    @mem.no_heap
+    pub fn at(self, idx int) V1Addr {
+        self.base.add_off(idx * PField.StrideBytes.off())
+    }
+
+    @mem.no_heap
+    pub fn destroy(self) {
+        self.base.free_raw()
+    }
+}
+
+// =========================================================================
+// Measurable Memory Contract: Empty Containers Allocate Strictly 0 Bytes
+// =========================================================================
+
+@static_global var g_container_heap_bytes int = 0
+
+@mem.no_heap
+pub fn v1_container_heap_bytes() int {
+    unsafe { atomic_load_raw(static_addr(g_container_heap_bytes), 1) }
+}
+
+pub record V1Vec {
+    pub data V1Addr
+    pub len  int
+    pub cap  int
+}
+
+impl V1Vec {
+    @mem.no_heap
+    pub pure fn empty() V1Vec {
+        V1Vec { data = V1_NULL, len = 0, cap = 0 }
+    }
+
+    @mem.no_heap
+    pub fn push(inout self, val int) bool {
+        if self.len == self.cap {
+            let new_cap = if self.cap == 0 { 8 } else { self.cap * 2 }
+            let buf = v1_alloc_zeroed(new_cap * 8)
+            if buf.is_null() { return false }
+            unsafe { discard atomic_fetch_add_raw(static_addr(g_container_heap_bytes), new_cap * 8, 3) }
+            for i in 0..self.len {
+                buf.add_off(i * 8).write_i64(self.data.add_off(i * 8).read_i64())
+            }
+            if !self.data.is_null() {
+                self.data.free_raw()
+                unsafe { discard atomic_fetch_sub_raw(static_addr(g_container_heap_bytes), self.cap * 8, 3) }
+            }
+            self.data = buf
+            self.cap = new_cap
+        }
+        self.data.add_off(self.len * 8).write_i64(val)
+        self.len += 1
+        true
+    }
+
+    @mem.no_heap
+    pub fn close(inout self) {
+        if !self.data.is_null() {
+            self.data.free_raw()
+            unsafe { discard atomic_fetch_sub_raw(static_addr(g_container_heap_bytes), self.cap * 8, 3) }
+            self.data = V1_NULL
+            self.len = 0
+            self.cap = 0
+        }
+    }
+}
+
+pub record V1Bytes {
+    pub data V1Addr
+    pub len  int
+    pub cap  int
+}
+
+impl V1Bytes {
+    @mem.no_heap
+    pub pure fn empty() V1Bytes {
+        V1Bytes { data = V1_NULL, len = 0, cap = 0 }
+    }
+}
+
+pub record V1Map {
+    pub buckets V1Addr
+    pub len     int
+    pub cap     int
+}
+
+impl V1Map {
+    @mem.no_heap
+    pub pure fn empty() V1Map {
+        V1Map { buckets = V1_NULL, len = 0, cap = 0 }
+    }
+}

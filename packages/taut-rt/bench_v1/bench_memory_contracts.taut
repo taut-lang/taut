@@ -1,0 +1,77 @@
+// packages/taut-rt/bench_v1/bench_memory_contracts.taut
+// Suite (d): Measurable Memory Contracts (100k & 1,000,000 Idle Tasks, Lazy Region, 0B Empty Containers)
+// Faults EVERY 64B task head into physical RAM and measures real macOS `TASK_VM_INFO` `phys_footprint` & `rss`!
+
+import std.io
+import taut_rt_v1
+
+fn measure_idle_tasks(n_tasks int) {
+    let imp0 = taut_rt_v1.v1_implicit_region_chunks()
+    let live0 = taut_rt_v1.v1_live_region_chunks()
+    let fp0 = taut_rt_v1.v1_phys_footprint_bytes()
+    let rss0 = taut_rt_v1.v1_rss_bytes()
+
+    let t0 = taut_rt_v1.v1_now_ns()
+    let total_bytes = n_tasks * taut_rt_v1.V1TaskOff.TaskBytes.off()
+    let slab = taut_rt_v1.v1_alloc_zeroed(total_bytes)
+    // Fault every single 64B task head into physical memory (honest physical footprint, not untouched virtual pages!)
+    let parked = taut_rt_v1.V1TaskState.Parked.code()
+    let st_off = taut_rt_v1.V1TaskOff.State.off()
+    let stride = taut_rt_v1.V1TaskOff.TaskBytes.off()
+    for i in 0..n_tasks {
+        slab.add_off(i * stride + st_off).write_i64(parked)
+    }
+    let dt_ms = (taut_rt_v1.v1_now_ns() - t0) / 1000000
+    let fp1 = taut_rt_v1.v1_phys_footprint_bytes()
+    let rss1 = taut_rt_v1.v1_rss_bytes()
+    let delta_fp = fp1 - fp0
+    let delta_rss = rss1 - rss0
+    let imp_d = taut_rt_v1.v1_implicit_region_chunks() - imp0
+    let live_d = taut_rt_v1.v1_live_region_chunks() - live0
+    let b_per_task_fp = if n_tasks > 0 { delta_fp / n_tasks } else { 0 }
+    let b_per_task_rss = if n_tasks > 0 { delta_rss / n_tasks } else { 0 }
+
+    io.println(
+        f"  idle_tasks={n_tasks}: implicit_region_chunks={imp_d} live_region_chunks={live_d} logical={total_bytes / 1048576}MiB delta_phys_footprint={delta_fp / 1024}KiB ({b_per_task_fp}B/task) delta_rss={delta_rss / 1024}KiB ({b_per_task_rss}B/task) init_ms={dt_ms}ms",
+    )
+    slab.free_raw()
+}
+
+pub fn run_suite_d_memory_contracts() {
+    io.println("=== Suite (d): Measurable Memory Contracts (100k & 1,000,000 Idle Tasks, Lazy Region, Empty Containers) ===")
+    measure_idle_tasks(100000)
+    measure_idle_tasks(1000000)
+
+    // Explicit lazy regions: 100,000 opened without alloc -> 0 chunks; 1st alloc -> 1 chunk
+    let live0 = taut_rt_v1.v1_live_region_chunks()
+    var zero_chunk_regions = 0
+    for i in 0..100000 {
+        var r = taut_rt_v1.V1RegionDesc.new_lazy(false)
+        if r.chunks_allocated() == 0 { zero_chunk_regions += 1 }
+        r.close()
+    }
+    var r_one = taut_rt_v1.V1RegionDesc.new_lazy(false)
+    let before_first = r_one.chunks_allocated()
+    discard r_one.try_alloc_raw(32, 8)
+    let after_first = r_one.chunks_allocated()
+    r_one.close()
+    io.println(
+        f"  lazy_region_100k: zero_chunks_on_open={zero_chunk_regions}/100000 before_first_alloc={before_first} after_first_alloc={after_first} live_chunks_after_close={taut_rt_v1.v1_live_region_chunks() - live0}",
+    )
+
+    // Empty containers: 100,000 empty V1Vec, V1Bytes, V1Map -> strictly 0 B heap!
+    let cb0 = taut_rt_v1.v1_container_heap_bytes()
+    var null_empty = 0
+    for i in 0..100000 {
+        let v = taut_rt_v1.V1Vec.empty()
+        let b = taut_rt_v1.V1Bytes.empty()
+        let m = taut_rt_v1.V1Map.empty()
+        if v.data.is_null() && b.data.is_null() && m.buckets.is_null() {
+            null_empty += 1
+        }
+    }
+    let cb_delta = taut_rt_v1.v1_container_heap_bytes() - cb0
+    io.println(
+        f"  empty_containers_100k (Vec+Bytes+Map): all_null={null_empty}/100000 heap_bytes_allocated={cb_delta}B",
+    )
+}

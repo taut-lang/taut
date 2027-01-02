@@ -2091,3 +2091,178 @@ comptime { bad_concat() }
         "mismatched quote kinds in ++ must fail closed"
     )
 }
+
+@test
+fn test_v1_syntax_surface_ast_clone_hygiene_and_expand_fmt_roundtrip() {
+    let src = """
+@file(mem.no_heap, verify.no_trap, deny(clone))
+
+@layout.repr(C)
+@layout.align(16)
+@mem.linear
+pub record Packet {
+    pub len int
+}
+
+@ffi.union
+pub record RawWord {
+    pub u int
+}
+
+pub type MutFn = fn(ref List[int], own Text, inout int) int
+
+@verify.no_trap
+@verify.unique_result
+@verify.gate("ok")
+@verify.requires_gate("ok")
+@verify.external("proofs/lean4/Demo.lean#thm")
+@codegen.inline
+@codegen.section(".text.v1")
+@lock.lattice
+@lock.acquires("L0")
+pub fn v1_surface_demo(
+    ref buf [u8; 64],
+    own pkt Packet,
+    inout legacy int,
+    r Region,
+) int {
+    let a = pkt.len
+    var b = legacy
+    ref view = buf
+    let cb = |ref x int, own y Text, inout z int| x + z
+    discard FixedBuf.of(ref view)
+    discard send(own pkt)
+    discard send(dst = ref view, item = own pkt)
+    region {
+        var tmp = [1, 2]
+        discard tmp.len()
+    }
+    region sc {
+        discard r.alloc(a)
+    }
+    region r1(FixedBuf.of(ref view)) {
+        discard r1.alloc(b)
+    }
+    region r2 = FixedBuf[1024] {
+        discard r2.alloc(a)
+    }
+    region r3 = Region.fixed(4096) {
+        discard r3.alloc(b)
+    }
+    a + b
+}
+"""
+    // 1. Parse and deep-clone via `AstCloner.import_program_decls`
+    let parsed = match syntax.Parser.parse_source(src) {
+        Ok(p) => p
+        Err(se) => {
+            testing.assert_true(false, "v1 surface parse failed: " ++ se.message)
+            dummy_parse_output()
+        }
+    }
+    var dst = syntax.AstArena.new()
+    let cloned_decls = match AstCloner.import_program_decls(parsed.arena, parsed.program, dst) {
+        Ok(ds) => ds
+        Err(ce) => {
+            testing.assert_true(false, "AstCloner.import_program_decls failed: " ++ ce.format("v1.taut"))
+            []
+        }
+    }
+    testing.assert_true(cloned_decls.len() == parsed.program.decls.len(), "cloned decl count matches")
+
+    // Inspect cloned fn params (`ref`, `own`, legacy `inout`, default `Region`) & cloned `region` blocks
+    let fn_did = cloned_decls[cloned_decls.len() - 1]
+    let fn_d = dst.decls[fn_did.raw() - 1]
+    testing.assert_true(fn_d.id.is_valid(), "cloned fn has valid NodeId")
+    testing.assert_true(fn_d.params.len() == 4, "cloned fn has 4 params")
+    testing.assert_true(fn_d.params[0].is_ref() && !fn_d.params[0].is_legacy_inout, "cloned param 0 is `ref`")
+    testing.assert_true(fn_d.params[1].is_own() && !fn_d.params[1].is_inout, "cloned param 1 is `own`")
+    testing.assert_true(fn_d.params[2].is_ref() && fn_d.params[2].is_legacy_inout, "cloned param 2 is legacy `inout`")
+    testing.assert_true(fn_d.params[3].is_borrowed(), "cloned param 3 is borrowed `Region`")
+
+    // Inspect cloned `ref view = buf` binding & cloned `region` expressions
+    let st_ref = dst.stmts[fn_d.body[2].raw() - 1]
+    testing.assert_true(st_ref.is_ref_binding() && st_ref.name == "view", "cloned `ref` binding preserved")
+    let st_call = dst.stmts[fn_d.body[4].raw() - 1]
+    let ex_call = dst.exprs[st_call.expr.raw() - 1]
+    testing.assert_true(ex_call.call_arg_mode(0).is_ref(), "cloned call-site `ref` arg mode preserved")
+    let st_reg1 = dst.stmts[fn_d.body[9].raw() - 1]
+    let ex_reg1 = dst.exprs[st_reg1.expr.raw() - 1]
+    testing.assert_true(
+        ex_reg1.is_region_block() && ex_reg1.region_form.tag() == syntax.RegionForm.RfCallAlloc.tag()
+            && ex_reg1.region_name() == "r1" && ex_reg1.region_alloc_expr().is_some(),
+        "cloned `region r1(FixedBuf.of(ref view))` preserved"
+    )
+    let st_reg2 = dst.stmts[fn_d.body[10].raw() - 1]
+    let ex_reg2 = dst.exprs[st_reg2.expr.raw() - 1]
+    testing.assert_true(
+        ex_reg2.is_region_block() && ex_reg2.region_form.tag() == syntax.RegionForm.RfAssignAlloc.tag()
+            && ex_reg2.region_name() == "r2",
+        "cloned `region r2 = FixedBuf[1024]` preserved"
+    )
+
+    // 2. Full `expand_program_to_source` (`ExpandFmt`) lossless roundtrip + re-parse + closure + idempotence
+    let exp1 = assert_expand_and_reparse(
+        src,
+        [
+            "@layout.repr(C)",
+            "@mem.linear",
+            "@ffi.union",
+            "@verify.no_trap",
+            "@verify.unique_result",
+            "@verify.gate(\"ok\")",
+            "@verify.requires_gate(\"ok\")",
+            "@verify.external(\"proofs/lean4/Demo.lean#thm\")",
+            "@codegen.inline",
+            "@codegen.section(\".text.v1\")",
+            "@lock.lattice",
+            "@lock.acquires(\"L0\")",
+            "fn(ref List[int], own Text, inout int) int",
+            "ref buf [u8; 64]",
+            "own pkt Packet",
+            "inout legacy int",
+            "ref view = buf",
+            "FixedBuf.of(ref view)",
+            "send(own pkt)",
+            "dst = ref view",
+            "item = own pkt",
+            "region {",
+            "region sc {",
+            "region r1(FixedBuf.of(ref view)) {",
+            "region r2 = FixedBuf[1024] {",
+            "region r3 = Region.fixed(4096) {",
+        ]
+    )
+    let exp2 = match expand_program_to_source_with_opts(exp1, ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(e) => {
+            testing.assert_true(false, "second expand pass failed: " ++ e.format("v1_2.taut"))
+            ""
+        }
+    }
+    let exp1_clean = match expand_program_to_source_with_opts(src, ExpandFormatOptions.clean()) {
+        Ok(s) => s
+        Err(_) => ""
+    }
+    testing.assert_true(exp2 == exp1_clean, "ExpandFmt v1 surface roundtrip MUST be idempotent")
+
+    // 3. Macro hygiene over `region` handle binding: macro-introduced `r` MUST NOT capture caller `r`!
+    let macro_src = """
+macro with_scratch(buf, val) {
+    quote expr {
+        region r(FixedBuf.of(ref unquote(buf))) {
+            r.alloc(unquote(val))
+        }
+    }
+}
+
+pub fn use_macro(ref backing [u8; 64], r int) int {
+    with_scratch!(backing, r + 1)
+}
+"""
+    let mexp = assert_expand_and_reparse(macro_src, ["FixedBuf.of(ref backing)", ".alloc((r + 1))"])
+    testing.assert_true(
+        mexp.contains("__hyg_"),
+        "macro-introduced `region r` handle MUST be alpha-renamed to avoid capturing caller `r`:\n" ++ mexp
+    )
+}

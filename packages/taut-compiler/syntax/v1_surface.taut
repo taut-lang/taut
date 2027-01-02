@@ -1,0 +1,1296 @@
+// packages/taut-compiler/syntax/v1_surface.taut
+// Taut 1.0 (`D-91`) Orthogonal Syntax Surface, Keyword Registry (30 hard + 14 contextual),
+// Canonical Annotation Registry (7 bare meta-directives + 6 domain namespaces = 33 core domain annotations),
+// `let`/`var`/`ref`/`own` parameter & binding & call-site parser/formatter helpers, and lexical `region` blocks.
+// Zero OS imports (`arch_dag.txt` Layer 0a), zero `_ =>` on closed compiler enums, 100% proof coverage.
+
+import std.ffi
+import std.text
+
+impl ParamMode {
+    pub pure fn is_default(self) bool {
+        match self {
+            ParamMode.PmDefault => true
+            ParamMode.PmRef | ParamMode.PmOwn => false
+        }
+    }
+
+    pub pure fn is_ref(self) bool {
+        match self {
+            ParamMode.PmRef => true
+            ParamMode.PmDefault | ParamMode.PmOwn => false
+        }
+    }
+
+    pub pure fn is_own(self) bool {
+        match self {
+            ParamMode.PmOwn => true
+            ParamMode.PmDefault | ParamMode.PmRef => false
+        }
+    }
+
+    pub pure fn keyword_text(self, legacy_inout bool) Text {
+        match self {
+            ParamMode.PmDefault => ""
+            ParamMode.PmRef => if legacy_inout { "inout" } else { "ref" }
+            ParamMode.PmOwn => "own"
+        }
+    }
+}
+
+impl BindingMode {
+    pub pure fn is_let(self) bool {
+        match self {
+            BindingMode.BmLet => true
+            BindingMode.BmVar | BindingMode.BmRef => false
+        }
+    }
+
+    pub pure fn is_var(self) bool {
+        match self {
+            BindingMode.BmVar => true
+            BindingMode.BmLet | BindingMode.BmRef => false
+        }
+    }
+
+    pub pure fn is_ref(self) bool {
+        match self {
+            BindingMode.BmRef => true
+            BindingMode.BmLet | BindingMode.BmVar => false
+        }
+    }
+
+    pub pure fn keyword_text(self) Text {
+        match self {
+            BindingMode.BmLet => "let"
+            BindingMode.BmVar => "var"
+            BindingMode.BmRef => "ref"
+        }
+    }
+}
+
+impl RegionForm {
+    pub pure fn is_region(self) bool {
+        match self {
+            RegionForm.RfNone => false
+            RegionForm.RfAnonymous | RegionForm.RfNamed | RegionForm.RfCallAlloc
+                | RegionForm.RfAssignAlloc => true
+        }
+    }
+
+    pub pure fn has_alloc_expr(self) bool {
+        match self {
+            RegionForm.RfCallAlloc | RegionForm.RfAssignAlloc => true
+            RegionForm.RfNone | RegionForm.RfAnonymous | RegionForm.RfNamed => false
+        }
+    }
+
+    pub pure fn is_named_form(self) bool {
+        match self {
+            RegionForm.RfNamed | RegionForm.RfAssignAlloc => true
+            RegionForm.RfNone | RegionForm.RfAnonymous | RegionForm.RfCallAlloc => false
+        }
+    }
+}
+
+// ============================================================================
+// 1. Canonical Taut 1.0 Annotation Registry (7 Bare Meta + 6 Prefixes = 33 Core)
+// ============================================================================
+
+pub const V1_BARE_META_COUNT int = 7
+pub const V1_DOMAIN_NAMESPACE_COUNT int = 6
+pub const V1_CORE_DOMAIN_ATTR_COUNT int = 33
+pub const V1_TOTAL_CORE_ATTR_COUNT int = 40
+
+/// Orthogonal Taut 1.0 attribute namespace classification (zero overlap across 6 domain prefixes + bare meta).
+@ffi.repr(u8)
+@derive(Eq, EnumName)
+pub enum V1AttrNamespace {
+    NsNone    = 0
+    NsBare    = 1
+    NsLayout  = 2
+    NsFfi     = 3
+    NsMem     = 4
+    NsVerify  = 5
+    NsCodegen = 6
+    NsLock    = 7
+}
+
+impl V1AttrNamespace {
+    pub pure fn is_domain(self) bool {
+        match self {
+            V1AttrNamespace.NsLayout | V1AttrNamespace.NsFfi | V1AttrNamespace.NsMem
+                | V1AttrNamespace.NsVerify | V1AttrNamespace.NsCodegen | V1AttrNamespace.NsLock => true
+            V1AttrNamespace.NsNone | V1AttrNamespace.NsBare => false
+        }
+    }
+
+    pub pure fn prefix_name(self) Text {
+        match self {
+            V1AttrNamespace.NsNone => ""
+            V1AttrNamespace.NsBare => ""
+            V1AttrNamespace.NsLayout => "layout"
+            V1AttrNamespace.NsFfi => "ffi"
+            V1AttrNamespace.NsMem => "mem"
+            V1AttrNamespace.NsVerify => "verify"
+            V1AttrNamespace.NsCodegen => "codegen"
+            V1AttrNamespace.NsLock => "lock"
+        }
+    }
+}
+
+/// Canonical Taut 1.0 annotation classification:
+///   - `V1Core`: one of the 7 bare compiler meta-directives or 33 core domain annotations
+///   - `V1DeprecatedMigrate(replacement)`: superseded spelling with deterministic migration target
+///   - `V1Retired(diag_code)`: permanently retired annotation with fail-closed diagnostic code (`E0452`/`E0456`–`E0466`)
+///   - `Unknown`: not compiler-owned (e.g. library `pub attr` such as `@serde.*`, `@gpu.*`, `@web.*`, `@db.*`, `@evolve.*`)
+pub enum V1AttrClass {
+    V1Core
+    V1DeprecatedMigrate(Text)
+    V1Retired(Text)
+    Unknown
+}
+
+impl V1AttrClass {
+    pub pure fn is_core(self) bool {
+        match self {
+            V1AttrClass.V1Core => true
+            V1AttrClass.V1DeprecatedMigrate(_) | V1AttrClass.V1Retired(_) | V1AttrClass.Unknown => false
+        }
+    }
+
+    pub pure fn is_deprecated_migrate(self) bool {
+        match self {
+            V1AttrClass.V1DeprecatedMigrate(_) => true
+            V1AttrClass.V1Core | V1AttrClass.V1Retired(_) | V1AttrClass.Unknown => false
+        }
+    }
+
+    pub pure fn is_retired(self) bool {
+        match self {
+            V1AttrClass.V1Retired(_) => true
+            V1AttrClass.V1Core | V1AttrClass.V1DeprecatedMigrate(_) | V1AttrClass.Unknown => false
+        }
+    }
+
+    pub pure fn is_unknown(self) bool {
+        match self {
+            V1AttrClass.Unknown => true
+            V1AttrClass.V1Core | V1AttrClass.V1DeprecatedMigrate(_) | V1AttrClass.V1Retired(_) => false
+        }
+    }
+
+    pub pure fn payload_text(self) Text {
+        match self {
+            V1AttrClass.V1Core => ""
+            V1AttrClass.V1DeprecatedMigrate(rep) => rep
+            V1AttrClass.V1Retired(code) => code
+            V1AttrClass.Unknown => ""
+        }
+    }
+}
+
+/// Full lookup descriptor returned by `V1AnnotationRegistry.lookup`.
+pub record V1AttrEntry {
+    pub path        Text
+    pub namespace   V1AttrNamespace
+    pub kind        V1AttrClass
+    pub replacement Text
+    pub diag_code   Text
+}
+
+/// Single AST attribute audit record emitted by `V1AnnotationRegistry.audit_program`.
+pub record V1AttrAuditItem {
+    pub path        Text
+    pub decl_name   Text
+    pub namespace   V1AttrNamespace
+    pub kind        V1AttrClass
+    pub diag_code   Text
+    pub span        Span
+}
+
+/// Canonical Pure-Taut registry for all 7 bare meta-directives + 33 core domain annotations (`D-91`).
+pub record V1AnnotationRegistry {}
+
+impl V1AnnotationRegistry {
+    /// Normalizes `"@verify.no_trap"` or `"verify.no_trap"` to canonical dot-path `"verify.no_trap"`.
+    pub pure fn normalize_path(raw_path Text) Text
+        ensures raw_path.len() == 0 => result.len() == 0
+    {
+        if raw_path.len() == 0 {
+            return raw_path
+        }
+        let s = raw_path.trim()
+        if s.starts_with("@") && s.len() > 1 {
+            s[1..s.len()]
+        } else {
+            s
+        }
+    }
+
+    /// Returns the exact 7 bare compiler meta-directives (`V1_BARE_META_COUNT == 7`).
+    pub pure fn bare_meta_directives() List[Text]
+        ensures result.len() == V1_BARE_META_COUNT
+    {
+        ["test", "derive", "target", "embed", "allow", "deny", "file"]
+    }
+
+    /// Returns the exact canonical domain annotations for namespace `ns` (5+5+7+8+6+2 = 33).
+    pub pure fn domain_annotations_for(ns V1AttrNamespace) List[Text] {
+        match ns {
+            V1AttrNamespace.NsNone => []
+            V1AttrNamespace.NsBare => V1AnnotationRegistry.bare_meta_directives()
+            V1AttrNamespace.NsLayout => [
+                "layout.repr",
+                "layout.packed",
+                "layout.align",
+                "layout.niche",
+                "layout.flat",
+            ]
+            V1AttrNamespace.NsFfi => [
+                "ffi.export",
+                "ffi.link",
+                "ffi.c_src",
+                "ffi.union",
+                "ffi.nonblocking",
+            ]
+            V1AttrNamespace.NsMem => [
+                "mem.linear",
+                "mem.view",
+                "mem.borrows",
+                "mem.static",
+                "mem.thread_local",
+                "mem.no_heap",
+                "mem.max_stack",
+            ]
+            V1AttrNamespace.NsVerify => [
+                "verify.no_trap",
+                "verify.law",
+                "verify.model_check",
+                "verify.opaque",
+                "verify.external",
+                "verify.unique_result",
+                "verify.gate",
+                "verify.requires_gate",
+            ]
+            V1AttrNamespace.NsCodegen => [
+                "codegen.inline",
+                "codegen.noinline",
+                "codegen.cold",
+                "codegen.used",
+                "codegen.section",
+                "codegen.musttail",
+            ]
+            V1AttrNamespace.NsLock => [
+                "lock.lattice",
+                "lock.acquires",
+            ]
+        }
+    }
+
+    /// Returns all 33 core domain annotations across the 6 orthogonal prefixes (`V1_CORE_DOMAIN_ATTR_COUNT == 33`).
+    pub pure fn core_domain_annotations() List[Text]
+        ensures result.len() == V1_CORE_DOMAIN_ATTR_COUNT
+    {
+        [
+            // @layout.* (5)
+            "layout.repr",
+            "layout.packed",
+            "layout.align",
+            "layout.niche",
+            "layout.flat",
+            // @ffi.* (5)
+            "ffi.export",
+            "ffi.link",
+            "ffi.c_src",
+            "ffi.union",
+            "ffi.nonblocking",
+            // @mem.* (7)
+            "mem.linear",
+            "mem.view",
+            "mem.borrows",
+            "mem.static",
+            "mem.thread_local",
+            "mem.no_heap",
+            "mem.max_stack",
+            // @verify.* (8 — retains unique_result, gate, requires_gate)
+            "verify.no_trap",
+            "verify.law",
+            "verify.model_check",
+            "verify.opaque",
+            "verify.external",
+            "verify.unique_result",
+            "verify.gate",
+            "verify.requires_gate",
+            // @codegen.* (6)
+            "codegen.inline",
+            "codegen.noinline",
+            "codegen.cold",
+            "codegen.used",
+            "codegen.section",
+            "codegen.musttail",
+            // @lock.* (2)
+            "lock.lattice",
+            "lock.acquires",
+        ]
+    }
+
+    /// Returns all 40 canonical Taut 1.0 annotations (7 bare meta-directives + 33 core domain annotations).
+    pub pure fn all_v1_core_annotations() List[Text]
+        ensures result.len() == V1_TOTAL_CORE_ATTR_COUNT
+    {
+        [
+            "test", "derive", "target", "embed", "allow", "deny", "file",
+            "layout.repr", "layout.packed", "layout.align", "layout.niche", "layout.flat",
+            "ffi.export", "ffi.link", "ffi.c_src", "ffi.union", "ffi.nonblocking",
+            "mem.linear", "mem.view", "mem.borrows", "mem.static", "mem.thread_local",
+            "mem.no_heap", "mem.max_stack",
+            "verify.no_trap", "verify.law", "verify.model_check", "verify.opaque",
+            "verify.external", "verify.unique_result", "verify.gate", "verify.requires_gate",
+            "codegen.inline", "codegen.noinline", "codegen.cold", "codegen.used",
+            "codegen.section", "codegen.musttail",
+            "lock.lattice", "lock.acquires",
+        ]
+    }
+
+    /// Returns the Taut 1.0 namespace if `raw_path` is a canonical 33+7 core annotation, else `NsNone`.
+    pub pure fn namespace_of(raw_path Text) V1AttrNamespace
+        ensures raw_path.len() == 0 => result.tag() == V1AttrNamespace.NsNone.tag()
+    {
+        if raw_path.len() == 0 {
+            return V1AttrNamespace.NsNone
+        }
+        let p = V1AnnotationRegistry.normalize_path(raw_path)
+        if p.match("test" | "derive" | "target" | "embed" | "allow" | "deny" | "file") {
+            return V1AttrNamespace.NsBare
+        }
+        if p.match("layout.repr" | "layout.packed" | "layout.align" | "layout.niche" | "layout.flat") {
+            return V1AttrNamespace.NsLayout
+        }
+        if p.match("ffi.export" | "ffi.link" | "ffi.c_src" | "ffi.union" | "ffi.nonblocking") {
+            return V1AttrNamespace.NsFfi
+        }
+        if p.match("mem.linear" | "mem.view" | "mem.borrows" | "mem.static" | "mem.thread_local" | "mem.no_heap"
+                | "mem.max_stack") {
+            return V1AttrNamespace.NsMem
+        }
+        if p.match("verify.no_trap" | "verify.law" | "verify.model_check" | "verify.opaque" | "verify.external"
+                | "verify.unique_result" | "verify.gate" | "verify.requires_gate") {
+            return V1AttrNamespace.NsVerify
+        }
+        if p.match("codegen.inline" | "codegen.noinline" | "codegen.cold" | "codegen.used" | "codegen.section"
+                | "codegen.musttail") {
+            return V1AttrNamespace.NsCodegen
+        }
+        if p.match("lock.lattice" | "lock.acquires") {
+            return V1AttrNamespace.NsLock
+        }
+        V1AttrNamespace.NsNone
+    }
+
+    /// Returns full lookup metadata for any annotation path (`@` prefix optional).
+    pub pure fn lookup(raw_path Text) V1AttrEntry
+        ensures raw_path.len() == 0 => result.namespace.tag() == V1AttrNamespace.NsNone.tag()
+    {
+        if raw_path.len() == 0 {
+            return V1AttrEntry {
+                path = ""
+                namespace = V1AttrNamespace.NsNone
+                kind = V1AttrClass.Unknown
+                replacement = ""
+                diag_code = ""
+            }
+        }
+        let p = V1AnnotationRegistry.normalize_path(raw_path)
+        let ns = V1AnnotationRegistry.namespace_of(p)
+        if ns.tag() != V1AttrNamespace.NsNone.tag() {
+            return V1AttrEntry {
+                path = p
+                namespace = ns
+                kind = V1AttrClass.V1Core
+                replacement = ""
+                diag_code = ""
+            }
+        }
+        // E0461: bare domain duplicates & 0-RC ownership migrations
+        if p == "no_heap" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsMem, kind = V1AttrClass.V1DeprecatedMigrate("mem.no_heap"), replacement = "mem.no_heap", diag_code = "E0461" }
+        }
+        if p == "linear" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsMem, kind = V1AttrClass.V1DeprecatedMigrate("mem.linear"), replacement = "mem.linear", diag_code = "E0461" }
+        }
+        if p == "view" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsMem, kind = V1AttrClass.V1DeprecatedMigrate("mem.view"), replacement = "mem.view", diag_code = "E0461" }
+        }
+        if p == "borrows" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsMem, kind = V1AttrClass.V1DeprecatedMigrate("mem.borrows"), replacement = "mem.borrows", diag_code = "E0461" }
+        }
+        if p == "thread_local" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsMem, kind = V1AttrClass.V1DeprecatedMigrate("mem.thread_local"), replacement = "mem.thread_local", diag_code = "E0461" }
+        }
+        if p == "static_global" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsMem, kind = V1AttrClass.V1DeprecatedMigrate("mem.static"), replacement = "mem.static", diag_code = "E0461" }
+        }
+        if p == "inline" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsCodegen, kind = V1AttrClass.V1DeprecatedMigrate("codegen.inline"), replacement = "codegen.inline", diag_code = "E0461" }
+        }
+        if p == "noinline" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsCodegen, kind = V1AttrClass.V1DeprecatedMigrate("codegen.noinline"), replacement = "codegen.noinline", diag_code = "E0461" }
+        }
+        if p == "cold" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsCodegen, kind = V1AttrClass.V1DeprecatedMigrate("codegen.cold"), replacement = "codegen.cold", diag_code = "E0461" }
+        }
+        if p == "mem.borrow" || p == "borrow" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsMem, kind = V1AttrClass.V1DeprecatedMigrate("ref"), replacement = "ref", diag_code = "E0461" }
+        }
+        if p == "mem.consume" || p == "consume" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsMem, kind = V1AttrClass.V1DeprecatedMigrate("own"), replacement = "own", diag_code = "E0461" }
+        }
+        if p == "mem.arena" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsMem, kind = V1AttrClass.V1DeprecatedMigrate("region"), replacement = "region", diag_code = "E0461" }
+        }
+        if p.match("no_cow" | "mem.no_cow" | "mem.no_rc" | "mem.fip") {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsMem, kind = V1AttrClass.V1Retired("E0461"), replacement = "", diag_code = "E0461" }
+        }
+        // E0462: misplaced layout attributes on @ffi.* / @mem.*
+        if p == "ffi.repr" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsLayout, kind = V1AttrClass.V1DeprecatedMigrate("layout.repr"), replacement = "layout.repr", diag_code = "E0462" }
+        }
+        if p == "ffi.packed" || p == "mem.packed" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsLayout, kind = V1AttrClass.V1DeprecatedMigrate("layout.packed"), replacement = "layout.packed", diag_code = "E0462" }
+        }
+        if p == "ffi.align" || p == "mem.align" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsLayout, kind = V1AttrClass.V1DeprecatedMigrate("layout.align"), replacement = "layout.align", diag_code = "E0462" }
+        }
+        // E0463: redundant bare meta-directives & codegen.link_section
+        if p == "cfg" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsBare, kind = V1AttrClass.V1DeprecatedMigrate("target"), replacement = "target", diag_code = "E0463" }
+        }
+        if p == "embed_file" || p == "embed_dir" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsBare, kind = V1AttrClass.V1DeprecatedMigrate("embed"), replacement = "embed", diag_code = "E0463" }
+        }
+        if p == "doc" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsBare, kind = V1AttrClass.V1DeprecatedMigrate("///"), replacement = "///", diag_code = "E0463" }
+        }
+        if p == "derive_impl" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsBare, kind = V1AttrClass.V1DeprecatedMigrate("comptime"), replacement = "comptime", diag_code = "E0463" }
+        }
+        if p == "comptime.check" || p == "comptime" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsBare, kind = V1AttrClass.V1DeprecatedMigrate("comptime { assert ... }"), replacement = "comptime { assert ... }", diag_code = "E0463" }
+        }
+        if p == "codegen.link_section" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsCodegen, kind = V1AttrClass.V1DeprecatedMigrate("codegen.section"), replacement = "codegen.section", diag_code = "E0463" }
+        }
+        // E0464 / E0456-E0458: @verify.* migrations & retired zombies
+        if p == "verify.lean" || p == "lean_model" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsVerify, kind = V1AttrClass.V1DeprecatedMigrate("verify.external"), replacement = "verify.external", diag_code = "E0464" }
+        }
+        if p == "verify.checkfree" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsVerify, kind = V1AttrClass.V1DeprecatedMigrate("verify.no_trap"), replacement = "verify.no_trap", diag_code = "E0464" }
+        }
+        if p == "verify.pin" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsVerify, kind = V1AttrClass.V1Retired("E0456"), replacement = "", diag_code = "E0456" }
+        }
+        if p == "verify.strict_match" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsVerify, kind = V1AttrClass.V1Retired("E0457"), replacement = "", diag_code = "E0457" }
+        }
+        if p == "verify.induct" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsVerify, kind = V1AttrClass.V1Retired("E0458"), replacement = "", diag_code = "E0458" }
+        }
+        if p.match("verify.lemma" | "verify.gate_only_raw" | "verify.trigger" | "proof.inductive") {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsVerify, kind = V1AttrClass.V1Retired("E0464"), replacement = "", diag_code = "E0464" }
+        }
+        // Previously retired syntax attributes
+        if p == "distinct" {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsNone, kind = V1AttrClass.V1Retired("E0452"), replacement = "", diag_code = "E0452" }
+        }
+        if p.match("ghost" | "bitfield" | "bits") {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsNone, kind = V1AttrClass.V1Retired("E0018"), replacement = "", diag_code = "E0018" }
+        }
+        // E0466: removed std.sync.topology 9 @sync.* attributes & duplicate @ddl.*
+        if p.match("sync.axis" | "sync.channel" | "sync.partition" | "sync.reconciled" | "sync.view"
+                | "sync.stream" | "sync.client" | "sync.preemptible" | "sync.subscriber") {
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsNone, kind = V1AttrClass.V1Retired("E0466"), replacement = "", diag_code = "E0466" }
+        }
+        if p.starts_with("ddl.") && p.len() > 4 {
+            let db_rep = "db." ++ p[4..p.len()]
+            return V1AttrEntry { path = p, namespace = V1AttrNamespace.NsNone, kind = V1AttrClass.V1DeprecatedMigrate(db_rep), replacement = db_rep, diag_code = "E0466" }
+        }
+        V1AttrEntry {
+            path = p
+            namespace = V1AttrNamespace.NsNone
+            kind = V1AttrClass.Unknown
+            replacement = ""
+            diag_code = ""
+        }
+    }
+
+    pure fn entry_kind(e V1AttrEntry) V1AttrClass {
+        e.kind
+    }
+
+    /// Classifies `raw_path` into `V1Core | V1DeprecatedMigrate(replacement) | V1Retired(diag_code) | Unknown`.
+    pub pure fn classify(raw_path Text) V1AttrClass {
+        V1AnnotationRegistry.entry_kind(V1AnnotationRegistry.lookup(raw_path))
+    }
+
+    pub pure fn is_v1_core(raw_path Text) bool
+        ensures raw_path.len() == 0 => !result
+    {
+        if raw_path.len() == 0 {
+            return false
+        }
+        V1AnnotationRegistry.namespace_of(raw_path).tag() != V1AttrNamespace.NsNone.tag()
+    }
+
+    pub pure fn is_bare_meta(raw_path Text) bool
+        ensures raw_path.len() == 0 => !result
+    {
+        if raw_path.len() == 0 {
+            return false
+        }
+        V1AnnotationRegistry.namespace_of(raw_path).tag() == V1AttrNamespace.NsBare.tag()
+    }
+
+    pub pure fn is_domain_core(raw_path Text) bool
+        ensures raw_path.len() == 0 => !result
+    {
+        if raw_path.len() == 0 {
+            return false
+        }
+        V1AnnotationRegistry.namespace_of(raw_path).is_domain()
+    }
+
+    pure fn audit_attr_list(attrs List[AttrNode], owner Text, inout out List[V1AttrAuditItem]) {
+        var i = 0
+        while i < attrs.len()
+            invariant i >= 0
+        {
+            let a = attrs[i]
+            let ent = V1AnnotationRegistry.lookup(a.path)
+            out.push(V1AttrAuditItem {
+                    path = ent.path
+                    decl_name = owner
+                    namespace = ent.namespace
+                    kind = ent.kind
+                    diag_code = ent.diag_code
+                    span = a.span
+            })
+            i = step_inc(i)
+        }
+    }
+
+    pure fn audit_decl_rec(arena AstArena, did DeclId, inout out List[V1AttrAuditItem], depth int) {
+        if !did.is_some() || depth > 16 {
+            return
+        }
+        let idx = did.raw() - 1
+        if idx < 0 || idx >= arena.decls.len() {
+            return
+        }
+        let d = arena.decls[idx]
+        V1AnnotationRegistry.audit_attr_list(d.attrs, d.name, out)
+        var fi = 0
+        while fi < d.fields.len()
+            invariant fi >= 0
+        {
+            V1AnnotationRegistry.audit_attr_list(d.fields[fi].attrs, d.name ++ "." ++ d.fields[fi].name, out)
+            fi = step_inc(fi)
+        }
+        var vi = 0
+        while vi < d.variants.len()
+            invariant vi >= 0
+        {
+            V1AnnotationRegistry.audit_attr_list(d.variants[vi].attrs, d.name ++ "." ++ d.variants[vi].name, out)
+            vi = step_inc(vi)
+        }
+        var mi = 0
+        while mi < d.methods.len()
+            invariant mi >= 0
+        {
+            V1AnnotationRegistry.audit_decl_rec(arena, d.methods[mi], out, step_inc(depth))
+            mi = step_inc(mi)
+        }
+    }
+
+    /// Walks all declarations, methods, fields, and variants in `prog` and classifies every `@`-attribute.
+    pub pure fn audit_program(arena AstArena, prog ProgramNode) List[V1AttrAuditItem]
+        ensures prog.decls.len() == 0 => result.len() == 0
+    {
+        var out List[V1AttrAuditItem] = []
+        if prog.decls.len() == 0 {
+            return out
+        }
+        var i = 0
+        while i < prog.decls.len()
+            invariant i >= 0
+        {
+            V1AnnotationRegistry.audit_decl_rec(arena, prog.decls[i], out, 0)
+            i = step_inc(i)
+        }
+        out
+    }
+}
+
+// ============================================================================
+// 2. Canonical Taut 1.0 Keyword Registry (30 Hard + 14 Contextual = 44 Keywords)
+// ============================================================================
+
+pub const V1_HARD_KEYWORD_COUNT int = 30
+pub const V1_CONTEXTUAL_KEYWORD_COUNT int = 14
+
+@ffi.repr(u8)
+@derive(Eq, EnumName)
+pub enum V1KeywordClass {
+    KwIdent      = 0
+    KwHard       = 1
+    KwContextual = 2
+    KwRetired    = 3
+}
+
+pub record V1KeywordRegistry {}
+
+impl V1KeywordRegistry {
+    /// Returns all 30 locked Taut 1.0 hard keywords (`V1_HARD_KEYWORD_COUNT == 30`).
+    pub pure fn hard_keywords() List[Text]
+        ensures result.len() == V1_HARD_KEYWORD_COUNT
+    {
+        [
+            // Module & visibility (2)
+            "import", "pub",
+            // Types (5)
+            "type", "record", "enum", "trait", "impl",
+            // Functions, ownership & control (13)
+            "fn", "pure", "let", "var", "ref", "own", "const", "if", "else", "match", "for", "in", "while",
+            // Jumps & resources (4)
+            "break", "continue", "return", "defer",
+            // Boundaries & contracts (4)
+            "comptime", "unsafe", "assert", "where",
+            // Boolean literals (2)
+            "true", "false",
+        ]
+    }
+
+    /// Returns all 14 locked Taut 1.0 contextual keywords (`V1_CONTEXTUAL_KEYWORD_COUNT == 14`).
+    pub pure fn contextual_keywords() List[Text]
+        ensures result.len() == V1_CONTEXTUAL_KEYWORD_COUNT
+    {
+        [
+            // Types / aliases / imports (4)
+            "as", "alias", "dyn", "self",
+            // Async & FFI (3)
+            "async", "await", "extern",
+            // Explicit discard & scoped region (2)
+            "discard", "region",
+            // Formal & proof (4)
+            "ghost", "proof", "by", "old",
+            // Metaprogramming (1)
+            "quote",
+        ]
+    }
+
+    /// Classifies `word` against the locked Taut 1.0 keyword surface (30 hard, 14 contextual, retired, or ident).
+    pub pure fn classify(word Text) V1KeywordClass
+        ensures word.len() == 0 => result.tag() == V1KeywordClass.KwIdent.tag()
+    {
+        if word.len() == 0 {
+            return V1KeywordClass.KwIdent
+        }
+        if word.match("import" | "pub" | "type" | "record" | "enum" | "trait" | "impl"
+                | "fn" | "pure" | "let" | "var" | "ref" | "own" | "const" | "if" | "else"
+                | "match" | "for" | "in" | "while" | "break" | "continue" | "return" | "defer"
+                | "comptime" | "unsafe" | "assert" | "where" | "true" | "false") {
+            return V1KeywordClass.KwHard
+        }
+        if word.match("as" | "alias" | "dyn" | "self" | "async" | "await" | "extern"
+                | "discard" | "region" | "ghost" | "proof" | "by" | "old" | "quote") {
+            return V1KeywordClass.KwContextual
+        }
+        if word.match("inout" | "union" | "loop" | "interface" | "mutate" | "phase" | "wrapping"
+                | "pack_bits" | "linear" | "macro" | "unquote" | "unquote_ident" | "unquote_path") {
+            return V1KeywordClass.KwRetired
+        }
+        V1KeywordClass.KwIdent
+    }
+
+    /// Returns canonical Taut 1.0 migration target for retired keyword `word`, or `""` if none.
+    pub pure fn retired_replacement(word Text) Text
+        ensures word.len() == 0 => result.len() == 0
+    {
+        if word.len() == 0 {
+            return ""
+        }
+        if word == "inout" { return "ref" }
+        if word == "union" { return "@ffi.union" }
+        if word == "loop" { return "while true" }
+        if word == "interface" { return "trait" }
+        if word == "linear" { return "@mem.linear" }
+        if word == "macro" { return "comptime fn" }
+        if word == "wrapping" { return ".wrapping_*" }
+        if word.match("unquote" | "unquote_ident" | "unquote_path") { return "$..." }
+        ""
+    }
+}
+
+// ============================================================================
+// 3. Taut 1.0 Parser Helpers (`ref`/`own` Params, Call Args, Bindings, `region`)
+// ============================================================================
+
+impl Parser {
+    /// Returns true iff `kw` (`"ref"` or `"own"`) at cursor starts a parameter mode modifier
+    /// (`ref self`, `ref x T`, `own self`, `own x T`), while preserving legacy identifiers
+    /// named `own` (`own bool`, `own Text`, `own List[int]`) during the bootstrap bridge.
+    pub pure fn can_start_param_mode_modifier(self, kw Text) bool
+        ensures self.tokens.len() == 0 => !result
+    {
+        if self.tokens.len() == 0 || !self.at_ident(kw) {
+            return false
+        }
+        let n1 = self.peek_offset(1)
+        if !n1.is_kind(TokKind.Ident) {
+            return false
+        }
+        if n1.text == "self" {
+            return true
+        }
+        if n1.text == "ghost" && self.peek_offset(2).is_kind(TokKind.Ident) {
+            return true
+        }
+        if n1.text == "unquote_ident" && self.peek_offset(2).is_kind(TokKind.LParen) {
+            return true
+        }
+        let n2 = self.peek_offset(2)
+        if n2.is_kind(TokKind.Colon) || n2.is_kind(TokKind.Ident)
+            || n2.is_kind(TokKind.KwFn) || n2.is_kind(TokKind.KwDyn) || n2.is_kind(TokKind.LParen) {
+            return true
+        }
+        n2.is_kind(TokKind.LBracket) && !is_upper_ident(n1.text)
+    }
+
+    pure fn at_any_param_mode_word(self) bool {
+        self.at(TokKind.KwInout) || self.at_ident("ref") || self.at_ident("own")
+    }
+
+    /// Parses an optional parameter passing mode (`inout`, `ref`, `own`, or default read-only),
+    /// rejecting duplicate or conflicting mode modifiers with `E0019`.
+    pub pure fn parse_param_mode_modifier(inout self) Result[(ParamMode, bool), SyntaxError]
+        ensures self.tokens.len() == old(self.tokens.len())
+    {
+        var mode = ParamMode.PmDefault
+        var legacy_io = false
+        if self.eat(TokKind.KwInout) {
+            mode = ParamMode.PmRef
+            legacy_io = true
+        } else if self.can_start_param_mode_modifier("ref") {
+            discard self.bump()
+            mode = ParamMode.PmRef
+        } else if self.can_start_param_mode_modifier("own") {
+            discard self.bump()
+            mode = ParamMode.PmOwn
+        }
+        if !mode.is_default()
+            && (self.at(TokKind.KwInout)
+                || self.can_start_param_mode_modifier("ref")
+                || self.can_start_param_mode_modifier("own")) {
+            let dup = self.peek()
+            return Err(
+                SyntaxError.new(
+                    "E0019",
+                    "duplicate or conflicting parameter passing mode `" ++ dup.text ++ "`",
+                    dup.span
+                )
+            )
+        }
+        Ok((mode, legacy_io))
+    }
+
+    pure fn token_can_start_type(tok Token) bool {
+        tok.is_kind(TokKind.Ident) || tok.is_kind(TokKind.LParen) || tok.is_kind(TokKind.LBracket)
+            || tok.is_kind(TokKind.KwFn) || tok.is_kind(TokKind.KwDyn)
+    }
+
+    /// Parses optional `inout`/`ref`/`own` mode inside `fn(...)` type parameter slots.
+    pub pure fn parse_fn_type_param_mode(inout self) Result[(ParamMode, bool), SyntaxError]
+        ensures self.tokens.len() == old(self.tokens.len())
+    {
+        var mode = ParamMode.PmDefault
+        var legacy_io = false
+        if self.eat(TokKind.KwInout) {
+            mode = ParamMode.PmRef
+            legacy_io = true
+        } else if self.at_ident("ref") && Parser.token_can_start_type(self.peek_offset(1)) {
+            discard self.bump()
+            mode = ParamMode.PmRef
+        } else if self.at_ident("own") && Parser.token_can_start_type(self.peek_offset(1)) {
+            discard self.bump()
+            mode = ParamMode.PmOwn
+        }
+        if !mode.is_default()
+            && (self.at(TokKind.KwInout)
+                || ((self.at_ident("ref") || self.at_ident("own"))
+                    && Parser.token_can_start_type(self.peek_offset(1)))) {
+            let dup = self.peek()
+            return Err(
+                SyntaxError.new(
+                    "E0019",
+                    "duplicate or conflicting function-type parameter mode `" ++ dup.text ++ "`",
+                    dup.span
+                )
+            )
+        }
+        Ok((mode, legacy_io))
+    }
+
+    /// Parses optional `inout`/`ref`/`own` mode on a lambda parameter (`|ref x int, own y Text| ...`).
+    pub pure fn parse_lambda_param_mode(inout self) Result[(ParamMode, bool), SyntaxError]
+        ensures self.tokens.len() == old(self.tokens.len())
+    {
+        var mode = ParamMode.PmDefault
+        var legacy_io = false
+        if self.eat(TokKind.KwInout) {
+            mode = ParamMode.PmRef
+            legacy_io = true
+        } else if self.at_ident("ref") && self.peek_offset(1).is_kind(TokKind.Ident) {
+            let n2 = self.peek_offset(2)
+            let is_lam_mod = n2.is_kind(TokKind.Comma) || n2.is_kind(TokKind.Pipe) || n2.is_kind(TokKind.Newline)
+                || n2.is_kind(TokKind.Colon) || Parser.token_can_start_type(n2)
+            if is_lam_mod && !is_upper_ident(self.peek_offset(1).text) {
+                discard self.bump()
+                mode = ParamMode.PmRef
+            }
+        } else if self.at_ident("own") && self.peek_offset(1).is_kind(TokKind.Ident) {
+            let n2 = self.peek_offset(2)
+            let is_lam_mod = n2.is_kind(TokKind.Comma) || n2.is_kind(TokKind.Pipe) || n2.is_kind(TokKind.Newline)
+                || n2.is_kind(TokKind.Colon) || Parser.token_can_start_type(n2)
+            if is_lam_mod && !is_upper_ident(self.peek_offset(1).text) {
+                discard self.bump()
+                mode = ParamMode.PmOwn
+            }
+        }
+        if !mode.is_default() && self.at_any_param_mode_word() && self.peek_offset(1).is_kind(TokKind.Ident) {
+            let dup = self.peek()
+            return Err(
+                SyntaxError.new(
+                    "E0019",
+                    "duplicate or conflicting lambda parameter mode `" ++ dup.text ++ "`",
+                    dup.span
+                )
+            )
+        }
+        Ok((mode, legacy_io))
+    }
+
+    /// Parses optional call-site `inout` / `ref` / `own` argument pass-mode prefix
+    /// (`FixedBuf.of(ref buf)`, `send(own msg)`), zero false positives on `f(own || b)` / `f(own = true)`.
+    pub pure fn parse_call_arg_mode(inout self) Result[(ParamMode, bool), SyntaxError]
+        ensures self.tokens.len() == old(self.tokens.len())
+    {
+        var mode = ParamMode.PmDefault
+        var legacy_io = false
+        if self.eat(TokKind.KwInout) {
+            mode = ParamMode.PmRef
+            legacy_io = true
+        } else if self.at_ident("ref") && self.peek_offset(1).is_kind(TokKind.Ident) {
+            discard self.bump()
+            mode = ParamMode.PmRef
+        } else if self.at_ident("own") && self.peek_offset(1).is_kind(TokKind.Ident) {
+            discard self.bump()
+            mode = ParamMode.PmOwn
+        }
+        if !mode.is_default()
+            && (self.at(TokKind.KwInout)
+                || ((self.at_ident("ref") || self.at_ident("own")) && self.peek_offset(1).is_kind(TokKind.Ident))) {
+            let dup = self.peek()
+            return Err(
+                SyntaxError.new(
+                    "E0019",
+                    "duplicate or conflicting call-site argument mode `" ++ dup.text ++ "`",
+                    dup.span
+                )
+            )
+        }
+        Ok((mode, legacy_io))
+    }
+
+    /// Scans forward from `open_idx` (pointing to `(`) to its matching `)`, or `-1` if unmatched.
+    pure fn scan_balanced_paren_end(self, open_idx int) int {
+        if open_idx < 0 || open_idx >= self.tokens.len() || !self.tokens[open_idx].is_kind(TokKind.LParen) {
+            return -1
+        }
+        var depth = 1
+        var i = step_inc(open_idx)
+        while i < self.tokens.len() && depth > 0
+            invariant i >= 0 && depth >= 0
+        {
+            let k = self.tokens[i].kind.tag()
+            if k == TokKind.LParen.tag() {
+                depth = step_inc(depth)
+            } else if k == TokKind.RParen.tag() {
+                depth = step_dec(depth)
+                if depth == 0 {
+                    return i
+                }
+            } else if k == TokKind.Eof.tag() {
+                return -1
+            }
+            i = step_inc(i)
+        }
+        -1
+    }
+
+    /// Returns true iff `ref` at cursor starts a local `ref` binding (`ref ks = self.keys`, `ref ks T = ...`).
+    pub pure fn is_ref_binding_stmt_start(self) bool
+        ensures self.tokens.len() == 0 => !result
+    {
+        if self.tokens.len() == 0 || !self.at_ident("ref") {
+            return false
+        }
+        let n1 = self.peek_offset(1)
+        if n1.is_kind(TokKind.Ident) {
+            let n2 = self.peek_offset(2)
+            return n2.is_kind(TokKind.Eq) || n2.is_kind(TokKind.Colon) || Parser.token_can_start_type(n2)
+        }
+        if n1.is_kind(TokKind.LParen) {
+            let close_i = self.scan_balanced_paren_end(step_inc(self.pos.raw()))
+            if close_i >= 0 {
+                let after = self.tok_at(self.peek_non_nl_idx(step_inc(close_i)))
+                return after.is_kind(TokKind.Eq) || Parser.token_can_start_type(after)
+            }
+        }
+        false
+    }
+
+    /// Parses a local `ref` binding statement (`ref ks = self.keys`, `ref ks List[int] = ...`, `ref (a, b) = ...`).
+    pub pure fn parse_ref_binding_stmt(inout self) Result[StmtId, SyntaxError]
+        ensures self.tokens.len() == old(self.tokens.len())
+    {
+        let kw = self.bump()
+        let nxt = self.peek()
+        if nxt.is_kind(TokKind.Ident) && nxt.text == "_" && self.peek_offset(1).is_kind(TokKind.Eq) {
+            return Err(SyntaxError.new("E0018", "retired wildcard binding; use `discard expr` instead", kw.span))
+        }
+        let sid = if nxt.is_kind(TokKind.LParen) {
+            self.parse_let_complex_pat(StmtKind.StVar, kw.span)?
+        } else {
+            let name_tok = self.expect_ident()?
+            var ty = TypeId.none()
+            if !self.at(TokKind.Eq) {
+                discard self.eat(TokKind.Colon)
+                ty = self.parse_type_expr()?
+            }
+            discard self.expect(TokKind.Eq, "`=`")?
+            self.skip_newlines()
+            let init_expr = self.parse_expr()?
+            let else_body = self.parse_let_else_tail()?
+            let nid = self.arena.alloc_node_id()
+            var node = StmtNode.make(nid, StmtKind.StVar, name_tok.text, kw.span)
+            node.binding_mode = BindingMode.BmRef
+            node.ty = ty
+            node.expr = init_expr
+            node.else_body = else_body
+            self.arena.alloc_stmt(node)
+        }
+        let sidx = sid.raw() - 1
+        if sidx >= 0 && sidx < self.arena.stmts.len() {
+            var sn = self.arena.stmts[sidx]
+            sn.binding_mode = BindingMode.BmRef
+            self.arena.stmts[sidx] = sn
+        }
+        Ok(sid)
+    }
+
+    /// Contextually classifies whether `region` at cursor introduces a lexical `region` block:
+    ///   - `region { ... }`                     -> `RfAnonymous`
+    ///   - `region r { ... }`                   -> `RfNamed`
+    ///   - `region r(alloc) { ... }` / `region(alloc) { ... }` -> `RfCallAlloc`
+    ///   - `region r = alloc { ... }`           -> `RfAssignAlloc`
+    /// Preserves `region` as an ordinary identifier everywhere else (`aws.region`, `let region = ...`, `region(x)`).
+    pub pure fn detect_region_block_form(self) RegionForm
+        ensures self.tokens.len() == 0 => result.tag() == RegionForm.RfNone.tag()
+    {
+        if self.tokens.len() == 0 || !self.at_ident("region") {
+            return RegionForm.RfNone
+        }
+        if self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {
+            return RegionForm.RfAnonymous
+        }
+        let n1 = self.peek_offset(1)
+        if n1.is_kind(TokKind.LParen) {
+            let close_i = self.scan_balanced_paren_end(step_inc(self.pos.raw()))
+            if close_i >= 0 && self.tok_at(self.peek_non_nl_idx(step_inc(close_i))).is_kind(TokKind.LBrace) {
+                return RegionForm.RfCallAlloc
+            }
+            return RegionForm.RfNone
+        }
+        if n1.is_kind(TokKind.Ident) {
+            if self.peek_ahead_non_nl(2).is_kind(TokKind.LBrace) {
+                return RegionForm.RfNamed
+            }
+            let n2 = self.peek_offset(2)
+            if n2.is_kind(TokKind.LParen) {
+                let close_i = self.scan_balanced_paren_end(step_inc(step_inc(self.pos.raw())))
+                if close_i >= 0 && self.tok_at(self.peek_non_nl_idx(step_inc(close_i))).is_kind(TokKind.LBrace) {
+                    return RegionForm.RfCallAlloc
+                }
+            }
+            if n2.is_kind(TokKind.Eq) {
+                return RegionForm.RfAssignAlloc
+            }
+        }
+        RegionForm.RfNone
+    }
+
+    /// Parses a lexical `region` block expression (`ExBlock` with `region_form != RfNone`).
+    pub pure fn parse_region_expr(inout self, start_sp Span, form RegionForm) Result[ExprId, SyntaxError]
+        ensures self.tokens.len() == old(self.tokens.len())
+    {
+        discard self.bump()
+        var rname = ""
+        var alloc_expr = ExprId.none()
+        match form {
+            RegionForm.RfNone => {
+                return Err(SyntaxError.new("E0016", "invalid `region` block header", start_sp))
+            }
+            RegionForm.RfAnonymous => {
+                self.skip_newlines()
+            }
+            RegionForm.RfNamed => {
+                let nt = self.expect_ident()?
+                rname = nt.text
+                self.skip_newlines()
+            }
+            RegionForm.RfCallAlloc => {
+                if self.at(TokKind.Ident) {
+                    rname = self.bump().text
+                }
+                discard self.expect(TokKind.LParen, "`(`")?
+                let prev_nsl = self.no_struct_lit
+                self.no_struct_lit = false
+                self.paren_depth = step_inc(self.paren_depth)
+                self.skip_newlines()
+                let ares = self.parse_expr()
+                self.skip_newlines()
+                let close_res = match ares {
+                    Ok(ae) => {
+                        alloc_expr = ae
+                        self.expect(TokKind.RParen, "`)`")
+                    }
+                    Err(e) => Err(e)
+                }
+                self.paren_depth = step_dec(self.paren_depth)
+                self.no_struct_lit = prev_nsl
+                discard close_res?
+                self.skip_newlines()
+            }
+            RegionForm.RfAssignAlloc => {
+                let nt = self.expect_ident()?
+                rname = nt.text
+                discard self.expect(TokKind.Eq, "`=`")?
+                self.skip_newlines()
+                let prev_nsl = self.no_struct_lit
+                self.no_struct_lit = true
+                let ares = self.parse_expr()
+                self.no_struct_lit = prev_nsl
+                alloc_expr = ares?
+                self.skip_newlines()
+            }
+        }
+        if !self.at(TokKind.LBrace) {
+            return Err(SyntaxError.new("E0016", "expected `{` for `region` block body", self.peek().span))
+        }
+        let body = self.parse_block_stmts()?
+        let end_sp = self.prev_span()
+        let nid = self.arena.alloc_node_id()
+        var node = ExprNode.make(nid, ExprKind.ExBlock, "region", start_sp.merge(end_sp))
+        node.raw_body = rname
+        node.lhs = alloc_expr
+        node.stmts = body
+        node.region_form = form
+        Ok(self.arena.alloc_expr(node))
+    }
+
+    /// Parses parenthesized call arguments `( [ref|own|inout] [name =] expr, ... )`,
+    /// preserving `arg_names`, `arg_modes`, and `arg_legacy_inout`.
+    pub pure fn parse_call_args_named_v1(inout self) Result[ParsedCallArgs, SyntaxError]
+        ensures self.tokens.len() == old(self.tokens.len())
+    {
+        match self.expect(TokKind.LParen, "`(`") {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
+        let prev_nsl = self.no_struct_lit
+        self.no_struct_lit = false
+        self.paren_depth = step_inc(self.paren_depth)
+        self.skip_newlines()
+        var args List[ExprId] = []
+        var arg_names List[Text] = []
+        var arg_modes List[ParamMode] = []
+        var arg_legacy_inout List[bool] = []
+        while !self.at(TokKind.RParen) && !self.at_eof()
+            invariant self.tokens.len() == old(self.tokens.len())
+        {
+            let (pre_mode, pre_leg_io) = match self.parse_call_arg_mode() {
+                Ok(p) => p
+                Err(e) => {
+                    self.no_struct_lit = prev_nsl
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(e)
+                }
+            }
+            discard self.eat(TokKind.DotDotDot)
+            var aname = ""
+            var amode = pre_mode
+            var aleg_io = pre_leg_io
+            let cur = self.peek()
+            if pre_mode.is_default()
+                && (cur.is_kind(TokKind.Ident) || cur.kind.tag() <= 34)
+                && self.peek_ahead_non_nl(1).is_kind(TokKind.Eq) {
+                aname = cur.text
+                discard self.bump()
+                self.skip_newlines()
+                discard self.bump()
+                self.skip_newlines()
+                let (post_mode, post_leg_io) = match self.parse_call_arg_mode() {
+                    Ok(p) => p
+                    Err(e) => {
+                        self.no_struct_lit = prev_nsl
+                        self.paren_depth = step_dec(self.paren_depth)
+                        return Err(e)
+                    }
+                }
+                amode = post_mode
+                aleg_io = post_leg_io
+            }
+            let is_ct_arg = self.at(TokKind.KwComptime)
+            match self.parse_expr() {
+                Ok(e) => {
+                    args.push(e)
+                    arg_names.push(aname)
+                    arg_modes.push(amode)
+                    arg_legacy_inout.push(aleg_io)
+                }
+                Err(e) => {
+                    self.no_struct_lit = prev_nsl
+                    self.paren_depth = step_dec(self.paren_depth)
+                    return Err(e)
+                }
+            }
+            self.skip_newlines()
+            if !self.eat(TokKind.Comma) {
+                if is_ct_arg && !self.at(TokKind.RParen) && !self.at_eof() {
+                    continue
+                }
+                break
+            }
+            self.skip_newlines()
+        }
+        match self.expect(TokKind.RParen, "`)`") {
+            Ok(_) => {}
+            Err(e) => {
+                self.no_struct_lit = prev_nsl
+                self.paren_depth = step_dec(self.paren_depth)
+                return Err(e)
+            }
+        }
+        self.no_struct_lit = prev_nsl
+        self.paren_depth = step_dec(self.paren_depth)
+        Ok(ParsedCallArgs {
+                args = args
+                arg_names = arg_names
+                arg_modes = arg_modes
+                arg_legacy_inout = arg_legacy_inout
+        })
+    }
+
+    /// Statement-level contextual dispatcher for Taut 1.0 `ref` bindings and lexical `region` blocks.
+    pub pure fn try_parse_v1_stmt_contextual(inout self, tok Token) Result[Option[StmtId], SyntaxError]
+        ensures self.tokens.len() == old(self.tokens.len())
+    {
+        if tok.text == "ref" && self.is_ref_binding_stmt_start() {
+            return Ok(Some(self.parse_ref_binding_stmt()?))
+        }
+        if tok.text == "region" {
+            let rf = self.detect_region_block_form()
+            if rf.is_region() {
+                let re = self.parse_region_expr(tok.span, rf)?
+                return Ok(Some(self.finish_stmt_from_primary(re, tok.span)?))
+            }
+        }
+        Ok(None)
+    }
+}
+
+// ============================================================================
+// 4. Taut 1.0 Canonical Formatter Helpers (`SyntaxFmt`)
+// ============================================================================
+
+impl SyntaxFmt {
+    /// Emits `"inout "`, `"ref "`, `"own "`, or `""` for a parameter or call-site argument mode.
+    pure fn fmt_param_mode_prefix(mode ParamMode, is_legacy_inout bool, b text.TextBuilder) {
+        let kw = mode.keyword_text(is_legacy_inout)
+        if !kw.is_empty() {
+            b.push(kw)
+            b.push(" ")
+        }
+    }
+
+    /// Emits `"inout "`, `"ref "`, or `"own "` from a serialized lambda parameter spec line.
+    pure fn fmt_lambda_param_prefix(spec Text, b text.TextBuilder) {
+        if spec == "inout" || spec.starts_with("inout ") {
+            b.push("inout ")
+        } else if spec == "ref" || spec.starts_with("ref ") {
+            b.push("ref ")
+        } else if spec == "own" || spec.starts_with("own ") {
+            b.push("own ")
+        }
+    }
+
+    /// Formats parenthesized call argument list `( [name =] [mode] expr, ... )`.
+    pure fn fmt_call_arg_items(arena AstArena, e ExprNode, b text.TextBuilder, depth int) {
+        b.push("(")
+        var i = 0
+        while i < e.args.len() {
+            if i > 0 {
+                b.push(", ")
+            }
+            if i < e.arg_names.len() && !e.arg_names[i].is_empty() {
+                b.push(e.arg_names[i])
+                b.push(" = ")
+            }
+            SyntaxFmt.fmt_param_mode_prefix(e.call_arg_mode(i), e.call_arg_is_legacy_inout(i), b)
+            SyntaxFmt.fmt_expr(arena, e.args[i], b, step_inc(depth))
+            i = step_inc(i)
+        }
+        b.push(")")
+    }
+
+    /// Formats a lexical `region` block expression inline (`SyntaxFmt.fmt_expr`).
+    pure fn fmt_region_block_inline(arena AstArena, e ExprNode, b text.TextBuilder, depth int) {
+        b.push("region")
+        match e.region_form {
+            RegionForm.RfNone | RegionForm.RfAnonymous => {}
+            RegionForm.RfNamed => {
+                b.push(" ")
+                b.push(e.raw_body)
+            }
+            RegionForm.RfCallAlloc => {
+                if !e.raw_body.is_empty() {
+                    b.push(" ")
+                    b.push(e.raw_body)
+                }
+                b.push("(")
+                SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
+                b.push(")")
+            }
+            RegionForm.RfAssignAlloc => {
+                b.push(" ")
+                b.push(e.raw_body)
+                b.push(" = ")
+                SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
+            }
+        }
+        b.push(" { ")
+        SyntaxFmt.fmt_stmts_inline(arena, e.stmts, b, step_inc(depth))
+        b.push(" }")
+    }
+}

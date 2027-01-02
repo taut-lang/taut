@@ -1,0 +1,154 @@
+// packages/taut-rt/bench_v1/bench_scenario_4c.taut
+// Suite (c): Scenario 4C Live Runtime Verification & Latency Measurement
+// Exercises BOTH sleep paths (`g_idle_m_head` AND `p_cv`) across 50 live OS-thread trials each:
+//   - M1 allocates 64 slab objects + holds stack-saved outer `RegionDesc`, long-parks;
+//   - M2 steals & frees all 64 objects (including last object) WITHOUT waking M1;
+//   - Verifies exact 1 pool return per trial, 0 M1 wakeups, 100% outer RegionDesc survival, live=0!
+
+import std.ffi
+import std.io
+import taut_rt_v1
+
+// Arg (88 bytes):
+//   +0  mode (1=g_idle_m_head, 2=p_cv)
+//   +8  m1_addr
+//   +16 objs_array
+//   +24 obj_count
+//   +32 mu
+//   +40 idle_head_or_cv
+//   +48 wake_flag
+//   +56 ready_flag
+//   +64 outer_ok
+//   +72 long_park_ns_out
+fn bench_4c_m1_thread(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
+    let arg = taut_rt_v1.V1Addr.from_cvoid(raw_arg)
+    let mode = arg.read_i64()
+    let objs = taut_rt_v1.V1Addr.from(arg.add_off(16).read_i64().wrapping_as(usize))
+    let cnt = arg.add_off(24).read_i64()
+    let mu = taut_rt_v1.V1Addr.from(arg.add_off(32).read_i64().wrapping_as(usize))
+    let aux = taut_rt_v1.V1Addr.from(arg.add_off(40).read_i64().wrapping_as(usize))
+    let wake_flag = taut_rt_v1.V1Addr.from(arg.add_off(48).read_i64().wrapping_as(usize))
+
+    let m1 = taut_rt_v1.V1M.new()
+    arg.add_off(8).write_i64(m1.addr.raw().wrapping_as(int))
+
+    var outer = taut_rt_v1.V1RegionDesc.new_lazy(false)
+    let s1 = outer.try_alloc_raw(64, 8)
+    let s2 = outer.try_alloc_raw(1024, 8)
+    s1.write_i64(111222333)
+    s2.write_i64(444555666)
+    m1.set_active_region(s1)
+
+    for i in 0..cnt {
+        let o = m1.alloc(128)
+        o.write_i64(i)
+        objs.add_off(i * 8).write_i64(o.raw().wrapping_as(int))
+    }
+    unsafe { discard atomic_store_raw(arg.add_off(56).as_mut_i64(), 1, 2) }
+
+    // Enter real OS-thread condvar park (Path A: g_idle_m_head, Path B: p_cv);
+    // the sleep hook itself executes `long_park_reclaim()` and records `last_reclaim_ns`!
+    if mode == 1 {
+        m1.park_on_idle_m_head(mu, aux)
+    } else {
+        m1.park_on_p_cv(mu, aux, wake_flag)
+    }
+
+    let intact = (m1.active_region() == s1)
+        && (s1.read_i64() == 111222333)
+        && (s2.read_i64() == 444555666)
+        && (outer.chunks_allocated() == 2)
+    outer.close()
+    m1.set_active_region(taut_rt_v1.V1_NULL)
+    m1.destroy()
+    unsafe { discard atomic_store_raw(arg.add_off(64).as_mut_i64(), if intact { 1 } else { 0 }, 2) }
+    taut_rt_v1.v1_null_cvoid()
+}
+
+fn bench_4c_path(mode int, label Text, trials int) {
+    discard taut_rt_v1.V1SlabPool.trim_to_os()
+    let lp_samples = taut_rt_v1.v1_alloc_zeroed(trials * 8)
+    let m2_last_samples = taut_rt_v1.v1_alloc_zeroed(trials * 8)
+    let m2 = taut_rt_v1.V1M.new()
+    var exact_reclaims = 0
+    var spurious_wakes = 0
+    var outer_intact = 0
+    let entry = unsafe { c_fn_ptr(bench_4c_m1_thread) }
+
+    for k in 0..trials {
+        let ret0 = taut_rt_v1.V1SlabPool.returns_total()
+        let cnt = 64
+        let objs = taut_rt_v1.v1_alloc_zeroed(cnt * 8)
+        let mu = taut_rt_v1.v1_mu_new()
+        let aux = if mode == 1 { taut_rt_v1.v1_alloc_zeroed(8) } else { taut_rt_v1.v1_cv_new() }
+        let wake_flag = taut_rt_v1.v1_alloc_zeroed(8)
+        let arg = taut_rt_v1.v1_alloc_zeroed(88)
+        arg.write_i64(mode)
+        arg.add_off(16).write_i64(objs.raw().wrapping_as(int))
+        arg.add_off(24).write_i64(cnt)
+        arg.add_off(32).write_i64(mu.raw().wrapping_as(int))
+        arg.add_off(40).write_i64(aux.raw().wrapping_as(int))
+        arg.add_off(48).write_i64(wake_flag.raw().wrapping_as(int))
+
+        var tid u64 = 0u64
+        unsafe {
+            discard taut_rt_v1.pthread_create(MutPtr.of(tid), taut_rt_v1.v1_null_const_cvoid(), entry, arg.as_mut_cvoid())
+        }
+        while unsafe { atomic_load_raw(arg.add_off(56).as_mut_i64(), 1) } == 0 {
+            taut_rt_v1.v1_yield()
+        }
+        let m1 = taut_rt_v1.V1M { addr = taut_rt_v1.V1Addr.from(arg.add_off(8).read_i64().wrapping_as(usize)) }
+        while m1.park_state() != mode {
+            taut_rt_v1.v1_sleep_us(50)
+        }
+
+        // M2 frees first 63 objects, then times the 64th (last) object direct no-wake pool reclamation!
+        for i in 0..(cnt - 1) {
+            m2.free(taut_rt_v1.V1Addr.from(objs.add_off(i * 8).read_i64().wrapping_as(usize)))
+        }
+        let last_obj = taut_rt_v1.V1Addr.from(objs.add_off((cnt - 1) * 8).read_i64().wrapping_as(usize))
+        let tr0 = taut_rt_v1.v1_now_ns()
+        m2.free(last_obj)
+        let tr1 = taut_rt_v1.v1_now_ns() - tr0
+        m2_last_samples.add_off(k * 8).write_i64(tr1)
+        lp_samples.add_off(k * 8).write_i64(m1.last_reclaim_ns())
+
+        if taut_rt_v1.V1SlabPool.returns_total() - ret0 == 1 { exact_reclaims += 1 }
+        if m1.wake_count() != 0 || m1.park_state() != mode { spurious_wakes += 1 }
+
+        // Wake M1 cleanly for shutdown and verify outer RegionDesc
+        if mode == 1 {
+            m1.shutdown_wake()
+        } else {
+            mu.mu_lock()
+            unsafe { discard atomic_store_raw(wake_flag.as_mut_i64(), 1, 2) }
+            aux.cv_signal()
+            mu.mu_unlock()
+        }
+        var r = taut_rt_v1.v1_null_cvoid()
+        unsafe { discard taut_rt_v1.pthread_join(tid, MutPtr.of(r)) }
+        if arg.add_off(64).read_i64() == 1 { outer_intact += 1 }
+
+        arg.free_raw()
+        wake_flag.free_raw()
+        if mode == 1 { aux.free_raw() } else { aux.cv_free() }
+        mu.mu_free()
+        objs.free_raw()
+    }
+    m2.destroy()
+    discard taut_rt_v1.V1SlabPool.trim_to_os()
+
+    io.println(
+        f"  [{label}] trials={trials} exact_1x_reclaims={exact_reclaims}/{trials} m1_spurious_wakes={spurious_wakes} outer_region_intact={outer_intact}/{trials} live_pages={taut_rt_v1.V1SlabPool.os_pages_live()} live_reg_chunks={taut_rt_v1.v1_live_region_chunks()}",
+    )
+    BenchSummary.compute(lp_samples, trials).print_row(f"  {label}: M1 long_park_reclaim")
+    BenchSummary.compute(m2_last_samples, trials).print_row(f"  {label}: M2 last-obj direct pool reclaim")
+    lp_samples.free_raw()
+    m2_last_samples.free_raw()
+}
+
+pub fn run_suite_c_scenario_4c() {
+    io.println("=== Suite (c): Scenario 4C Live Runtime Test (Dual-Sleep No-Wake Reclamation + Outer Region Safety) ===")
+    bench_4c_path(1, "SleepPathA_g_idle_m_head", 50)
+    bench_4c_path(2, "SleepPathB_p_cv", 50)
+}

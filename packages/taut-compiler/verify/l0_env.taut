@@ -622,14 +622,13 @@ impl L0Env {
         self.ext.clear_for_key(target, reset_own_binding, reset_own_len, reset_nested)
     }
 
-    /// Single canonical variable/path invalidation entry point: marks `name` mutated and
-    /// atomically scrubs ALL fact tables (`bindings`, `len_map`, `lt_len`, `le_len`, `eq_len`,
-    /// `sym_lin`, `rel_le`, `ne_consts`, `finite_vars`, and `ext`) for `name` and all nested paths.
+    /// Canonical variable/path invalidation: marks `name` mutated, scrubs all fact tables & `ref` aliases.
     pure fn invalidate_var(inout self, name Text) {
         self.mark_mutated_core(name, false)
         self.clear_facts_for_key(name, true, true, true)
         self.set(name, Interval.top())
         self.set_len(name, Interval.alloc_len())
+        l0_invalidate_ref_aliases_for(self, name)
     }
 
     pure fn clear_ne_consts(inout self, name Text) {

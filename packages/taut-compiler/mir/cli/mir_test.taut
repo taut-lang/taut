@@ -4926,3 +4926,51 @@ pub fn main() int {
     let (rc, out) = run_kbc_native_for_test("wave4_mutptr_crec", kbc)
     assert rc == 0 && out.contains("WAVE4_MUTPTR_CREC_OK")
 }
+
+@test
+fn test_result_and_option_coalesce_tag_polarity_native_exec() {
+    let src = """
+pub fn mk_res(ok bool) Result[int, Text] {
+    if ok { Ok(42) } else { Err("boom") }
+}
+
+pub fn mk_opt(some bool) Option[int] {
+    if some { Some(17) } else { None }
+}
+
+pub fn main() int {
+    let r_ok = mk_res(true) ?? 99
+    let r_err = mk_res(false) ?? 88
+    let o_some = mk_opt(true) ?? 55
+    let o_none = mk_opt(false) ?? 66
+    if r_ok == 42 && r_err == 88 && o_some == 17 && o_none == 66 {
+        println("COALESCE_RESULT_OPT_OK")
+        return 0
+    }
+    println("COALESCE_RESULT_OPT_FAIL")
+    1
+}
+"""
+    var m = match mir.AstLowerer.lower_source("result_opt_coalesce_e2e", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("result_opt_coalesce_e2e lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let kbc = match mir.KbcEmitter.new().emit_module_for_target(m, detect_kova_target_for_mir_test()) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("result_opt_coalesce_e2e kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("result_opt_coalesce_e2e", kbc)
+    assert rc == 0 && out.contains("COALESCE_RESULT_OPT_OK")
+}

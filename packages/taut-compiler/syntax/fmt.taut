@@ -196,6 +196,7 @@ impl SyntaxFmt {
                     if i > 0 {
                         b.push(", ")
                     }
+                    SyntaxFmt.fmt_param_mode_prefix(t.effective_param_mode(i), t.is_param_legacy_inout(i), b)
                     SyntaxFmt.fmt_type(arena, t.args[i], b, step_inc(depth))
                     i = step_inc(i)
                 }
@@ -309,20 +310,7 @@ impl SyntaxFmt {
             }
             ExCall => {
                 SyntaxFmt.fmt_sub_expr(arena, e.lhs, b, step_inc(depth), true)
-                b.push("(")
-                var i = 0
-                while i < e.args.len() {
-                    if i > 0 {
-                        b.push(", ")
-                    }
-                    if i < e.arg_names.len() && !e.arg_names[i].is_empty() {
-                        b.push(e.arg_names[i])
-                        b.push(" = ")
-                    }
-                    SyntaxFmt.fmt_expr(arena, e.args[i], b, step_inc(depth))
-                    i = step_inc(i)
-                }
-                b.push(")")
+                SyntaxFmt.fmt_call_arg_items(arena, e, b, depth)
             }
             ExMethodCall => {
                 SyntaxFmt.fmt_sub_expr(arena, e.lhs, b, step_inc(depth), true)
@@ -333,20 +321,7 @@ impl SyntaxFmt {
                 } else if !e.raw_body.is_empty() {
                     b.push(e.raw_body)
                 }
-                b.push("(")
-                var i = 0
-                while i < e.args.len() {
-                    if i > 0 {
-                        b.push(", ")
-                    }
-                    if i < e.arg_names.len() && !e.arg_names[i].is_empty() {
-                        b.push(e.arg_names[i])
-                        b.push(" = ")
-                    }
-                    SyntaxFmt.fmt_expr(arena, e.args[i], b, step_inc(depth))
-                    i = step_inc(i)
-                }
-                b.push(")")
+                SyntaxFmt.fmt_call_arg_items(arena, e, b, depth)
             }
             ExField | ExTupleIdx => {
                 SyntaxFmt.fmt_sub_expr(arena, e.lhs, b, step_inc(depth), true)
@@ -465,6 +440,9 @@ impl SyntaxFmt {
                     b.push("let ")
                     SyntaxFmt.fmt_pat(arena, e.pat, b, step_inc(depth))
                     b.push(" = ")
+                } else if !e.raw_body.is_empty() {
+                    b.push(e.raw_body)
+                    b.push(": ")
                 }
                 SyntaxFmt.fmt_expr(arena, e.cond, b, step_inc(depth))
                 b.push(" { ")
@@ -515,6 +493,10 @@ impl SyntaxFmt {
                 b.push(" }")
             }
             ExBlock => {
+                if e.is_region_block() {
+                    SyntaxFmt.fmt_region_block_inline(arena, e, b, depth)
+                    return
+                }
                 if e.text == "return" && e.stmts.len() == 1 {
                     let sidx = e.stmts[0].raw() - 1
                     if sidx >= 0 && sidx < arena.stmts.len() {
@@ -547,9 +529,7 @@ impl SyntaxFmt {
                 while pi < e.arg_names.len() {
                     if pi > 0 { b.push(", ") }
                     let spec = if pi < specs.len() { specs[pi].trim() } else { "" }
-                    if spec == "inout" || spec.starts_with("inout ") {
-                        b.push("inout ")
-                    }
+                    SyntaxFmt.fmt_lambda_param_prefix(spec, b)
                     b.push(e.arg_names[pi])
                     if pi < e.param_types.len() && e.param_types[pi].is_some() {
                         b.push(" ")
@@ -830,7 +810,8 @@ impl SyntaxFmt {
                 let s = arena.stmts[idx]
                 match s.kind {
                     StLet | StVar => {
-                        b.push(if s.kind.tag() == StmtKind.StLet.tag() { "let " } else { "var " })
+                        b.push(s.effective_binding_mode().keyword_text())
+                        b.push(" ")
                         if s.pat.is_some() {
                             SyntaxFmt.fmt_pat(arena, s.pat, b, step_inc(depth))
                         } else {
@@ -1159,7 +1140,7 @@ impl SyntaxFmt {
                         b.push("...")
                         saw_var = true
                     }
-                    if pm.is_inout { b.push("inout ") }
+                    SyntaxFmt.fmt_param_mode_prefix(pm.effective_mode(), pm.is_legacy_inout_mode(), b)
                     b.push(pm.name)
                     if pm.ty.is_some() {
                         b.push(" ")
@@ -1180,6 +1161,7 @@ impl SyntaxFmt {
                 b.push(")")
                 if d.ret_ty.is_some() {
                     b.push(" ")
+                    if d.is_ref_return() { b.push("ref ") }
                     SyntaxFmt.fmt_type(arena, d.ret_ty, b, step_inc(depth))
                 }
                 SyntaxFmt.fmt_fn_clauses(arena, d, b, indent, depth)

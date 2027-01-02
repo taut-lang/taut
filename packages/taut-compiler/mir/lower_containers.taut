@@ -376,10 +376,11 @@ impl AstLowerer {
         Ok(self.lower_container_slice_by_ty(base, bty, lo_v, hi_v))
     }
 
-    /// Lowers `opt ?? fallback` null-coalescing on `Option[T]`.
+    /// Lowers `opt ?? fallback` / `res ?? fallback` coalescing on `Option[T]` (`Some=1`) and `Result[T, E]` (`Ok=0`).
     pure fn lower_coalesce_expr(inout self, e syntax.ExprNode, depth int) Result[MirValId, Text] {
         let lhs = self.lower_expr(e.lhs, mir_inc(depth))?
         let sty = self.val_type(lhs)
+        let is_result = sty.name == "Result"
         let pay_ty = if !sty.elem_name.is_empty() {
             self.resolve_type_name(sty.elem_name, 0)
         } else {
@@ -390,8 +391,9 @@ impl AstLowerer {
         tg.a0 = lhs
         self.emit_inst(tg)
         let zero = self.emit_const_int(0)
+        let cmp_op = if is_result { MirOpKind.OpEq } else { MirOpKind.OpNe }
         let is_some = self.fresh_val(MirType.bool_ty())
-        var cmp = MirInst.make(is_some, MirOpKind.OpNe, MirType.bool_ty())
+        var cmp = MirInst.make(is_some, cmp_op, MirType.bool_ty())
         cmp.a0 = tag_v
         cmp.a1 = zero
         self.emit_inst(cmp)

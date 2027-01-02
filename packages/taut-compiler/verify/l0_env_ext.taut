@@ -97,6 +97,7 @@ pub record L0EnvExt {
     pub floats             FloatFactState
     pub rems               RemFactState
     pub qrange             QuantRangeState
+    pub ref_aliases        List[RefAliasEntry]
 }
 
 /// Exhaustively collects all root/field variable names referenced by `eid` (0 `_ =>` wildcards).
@@ -212,6 +213,7 @@ impl L0EnvExt {
             floats = FloatFactState.new()
             rems = RemFactState.new()
             qrange = QuantRangeState.new()
+            ref_aliases = []
         }
     }
 
@@ -659,6 +661,7 @@ impl L0EnvExt {
             floats = joined_floats
             rems = joined_rems
             qrange = joined_qrange
+            ref_aliases = l0_join_ref_aliases(self.ref_aliases, other.ref_aliases)
         }
     }
 }

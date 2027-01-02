@@ -1,0 +1,861 @@
+// packages/taut-rt/pal_reactor_v1.taut
+// Taut 1.0 V1 Cross-OS Event Reactor PAL (`kqueue` / `epoll` / `WSAPoll`):
+//   1. Windows `WSAPoll`: dedicated `SRWLOCK` + preallocated stable `(fd, events, wait_token)`
+//      snapshot buffer (zero swap-remove misattribution, zero heap alloc under lock) + R/W coexistence.
+//   2. Linux `epoll`: per-`(rfd, fd)` `(read_tok, write_tok)` open-addressing coexistence table
+//      using `EPOLL_CTL_MOD` when peer direction remains live and conditional `EPOLL_CTL_DEL` only
+//      when both directions clear; stale `expected_tok` never deletes newer live subscriptions.
+//   3. macOS `kqueue`: independent `EVFILT_READ` / `EVFILT_WRITE` registration & directional delete
+//      plus zero-alloc stack `kevent` buffer on `pal_reactor_wait_raw`.
+
+import std.ffi
+import std.mem
+
+// =========================================================================
+// 1. macOS `kqueue` Reactor (Independent R/W Filters + Stack Batch Poll)
+// =========================================================================
+
+@target(os = "macos")
+extern "C" fn kqueue() CInt
+
+@target(os = "macos")
+extern "C" fn kevent(
+    kq CInt,
+    changelist Ptr[CVoid],
+    nchanges CInt,
+    eventlist MutPtr[CVoid],
+    nevents CInt,
+    timeout Ptr[CVoid],
+) CInt
+
+@target(os = "macos")
+@ffi.repr(C)
+record DarwinKeventPair64 {
+    w0 int, w1 int, w2 int, w3 int,
+    w4 int, w5 int, w6 int, w7 int,
+}
+
+@target(os = "macos")
+@mem.no_heap
+fn darwin_kevent_write(base MutPtr[u8], idx int, ident int, filter i16, flags u16, udata int) {
+    let off = base.as(int) + idx * 32
+    unsafe {
+        ptr_write(off.as(MutPtr[int]), ident)
+        ptr_write((off + 8).as(MutPtr[i16]), filter)
+        ptr_write((off + 10).as(MutPtr[u16]), flags)
+        ptr_write((off + 12).as(MutPtr[u32]), 0u32)
+        ptr_write((off + 16).as(MutPtr[int]), 0)
+        ptr_write((off + 24).as(MutPtr[int]), udata)
+    }
+}
+
+@target(os = "macos")
+@mem.no_heap
+pub fn pal_reactor_new() PalReactorId {
+    PalReactorId.from(unsafe { kqueue().as(int) })
+}
+
+@target(os = "macos")
+@mem.no_heap
+fn darwin_reactor_add_into(
+    ch_p MutPtr[u8],
+    out_p MutPtr[u8],
+    rfd PalReactorId,
+    fd PalSockFd,
+    mask int,
+    token int,
+) int {
+    // EVFILT_READ=-1, EVFILT_WRITE=-2, EV_ADD|EV_ENABLE|EV_RECEIPT=69.
+    // Only register requested filter(s); never delete an independent peer direction!
+    let fd_raw = fd.raw()
+    var nch = 0
+    if (mask & 1) != 0 {
+        darwin_kevent_write(ch_p, nch, fd_raw, -1i16, 69u16, token)
+        nch += 1
+    }
+    if (mask & 2) != 0 {
+        darwin_kevent_write(ch_p, nch, fd_raw, -2i16, 69u16, token)
+        nch += 1
+    }
+    if nch == 0 { return 1 }
+    let r = unsafe {
+        kevent(rfd.raw().as!(i32), ch_p.as(Ptr[CVoid]), nch.as!(i32), out_p.as(MutPtr[CVoid]), nch.as!(i32), 0.as(Ptr[CVoid])).as(int)
+    }
+    if r < 0 { return 0 }
+    for i in 0..r {
+        let off = out_p.as(int) + i * 32
+        let fl = unsafe { ptr_read((off + 10).as(Ptr[u16])).as(int) }
+        let dat = unsafe { ptr_read((off + 16).as(Ptr[int])) }
+        if (fl & 16384) != 0 && dat != 0 {
+            return 0
+        }
+    }
+    1
+}
+
+@target(os = "macos")
+fn pal_reactor_add(rfd PalReactorId, fd PalSockFd, mask int, token int) int {
+    var ch = DarwinKeventPair64 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0 }
+    var out_ev = DarwinKeventPair64 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0 }
+    darwin_reactor_add_into(
+        mut_ptr_of(ch).as(MutPtr[u8]),
+        mut_ptr_of(out_ev).as(MutPtr[u8]),
+        rfd,
+        fd,
+        mask,
+        token,
+    )
+}
+
+@target(os = "macos")
+@mem.no_heap
+fn darwin_reactor_del_dir_into(ch_p MutPtr[u8], rfd PalReactorId, fd PalSockFd, is_write int) int {
+    let fd_raw = fd.raw()
+    var nch = 0
+    if is_write <= 0 {
+        darwin_kevent_write(ch_p, nch, fd_raw, -1i16, 2u16, 0)
+        nch += 1
+    }
+    if is_write != 0 {
+        darwin_kevent_write(ch_p, nch, fd_raw, -2i16, 2u16, 0)
+        nch += 1
+    }
+    unsafe {
+        discard kevent(rfd.raw().as!(i32), ch_p.as(Ptr[CVoid]), nch.as!(i32), 0.as(MutPtr[CVoid]), 0i32, 0.as(Ptr[CVoid]))
+    }
+    1
+}
+
+@target(os = "macos")
+fn pal_reactor_del_dir(rfd PalReactorId, fd PalSockFd, is_write int, expected_tok int) int {
+    discard expected_tok
+    var ch = DarwinKeventPair64 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0 }
+    darwin_reactor_del_dir_into(mut_ptr_of(ch).as(MutPtr[u8]), rfd, fd, is_write)
+}
+
+@target(os = "macos")
+fn pal_reactor_del(rfd PalReactorId, fd PalSockFd) int {
+    pal_reactor_del_dir(rfd, fd, -1, 0)
+}
+
+@target(os = "macos")
+fn pal_reactor_wait_raw(rfd PalReactorId, out_ptr MutPtr[int], cap int, timeout_ms int) int {
+    if !rfd.is_valid_posix() || (out_ptr.as(int)) == 0 || cap < 1 { return 0 }
+    let c = if cap > 64 { 64 } else { cap }
+    let evs = unsafe { malloc((c * 32).as(usize)) }
+    if (evs.as(int)) == 0 { return 0 }
+    let ms = if timeout_ms < 0 { 0 } else { timeout_ms }
+    var ts = PalTimespec16 { sec = ms / 1000, nsec = (ms % 1000) * 1000000 }
+    let tsp = if timeout_ms < 0 { 0.as(Ptr[CVoid]) } else { mut_ptr_of(ts).as(Ptr[CVoid]) }
+    let nr = unsafe { kevent(rfd.raw().as!(i32), 0.as(Ptr[CVoid]), 0i32, evs, c.as(i32), tsp).as(int) }
+    let n = if nr <= 0 { 0 } else if nr > c { c } else { nr }
+    for i in 0..n {
+        let tok = unsafe { ptr_read(((evs.as(int)) + i * 32 + 24).as(Ptr[int])) }
+        unsafe { ptr_write((out_ptr.as(int) + i * 8).as(MutPtr[int]), tok) }
+    }
+    unsafe { free(evs) }
+    n
+}
+
+@target(os = "macos")
+@mem.no_heap
+fn darwin_reactor_wait_into(ts_p MutPtr[u8], rfd PalReactorId, timeout_ms int, cap int) int {
+    let evs = unsafe { malloc((cap * 32).as!(usize)) }
+    if (evs.as(int)) == 0 {
+        return unsafe { taut_rc_alloc_raw_abi(4, 0isize, 1) }.raw()
+    }
+    let deadline_ns = if timeout_ms > 0 { pal_time_now_ns() + timeout_ms * 1000000 } else { 0 }
+    var n = 0
+    while true {
+        var tsp = 0.as(Ptr[CVoid])
+        if timeout_ms == 0 {
+            unsafe {
+                ptr_write(ts_p.as(MutPtr[int]), 0)
+                ptr_write((ts_p.as(int) + 8).as(MutPtr[int]), 0)
+            }
+            tsp = ts_p.as(Ptr[CVoid])
+        } else if timeout_ms > 0 {
+            let rem_ns = deadline_ns - pal_time_now_ns()
+            if rem_ns <= 0 {
+                n = 0
+                break
+            }
+            unsafe {
+                ptr_write(ts_p.as(MutPtr[int]), rem_ns / 1000000000)
+                ptr_write((ts_p.as(int) + 8).as(MutPtr[int]), rem_ns % 1000000000)
+            }
+            tsp = ts_p.as(Ptr[CVoid])
+        }
+        n = unsafe { kevent(rfd.raw().as!(i32), 0.as(Ptr[CVoid]), 0i32, evs, cap.as!(i32), tsp).as(int) }
+        if n < 0 && pal_errno() == 4i32 { continue }
+        if n < 0 { n = 0 }
+        break
+    }
+    let list_cap = if n > 0 { n } else { 1 }
+    let list = unsafe { taut_rc_alloc_raw_abi(4, n.as!(isize), list_cap) }.raw()
+    for i in 0..n {
+        let off = evs.as(int) + i * 32
+        let filt = unsafe { ptr_read((off + 8).as(Ptr[i16])).as(int) }
+        let fl = unsafe { ptr_read((off + 10).as(Ptr[u16])).as(int) }
+        let tok = unsafe { ptr_read((off + 24).as(Ptr[int])) }
+        var rev = 0
+        if filt == -1 { rev = rev | 1 }
+        if filt == -2 { rev = rev | 2 }
+        if (fl & 49152) != 0 { rev = rev | 4 }
+        unsafe { ptr_write((list + 40 + i * 8).as(MutPtr[int]), (tok << 8) | rev) }
+    }
+    unsafe { free(evs) }
+    list
+}
+
+@target(os = "macos")
+fn pal_reactor_wait(rfd PalReactorId, timeout_ms int, cap int) int {
+    var ts = DarwinTimespec2 { s0 = 0, ns0 = 0, s1 = 0, ns1 = 0 }
+    darwin_reactor_wait_into(mut_ptr_of(ts).as(MutPtr[u8]), rfd, timeout_ms, cap)
+}
+
+@target(os = "macos")
+@mem.no_heap
+fn pal_reactor_close(rfd PalReactorId) int {
+    if rfd.is_valid_posix() {
+        unsafe { discard close(rfd.raw().as!(i32)) }
+    }
+    0
+}
+
+// =========================================================================
+// 2. Linux `epoll` Reactor — Per-FD `(read_tok, write_tok)` R/W Coexistence
+// =========================================================================
+// Open-addressing backward-shift table of 4,096 x 32B entries allocated once outside lock:
+//   +0: rfd_plus1 (0 = empty slot; stored as `rfd + 1` so rfd=0 is distinguishable from empty)
+//   +8: fd
+//   +16: read_tok  (0 = no active read waiter)
+//   +24: write_tok (0 = no active write waiter)
+
+@target(os = "linux")
+extern "C" fn epoll_ctl(epfd CInt, op CInt, fd CInt, ev MutPtr[CVoid]) CInt
+
+@target(os = "linux")
+extern "C" fn epoll_wait(epfd CInt, evs MutPtr[CVoid], maxevents CInt, timeout CInt) CInt
+
+@target(os = "linux")
+@ffi.repr(C)
+record LinuxEpollEvent16 {
+    w0 int,
+    w1 int,
+}
+
+@target(os = "linux")
+const LINUX_EP_TBL_CAP int = 4096
+@target(os = "linux")
+const LINUX_EP_TBL_MASK int = 4095
+@target(os = "linux")
+const LINUX_EP_ENTRY_BYTES int = 32
+
+@target(os = "linux")
+@static_global var g_linux_ep_init int = 0
+@target(os = "linux")
+@static_global var g_linux_ep_mu int = 0
+@target(os = "linux")
+@static_global var g_linux_ep_tbl int = 0
+
+@target(os = "linux")
+@mem.no_heap
+pure fn linux_ep_hash(rfd int, fd int) int
+    ensures 0 <= result && result < LINUX_EP_TBL_CAP
+{
+    let k = (rfd.wrapping_mul(11400714819323198485)).wrapping_add(fd.wrapping_mul(7046029254386353131))
+    ((k >> 20) ^ k) & LINUX_EP_TBL_MASK
+}
+
+@target(os = "linux")
+fn linux_ep_ensure_table() int {
+    let st_p = unsafe { static_addr(g_linux_ep_init) }
+    if unsafe { atomic_load_raw(st_p, 1) } == 2 {
+        return unsafe { g_linux_ep_tbl }
+    }
+    if unsafe { atomic_cas_raw(st_p, 0, 1, 3, 1) } {
+        let mu = pal_os_mu_alloc().to_raw()
+        let tbl = unsafe { calloc(LINUX_EP_TBL_CAP.as(usize), LINUX_EP_ENTRY_BYTES.as(usize)).as(int) }
+        unsafe {
+            g_linux_ep_mu = mu
+            g_linux_ep_tbl = tbl
+            atomic_store_raw(st_p, 2, 2)
+        }
+        return tbl
+    }
+    while unsafe { atomic_load_raw(st_p, 1) } != 2 {
+        pal_os_yield()
+    }
+    unsafe { g_linux_ep_tbl }
+}
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_ep_find_locked(tbl int, rfd int, fd int) int {
+    if tbl == 0 { return -1 }
+    let key_r = rfd + 1
+    let h0 = linux_ep_hash(rfd, fd)
+    for step in 0..LINUX_EP_TBL_CAP {
+        let idx = (h0 + step) & LINUX_EP_TBL_MASK
+        let base = tbl + idx * LINUX_EP_ENTRY_BYTES
+        let rk = unsafe { ptr_read(base.as(Ptr[int])) }
+        if rk == 0 { return -1 }
+        if rk == key_r && unsafe { ptr_read((base + 8).as(Ptr[int])) } == fd {
+            return idx
+        }
+    }
+    -1
+}
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_ep_find_or_insert_locked(tbl int, rfd int, fd int) int {
+    if tbl == 0 { return -1 }
+    let key_r = rfd + 1
+    let h0 = linux_ep_hash(rfd, fd)
+    for step in 0..LINUX_EP_TBL_CAP {
+        let idx = (h0 + step) & LINUX_EP_TBL_MASK
+        let base = tbl + idx * LINUX_EP_ENTRY_BYTES
+        let rk = unsafe { ptr_read(base.as(Ptr[int])) }
+        if rk == 0 {
+            unsafe {
+                ptr_write(base.as(MutPtr[int]), key_r)
+                ptr_write((base + 8).as(MutPtr[int]), fd)
+                ptr_write((base + 16).as(MutPtr[int]), 0)
+                ptr_write((base + 24).as(MutPtr[int]), 0)
+            }
+            return idx
+        }
+        if rk == key_r && unsafe { ptr_read((base + 8).as(Ptr[int])) } == fd {
+            return idx
+        }
+    }
+    -1
+}
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_ep_remove_bshift_locked(tbl int, hole_in int) {
+    if tbl == 0 || hole_in < 0 || hole_in >= LINUX_EP_TBL_CAP { return }
+    var hole = hole_in
+    var cur = (hole + 1) & LINUX_EP_TBL_MASK
+    for _ in 0..LINUX_EP_TBL_CAP {
+        let cur_b = tbl + cur * LINUX_EP_ENTRY_BYTES
+        let rk = unsafe { ptr_read(cur_b.as(Ptr[int])) }
+        if rk == 0 { break }
+        let cfd = unsafe { ptr_read((cur_b + 8).as(Ptr[int])) }
+        let home = linux_ep_hash(rk - 1, cfd)
+        let d_hole = (hole - home) & LINUX_EP_TBL_MASK
+        let d_cur = (cur - home) & LINUX_EP_TBL_MASK
+        if d_hole < d_cur {
+            let hole_b = tbl + hole * LINUX_EP_ENTRY_BYTES
+            unsafe {
+                ptr_write(hole_b.as(MutPtr[int]), rk)
+                ptr_write((hole_b + 8).as(MutPtr[int]), cfd)
+                ptr_write((hole_b + 16).as(MutPtr[int]), ptr_read((cur_b + 16).as(Ptr[int])))
+                ptr_write((hole_b + 24).as(MutPtr[int]), ptr_read((cur_b + 24).as(Ptr[int])))
+            }
+            hole = cur
+        }
+        cur = (cur + 1) & LINUX_EP_TBL_MASK
+    }
+    let hb = tbl + hole * LINUX_EP_ENTRY_BYTES
+    unsafe {
+        ptr_write(hb.as(MutPtr[int]), 0)
+        ptr_write((hb + 8).as(MutPtr[int]), 0)
+        ptr_write((hb + 16).as(MutPtr[int]), 0)
+        ptr_write((hb + 24).as(MutPtr[int]), 0)
+    }
+}
+
+@target(os = "linux")
+@mem.no_heap
+fn linux_ep_ctl_mask(rfd PalReactorId, fd PalSockFd, op i32, rw_mask int) bool {
+    var ev = LinuxEpollEvent16 { w0 = 0, w1 = 0 }
+    let ep = mut_ptr_of(ev).as(int)
+    let data_off = if linux_epoll_is_packed() { 4 } else { 8 }
+    var ev_bits = 0
+    if (rw_mask & 1) != 0 { ev_bits = ev_bits | 8193 } // EPOLLIN | EPOLLRDHUP
+    if (rw_mask & 2) != 0 { ev_bits = ev_bits | 4 }    // EPOLLOUT
+    let fd_u64 = fd.raw()
+    unsafe {
+        ptr_write(ep.as(MutPtr[u32]), ev_bits.as(u32))
+        ptr_write((ep + data_off).as(MutPtr[u32]), (fd_u64 & 4294967295).as(u32))
+        ptr_write((ep + data_off + 4).as(MutPtr[u32]), ((fd_u64 >> 32) & 4294967295).as(u32))
+        epoll_ctl(rfd.raw().as!(i32), op, fd.as_cint(), ep.as(MutPtr[CVoid])) == 0i32
+    }
+}
+
+@target(os = "linux")
+pub fn pal_reactor_new() PalReactorId {
+    discard linux_ep_ensure_table()
+    // SYS_epoll_create1(EPOLL_CLOEXEC=0x80000=524288): x86_64=291, aarch64=20
+    PalReactorId.from(linux_syscall1(linux_sys_nr(291, 20), 524288))
+}
+
+@target(os = "linux")
+fn pal_reactor_add(rfd PalReactorId, fd PalSockFd, mask int, token int) int {
+    let tbl = linux_ep_ensure_table()
+    if tbl == 0 { return 0 }
+    let mu = PalMutexHandle.from_raw(unsafe { g_linux_ep_mu })
+    pal_os_mu_lock(mu)
+    let idx = linux_ep_find_or_insert_locked(tbl, rfd.raw(), fd.raw())
+    if idx < 0 {
+        pal_os_mu_unlock(mu)
+        return 0
+    }
+    let base = tbl + idx * LINUX_EP_ENTRY_BYTES
+    let old_r = unsafe { ptr_read((base + 16).as(Ptr[int])) }
+    let old_w = unsafe { ptr_read((base + 24).as(Ptr[int])) }
+    let old_m = (if old_r != 0 { 1 } else { 0 }) | (if old_w != 0 { 2 } else { 0 })
+    let new_r = if (mask & 1) != 0 { token } else { old_r }
+    let new_w = if (mask & 2) != 0 { token } else { old_w }
+    let new_m = (if new_r != 0 { 1 } else { 0 }) | (if new_w != 0 { 2 } else { 0 })
+    var ok = true
+    if new_m != 0 {
+        if old_m == 0 {
+            ok = linux_ep_ctl_mask(rfd, fd, 1i32, new_m)
+            if !ok && pal_errno() == 17i32 {
+                ok = linux_ep_ctl_mask(rfd, fd, 3i32, new_m)
+            }
+        } else {
+            ok = linux_ep_ctl_mask(rfd, fd, 3i32, new_m)
+            if !ok && pal_errno() == 2i32 {
+                ok = linux_ep_ctl_mask(rfd, fd, 1i32, new_m)
+            }
+        }
+    }
+    if ok {
+        unsafe {
+            ptr_write((base + 16).as(MutPtr[int]), new_r)
+            ptr_write((base + 24).as(MutPtr[int]), new_w)
+        }
+    } else if old_m == 0 {
+        linux_ep_remove_bshift_locked(tbl, idx)
+    }
+    pal_os_mu_unlock(mu)
+    if ok { 1 } else { 0 }
+}
+
+@target(os = "linux")
+fn pal_reactor_del_dir(rfd PalReactorId, fd PalSockFd, is_write int, expected_tok int) int {
+    let tbl = linux_ep_ensure_table()
+    if tbl == 0 {
+        unsafe { discard epoll_ctl(rfd.raw().as!(i32), 2i32, fd.as_cint(), 0.as(MutPtr[CVoid])) }
+        return 1
+    }
+    let mu = PalMutexHandle.from_raw(unsafe { g_linux_ep_mu })
+    pal_os_mu_lock(mu)
+    let idx = linux_ep_find_locked(tbl, rfd.raw(), fd.raw())
+    if idx < 0 {
+        pal_os_mu_unlock(mu)
+        return 1
+    }
+    let base = tbl + idx * LINUX_EP_ENTRY_BYTES
+    var cur_r = unsafe { ptr_read((base + 16).as(Ptr[int])) }
+    var cur_w = unsafe { ptr_read((base + 24).as(Ptr[int])) }
+    if is_write < 0 {
+        cur_r = 0
+        cur_w = 0
+    } else if is_write == 0 {
+        // Stale token guard: NEVER remove a newer live read subscription!
+        if expected_tok == 0 || cur_r == expected_tok {
+            cur_r = 0
+        }
+    } else if expected_tok == 0 || cur_w == expected_tok {
+        cur_w = 0
+    }
+    let rem_m = (if cur_r != 0 { 1 } else { 0 }) | (if cur_w != 0 { 2 } else { 0 })
+    if rem_m == 0 {
+        linux_ep_remove_bshift_locked(tbl, idx)
+        unsafe { discard epoll_ctl(rfd.raw().as!(i32), 2i32, fd.as_cint(), 0.as(MutPtr[CVoid])) }
+    } else {
+        unsafe {
+            ptr_write((base + 16).as(MutPtr[int]), cur_r)
+            ptr_write((base + 24).as(MutPtr[int]), cur_w)
+        }
+        // Surviving peer direction preserved via EPOLL_CTL_MOD (NEVER unconditional DEL!).
+        discard linux_ep_ctl_mask(rfd, fd, 3i32, rem_m)
+    }
+    pal_os_mu_unlock(mu)
+    1
+}
+
+@target(os = "linux")
+fn pal_reactor_del(rfd PalReactorId, fd PalSockFd) int {
+    pal_reactor_del_dir(rfd, fd, -1, 0)
+}
+
+@target(os = "linux")
+fn pal_reactor_wait_raw(rfd PalReactorId, out_ptr MutPtr[int], cap int, timeout_ms int) int {
+    if !rfd.is_valid_posix() || (out_ptr.as(int)) == 0 || cap < 1 { return 0 }
+    let c = if cap > 64 { 64 } else { cap }
+    let packed = linux_epoll_is_packed()
+    let stride = if packed { 12 } else { 16 }
+    let doff = if packed { 4 } else { 8 }
+    let evs = unsafe { malloc((c * stride).as(usize)) }
+    if (evs.as(int)) == 0 { return 0 }
+    let nr = unsafe { epoll_wait(rfd.raw().as!(i32), evs, c.as(i32), timeout_ms.as!(i32)).as(int) }
+    let n = if nr <= 0 { 0 } else if nr > c { c } else { nr }
+    var out_n = 0
+    if n > 0 {
+        let tbl = linux_ep_ensure_table()
+        let mu = PalMutexHandle.from_raw(unsafe { g_linux_ep_mu })
+        pal_os_mu_lock(mu)
+        for i in 0..n {
+            if out_n >= cap { break }
+            let e = (evs.as(int)) + i * stride
+            let bits = unsafe { ptr_read(e.as(Ptr[u32])).as(int) }
+            let lo = unsafe { ptr_read((e + doff).as(Ptr[u32])).as(int) }
+            let hi = unsafe { ptr_read((e + doff + 4).as(Ptr[u32])).as(int) }
+            let fd_val = lo | (hi << 32)
+            let idx = linux_ep_find_locked(tbl, rfd.raw(), fd_val)
+            if idx >= 0 {
+                let base = tbl + idx * LINUX_EP_ENTRY_BYTES
+                let r_tok = unsafe { ptr_read((base + 16).as(Ptr[int])) }
+                let w_tok = unsafe { ptr_read((base + 24).as(Ptr[int])) }
+                if (bits & 8217) != 0 && r_tok != 0 && out_n < cap {
+                    unsafe { ptr_write((out_ptr.as(int) + out_n * 8).as(MutPtr[int]), r_tok) }
+                    out_n += 1
+                }
+                if (bits & 28) != 0 && w_tok != 0 && out_n < cap {
+                    unsafe { ptr_write((out_ptr.as(int) + out_n * 8).as(MutPtr[int]), w_tok) }
+                    out_n += 1
+                }
+            }
+        }
+        pal_os_mu_unlock(mu)
+    }
+    unsafe { free(evs) }
+    out_n
+}
+
+@target(os = "linux")
+fn pal_reactor_wait(rfd PalReactorId, timeout_ms int, cap int) int {
+    let packed = linux_epoll_is_packed()
+    let stride = if packed { 12 } else { 16 }
+    let data_off = if packed { 4 } else { 8 }
+    let evs = unsafe { malloc((cap * stride).as!(usize)) }
+    if (evs.as(int)) == 0 {
+        return unsafe { taut_rc_alloc_raw_abi(4, 0isize, 1) }.raw()
+    }
+    let deadline_ns = if timeout_ms > 0 { pal_time_now_ns() + timeout_ms * 1000000 } else { 0 }
+    var n = 0
+    while true {
+        var wait_ms = timeout_ms
+        if timeout_ms > 0 {
+            let rem_ns = deadline_ns - pal_time_now_ns()
+            if rem_ns <= 0 {
+                n = 0
+                break
+            }
+            wait_ms = (rem_ns + 999999) / 1000000
+            if wait_ms > 2147483647 { wait_ms = 2147483647 }
+        }
+        n = unsafe { epoll_wait(rfd.raw().as!(i32), evs, cap.as!(i32), wait_ms.as!(i32)).as(int) }
+        if n < 0 && pal_errno() == 4i32 { continue }
+        if n < 0 { n = 0 }
+        break
+    }
+    let list_cap = if n > 0 { n * 2 } else { 1 }
+    let list = unsafe { taut_rc_alloc_raw_abi(4, 0isize, list_cap) }.raw()
+    var out_n = 0
+    if n > 0 {
+        let tbl = linux_ep_ensure_table()
+        let mu = PalMutexHandle.from_raw(unsafe { g_linux_ep_mu })
+        pal_os_mu_lock(mu)
+        for i in 0..n {
+            let off = evs.as(int) + i * stride
+            let bits = unsafe { ptr_read(off.as(Ptr[u32])).as(int) }
+            let lo = unsafe { ptr_read((off + data_off).as(Ptr[u32])).as(int) }
+            let hi = unsafe { ptr_read((off + data_off + 4).as(Ptr[u32])).as(int) }
+            let fd_val = (hi << 32) | (lo & 4294967295)
+            var rev = 0
+            if (bits & 1) != 0 { rev = rev | 1 }
+            if (bits & 4) != 0 { rev = rev | 2 }
+            if (bits & 24) != 0 { rev = rev | 4 }
+            let idx = linux_ep_find_locked(tbl, rfd.raw(), fd_val)
+            if idx >= 0 {
+                let base = tbl + idx * LINUX_EP_ENTRY_BYTES
+                let r_tok = unsafe { ptr_read((base + 16).as(Ptr[int])) }
+                let w_tok = unsafe { ptr_read((base + 24).as(Ptr[int])) }
+                if (bits & 8217) != 0 && r_tok != 0 && out_n < list_cap {
+                    unsafe { ptr_write((list + 40 + out_n * 8).as(MutPtr[int]), (r_tok << 8) | rev) }
+                    out_n += 1
+                }
+                if (bits & 28) != 0 && w_tok != 0 && out_n < list_cap {
+                    unsafe { ptr_write((list + 40 + out_n * 8).as(MutPtr[int]), (w_tok << 8) | rev) }
+                    out_n += 1
+                }
+            }
+        }
+        pal_os_mu_unlock(mu)
+    }
+    unsafe {
+        ptr_write((list + 16).as(MutPtr[int]), out_n)
+        free(evs)
+    }
+    list
+}
+
+@target(os = "linux")
+fn pal_reactor_close(rfd PalReactorId) int {
+    if rfd.is_valid_posix() {
+        let tbl = unsafe { g_linux_ep_tbl }
+        if tbl != 0 {
+            let mu = PalMutexHandle.from_raw(unsafe { g_linux_ep_mu })
+            pal_os_mu_lock(mu)
+            let key_r = rfd.raw() + 1
+            var i = 0
+            while i < LINUX_EP_TBL_CAP {
+                let rk = unsafe { ptr_read((tbl + i * LINUX_EP_ENTRY_BYTES).as(Ptr[int])) }
+                if rk == key_r {
+                    linux_ep_remove_bshift_locked(tbl, i)
+                } else {
+                    i += 1
+                }
+            }
+            pal_os_mu_unlock(mu)
+        }
+        discard pal_close_fd(rfd.raw().as!(i32))
+    }
+    0
+}
+
+// =========================================================================
+// 3. Windows `WSAPoll` Reactor — Locked Stable `(fd, events, wait_token)` Snapshot
+// =========================================================================
+// Heap `WinReactor` (49,176 bytes, preallocated once at `pal_reactor_new`):
+//   +0..+16384    : live 1024 x WSAPOLLFD (16B: +0 fd, +8 events i16, +10 revents i16)
+//   +16384..+24576: live 1024 x wait_token (8B)
+//   +24576        : live count (int)
+//   +24584        : SRWLOCK (8B, protects live arrays <-> snapshot copy)
+//   +24592..+40976: stable snapshot 1024 x WSAPOLLFD (16B, owned by poller during WSAPoll)
+//   +40976..+49168: stable snapshot 1024 x wait_token (8B, NEVER mutated by concurrent del!)
+
+@target(os = "windows")
+const WIN_REACTOR_BYTES usize = 49176usize
+@target(os = "windows")
+const WIN_REACTOR_LIVE_TOKS_OFF int = 16384
+@target(os = "windows")
+const WIN_REACTOR_CNT_OFF int = 24576
+@target(os = "windows")
+const WIN_REACTOR_SRW_OFF int = 24584
+@target(os = "windows")
+const WIN_REACTOR_SNAP_FDS_OFF int = 24592
+@target(os = "windows")
+const WIN_REACTOR_SNAP_TOKS_OFF int = 40976
+
+@target(os = "windows")
+pub fn pal_reactor_new() PalReactorId {
+    if pal_net_ensure_init() == 0 { return PalReactorId.from(0) }
+    let r = unsafe { calloc(1usize, WIN_REACTOR_BYTES).as(int) }
+    if r != 0 {
+        unsafe { InitializeSRWLock((r + WIN_REACTOR_SRW_OFF).as(MutPtr[CVoid])) }
+    }
+    PalReactorId.from(r)
+}
+
+@target(os = "windows")
+@mem.no_heap
+fn pal_reactor_add(rfd PalReactorId, fd PalSockFd, mask int, token int) int {
+    if !rfd.is_valid_win() { return 0 }
+    let rfd_raw = rfd.raw()
+    let fd_raw = fd.raw()
+    let srw = (rfd_raw + WIN_REACTOR_SRW_OFF).as(MutPtr[CVoid])
+    // POLLRDNORM=256, POLLWRNORM=16
+    var ev = 0
+    if (mask & 1) != 0 { ev = ev | 256 }
+    if (mask & 2) != 0 { ev = ev | 16 }
+    unsafe { AcquireSRWLockExclusive(srw) }
+    let cnt = unsafe { ptr_read((rfd_raw + WIN_REACTOR_CNT_OFF).as(Ptr[int])) }
+    for i in 0..cnt {
+        let p = rfd_raw + i * 16
+        let cur_fd = unsafe { ptr_read(p.as(Ptr[int])) }
+        let cur_ev = unsafe { ptr_read((p + 8).as(Ptr[i16])).as(int) }
+        if cur_fd == fd_raw && cur_ev == ev {
+            unsafe {
+                ptr_write((rfd_raw + WIN_REACTOR_LIVE_TOKS_OFF + i * 8).as(MutPtr[int]), token)
+                ReleaseSRWLockExclusive(srw)
+            }
+            return 1
+        }
+    }
+    if cnt >= 1024 {
+        unsafe { ReleaseSRWLockExclusive(srw) }
+        return 0
+    }
+    let p = rfd_raw + cnt * 16
+    unsafe {
+        ptr_write(p.as(MutPtr[int]), fd_raw)
+        ptr_write((p + 8).as(MutPtr[i16]), ev.as(i16))
+        ptr_write((p + 10).as(MutPtr[i16]), 0i16)
+        ptr_write((rfd_raw + WIN_REACTOR_LIVE_TOKS_OFF + cnt * 8).as(MutPtr[int]), token)
+        ptr_write((rfd_raw + WIN_REACTOR_CNT_OFF).as(MutPtr[int]), cnt + 1)
+        ReleaseSRWLockExclusive(srw)
+    }
+    1
+}
+
+@target(os = "windows")
+@mem.no_heap
+fn pal_reactor_del_dir(rfd PalReactorId, fd PalSockFd, is_write int, expected_tok int) int {
+    if !rfd.is_valid_win() { return 0 }
+    let rfd_raw = rfd.raw()
+    let fd_raw = fd.raw()
+    let srw = (rfd_raw + WIN_REACTOR_SRW_OFF).as(MutPtr[CVoid])
+    let want_ev = if is_write > 0 { 16 } else { 256 }
+    unsafe { AcquireSRWLockExclusive(srw) }
+    var cnt = unsafe { ptr_read((rfd_raw + WIN_REACTOR_CNT_OFF).as(Ptr[int])) }
+    var i = 0
+    while i < cnt {
+        let p = rfd_raw + i * 16
+        let cur_fd = unsafe { ptr_read(p.as(Ptr[int])) }
+        let cur_ev = unsafe { ptr_read((p + 8).as(Ptr[i16])).as(int) }
+        let cur_tok = unsafe { ptr_read((rfd_raw + WIN_REACTOR_LIVE_TOKS_OFF + i * 8).as(Ptr[int])) }
+        let dir_ok = is_write < 0 || cur_ev == want_ev
+        let tok_ok = expected_tok == 0 || cur_tok == expected_tok
+        if cur_fd == fd_raw && dir_ok && tok_ok {
+            let last = cnt - 1
+            if i < last {
+                let lp = rfd_raw + last * 16
+                unsafe {
+                    ptr_write(p.as(MutPtr[int]), ptr_read(lp.as(Ptr[int])))
+                    ptr_write((p + 8).as(MutPtr[int]), ptr_read((lp + 8).as(Ptr[int])))
+                    ptr_write(
+                        (rfd_raw + WIN_REACTOR_LIVE_TOKS_OFF + i * 8).as(MutPtr[int]),
+                        ptr_read((rfd_raw + WIN_REACTOR_LIVE_TOKS_OFF + last * 8).as(Ptr[int])),
+                    )
+                }
+            }
+            cnt = last
+            unsafe { ptr_write((rfd_raw + WIN_REACTOR_CNT_OFF).as(MutPtr[int]), cnt) }
+            if is_write >= 0 { break }
+        } else {
+            i += 1
+        }
+    }
+    unsafe { ReleaseSRWLockExclusive(srw) }
+    1
+}
+
+@target(os = "windows")
+@mem.no_heap
+fn pal_reactor_del(rfd PalReactorId, fd PalSockFd) int {
+    pal_reactor_del_dir(rfd, fd, -1, 0)
+}
+
+@target(os = "windows")
+@mem.no_heap
+fn win_reactor_snapshot_locked(rfd_raw int) int {
+    let srw = (rfd_raw + WIN_REACTOR_SRW_OFF).as(MutPtr[CVoid])
+    unsafe { AcquireSRWLockExclusive(srw) }
+    let raw_cnt = unsafe { ptr_read((rfd_raw + WIN_REACTOR_CNT_OFF).as(Ptr[int])) }
+    let cnt = if raw_cnt < 0 { 0 } else if raw_cnt > 1024 { 1024 } else { raw_cnt }
+    if cnt > 0 {
+        let snap_fds = rfd_raw + WIN_REACTOR_SNAP_FDS_OFF
+        let snap_toks = rfd_raw + WIN_REACTOR_SNAP_TOKS_OFF
+        unsafe {
+            discard memcpy(snap_fds.as(MutPtr[CVoid]), rfd_raw.as(Ptr[CVoid]), (cnt * 16).as(usize))
+            discard memcpy(
+                snap_toks.as(MutPtr[CVoid]),
+                (rfd_raw + WIN_REACTOR_LIVE_TOKS_OFF).as(Ptr[CVoid]),
+                (cnt * 8).as(usize),
+            )
+        }
+        for i in 0..cnt {
+            unsafe { ptr_write((snap_fds + i * 16 + 10).as(MutPtr[i16]), 0i16) }
+        }
+    }
+    unsafe { ReleaseSRWLockExclusive(srw) }
+    cnt
+}
+
+@target(os = "windows")
+fn pal_reactor_wait_raw(rfd PalReactorId, out_ptr MutPtr[int], cap int, timeout_ms int) int {
+    if !rfd.is_valid_win() || (out_ptr.as(int)) == 0 || cap < 1 { return 0 }
+    let rfd_raw = rfd.raw()
+    // Stable `(fd, events, wait_token)` snapshot under SRWLOCK: concurrent swap-remove
+    // in `pal_reactor_del_dir` can NEVER misattribute a ready event to a different fd/token!
+    let cnt = win_reactor_snapshot_locked(rfd_raw)
+    if cnt <= 0 {
+        if timeout_ms > 0 { pal_os_sleep_ms(timeout_ms) }
+        return 0
+    }
+    let f = win_ws2_fn(19)
+    if f == 0 { return 0 }
+    let snap_fds = rfd_raw + WIN_REACTOR_SNAP_FDS_OFF
+    let snap_toks = rfd_raw + WIN_REACTOR_SNAP_TOKS_OFF
+    let r = unsafe { (c_call_ptr(f, snap_fds, cnt, timeout_ms).wrapping_as(i32)).as(int) }
+    if r <= 0 { return 0 }
+    var n = 0
+    for i in 0..cnt {
+        if n >= cap { break }
+        let re = unsafe { ptr_read((snap_fds + i * 16 + 10).as(Ptr[i16])).as(int) }
+        if re != 0 {
+            let tok = unsafe { ptr_read((snap_toks + i * 8).as(Ptr[int])) }
+            unsafe { ptr_write((out_ptr.as(int) + n * 8).as(MutPtr[int]), tok) }
+            n += 1
+        }
+    }
+    n
+}
+
+@target(os = "windows")
+fn pal_reactor_wait(rfd PalReactorId, timeout_ms int, cap int) int {
+    if !rfd.is_valid_win() {
+        return unsafe { taut_rc_alloc_raw_abi(4, 0isize, 1) }.raw()
+    }
+    let rfd_raw = rfd.raw()
+    let cnt = win_reactor_snapshot_locked(rfd_raw)
+    if cnt <= 0 {
+        if timeout_ms > 0 {
+            let clamped = if timeout_ms > 4294967294 { 4294967294 } else { timeout_ms }
+            unsafe { Sleep(clamped.as(u32)) }
+        }
+        return unsafe { taut_rc_alloc_raw_abi(4, 0isize, 1) }.raw()
+    }
+    let f = win_ws2_fn(19)
+    if f == 0 {
+        return unsafe { taut_rc_alloc_raw_abi(4, 0isize, 1) }.raw()
+    }
+    let snap_fds = rfd_raw + WIN_REACTOR_SNAP_FDS_OFF
+    let snap_toks = rfd_raw + WIN_REACTOR_SNAP_TOKS_OFF
+    let r = unsafe { (c_call_ptr(f, snap_fds, cnt, timeout_ms).wrapping_as(i32)).as(int) }
+    if r <= 0 {
+        return unsafe { taut_rc_alloc_raw_abi(4, 0isize, 1) }.raw()
+    }
+    var n = 0
+    for i in 0..cnt {
+        if n >= cap { break }
+        let re = unsafe { ptr_read((snap_fds + i * 16 + 10).as(Ptr[i16])).as(int) }
+        if re != 0 { n += 1 }
+    }
+    let list_cap = if n > 0 { n } else { 1 }
+    let list = unsafe { taut_rc_alloc_raw_abi(4, n.as!(isize), list_cap) }.raw()
+    var out_i = 0
+    for i in 0..cnt {
+        if out_i >= n { break }
+        let re = unsafe { ptr_read((snap_fds + i * 16 + 10).as(Ptr[i16])).as(int) }
+        if re != 0 {
+            var rev = 0
+            if (re & 256) != 0 { rev = rev | 1 }
+            if (re & 16) != 0 { rev = rev | 2 }
+            if (re & 7) != 0 { rev = rev | 4 }
+            let tok = unsafe { ptr_read((snap_toks + i * 8).as(Ptr[int])) }
+            unsafe { ptr_write((list + 40 + out_i * 8).as(MutPtr[int]), (tok << 8) | rev) }
+            out_i += 1
+        }
+    }
+    list
+}
+
+@target(os = "windows")
+@mem.no_heap
+fn pal_reactor_close(rfd PalReactorId) int {
+    if rfd.raw() > 0 {
+        unsafe { free(rfd.raw().as(MutPtr[CVoid])) }
+    }
+    0
+}

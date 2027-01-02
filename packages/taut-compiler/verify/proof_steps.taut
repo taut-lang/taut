@@ -737,7 +737,9 @@ impl D85AutoScopeInit {
     pub pure fn fail(msg Text) D85AutoScopeInit
         ensures !result.ok
     {
-        let empty_goal = D85Subgoal { hyps = [], target = "", forall_vars = [], pending_hyps = [], revealed_fns = [] }
+        let empty_goal = D85Subgoal {
+            hyps = [], target = "", forall_vars = [], forall_var_types = [], pending_hyps = [], revealed_fns = []
+        }
         D85AutoScopeInit { ok = false, sig_pending = 1, goal = empty_goal, error_msg = msg }
     }
 }
@@ -747,10 +749,12 @@ impl D85Subgoal {
         ensures result.hyps.len() == 0
     {
         var fvars List[Text] = []
+        var fvtypes List[Text] = []
         var phyps List[D85Hyp] = []
         var tpi = 0
         while tpi < d.type_params.len() {
             fvars.push(d.type_params[tpi])
+            fvtypes.push("Prop")
             tpi = v_inc(tpi)
         }
         let rtxt = if d.ret_ty.is_some() { syntax.SyntaxFmt.type_to_text(arena, d.ret_ty).trim() } else { "" }
@@ -763,7 +767,10 @@ impl D85Subgoal {
             let cpty = canonical_prim_type_name(pty)
             if has_prop_ret && !cpty.match("Int" | "Nat" | "Bool" | "Rat" | "Real" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64" | "USize") {
                 phyps.push(D85Hyp { name = p.name, prop = pty, kind = "prop" })
-            } else { fvars.push(p.name) }
+            } else {
+                fvars.push(p.name)
+                fvtypes.push(pty)
+            }
             pi = v_inc(pi)
         }
         var target = if has_prop_ret { rtxt } else { "" }
@@ -781,7 +788,7 @@ impl D85Subgoal {
             }
             ci = v_inc(ci)
         }
-        D85Subgoal { hyps = [], target = if target.is_empty() { "true" } else { target }, forall_vars = fvars, pending_hyps = phyps, revealed_fns = [] }
+        D85Subgoal { hyps = [], target = if target.is_empty() { "true" } else { target }, forall_vars = fvars, forall_var_types = fvtypes, pending_hyps = phyps, revealed_fns = [] }
     }
 
     pure fn fresh_pos_req_name(hyps List[D85Hyp], idx int) Text {
@@ -867,7 +874,7 @@ impl D85Subgoal {
             }
             ci = v_inc(ci)
         }
-        D85AutoScopeInit.ready(D85Subgoal { hyps = hyps, target = if target.is_empty() { "true" } else { target }, forall_vars = [], pending_hyps = [], revealed_fns = [] })
+        D85AutoScopeInit.ready(D85Subgoal { hyps = hyps, target = if target.is_empty() { "true" } else { target }, forall_vars = [], forall_var_types = [], pending_hyps = [], revealed_fns = [] })
     }
 
     /// Returns `true` iff a legacy wrapped `proof fn ... { proof { ... } }` script begins with

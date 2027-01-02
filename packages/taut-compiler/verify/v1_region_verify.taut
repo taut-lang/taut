@@ -1,0 +1,1186 @@
+// packages/taut-compiler/verify/v1_region_verify.taut
+// Taut 1.0 Scoped `region` Soundness (Slot 2 native `region` blocks + legacy `Region.scope`),
+// Multi-Origin `@mem.borrows`, Generic/Container/Wrapper `OriginSet` Propagation,
+// `Shared`/`Channel`/`spawn`/`.await` `OriginSet == ∅` Gate, `@mem.no_heap` Strictness,
+// LIFO `dtor_list` Ordering & Unified `V1OwnershipRegionChecker` Entrypoint.
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`) and `<= 1,300 LOC` (`S062`).
+
+import std.text
+import taut_compiler.syntax
+
+impl V1RegionVerifier {
+    pure fn reg_check_fn_decl(
+        inout self,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        owner_type Text,
+        types TypeTable,
+        effects List[FnEffectSummary]
+    ) {
+        if d.is_ghost || d.is_proof || d.body.len() == 0 {
+            return
+        }
+        self.cur_fn_name = if owner_type.is_empty() { d.name } else { owner_type ++ "." ++ d.name }
+        self.cur_no_heap = attrs_has(d.attrs, "mem.no_heap") || attrs_has(d.attrs, "no_heap")
+        self.cur_borrows_list = V1RegionVerifier.all_borrows_attr_args(arena, d.attrs)
+
+        var env = V1RegionEnv.new()
+        var pi = 0
+        while pi < d.params.len()
+            invariant pi >= 0
+        {
+            let p = d.params[pi]
+            let pty = if p.name == "self" && !owner_type.is_empty() {
+                owner_type
+            } else {
+                V1TypeClassifier.ast_type_name(arena, p.ty, 0)
+            }
+            let dk = self.classifier.classify_drop(pty, types, 0)
+            let is_ref_p = p.is_ref() || p.is_inout
+            env.set_var_meta(V1RegVarMeta {
+                    name = p.name
+                    ty_name = pty
+                    is_ref_borrow = is_ref_p
+                    is_linear = dk.is_linear()
+                    scope_depth = 0
+                    origins = V1OriginSet.empty()
+            })
+            if V1TypeClassifier.is_region_type(pty) {
+                let rid = env.alloc_region_id()
+                let backing = if is_ref_p {
+                    RegionBackingKind.BackingParamRef
+                } else {
+                    RegionBackingKind.BackingParamShared
+                }
+                env.regions.push(V1RegionSlot {
+                        region_id = rid
+                        name = p.name
+                        backing = backing
+                        oom_policy = OomPolicyKind.OomDefault
+                        has_reset_perm = backing.has_reset_permission()
+                        epoch = EpochId.from(0)
+                        scope_depth = 0
+                        is_active = true
+                        span = p.span
+                })
+                self.regions_checked = v_inc(self.regions_checked)
+            }
+            pi = v_inc(pi)
+        }
+        let tail = self.reg_check_stmts(arena, d.body, env, [], types, effects, true, 0)
+        self.check_return_region_escape(tail, env, d.span)
+    }
+
+    pure fn reg_check_stmts(
+        inout self,
+        arena syntax.AstArena,
+        stmts List[syntax.StmtId],
+        inout env V1RegionEnv,
+        live_after_block List[LiveUseEntry],
+        types TypeTable,
+        effects List[FnEffectSummary],
+        is_fn_root bool,
+        depth int
+    ) V1RegExprRes {
+        if depth > 48 {
+            return V1RegExprRes.plain("")
+        }
+        let n = stmts.len()
+        var tail = V1RegExprRes.plain("")
+        var i = 0
+        while i < n
+            invariant i >= 0
+        {
+            var rem List[syntax.StmtId] = []
+            var r = v_inc(i)
+            while r < n
+                invariant r >= 0
+            {
+                rem.push(stmts[r])
+                r = v_inc(r)
+            }
+            let live_after = V1PathUtil.live_before_stmts(arena, rem, live_after_block, 0)
+            let is_last = v_inc(i) == n
+            tail = self.reg_check_stmt(
+                arena, stmts[i], env, live_after, types, effects, is_fn_root && is_last, v_inc(depth)
+            )
+            i = v_inc(i)
+        }
+        tail
+    }
+
+    pure fn reg_check_stmt(
+        inout self,
+        arena syntax.AstArena,
+        sid syntax.StmtId,
+        inout env V1RegionEnv,
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        effects List[FnEffectSummary],
+        is_fn_tail bool,
+        depth int
+    ) V1RegExprRes {
+        if depth > 48 || !sid.is_some() {
+            return V1RegExprRes.plain("")
+        }
+        let st = match arena_get_stmt(arena, sid) {
+            Some(s) => s
+            None => { return V1RegExprRes.plain("") }
+        }
+        let nd = v_inc(depth)
+        match st.kind {
+            syntax.StmtKind.StLet | syntax.StmtKind.StVar => {
+                self.reg_check_binding_stmt(arena, st, env, live_after, types, effects, nd)
+                V1RegExprRes.plain("")
+            }
+            syntax.StmtKind.StAssign => {
+                var sr List[LiveUseEntry] = []
+                V1PathUtil.collect_expr_reads(arena, st.expr, sr, 0)
+                let rv = self.reg_check_expr(arena, st.expr, env, sr, live_after, types, effects, nd)
+                let lhs_root = V1PathUtil.root_of_path(V1PathUtil.extract_place_path(arena, st.lhs, 0))
+                if !lhs_root.is_empty() && (!rv.origins.is_empty() || rv.is_view) {
+                    self.check_origin_store_escape(lhs_root, rv.origins, env, st.span)
+                    env.add_var_origins(lhs_root, rv.origins)
+                    if rv.is_view {
+                        env.set_view(V1RegionViewSlot {
+                                var_name = lhs_root
+                                region_id = rv.view_region_id
+                                region_name = rv.view_region_name
+                                alloc_epoch = rv.view_alloc_epoch
+                                span = st.span
+                        })
+                    }
+                }
+                V1RegExprRes.plain("")
+            }
+            syntax.StmtKind.StReturn => {
+                let rv = self.reg_check_expr(arena, st.expr, env, [], live_after, types, effects, nd)
+                self.check_return_region_escape(rv, env, st.span)
+                rv
+            }
+            syntax.StmtKind.StExpr => {
+                var sr List[LiveUseEntry] = []
+                V1PathUtil.collect_expr_reads(arena, st.expr, sr, 0)
+                let ev = self.reg_check_expr(arena, st.expr, env, sr, live_after, types, effects, nd)
+                if is_fn_tail {
+                    self.check_return_region_escape(ev, env, st.span)
+                }
+                ev
+            }
+            syntax.StmtKind.StDiscard | syntax.StmtKind.StAssert => {
+                var sr List[LiveUseEntry] = []
+                V1PathUtil.collect_expr_reads(arena, st.expr, sr, 0)
+                discard self.reg_check_expr(arena, st.expr, env, sr, live_after, types, effects, nd)
+                V1RegExprRes.plain("")
+            }
+            syntax.StmtKind.StWhile | syntax.StmtKind.StFor => {
+                discard self.reg_check_expr(arena, st.expr, env, [], live_after, types, effects, nd)
+                let body_live = V1PathUtil.live_before_stmts(arena, st.body, live_after, 0)
+                var body_env = env.clone_env()
+                body_env.scope_depth = v_inc(env.scope_depth)
+                discard self.reg_check_stmts(arena, st.body, body_env, body_live, types, effects, false, nd)
+                V1RegExprRes.plain("")
+            }
+            syntax.StmtKind.StDefer => {
+                var de = env.clone_env()
+                if st.body.len() > 0 {
+                    discard self.reg_check_stmts(arena, st.body, de, live_after, types, effects, false, nd)
+                }
+                if st.expr.is_some() {
+                    discard self.reg_check_expr(arena, st.expr, de, [], live_after, types, effects, nd)
+                }
+                V1RegExprRes.plain("")
+            }
+            syntax.StmtKind.StBreak | syntax.StmtKind.StContinue | syntax.StmtKind.StGhost | syntax.StmtKind.StProof
+                | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => V1RegExprRes.plain("")
+        }
+    }
+
+    pure fn check_origin_store_escape(
+        inout self,
+        lhs_root Text,
+        origins V1OriginSet,
+        env V1RegionEnv,
+        sp syntax.Span
+    ) {
+        let ldepth = match env.find_var_meta(lhs_root) {
+            Some(lvm) => lvm.scope_depth
+            None => 0
+        }
+        var ki = 0
+        while ki < origins.keys.len()
+            invariant ki >= 0
+        {
+            let ok = origins.keys[ki]
+            if ok.kind.is_region() {
+                let ridx = env.find_region_idx_by_id(ok.region_id)
+                if ridx >= 0 && ridx < env.regions.len()
+                    && env.regions[ridx].backing.is_local_stack_backed()
+                    && ldepth < env.regions[ridx].scope_depth {
+                    self.emit(
+                        V1DiagCode.E0864,
+                        "cannot store value derived from inner region `" ++ ok.name
+                            ++ "` into outer variable `" ++ lhs_root ++ "`",
+                        "keep region-derived values within the lexical lifetime of `" ++ ok.name ++ "`",
+                        sp
+                    )
+                    return
+                }
+            }
+            ki = v_inc(ki)
+        }
+    }
+
+    pure fn reg_check_binding_stmt(
+        inout self,
+        arena syntax.AstArena,
+        st syntax.StmtNode,
+        inout env V1RegionEnv,
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        effects List[FnEffectSummary],
+        depth int
+    ) {
+        if depth > 48 { return }
+        let ann_ty = V1TypeClassifier.ast_type_name(arena, st.ty, 0)
+        let init_is_fixed_arr = ann_ty.starts_with("Array")
+            || match arena_get_expr(arena, st.expr) {
+            Some(en) => en.kind.tag() == syntax.ExprKind.ExArrayRepeat.tag() && !ann_ty.starts_with("List")
+            None => false
+        }
+        var sr List[LiveUseEntry] = []
+        V1PathUtil.collect_expr_reads(arena, st.expr, sr, 0)
+        let saved_nh = self.cur_no_heap
+        let init_is_list_lit = match arena_get_expr(arena, st.expr) {
+            Some(en) => en.kind.tag() == syntax.ExprKind.ExList.tag()
+            None => false
+        }
+        if init_is_fixed_arr && init_is_list_lit {
+            self.cur_no_heap = false
+        }
+        let ev = self.reg_check_expr(arena, st.expr, env, sr, live_after, types, effects, v_inc(depth))
+        self.cur_no_heap = saved_nh
+
+        // Label LIFO region dtor entry with the binding's variable name (Case 16!)
+        if ev.pushed_dtor_entry && !st.name.is_empty() && st.name != "_" && env.dtor_stack.len() > 0 {
+            let last_i = v_dec(env.dtor_stack.len())
+            env.dtor_stack[last_i].binding_var = st.name
+        }
+
+        let eff_ty = if !ann_ty.is_empty() { ann_ty } else { ev.ty_name }
+        let dk = self.classifier.classify_drop(eff_ty, types, 0)
+        if bv_type_head(eff_ty).match("Shared" | "Channel") && !ev.origins.is_empty() {
+            let code = if bv_type_head(eff_ty) == "Channel" { V1DiagCode.E0862 } else { V1DiagCode.E0864 }
+            self.emit(
+                code,
+                "`" ++ eff_ty ++ "` requires `OriginSet == ∅`, cannot wrap region-derived value " ++ ev.origins.format(),
+                "materialize an owned value with empty `OriginSet`",
+                st.span
+            )
+        }
+        env.set_var_meta(V1RegVarMeta {
+                name = st.name
+                ty_name = eff_ty
+                is_ref_borrow = st.is_ref_binding() || ev.is_ref_borrow
+                is_linear = dk.is_linear()
+                scope_depth = env.scope_depth
+                origins = ev.origins.clone_set()
+        })
+
+        // Record observable destructor timing plan for locals inside a region scope!
+        if !st.name.is_empty() && st.name != "_" && !ev.is_region && !ev.is_mark {
+            let in_reg = env.has_any_active_region()
+            if in_reg || dk.needs_drop_glue() {
+                let reason = if dk.is_linear() {
+                    "linear resource requires explicit `own` consumption (never implicit region)"
+                } else if dk.needs_drop_glue() {
+                    "non-trivial destructor preserves exact inner-scope drop timing (not delayed into outer region)"
+                } else {
+                    "trivial drop eligible for implicit region placement"
+                }
+                self.drop_plans.push(V1LocalDropPlan {
+                        fn_name = self.cur_fn_name
+                        var_name = st.name
+                        ty_name = eff_ty
+                        drop_kind = dk
+                        in_region_scope = in_reg
+                        implicit_region_eligible = !dk.needs_drop_glue()
+                        needs_dtor_list_entry = ev.is_view && dk.needs_drop_glue()
+                        reason = reason
+                })
+            }
+        }
+
+        if ev.is_region {
+            env.regions.push(V1RegionSlot {
+                    region_id = ev.region_id
+                    name = st.name
+                    backing = ev.backing
+                    oom_policy = ev.oom_policy
+                    has_reset_perm = ev.backing.has_reset_permission()
+                    epoch = EpochId.from(0)
+                    scope_depth = env.scope_depth
+                    is_active = true
+                    span = st.span
+            })
+            self.regions_checked = v_inc(self.regions_checked)
+        } else if ev.is_mark {
+            env.set_mark(V1MarkSlot {
+                    var_name = st.name
+                    region_id = ev.mark_region_id
+                    region_name = ev.mark_region_name
+                    mark_epoch = ev.mark_epoch
+                    span = st.span
+            })
+        } else if ev.is_view {
+            env.set_view(V1RegionViewSlot {
+                    var_name = st.name
+                    region_id = ev.view_region_id
+                    region_name = ev.view_region_name
+                    alloc_epoch = ev.view_alloc_epoch
+                    span = st.span
+            })
+        }
+
+        if st.else_body.len() > 0 {
+            var ee = env.clone_env()
+            discard self.reg_check_stmts(arena, st.else_body, ee, live_after, types, effects, false, v_inc(depth))
+        }
+    }
+
+    pure fn reg_check_region_block_expr(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        inout env V1RegionEnv,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        effects List[FnEffectSummary],
+        depth int
+    ) V1RegExprRes {
+        var backing = RegionBackingKind.BackingHeapChunks
+        var oom = OomPolicyKind.OomDefault
+        match en.region_form {
+            syntax.RegionForm.RfNone | syntax.RegionForm.RfAnonymous => {
+                backing = RegionBackingKind.BackingImplicit
+            }
+            syntax.RegionForm.RfNamed => {
+                backing = RegionBackingKind.BackingHeapChunks
+            }
+            syntax.RegionForm.RfCallAlloc | syntax.RegionForm.RfAssignAlloc => {
+                let ares = self.reg_check_expr(
+                    arena, en.region_alloc_expr(), env, stmt_reads, live_after, types, effects, v_inc(depth)
+                )
+                let det_oom = V1RegionVerifier.detect_oom_policy(arena, [en.region_alloc_expr()], 0)
+                oom = if det_oom.tag() != OomPolicyKind.OomDefault.tag() { det_oom } else { ares.oom_policy }
+                let apath = V1PathUtil.extract_place_path(arena, en.region_alloc_expr(), 0)
+                backing = if ares.is_region {
+                    ares.backing
+                } else if apath.starts_with("FixedBuf") {
+                    RegionBackingKind.BackingFixedBuf
+                } else {
+                    RegionBackingKind.BackingHeapChunks
+                }
+            }
+        }
+        if !v1_no_heap_region_allowed(self.cur_no_heap, backing, oom) {
+            self.emit(
+                V1DiagCode.E0866,
+                "`@mem.no_heap` forbids heap-backed `region` or heap OOM fallback in `" ++ self.cur_fn_name ++ "`",
+                "use `region r(FixedBuf.of(ref buf)) { ... }` with `OomPolicy.FailClosed` or `OomPolicy.Trap`",
+                en.span
+            )
+        }
+        let rid = env.alloc_region_id()
+        let rname = en.region_name()
+        var sub_env = env.clone_env()
+        sub_env.scope_depth = v_inc(env.scope_depth)
+        sub_env.regions.push(V1RegionSlot {
+                region_id = rid
+                name = rname
+                backing = backing
+                oom_policy = oom
+                has_reset_perm = backing.has_reset_permission()
+                epoch = EpochId.from(0)
+                scope_depth = sub_env.scope_depth
+                is_active = true
+                span = en.span
+        })
+        self.regions_checked = v_inc(self.regions_checked)
+        let tail = self.reg_check_stmts(arena, en.stmts, sub_env, live_after, types, effects, false, v_inc(depth))
+        let popped = sub_env.pop_dtors_lifo(rid, 0)
+        self.record_popped_dtors(popped)
+        if tail.origins.find_region_in_range(rid, 0).is_some()
+            || (tail.is_view && tail.view_region_id.raw() == rid.raw()) {
+            let disp = if rname.is_empty() { "<implicit region>" } else { rname }
+            self.emit(
+                V1DiagCode.E0864,
+                "value derived from scoped `region` `" ++ disp ++ "` cannot escape region block exit",
+                "materialize an owned value inside the region block before returning",
+                en.span
+            )
+        }
+        env.next_region_id = sub_env.next_region_id
+        if tail.origins.find_region_in_range(rid, 0).is_none() && !tail.origins.is_empty() {
+            tail
+        } else {
+            V1RegExprRes.plain(tail.ty_name)
+        }
+    }
+
+    pure fn reg_check_expr(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        inout env V1RegionEnv,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        effects List[FnEffectSummary],
+        depth int
+    ) V1RegExprRes {
+        if depth > 48 || !eid.is_some() {
+            return V1RegExprRes.plain("")
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return V1RegExprRes.plain("") }
+        }
+        let nd = v_inc(depth)
+        match en.kind {
+            syntax.ExprKind.ExInt => V1RegExprRes.plain("int")
+            syntax.ExprKind.ExFloat => V1RegExprRes.plain("float")
+            syntax.ExprKind.ExBool => V1RegExprRes.plain("bool")
+            syntax.ExprKind.ExStr => V1RegExprRes.plain("Text")
+            syntax.ExprKind.ExCStr => V1RegExprRes.plain("CStr")
+            syntax.ExprKind.ExByteStr => V1RegExprRes.plain("Span[u8]")
+            syntax.ExprKind.ExFStr => {
+                if self.cur_no_heap {
+                    self.emit(
+                        V1DiagCode.E0866,
+                        "`@mem.no_heap` forbids heap-allocating f-string in `" ++ self.cur_fn_name ++ "`",
+                        "format into a bounded `FixedBuf` instead of allocating a dynamic `Text`",
+                        en.span
+                    )
+                }
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    discard self.reg_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, effects, nd)
+                    ai = v_inc(ai)
+                }
+                V1RegExprRes.plain("Text")
+            }
+            syntax.ExprKind.ExIdent => {
+                let ridx = env.find_region_idx(en.text)
+                if ridx >= 0 && ridx < env.regions.len() {
+                    let r = env.regions[ridx]
+                    return V1RegExprRes.region_of(r.region_id, r.backing, r.oom_policy)
+                }
+                match env.find_mark(en.text) {
+                    Some(m) => { return V1RegExprRes.mark_of(m.region_id, m.region_name, m.mark_epoch) }
+                    None => {}
+                }
+                match env.find_var_meta(en.text) {
+                    Some(vm) => {
+                        if !vm.origins.is_empty() {
+                            return V1RegExprRes.with_origins(vm.ty_name, vm.origins.clone_set())
+                        }
+                        match env.find_view(en.text) {
+                            Some(v) => { return V1RegExprRes.view_of(vm.ty_name, v.region_id, v.region_name, v.alloc_epoch) }
+                            None => { return V1RegExprRes.plain(vm.ty_name) }
+                        }
+                    }
+                    None => {}
+                }
+                match env.find_view(en.text) {
+                    Some(v) => V1RegExprRes.view_of("", v.region_id, v.region_name, v.alloc_epoch)
+                    None => V1RegExprRes.plain("")
+                }
+            }
+            syntax.ExprKind.ExAwait => {
+                discard self.reg_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, effects, nd)
+                self.check_suspension_point(env, live_after, "`.await`", en.span)
+                V1RegExprRes.plain("")
+            }
+            syntax.ExprKind.ExUnary => {
+                let sub = self.reg_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, effects, nd)
+                if en.un_op.tag() == syntax.UnOpKind.UnAwait.tag() {
+                    self.check_suspension_point(env, live_after, "`await`", en.span)
+                }
+                sub
+            }
+            syntax.ExprKind.ExBinary => {
+                discard self.reg_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, effects, nd)
+                discard self.reg_check_expr(arena, en.rhs, env, stmt_reads, live_after, types, effects, nd)
+                if self.cur_no_heap && en.bin_op.tag() == syntax.BinOpKind.BinConcat.tag() {
+                    self.emit(
+                        V1DiagCode.E0866,
+                        "`@mem.no_heap` forbids dynamic `++` string/buffer concatenation in `" ++ self.cur_fn_name ++ "`",
+                        "write into a bounded `FixedBuf` without heap allocation",
+                        en.span
+                    )
+                }
+                V1RegExprRes.plain("")
+            }
+            syntax.ExprKind.ExList => {
+                if self.cur_no_heap {
+                    self.emit(
+                        V1DiagCode.E0866,
+                        "`@mem.no_heap` forbids implicit heap `List` allocation in `" ++ self.cur_fn_name ++ "`",
+                        "use a fixed stack array `[T; N]` or a bounded `FixedBuf` region",
+                        en.span
+                    )
+                }
+                var origs = V1OriginSet.empty()
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    let ar = self.reg_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, effects, nd)
+                    origs = origs.union(ar.origins)
+                    ai = v_inc(ai)
+                }
+                V1RegExprRes.with_origins("List", origs)
+            }
+            syntax.ExprKind.ExArrayRepeat => {
+                let lv = self.reg_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, effects, nd)
+                discard self.reg_check_expr(arena, en.rhs, env, stmt_reads, live_after, types, effects, nd)
+                V1RegExprRes.with_origins("Array", lv.origins)
+            }
+            syntax.ExprKind.ExRecordLit => {
+                var origs = V1OriginSet.empty()
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    let ar = self.reg_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, effects, nd)
+                    origs = origs.union(ar.origins)
+                    ai = v_inc(ai)
+                }
+                V1RegExprRes.with_origins(bv_strip_mod_prefix(en.text), origs)
+            }
+            syntax.ExprKind.ExCall => {
+                self.reg_check_call_expr(arena, en, env, stmt_reads, live_after, types, effects, nd)
+            }
+            syntax.ExprKind.ExMethodCall => {
+                self.reg_check_method_call_expr(arena, en, env, stmt_reads, live_after, types, effects, nd)
+            }
+            syntax.ExprKind.ExIf => {
+                discard self.reg_check_expr(arena, en.cond, env, stmt_reads, live_after, types, effects, nd)
+                var te = env.clone_env()
+                let tv = self.reg_check_stmts(arena, en.stmts, te, live_after, types, effects, false, nd)
+                var ee = env.clone_env()
+                let ev = if en.rhs.is_some() {
+                    self.reg_check_expr(arena, en.rhs, ee, stmt_reads, live_after, types, effects, nd)
+                } else {
+                    V1RegExprRes.plain("")
+                }
+                let merged = tv.origins.union(ev.origins)
+                V1RegExprRes.with_origins(if !tv.ty_name.is_empty() { tv.ty_name } else { ev.ty_name }, merged)
+            }
+            syntax.ExprKind.ExMatch => {
+                discard self.reg_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, effects, nd)
+                var merged = V1OriginSet.empty()
+                var rty = ""
+                var ai = 0
+                while ai < en.arms.len()
+                    invariant ai >= 0
+                {
+                    var ae = env.clone_env()
+                    if en.arms[ai].guard.is_some() {
+                        discard self.reg_check_expr(arena, en.arms[ai].guard, ae, stmt_reads, live_after, types, effects, nd)
+                    }
+                    let av = self.reg_check_expr(arena, en.arms[ai].body, ae, stmt_reads, live_after, types, effects, nd)
+                    merged = merged.union(av.origins)
+                    if rty.is_empty() && !av.ty_name.is_empty() { rty = av.ty_name }
+                    ai = v_inc(ai)
+                }
+                V1RegExprRes.with_origins(rty, merged)
+            }
+            syntax.ExprKind.ExBlock | syntax.ExprKind.ExUnsafe | syntax.ExprKind.ExWrapping => {
+                if en.is_region_block() {
+                    return self.reg_check_region_block_expr(arena, en, env, stmt_reads, live_after, types, effects, nd)
+                }
+                var be = env.clone_env()
+                be.scope_depth = v_inc(env.scope_depth)
+                let tail = self.reg_check_stmts(arena, en.stmts, be, live_after, types, effects, false, nd)
+                var ki = 0
+                while ki < tail.origins.keys.len()
+                    invariant ki >= 0
+                {
+                    let ok = tail.origins.keys[ki]
+                    if ok.kind.is_region() {
+                        let ridx = be.find_region_idx_by_id(ok.region_id)
+                        if ridx >= 0 && ridx < be.regions.len()
+                            && be.regions[ridx].backing.is_local_stack_backed()
+                            && be.regions[ridx].scope_depth >= be.scope_depth {
+                            self.emit(
+                                V1DiagCode.E0864,
+                                "value derived from block-local `region` `" ++ ok.name ++ "` cannot escape block exit",
+                                "return an owned value or allocate in an enclosing `region`",
+                                en.span
+                            )
+                        }
+                    }
+                    ki = v_inc(ki)
+                }
+                env.next_region_id = be.next_region_id
+                tail
+            }
+            syntax.ExprKind.ExField | syntax.ExprKind.ExTupleIdx | syntax.ExprKind.ExCast | syntax.ExprKind.ExTry
+                | syntax.ExprKind.ExOld => {
+                let sub = self.reg_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, effects, nd)
+                if en.kind.tag() == syntax.ExprKind.ExTry.tag() {
+                    return sub
+                }
+                if en.kind.tag() == syntax.ExprKind.ExField.tag() && !sub.ty_name.is_empty() {
+                    let fty = self.classifier.lookup_field_ty(sub.ty_name, en.text)
+                    if !fty.is_empty() && (!self.classifier.is_copy_type(fty, types, 0) || self.classifier.is_view_type(fty)) {
+                        return V1RegExprRes.with_origins(fty, sub.origins)
+                    }
+                    return V1RegExprRes.plain(fty)
+                }
+                V1RegExprRes.plain("")
+            }
+            syntax.ExprKind.ExIndex | syntax.ExprKind.ExRange | syntax.ExprKind.ExImplies | syntax.ExprKind.ExCoalesce => {
+                let lv = self.reg_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, effects, nd)
+                let rv = self.reg_check_expr(arena, en.rhs, env, stmt_reads, live_after, types, effects, nd)
+                if en.kind.tag() == syntax.ExprKind.ExCoalesce.tag() {
+                    return V1RegExprRes.with_origins(lv.ty_name, lv.origins.union(rv.origins))
+                }
+                V1RegExprRes.plain("")
+            }
+            syntax.ExprKind.ExSlice => {
+                discard self.reg_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, effects, nd)
+                discard self.reg_check_expr(arena, en.rhs, env, stmt_reads, live_after, types, effects, nd)
+                discard self.reg_check_expr(arena, en.cond, env, stmt_reads, live_after, types, effects, nd)
+                V1RegExprRes.plain("")
+            }
+            syntax.ExprKind.ExTuple => {
+                var origs = V1OriginSet.empty()
+                var ai = 0
+                while ai < en.args.len()
+                    invariant ai >= 0
+                {
+                    let ar = self.reg_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, effects, nd)
+                    origs = origs.union(ar.origins)
+                    ai = v_inc(ai)
+                }
+                V1RegExprRes.with_origins("Tuple", origs)
+            }
+            syntax.ExprKind.ExLambda => {
+                if en.lhs.is_some() {
+                    var le = env.clone_env()
+                    discard self.reg_check_expr(arena, en.lhs, le, [], [], types, effects, nd)
+                }
+                V1RegExprRes.plain("Fn")
+            }
+            syntax.ExprKind.ExComptime | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExPackBits
+                | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+                | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => {
+                V1RegExprRes.plain("")
+            }
+        }
+    }
+
+    pure fn reg_check_scope_block(
+        inout self,
+        arena syntax.AstArena,
+        lam_eid syntax.ExprId,
+        backing RegionBackingKind,
+        oom OomPolicyKind,
+        inout env V1RegionEnv,
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        effects List[FnEffectSummary],
+        sp syntax.Span,
+        depth int
+    ) V1RegExprRes {
+        if depth > 48 { return V1RegExprRes.plain("") }
+        if !v1_no_heap_region_allowed(self.cur_no_heap, backing, oom) {
+            self.emit(
+                V1DiagCode.E0866,
+                "`@mem.no_heap` forbids heap-backed `region` or heap OOM fallback in `" ++ self.cur_fn_name ++ "`",
+                "use `Region.with_allocator(FixedBuf.of(buf), |r| ...)` with `OomPolicy.FailClosed` or `OomPolicy.Trap`",
+                sp
+            )
+        }
+        let lam = match arena_get_expr(arena, lam_eid) {
+            Some(n) => n
+            None => { return V1RegExprRes.plain("") }
+        }
+        let rid = env.alloc_region_id()
+        let rname = if lam.arg_names.len() > 0 { lam.arg_names[0] } else { "" }
+        var sub_env = env.clone_env()
+        sub_env.scope_depth = v_inc(env.scope_depth)
+        sub_env.regions.push(V1RegionSlot {
+                region_id = rid
+                name = rname
+                backing = backing
+                oom_policy = oom
+                has_reset_perm = backing.has_reset_permission()
+                epoch = EpochId.from(0)
+                scope_depth = sub_env.scope_depth
+                is_active = true
+                span = sp
+        })
+        self.regions_checked = v_inc(self.regions_checked)
+        let tail = if lam.lhs.is_some() {
+            self.reg_check_expr(arena, lam.lhs, sub_env, [], [], types, effects, v_inc(depth))
+        } else {
+            V1RegExprRes.plain("")
+        }
+        let popped = sub_env.pop_dtors_lifo(rid, 0)
+        self.record_popped_dtors(popped)
+        if tail.origins.find_region_in_range(rid, 0).is_some()
+            || (tail.is_view && tail.view_region_id.raw() == rid.raw()) {
+            let disp = if rname.is_empty() { "<implicit region>" } else { rname }
+            self.emit(
+                V1DiagCode.E0864,
+                "view derived from scoped `region` `" ++ disp ++ "` cannot escape region block exit",
+                "extract an owned value inside the region block before returning",
+                sp
+            )
+        }
+        env.next_region_id = sub_env.next_region_id
+        if tail.origins.find_region_in_range(rid, 0).is_none() && !tail.origins.is_empty() {
+            tail
+        } else {
+            V1RegExprRes.plain(tail.ty_name)
+        }
+    }
+
+    pure fn reg_check_call_expr(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        inout env V1RegionEnv,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        effects List[FnEffectSummary],
+        depth int
+    ) V1RegExprRes {
+        if depth > 48 { return V1RegExprRes.plain("") }
+        let cname = match arena_get_expr(arena, en.lhs) {
+            Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { ln.text } else { "" }
+            None => ""
+        }
+        if cname.match("ref_borrow" | "borrow_ref" | "v1_ref") && en.args.len() >= 1 {
+            let sub = self.reg_check_expr(arena, en.args[0], env, stmt_reads, live_after, types, effects, v_inc(depth))
+            var out = V1RegExprRes.plain(sub.ty_name)
+            out.is_ref_borrow = true
+            return out
+        }
+        if cname.match("region_scope" | "region_implicit") && en.args.len() >= 1 {
+            let backing = if cname == "region_implicit" { RegionBackingKind.BackingImplicit } else { RegionBackingKind.BackingHeapChunks }
+            return self.reg_check_scope_block(arena, en.args[0], backing, OomPolicyKind.OomDefault, env, live_after, types, effects, en.span, v_inc(depth))
+        }
+        if cname.match("spawn" | "spawn_async") && en.args.len() >= 1 {
+            self.reg_check_spawn_captures(arena, en.args[0], env, en.span)
+        }
+        if self.cur_no_heap && !cname.is_empty() {
+            let is_heap_builtin = cname.match("bytes_new" | "bytes_zeroed" | "bytes_filled" | "atomic_new" | "spawn" | "spawn_async")
+            let is_heap_user = list_has_text(self.may_heap_fns, cname) || match EffectAnalyzer.find_summary(effects, cname) {
+                Some(es) => es.total_effects.heap_alloc && !es.is_no_heap
+                None => false
+            }
+            if is_heap_builtin || is_heap_user {
+                self.emit(
+                    V1DiagCode.E0866,
+                    "`@mem.no_heap` violated in `" ++ self.cur_fn_name ++ "`: callee `" ++ cname ++ "` may allocate on the heap",
+                    "mark `" ++ cname ++ "` `@mem.no_heap` or use a bounded `FixedBuf` region",
+                    en.span
+                )
+            }
+        }
+        var arg_res List[V1RegExprRes] = []
+        var ai = 0
+        while ai < en.args.len()
+            invariant ai >= 0
+        {
+            arg_res.push(self.reg_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, effects, v_inc(depth)))
+            ai = v_inc(ai)
+        }
+        if !cname.is_empty() && (list_has_text(self.suspending_fns, cname)
+                || cname.match("yield_now" | "sleep_async" | "async_read" | "async_write" | "await_all")) {
+            self.check_suspension_point(env, live_after, "call to suspending `" ++ cname ++ "`", en.span)
+        }
+        if cname == "Shared" && arg_res.len() >= 1 && !arg_res[0].origins.is_empty() {
+            self.emit(V1DiagCode.E0864, "`Shared` requires `OriginSet == ∅`, found " ++ arg_res[0].origins.format(), "materialize an owned value", en.span)
+            return V1RegExprRes.plain("Shared")
+        }
+        match self.find_fn_meta("", cname) {
+            Some(fm) => {
+                // Multi-origin `@mem.borrows(input, r)`: attach EVERY borrowed `Region` argument's origin!
+                if fm.borrows_region_idxs.len() > 0 {
+                    var origs = V1OriginSet.empty()
+                    var bi = 0
+                    while bi < fm.borrows_region_idxs.len()
+                        invariant bi >= 0
+                    {
+                        let bidx = fm.borrows_region_idxs[bi]
+                        if bidx >= 0 && bidx < en.args.len() {
+                            let rroot = V1PathUtil.root_of_path(V1PathUtil.extract_place_path(arena, en.args[bidx], 0))
+                            let ridx = env.find_region_idx(rroot)
+                            if ridx >= 0 && ridx < env.regions.len() {
+                                let cur_ep = env.regions[ridx].epoch
+                                let rid = env.regions[ridx].region_id
+                                let rnm = env.regions[ridx].name
+                                let rloc = env.regions[ridx].backing.is_local_stack_backed()
+                                let rsd = env.regions[ridx].scope_depth
+                                env.regions[ridx].epoch = EpochId.from(v_inc(cur_ep.raw()))
+                                origs.add_key(V1OriginKey.region(rnm, rid, cur_ep, rloc, rsd))
+                            }
+                        }
+                        bi = v_inc(bi)
+                    }
+                    return V1RegExprRes.with_origins(fm.ret_ty, origs)
+                }
+                // Gap 4: generic call `id[T](own x T) T` propagates argument `OriginSet`s!
+                if fm.type_params.len() > 0 && v1_ret_ty_mentions_generic_param(fm.ret_ty, fm.type_params) {
+                    var prop = V1OriginSet.empty()
+                    var pi = 0
+                    while pi < arg_res.len()
+                        invariant pi >= 0
+                    {
+                        prop = prop.union(arg_res[pi].origins)
+                        pi = v_inc(pi)
+                    }
+                    return V1RegExprRes.with_origins(fm.ret_ty, prop)
+                }
+                return V1RegExprRes.plain(fm.ret_ty)
+            }
+            None => {}
+        }
+        // Gap 4: wrapper/enum constructors (`Some(t)`, `Ok(t)`, `Err(t)`, `MyEnum.V(t)`) propagate `OriginSet`s!
+        if v1_is_wrapper_or_ctor_name(cname) {
+            var prop = V1OriginSet.empty()
+            var pi = 0
+            while pi < arg_res.len()
+                invariant pi >= 0
+            {
+                prop = prop.union(arg_res[pi].origins)
+                pi = v_inc(pi)
+            }
+            return V1RegExprRes.with_origins(cname, prop)
+        }
+        V1RegExprRes.plain("")
+    }
+
+    pure fn reg_check_method_call_expr(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        inout env V1RegionEnv,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        effects List[FnEffectSummary],
+        depth int
+    ) V1RegExprRes {
+        if depth > 48 { return V1RegExprRes.plain("") }
+        let mname = en.text
+        let recv_ident = match arena_get_expr(arena, en.lhs) {
+            Some(ln) => {
+                if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                    ln.text
+                } else if ln.kind.tag() == syntax.ExprKind.ExIndex.tag() {
+                    match arena_get_expr(arena, ln.lhs) {
+                        Some(bn) => if bn.kind.tag() == syntax.ExprKind.ExIdent.tag() { bn.text } else { "" }
+                        None => ""
+                    }
+                } else {
+                    ""
+                }
+            }
+            None => ""
+        }
+        if recv_ident == "Region" {
+            return self.reg_check_static_call(arena, en, mname, env, stmt_reads, live_after, types, effects, v_inc(depth))
+        }
+        if recv_ident == "FixedBuf" {
+            let oom = V1RegionVerifier.detect_oom_policy(arena, en.args, 0)
+            var ai = 0
+            while ai < en.args.len()
+                invariant ai >= 0
+            {
+                discard self.reg_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, effects, v_inc(depth))
+                ai = v_inc(ai)
+            }
+            if self.cur_no_heap && !oom.allows_no_heap() {
+                self.emit(
+                    V1DiagCode.E0866,
+                    "`@mem.no_heap` forbids `FixedBuf` heap OOM fallback policy in `" ++ self.cur_fn_name ++ "`",
+                    "use `OomPolicy.FailClosed` or `OomPolicy.Trap` with `FixedBuf`",
+                    en.span
+                )
+            }
+            return V1RegExprRes.region_of(RegionId.from(0), RegionBackingKind.BackingFixedBuf, oom)
+        }
+        if self.cur_no_heap && recv_ident.match("List" | "Map" | "Set" | "Bytes" | "Box" | "Shared" | "Channel" | "Mutex" | "TextBuilder")
+            && mname.match("new" | "with_capacity" | "filled" | "zeroed" | "from_text" | "from_list") {
+            self.emit(
+                V1DiagCode.E0866,
+                "`@mem.no_heap` forbids heap constructor `" ++ recv_ident ++ "." ++ mname ++ "` in `" ++ self.cur_fn_name ++ "`",
+                "use a stack fixed array `[T; N]` or bounded `FixedBuf` region",
+                en.span
+            )
+        }
+        let ridx = if !recv_ident.is_empty() { env.find_region_idx(recv_ident) } else { -1 }
+        if ridx >= 0 && ridx < env.regions.len() {
+            return self.reg_check_instance_op(arena, en, mname, ridx, env, stmt_reads, live_after, types, effects, v_inc(depth))
+        }
+        if mname == "spawn_async" && en.args.len() >= 1 {
+            self.reg_check_spawn_captures(arena, en.args[0], env, en.span)
+        }
+        discard self.reg_check_expr(arena, en.lhs, env, stmt_reads, live_after, types, effects, v_inc(depth))
+        var arg_res List[V1RegExprRes] = []
+        var ai = 0
+        while ai < en.args.len()
+            invariant ai >= 0
+        {
+            arg_res.push(self.reg_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, effects, v_inc(depth)))
+            ai = v_inc(ai)
+        }
+        // Gap 4: `Shared.new(val)` & `ch.send(val)` `OriginSet == ∅` gates!
+        if recv_ident == "Shared" && mname.match("new" | "from") && arg_res.len() >= 1 && !arg_res[0].origins.is_empty() {
+            self.emit(V1DiagCode.E0864, "`Shared.new` requires `OriginSet == ∅`, found " ++ arg_res[0].origins.format(), "materialize an owned value", en.span)
+        }
+        if mname == "send" {
+            let vi = if recv_ident == "Channel" && arg_res.len() >= 2 { 1 } else { 0 }
+            if vi < arg_res.len() && !arg_res[vi].origins.is_empty() {
+                self.emit(V1DiagCode.E0862, "`Channel.send` requires `OriginSet == ∅`, found " ++ arg_res[vi].origins.format(), "materialize an owned value before sending", en.span)
+            }
+        }
+        // Gap 4: container store (`xs.push(t)`, `xs.insert(k, t)`, `xs.set(i, t)`) taints receiver `OriginSet`!
+        let recv_root = V1PathUtil.root_of_path(V1PathUtil.extract_place_path(arena, en.lhs, 0))
+        if !recv_root.is_empty() && v1_is_container_store_method(mname) {
+            var extra = V1OriginSet.empty()
+            var k = 0
+            while k < arg_res.len()
+                invariant k >= 0
+            {
+                extra = extra.union(arg_res[k].origins)
+                k = v_inc(k)
+            }
+            if !extra.is_empty() {
+                self.check_origin_store_escape(recv_root, extra, env, en.span)
+                env.add_var_origins(recv_root, extra)
+            }
+        }
+        if self.cur_no_heap && !recv_root.is_empty() && v1_is_heap_grow_method(mname) {
+            self.emit(V1DiagCode.E0866, "`@mem.no_heap` forbids heap-growing method `." ++ mname ++ "()` in `" ++ self.cur_fn_name ++ "`", "use fixed stack capacity or a `FixedBuf` region", en.span)
+        }
+        if mname.match("yield_now" | "sleep_async" | "async_read" | "async_write") {
+            self.check_suspension_point(env, live_after, "call to `." ++ mname ++ "()`", en.span)
+        }
+        if !recv_ident.is_empty() && v1_is_wrapper_or_ctor_name(recv_ident) {
+            var prop = V1OriginSet.empty()
+            var k = 0
+            while k < arg_res.len()
+                invariant k >= 0
+            {
+                prop = prop.union(arg_res[k].origins)
+                k = v_inc(k)
+            }
+            if !prop.is_empty() {
+                return V1RegExprRes.with_origins(recv_ident, prop)
+            }
+        }
+        V1RegExprRes.plain("")
+    }
+
+    pure fn reg_check_static_call(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        mname Text,
+        inout env V1RegionEnv,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        effects List[FnEffectSummary],
+        depth int
+    ) V1RegExprRes {
+        if depth > 48 { return V1RegExprRes.plain("") }
+        if mname == "scope" && en.args.len() >= 1 {
+            return self.reg_check_scope_block(arena, en.args[0], RegionBackingKind.BackingHeapChunks, OomPolicyKind.OomDefault, env, live_after, types, effects, en.span, v_inc(depth))
+        }
+        if mname == "implicit_scope" && en.args.len() >= 1 {
+            return self.reg_check_scope_block(arena, en.args[0], RegionBackingKind.BackingImplicit, OomPolicyKind.OomDefault, env, live_after, types, effects, en.span, v_inc(depth))
+        }
+        if mname == "with_allocator" && en.args.len() >= 2 {
+            let alloc_res = self.reg_check_expr(arena, en.args[0], env, stmt_reads, live_after, types, effects, v_inc(depth))
+            let oom = V1RegionVerifier.detect_oom_policy(arena, en.args, 0)
+            let eff_oom = if oom.tag() != OomPolicyKind.OomDefault.tag() { oom } else { alloc_res.oom_policy }
+            let backing = if alloc_res.is_region { alloc_res.backing } else { RegionBackingKind.BackingHeapChunks }
+            return self.reg_check_scope_block(arena, en.args[1], backing, eff_oom, env, live_after, types, effects, en.span, v_inc(depth))
+        }
+        let oom = V1RegionVerifier.detect_oom_policy(arena, en.args, 0)
+        var ai = 0
+        while ai < en.args.len()
+            invariant ai >= 0
+        {
+            discard self.reg_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, effects, v_inc(depth))
+            ai = v_inc(ai)
+        }
+        let backing = if mname.match("with_buf" | "fixed" | "from_fixed") {
+            RegionBackingKind.BackingFixedBuf
+        } else if mname == "implicit" {
+            RegionBackingKind.BackingImplicit
+        } else {
+            RegionBackingKind.BackingHeapChunks
+        }
+        if !v1_no_heap_region_allowed(self.cur_no_heap, backing, oom) {
+            self.emit(
+                V1DiagCode.E0866,
+                "`@mem.no_heap` forbids `Region." ++ mname ++ "` with heap backing or heap OOM fallback in `" ++ self.cur_fn_name ++ "`",
+                "use `Region.with_buf(buf)` or `region r(FixedBuf.of(ref buf)) { ... }`",
+                en.span
+            )
+        }
+        let rid = env.alloc_region_id()
+        V1RegExprRes.region_of(rid, backing, oom)
+    }
+
+    pure fn reg_check_instance_op(
+        inout self,
+        arena syntax.AstArena,
+        en syntax.ExprNode,
+        mname Text,
+        ridx int,
+        inout env V1RegionEnv,
+        stmt_reads List[LiveUseEntry],
+        live_after List[LiveUseEntry],
+        types TypeTable,
+        effects List[FnEffectSummary],
+        depth int
+    ) V1RegExprRes {
+        if depth > 48 || ridx < 0 || ridx >= env.regions.len() {
+            return V1RegExprRes.plain("")
+        }
+        let reg = env.regions[ridx]
+        if mname == "mark" {
+            return V1RegExprRes.mark_of(reg.region_id, reg.name, reg.epoch)
+        }
+        if mname == "alloc_or_heap" && self.cur_no_heap {
+            self.emit(
+                V1DiagCode.E0866,
+                "`@mem.no_heap` forbids `alloc_or_heap` implicit heap fallback on region `" ++ reg.name ++ "`",
+                "use fallible `r.try_alloc(...)` on a bounded `FixedBuf` region",
+                en.span
+            )
+        }
+        if mname.match("alloc" | "try_alloc" | "alloc_or_heap") {
+            var val_ty = ""
+            var ai = 0
+            while ai < en.args.len()
+                invariant ai >= 0
+            {
+                let ar = self.reg_check_expr(arena, en.args[ai], env, stmt_reads, live_after, types, effects, v_inc(depth))
+                if ai == 0 { val_ty = ar.ty_name }
+                ai = v_inc(ai)
+            }
+            let dk = self.classifier.classify_drop(val_ty, types, 0)
+            var pushed_dtor = false
+            if dk.is_linear() {
+                self.emit(
+                    V1DiagCode.E0867,
+                    "cannot allocate `@mem.linear` value of type `" ++ val_ty ++ "` inside region `" ++ reg.name ++ "`",
+                    "`@mem.linear` resources must be consumed explicitly via `own`, never bulk-freed by a region",
+                    en.span
+                )
+            } else if dk.needs_drop_glue() {
+                if self.cur_no_heap && reg.backing.tag() == RegionBackingKind.BackingFixedBuf.tag()
+                    && mname == "alloc" && reg.oom_policy.tag() == OomPolicyKind.OomFallbackHeap.tag() {
+                    self.emit(
+                        V1DiagCode.E0866,
+                        "`@mem.no_heap` forbids non-atomic heap fallback for `dtor_list` on region `" ++ reg.name ++ "`",
+                        "use `r.try_alloc(...)` with atomic `FixedBuf` object+dtor_list commit",
+                        en.span
+                    )
+                }
+                let dname = reg.name ++ "::alloc#" ++ text.from_int(reg.epoch.raw())
+                env.dtor_stack.push(V1RegionDtorEntry {
+                        fn_name = self.cur_fn_name
+                        region_id = reg.region_id
+                        region_name = reg.name
+                        binding_var = dname
+                        ty_name = val_ty
+                        alloc_epoch = reg.epoch
+                })
+                pushed_dtor = true
+                self.drop_plans.push(V1LocalDropPlan {
+                        fn_name = self.cur_fn_name
+                        var_name = dname
+                        ty_name = val_ty
+                        drop_kind = dk
+                        in_region_scope = true
+                        implicit_region_eligible = false
+                        needs_dtor_list_entry = true
+                        reason = "non-trivial drop allocated in region registers LIFO dtor_list entry"
+                })
+            }
+            let alloc_ep = reg.epoch
+            env.regions[ridx].epoch = EpochId.from(v_inc(alloc_ep.raw()))
+            var res = V1RegExprRes.view_of(val_ty, reg.region_id, reg.name, alloc_ep)
+            res.pushed_dtor_entry = pushed_dtor
+            return res
+        }
+        if mname == "reset" {
+            let active = bv_live_union(stmt_reads, live_after)
+            let live_v = env.find_live_view_in_range(reg.region_id, 0, active)
+            if !v1_region_reset_allowed(reg.has_reset_perm, live_v.is_some()) {
+                if !reg.has_reset_perm {
+                    self.emit(V1DiagCode.E0863, "cannot call `reset()` on shared `region` `" ++ reg.name ++ "` without exclusive `ref` reset permission", "take `ref " ++ reg.name ++ " Region` to reset it", en.span)
+                }
+                match live_v {
+                    Some(lv) => { self.emit(V1DiagCode.E0864, "cannot `reset()` region `" ++ reg.name ++ "` while derived view `" ++ lv.var_name ++ "` is still live", "finish using `" ++ lv.var_name ++ "` before calling `" ++ reg.name ++ ".reset()`", en.span) }
+                    None => {}
+                }
+            } else {
+                let popped = env.pop_dtors_lifo(reg.region_id, 0)
+                self.record_popped_dtors(popped)
+            }
+            env.regions[ridx].epoch = EpochId.from(0)
+            return V1RegExprRes.plain("")
+        }
+        if mname == "rewind" {
+            var m_res = V1RegExprRes.plain("")
+            if en.args.len() >= 1 {
+                m_res = self.reg_check_expr(arena, en.args[0], env, stmt_reads, live_after, types, effects, v_inc(depth))
+            }
+            let active = bv_live_union(stmt_reads, live_after)
+            let m_rid = if m_res.is_mark { m_res.mark_region_id.raw() } else { 0 }
+            let m_ep = if m_res.is_mark { m_res.mark_epoch.raw() } else { 0 }
+            let live_v = if m_rid == reg.region_id.raw() {
+                env.find_live_view_in_range(reg.region_id, m_ep, active)
+            } else {
+                None
+            }
+            if !v1_region_rewind_allowed(reg.has_reset_perm, m_rid, reg.region_id.raw(), live_v.is_some()) {
+                if !reg.has_reset_perm {
+                    self.emit(V1DiagCode.E0863, "cannot call `rewind()` on shared `region` `" ++ reg.name ++ "` without exclusive `ref` reset permission", "take `ref " ++ reg.name ++ " Region` to rewind it", en.span)
+                } else if m_rid <= 0 || m_rid != reg.region_id.raw() {
+                    let from_desc = if m_res.is_mark && !m_res.mark_region_name.is_empty() { "region `" ++ m_res.mark_region_name ++ "`" } else { "an unknown or untracked region" }
+                    self.emit(V1DiagCode.E0865, "cannot `rewind()` region `" ++ reg.name ++ "` using mark from " ++ from_desc, "pass a mark obtained from `" ++ reg.name ++ ".mark()` on the exact same region", en.span)
+                } else {
+                    match live_v {
+                        Some(lv) => { self.emit(V1DiagCode.E0864, "cannot `rewind()` region `" ++ reg.name ++ "` while derived view `" ++ lv.var_name ++ "` in reclaimed range is still live", "finish using `" ++ lv.var_name ++ "` before rewinding `" ++ reg.name ++ "`", en.span) }
+                        None => {}
+                    }
+                }
+            } else {
+                let popped = env.pop_dtors_lifo(reg.region_id, m_ep)
+                self.record_popped_dtors(popped)
+                env.regions[ridx].epoch = EpochId.from(m_ep)
+            }
+            return V1RegExprRes.plain("")
+        }
+        V1RegExprRes.plain("")
+    }
+}

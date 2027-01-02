@@ -1,0 +1,961 @@
+// packages/taut-rt/v1/poller_and_task.taut
+// Live-Runnable Zero-Legacy Pure-Taut V1:
+//   1. Global Monotonic 64-Bit `wait_token` + Open-Addressing Backward-Shift Hash Table (`O(1)`, 0 tombstones)
+//   2. Live macOS `kqueue` + `pipe()` Multi-Threaded Poller (lock-to-unlock ownership handoff,
+//      concurrent ready/cancel/timeout/stale rejection, directional R/W preservation)
+//   3. Portable Windows `WSAPoll` Stable-Snapshot & Linux `epoll` R/W Coexistence Protocol Engines
+//   4. 64-Byte `V1Task` & 4-Step `AcqRel xchg(Done)` Terminal Protocol + `M.active_region` Dispatch Guards
+
+import std.ffi
+import std.mem
+
+// =========================================================================
+// 1. Open-Addressing Backward-Shift `V1WaitTable` (48 B per slot, 0 tombstones)
+// =========================================================================
+
+@ffi.repr(i32)
+pub enum WtSlotOff {
+    Token = 0
+    Task = 8
+    DeadlineMs = 16
+    Fd = 24
+    IsWrite = 28
+    RegTsNs = 32
+    SlotBytes = 48
+}
+
+impl WtSlotOff {
+    @inline
+    @mem.no_heap
+    pub pure fn off(self) int { self.tag().as(int) }
+}
+
+const V1_WT_DEFAULT_MAX int = 9223372036854775806
+const V1_WT_INIT_CAP int = 256
+
+@mem.no_heap
+pub pure fn v1_wt_hash(tok int, mask int) int {
+    let m1 = (tok.wrapping_mul(11400714819323198485)) ^ (tok >> 33)
+    let m2 = (m1.wrapping_mul(-49064778989728563)) ^ (m1 >> 29)
+    m2 & mask
+}
+
+pub record V1ClaimedWait {
+    pub found    bool
+    pub task     V1Addr
+    pub fd       int
+    pub is_write int
+    pub reg_ts   int
+}
+
+pub record V1WaitTable {
+    pub slots      V1Addr
+    pub cap        int
+    pub count      int
+    pub next_tok   V1Addr // heap-allocated atomic i64 counter
+    pub max_tok    int
+}
+
+impl V1WaitTable {
+    @mem.no_heap
+    pub fn new(initial_cap int, max_token int) V1WaitTable {
+        var cap = V1_WT_INIT_CAP
+        while cap < initial_cap { cap = cap * 2 }
+        let slots = v1_alloc_zeroed(cap * WtSlotOff.SlotBytes.off())
+        let tok_box = v1_alloc_zeroed(8)
+        if !tok_box.is_null() { tok_box.write_i64(1) }
+        V1WaitTable {
+            slots = slots,
+            cap = if slots.is_null() { 0 } else { cap },
+            count = 0,
+            next_tok = tok_box,
+            max_tok = if max_token > 0 { max_token } else { V1_WT_DEFAULT_MAX },
+        }
+    }
+
+    @mem.no_heap
+    pub fn destroy(inout self) {
+        self.slots.free_raw()
+        self.next_tok.free_raw()
+        self.slots = V1_NULL
+        self.next_tok = V1_NULL
+        self.cap = 0
+        self.count = 0
+    }
+
+    /// Monotonic 64-bit `wait_token` allocator: fail-closed returns `0` on exhaustion (NEVER wraps!).
+    @mem.no_heap
+    pub fn alloc_token(self) int {
+        if self.next_tok.is_null() { return 0 }
+        let p = self.next_tok.as_mut_i64()
+        while true {
+            let cur = unsafe { atomic_load_raw(p, 0) }
+            if cur <= 0 || cur > self.max_tok {
+                return 0
+            }
+            if unsafe { atomic_cas_val_raw(p, cur, cur + 1, 3, 0) } == cur {
+                return cur
+            }
+        }
+        0
+    }
+
+    @mem.no_heap
+    fn insert_into(slots V1Addr, mask int, tok int, task V1Addr, dl int, fd int, is_w int, ts int) {
+        var idx = v1_wt_hash(tok, mask)
+        var step = 0
+        while step <= mask {
+            let base = slots.add_off(idx * WtSlotOff.SlotBytes.off())
+            let cur = base.read_i64()
+            if cur == 0 || cur == tok {
+                base.write_i64(tok)
+                base.add_off(WtSlotOff.Task.off()).write_i64(task.raw().wrapping_as(int))
+                base.add_off(WtSlotOff.DeadlineMs.off()).write_i64(dl)
+                base.add_off(WtSlotOff.Fd.off()).write_i32(fd.wrapping_as(i32))
+                base.add_off(WtSlotOff.IsWrite.off()).write_i32(is_w.wrapping_as(i32))
+                base.add_off(WtSlotOff.RegTsNs.off()).write_i64(ts)
+                return
+            }
+            idx = (idx + 1) & mask
+            step += 1
+        }
+    }
+
+    /// Preallocates a 2x backing buffer OUTSIDE lock when load >= 70%.
+    @mem.no_heap
+    pub fn maybe_prealloc(cur_cap int, cur_cnt int) V1Addr {
+        if cur_cap <= 0 || (cur_cnt + 1) * 10 < cur_cap * 7 {
+            return V1_NULL
+        }
+        v1_alloc_zeroed((cur_cap * 2) * WtSlotOff.SlotBytes.off())
+    }
+
+    /// Installs preallocated backing under lock; returns obsolete buffer to free AFTER unlock!
+    @mem.no_heap
+    pub fn install_backing_locked(inout self, new_buf V1Addr, new_cap int) V1Addr {
+        if new_buf.is_null() || new_cap <= self.cap { return new_buf }
+        let old = self.slots
+        let new_mask = new_cap - 1
+        for i in 0..self.cap {
+            let bp = old.add_off(i * WtSlotOff.SlotBytes.off())
+            let tok = bp.read_i64()
+            if tok != 0 {
+                V1WaitTable.insert_into(
+                    new_buf,
+                    new_mask,
+                    tok,
+                    V1Addr.from(bp.add_off(WtSlotOff.Task.off()).read_i64().wrapping_as(usize)),
+                    bp.add_off(WtSlotOff.DeadlineMs.off()).read_i64(),
+                    bp.add_off(WtSlotOff.Fd.off()).read_i32().as(int),
+                    bp.add_off(WtSlotOff.IsWrite.off()).read_i32().as(int),
+                    bp.add_off(WtSlotOff.RegTsNs.off()).read_i64(),
+                )
+            }
+        }
+        self.slots = new_buf
+        self.cap = new_cap
+        old
+    }
+
+    @mem.no_heap
+    pub fn insert_locked(inout self, tok int, task V1Addr, dl int, fd int, is_w int, ts int) bool {
+        if self.slots.is_null() || self.cap <= 0 || tok <= 0 || self.count + 1 >= self.cap {
+            return false
+        }
+        V1WaitTable.insert_into(self.slots, self.cap - 1, tok, task, dl, fd, is_w, ts)
+        self.count += 1
+        true
+    }
+
+    /// Backward-shift deletion at `hole_in` — restores probe chains with ZERO tombstones!
+    @mem.no_heap
+    fn bshift_delete_at(self, hole_in int) {
+        let mask = self.cap - 1
+        let sb = WtSlotOff.SlotBytes.off()
+        var hole = hole_in
+        var cur = (hole + 1) & mask
+        var step = 0
+        while step <= mask {
+            let cb = self.slots.add_off(cur * sb)
+            let ctok = cb.read_i64()
+            if ctok == 0 { break }
+            let home = v1_wt_hash(ctok, mask)
+            let d_hole = (hole - home) & mask
+            let d_cur = (cur - home) & mask
+            if d_hole < d_cur {
+                let hb = self.slots.add_off(hole * sb)
+                hb.write_i64(ctok)
+                hb.add_off(8).write_i64(cb.add_off(8).read_i64())
+                hb.add_off(16).write_i64(cb.add_off(16).read_i64())
+                hb.add_off(24).write_i64(cb.add_off(24).read_i64())
+                hb.add_off(32).write_i64(cb.add_off(32).read_i64())
+                hole = cur
+            }
+            cur = (cur + 1) & mask
+            step += 1
+        }
+        let cl = self.slots.add_off(hole * sb)
+        cl.write_i64(0)
+        cl.add_off(8).write_i64(0)
+        cl.add_off(16).write_i64(0)
+        cl.add_off(24).write_i64(0)
+        cl.add_off(32).write_i64(0)
+    }
+
+    /// O(1) exact `wait_token` claim + backward-shift delete under lock.
+    @mem.no_heap
+    pub fn claim_locked(inout self, tok int) V1ClaimedWait {
+        if self.slots.is_null() || self.cap <= 0 || tok <= 0 {
+            return V1ClaimedWait { found = false, task = V1_NULL, fd = -1, is_write = 0, reg_ts = 0 }
+        }
+        let mask = self.cap - 1
+        let sb = WtSlotOff.SlotBytes.off()
+        var idx = v1_wt_hash(tok, mask)
+        var step = 0
+        while step <= mask {
+            let bp = self.slots.add_off(idx * sb)
+            let cur_t = bp.read_i64()
+            if cur_t == 0 {
+                return V1ClaimedWait { found = false, task = V1_NULL, fd = -1, is_write = 0, reg_ts = 0 }
+            }
+            if cur_t == tok {
+                let res = V1ClaimedWait {
+                    found = true,
+                    task = V1Addr.from(bp.add_off(WtSlotOff.Task.off()).read_i64().wrapping_as(usize)),
+                    fd = bp.add_off(WtSlotOff.Fd.off()).read_i32().as(int),
+                    is_write = bp.add_off(WtSlotOff.IsWrite.off()).read_i32().as(int),
+                    reg_ts = bp.add_off(WtSlotOff.RegTsNs.off()).read_i64(),
+                }
+                self.bshift_delete_at(idx)
+                if self.count > 0 { self.count -= 1 }
+                return res
+            }
+            idx = (idx + 1) & mask
+            step += 1
+        }
+        V1ClaimedWait { found = false, task = V1_NULL, fd = -1, is_write = 0, reg_ts = 0 }
+    }
+}
+
+// =========================================================================
+// 2. Live Multi-Threaded macOS `kqueue` Poller (Heap-Allocated Shared State)
+// =========================================================================
+
+// Heap-allocated `V1PollerState` layout (256 bytes, 100% safe across `pthread_create`):
+@ffi.repr(i32)
+pub enum PollerOff {
+    Kq = 0
+    WakeR = 4
+    WakeW = 8
+    Stop = 16
+    Mu = 24
+    Slots = 32
+    Cap = 40
+    Count = 48
+    NextTok = 56
+    MaxTok = 64
+    ReadyWakes = 72
+    TimeoutWakes = 80
+    CancelWakes = 88
+    StaleIgnored = 96
+    LockBuf = 104
+    LockCap = 112
+    LockCount = 120
+    WakeLatBuf = 128
+    WakeLatCap = 136
+    WakeLatCount = 144
+    WakeCb = 152
+    ThreadId = 160
+    KevScratch = 168 // 32B preallocated scratch `struct kevent` protected by `Mu` (A-09 zero calloc under lock!)
+    TotalBytes = 256
+}
+
+impl PollerOff {
+    @inline
+    @mem.no_heap
+    pub pure fn off(self) int { self.tag().as(int) }
+}
+
+@target(os = "macos")
+@mem.no_heap
+fn v1_kevent_add_dir_locked(kq CInt, scratch V1Addr, fd CInt, is_write int, tok int) bool {
+    if scratch.is_null() { return false }
+    let filt = if is_write != 0 { -2i16 } else { -1i16 }
+    // EV_ADD(1) | EV_ENABLE(4) | EV_CLEAR(32) | EV_ONESHOT(16) = 53
+    scratch.write_i64(fd.as(int))
+    scratch.add_off(8).write_i16(filt)
+    scratch.add_off(10).write_u16(53u16)
+    scratch.add_off(12).write_u32(0u32)
+    scratch.add_off(16).write_i64(0)
+    scratch.add_off(24).write_i64(tok)
+    let rc = unsafe { kevent(kq, scratch.raw().as(Ptr[CVoid]), 1i32, v1_null_cvoid(), 0i32, v1_null_const_cvoid()) }
+    rc >= 0i32
+}
+
+@target(os = "macos")
+@mem.no_heap
+fn v1_kevent_del_dir_locked(kq CInt, scratch V1Addr, fd CInt, is_write int) {
+    if scratch.is_null() { return }
+    let filt = if is_write != 0 { -2i16 } else { -1i16 }
+    // EV_DELETE(2) — deletes ONLY `filt` direction, preserving peer R/W direction!
+    scratch.write_i64(fd.as(int))
+    scratch.add_off(8).write_i16(filt)
+    scratch.add_off(10).write_u16(2u16)
+    scratch.add_off(12).write_u32(0u32)
+    scratch.add_off(16).write_i64(0)
+    scratch.add_off(24).write_i64(0)
+    unsafe { discard kevent(kq, scratch.raw().as(Ptr[CVoid]), 1i32, v1_null_cvoid(), 0i32, v1_null_const_cvoid()) }
+}
+
+@mem.no_heap
+fn v1_poller_record_sample(buf_addr V1Addr, cap int, cnt_p MutPtr[int], val int) {
+    if buf_addr.is_null() || cap <= 0 { return }
+    let idx = unsafe { atomic_fetch_add_raw(cnt_p, 1, 0) }
+    if idx >= 0 && idx < cap {
+        buf_addr.add_off(idx * 8).write_i64(val)
+    }
+}
+
+@mem.no_heap
+fn v1_poller_table_from_state(st V1Addr) V1WaitTable {
+    V1WaitTable {
+        slots = V1Addr.from(st.add_off(PollerOff.Slots.off()).read_i64().wrapping_as(usize)),
+        cap = st.add_off(PollerOff.Cap.off()).read_i64(),
+        count = st.add_off(PollerOff.Count.off()).read_i64(),
+        next_tok = V1Addr.from(st.add_off(PollerOff.NextTok.off()).read_i64().wrapping_as(usize)),
+        max_tok = st.add_off(PollerOff.MaxTok.off()).read_i64(),
+    }
+}
+
+@mem.no_heap
+fn v1_poller_table_sync_to_state(st V1Addr, tbl V1WaitTable) {
+    st.add_off(PollerOff.Slots.off()).write_i64(tbl.slots.raw().wrapping_as(int))
+    st.add_off(PollerOff.Cap.off()).write_i64(tbl.cap)
+    st.add_off(PollerOff.Count.off()).write_i64(tbl.count)
+}
+
+/// Poller worker thread: `kevent` outside lock, O(1) `wait_token` claim inside lock,
+/// lock-to-unlock ownership handoff, and dispatch strictly OUTSIDE `g_poller_mu`!
+@target(os = "macos")
+fn v1_poller_thread_main(raw_arg MutPtr[CVoid]) MutPtr[CVoid] {
+    let st = V1Addr.from_cvoid(raw_arg)
+    if st.is_null() { return v1_null_cvoid() }
+    let kq = st.add_off(PollerOff.Kq.off()).read_i32()
+    let wake_r = st.add_off(PollerOff.WakeR.off()).read_i32()
+    let mu = V1Addr.from(st.add_off(PollerOff.Mu.off()).read_i64().wrapping_as(usize))
+    let ev_buf = v1_alloc_zeroed(64 * 32)
+    let ts_buf = v1_alloc_zeroed(16)
+    let batch_tasks = v1_alloc_zeroed(64 * 8)
+    let batch_ts = v1_alloc_zeroed(64 * 8)
+    let batch_kind = v1_alloc_zeroed(64 * 8)
+    let drain_buf = v1_alloc_zeroed(64)
+    ts_buf.write_i64(0)
+    ts_buf.add_off(8).write_i64(1000000) // 1 ms timeout
+
+    while unsafe { atomic_load_raw(st.add_off(PollerOff.Stop.off()).as_mut_i64(), 1) } == 0 {
+        let n = unsafe { kevent(kq, v1_null_const_cvoid(), 0i32, ev_buf.as_mut_cvoid(), 64i32, ts_buf.raw().as(Ptr[CVoid])) }
+        let now_ms = v1_now_ms()
+        var b_cnt = 0
+
+        let t_lock0 = v1_now_ns()
+        mu.mu_lock()
+        var tbl = v1_poller_table_from_state(st)
+        // 1. Claim ready kevent wait_tokens in O(1)
+        if n > 0i32 {
+            let n_i = n.as(int)
+            for i in 0..n_i {
+                let ep = ev_buf.add_off(i * 32)
+                let ident = ep.read_i64()
+                if ident == wake_r.as(int) {
+                    unsafe { discard read(wake_r, drain_buf.as_mut_cvoid(), 64usize) }
+                    continue
+                }
+                let tok = ep.add_off(24).read_i64()
+                let cl = tbl.claim_locked(tok)
+                if cl.found && b_cnt < 64 {
+                    batch_tasks.add_off(b_cnt * 8).write_i64(cl.task.raw().wrapping_as(int))
+                    batch_ts.add_off(b_cnt * 8).write_i64(cl.reg_ts)
+                    batch_kind.add_off(b_cnt * 8).write_i64(1)
+                    b_cnt += 1
+                } else {
+                    unsafe { discard atomic_fetch_add_raw(st.add_off(PollerOff.StaleIgnored.off()).as_mut_i64(), 1, 0) }
+                }
+            }
+        }
+        // 2. Drain expired timers/deadlines from table
+        if tbl.count > 0 && b_cnt < 64 {
+            let sb = WtSlotOff.SlotBytes.off()
+            var slot_i = 0
+            while slot_i < tbl.cap && b_cnt < 64 {
+                let bp = tbl.slots.add_off(slot_i * sb)
+                let tok = bp.read_i64()
+                if tok != 0 {
+                    let dl = bp.add_off(WtSlotOff.DeadlineMs.off()).read_i64()
+                    if dl > 0 && dl <= now_ms {
+                        let cl = tbl.claim_locked(tok)
+                        if cl.found {
+                            if cl.fd >= 0 {
+                                v1_kevent_del_dir_locked(kq, st.add_off(PollerOff.KevScratch.off()), cl.fd.wrapping_as(CInt), cl.is_write)
+                            }
+                            batch_tasks.add_off(b_cnt * 8).write_i64(cl.task.raw().wrapping_as(int))
+                            batch_ts.add_off(b_cnt * 8).write_i64(cl.reg_ts)
+                            batch_kind.add_off(b_cnt * 8).write_i64(2)
+                            b_cnt += 1
+                            continue
+                        }
+                    }
+                }
+                slot_i += 1
+            }
+        }
+        v1_poller_table_sync_to_state(st, tbl)
+        mu.mu_unlock()
+        let lock_hold_ns = v1_now_ns() - t_lock0
+        if b_cnt > 0 {
+            v1_poller_record_sample(
+                V1Addr.from(st.add_off(PollerOff.LockBuf.off()).read_i64().wrapping_as(usize)),
+                st.add_off(PollerOff.LockCap.off()).read_i64(),
+                st.add_off(PollerOff.LockCount.off()).as_mut_i64(),
+                lock_hold_ns,
+            )
+        }
+
+        // 3. Dispatch all claimed tasks strictly OUTSIDE `g_poller_mu`!
+        let cb = st.add_off(PollerOff.WakeCb.off()).read_i64().wrapping_as(usize).as(Ptr[CVoid])
+        for k in 0..b_cnt {
+            let task_raw = batch_tasks.add_off(k * 8).read_i64()
+            let reg_ts = batch_ts.add_off(k * 8).read_i64()
+            let kind = batch_kind.add_off(k * 8).read_i64()
+            if kind == 1 {
+                unsafe { discard atomic_fetch_add_raw(st.add_off(PollerOff.ReadyWakes.off()).as_mut_i64(), 1, 0) }
+                let wake_ns = v1_now_ns() - reg_ts
+                v1_poller_record_sample(
+                    V1Addr.from(st.add_off(PollerOff.WakeLatBuf.off()).read_i64().wrapping_as(usize)),
+                    st.add_off(PollerOff.WakeLatCap.off()).read_i64(),
+                    st.add_off(PollerOff.WakeLatCount.off()).as_mut_i64(),
+                    wake_ns,
+                )
+            } else {
+                unsafe { discard atomic_fetch_add_raw(st.add_off(PollerOff.TimeoutWakes.off()).as_mut_i64(), 1, 0) }
+            }
+            if cb.as(usize) != 0usize {
+                discard unsafe { c_call_ptr(cb, task_raw, kind) }
+            }
+        }
+    }
+
+    drain_buf.free_raw()
+    batch_kind.free_raw()
+    batch_ts.free_raw()
+    batch_tasks.free_raw()
+    ts_buf.free_raw()
+    ev_buf.free_raw()
+    v1_null_cvoid()
+}
+
+pub record V1Poller {
+    pub state V1Addr
+}
+
+@target(os = "macos")
+impl V1Poller {
+    @mem.no_heap
+    pub fn start(initial_cap int, max_samples int, wake_cb Ptr[CVoid]) V1Poller {
+        let st = v1_alloc_zeroed(PollerOff.TotalBytes.off())
+        if st.is_null() { return V1Poller { state = V1_NULL } }
+        let kq = unsafe { kqueue() }
+        let pfds = v1_alloc_zeroed(8)
+        let prc = unsafe { pipe(pfds.raw().as(MutPtr[i32])) }
+        let wr = pfds.read_i32()
+        let ww = pfds.add_off(4).read_i32()
+        pfds.free_raw()
+        if kq < 0i32 || prc != 0i32 {
+            st.free_raw()
+            return V1Poller { state = V1_NULL }
+        }
+        // Register wake pipe permanently with EV_ADD|EV_ENABLE|EV_CLEAR (no EV_ONESHOT)
+        let wev = v1_alloc_zeroed(32)
+        wev.write_i64(wr.as(int))
+        wev.add_off(8).write_i16(-1i16)
+        wev.add_off(10).write_u16(37u16)
+        unsafe { discard kevent(kq, wev.raw().as(Ptr[CVoid]), 1i32, v1_null_cvoid(), 0i32, v1_null_const_cvoid()) }
+        wev.free_raw()
+
+        let tbl = V1WaitTable.new(initial_cap, V1_WT_DEFAULT_MAX)
+        let mu = v1_mu_new()
+        let lbuf = if max_samples > 0 { v1_alloc_zeroed(max_samples * 8) } else { V1_NULL }
+        let wbuf = if max_samples > 0 { v1_alloc_zeroed(max_samples * 8) } else { V1_NULL }
+        st.add_off(PollerOff.Kq.off()).write_i32(kq.wrapping_as(i32))
+        st.add_off(PollerOff.WakeR.off()).write_i32(wr.wrapping_as(i32))
+        st.add_off(PollerOff.WakeW.off()).write_i32(ww.wrapping_as(i32))
+        st.add_off(PollerOff.Mu.off()).write_i64(mu.raw().wrapping_as(int))
+        st.add_off(PollerOff.Slots.off()).write_i64(tbl.slots.raw().wrapping_as(int))
+        st.add_off(PollerOff.Cap.off()).write_i64(tbl.cap)
+        st.add_off(PollerOff.Count.off()).write_i64(0)
+        st.add_off(PollerOff.NextTok.off()).write_i64(tbl.next_tok.raw().wrapping_as(int))
+        st.add_off(PollerOff.MaxTok.off()).write_i64(tbl.max_tok)
+        st.add_off(PollerOff.LockBuf.off()).write_i64(lbuf.raw().wrapping_as(int))
+        st.add_off(PollerOff.LockCap.off()).write_i64(max_samples)
+        st.add_off(PollerOff.WakeLatBuf.off()).write_i64(wbuf.raw().wrapping_as(int))
+        st.add_off(PollerOff.WakeLatCap.off()).write_i64(max_samples)
+        st.add_off(PollerOff.WakeCb.off()).write_i64(wake_cb.as(usize).wrapping_as(int))
+
+        var tid u64 = 0u64
+        let entry = unsafe { c_fn_ptr(v1_poller_thread_main) }
+        unsafe { discard pthread_create(MutPtr.of(tid), v1_null_const_cvoid(), entry, st.as_mut_cvoid()) }
+        st.add_off(PollerOff.ThreadId.off()).write_u64(tid)
+        V1Poller { state = st }
+    }
+
+    pub fn register_fd_wait(self, task V1Addr, fd CInt, is_write int, timeout_ms int, reg_ts_ns int) int {
+        let st = self.state
+        if st.is_null() { return 0 }
+        let mu = V1Addr.from(st.add_off(PollerOff.Mu.off()).read_i64().wrapping_as(usize))
+        let kq = st.add_off(PollerOff.Kq.off()).read_i32()
+        let tbl_ro = v1_poller_table_from_state(st)
+        let tok = tbl_ro.alloc_token()
+        if tok <= 0 { return 0 }
+        let pre_cap = tbl_ro.cap * 2
+        let pre_buf = V1WaitTable.maybe_prealloc(tbl_ro.cap, tbl_ro.count)
+
+        let dl = if timeout_ms > 0 { v1_now_ms() + timeout_ms } else { 0 }
+        let t0 = v1_now_ns()
+        mu.mu_lock()
+        var tbl = v1_poller_table_from_state(st)
+        let obsolete = if !pre_buf.is_null() { tbl.install_backing_locked(pre_buf, pre_cap) } else { V1_NULL }
+        let ok = tbl.insert_locked(tok, task, dl, fd.as(int), is_write, reg_ts_ns)
+        let added = if ok {
+            v1_kevent_add_dir_locked(kq, st.add_off(PollerOff.KevScratch.off()), fd, is_write, tok)
+        } else {
+            false
+        }
+        if !added && ok {
+            discard tbl.claim_locked(tok)
+        }
+        v1_poller_table_sync_to_state(st, tbl)
+        mu.mu_unlock()
+        v1_poller_record_sample(
+            V1Addr.from(st.add_off(PollerOff.LockBuf.off()).read_i64().wrapping_as(usize)),
+            st.add_off(PollerOff.LockCap.off()).read_i64(),
+            st.add_off(PollerOff.LockCount.off()).as_mut_i64(),
+            v1_now_ns() - t0,
+        )
+        obsolete.free_raw()
+        if added { tok } else { 0 }
+    }
+
+    pub fn cancel_wait(self, tok int) bool {
+        let st = self.state
+        if st.is_null() || tok <= 0 { return false }
+        let mu = V1Addr.from(st.add_off(PollerOff.Mu.off()).read_i64().wrapping_as(usize))
+        let kq = st.add_off(PollerOff.Kq.off()).read_i32()
+        let t0 = v1_now_ns()
+        mu.mu_lock()
+        var tbl = v1_poller_table_from_state(st)
+        let cl = tbl.claim_locked(tok)
+        if cl.found && cl.fd >= 0 {
+            v1_kevent_del_dir_locked(kq, st.add_off(PollerOff.KevScratch.off()), cl.fd.wrapping_as(CInt), cl.is_write)
+        }
+        v1_poller_table_sync_to_state(st, tbl)
+        mu.mu_unlock()
+        v1_poller_record_sample(
+            V1Addr.from(st.add_off(PollerOff.LockBuf.off()).read_i64().wrapping_as(usize)),
+            st.add_off(PollerOff.LockCap.off()).read_i64(),
+            st.add_off(PollerOff.LockCount.off()).as_mut_i64(),
+            v1_now_ns() - t0,
+        )
+        if !cl.found { return false }
+        unsafe { discard atomic_fetch_add_raw(st.add_off(PollerOff.CancelWakes.off()).as_mut_i64(), 1, 0) }
+        let cb = st.add_off(PollerOff.WakeCb.off()).read_i64().wrapping_as(usize).as(Ptr[CVoid])
+        if cb.as(usize) != 0usize {
+            discard unsafe { c_call_ptr(cb, cl.task.raw().wrapping_as(int), 3) }
+        }
+        true
+    }
+
+    /// Injects a stale/expired token directly through the poller's lock-guarded claim path.
+    @mem.no_heap
+    pub fn inject_stale_token(self, stale_tok int) bool {
+        let st = self.state
+        if st.is_null() { return false }
+        let mu = V1Addr.from(st.add_off(PollerOff.Mu.off()).read_i64().wrapping_as(usize))
+        mu.mu_lock()
+        var tbl = v1_poller_table_from_state(st)
+        let cl = tbl.claim_locked(stale_tok)
+        v1_poller_table_sync_to_state(st, tbl)
+        mu.mu_unlock()
+        if !cl.found {
+            unsafe { discard atomic_fetch_add_raw(st.add_off(PollerOff.StaleIgnored.off()).as_mut_i64(), 1, 0) }
+            return false
+        }
+        true
+    }
+
+    @mem.no_heap
+    pub fn stop_and_destroy(self) {
+        let st = self.state
+        if st.is_null() { return }
+        unsafe { discard atomic_store_raw(st.add_off(PollerOff.Stop.off()).as_mut_i64(), 1, 2) }
+        let ww = st.add_off(PollerOff.WakeW.off()).read_i32()
+        var b u8 = 1u8
+        unsafe { discard write(ww, MutPtr.of(b).as(Ptr[CVoid]), 1usize) }
+        let tid = st.add_off(PollerOff.ThreadId.off()).read_u64()
+        var ret = v1_null_cvoid()
+        unsafe { discard pthread_join(tid, MutPtr.of(ret)) }
+        let kq = st.add_off(PollerOff.Kq.off()).read_i32()
+        let wr = st.add_off(PollerOff.WakeR.off()).read_i32()
+        unsafe {
+            discard close(kq)
+            discard close(wr)
+            discard close(ww)
+        }
+        var tbl = v1_poller_table_from_state(st)
+        tbl.destroy()
+        V1Addr.from(st.add_off(PollerOff.Mu.off()).read_i64().wrapping_as(usize)).mu_free()
+        V1Addr.from(st.add_off(PollerOff.LockBuf.off()).read_i64().wrapping_as(usize)).free_raw()
+        V1Addr.from(st.add_off(PollerOff.WakeLatBuf.off()).read_i64().wrapping_as(usize)).free_raw()
+        st.free_raw()
+    }
+}
+
+// =========================================================================
+// 3. Portable Windows `WSAPoll` Snapshot & Linux `epoll` R/W Coexistence Models
+// =========================================================================
+
+pub record V1WinSnapReactor {
+    pub fds        V1Addr
+    pub evs        V1Addr
+    pub toks       V1Addr
+    pub snap_fds   V1Addr
+    pub snap_evs   V1Addr
+    pub snap_toks  V1Addr
+    pub count      int
+    pub cap        int
+}
+
+impl V1WinSnapReactor {
+    @mem.no_heap
+    pub fn new(cap int) V1WinSnapReactor {
+        V1WinSnapReactor {
+            fds = v1_alloc_zeroed(cap * 8),
+            evs = v1_alloc_zeroed(cap * 8),
+            toks = v1_alloc_zeroed(cap * 8),
+            snap_fds = v1_alloc_zeroed(cap * 8),
+            snap_evs = v1_alloc_zeroed(cap * 8),
+            snap_toks = v1_alloc_zeroed(cap * 8),
+            count = 0,
+            cap = cap,
+        }
+    }
+
+    @mem.no_heap
+    pub fn destroy(self) {
+        self.fds.free_raw()
+        self.evs.free_raw()
+        self.toks.free_raw()
+        self.snap_fds.free_raw()
+        self.snap_evs.free_raw()
+        self.snap_toks.free_raw()
+    }
+
+    @mem.no_heap
+    pub fn add_dir(inout self, fd int, ev int, tok int) bool {
+        for i in 0..self.count {
+            if self.fds.add_off(i * 8).read_i64() == fd && self.evs.add_off(i * 8).read_i64() == ev {
+                self.toks.add_off(i * 8).write_i64(tok)
+                return true
+            }
+        }
+        if self.count >= self.cap { return false }
+        let idx = self.count
+        self.fds.add_off(idx * 8).write_i64(fd)
+        self.evs.add_off(idx * 8).write_i64(ev)
+        self.toks.add_off(idx * 8).write_i64(tok)
+        self.count += 1
+        true
+    }
+
+    @mem.no_heap
+    pub fn del_dir(inout self, fd int, ev int, expected_tok int) bool {
+        for i in 0..self.count {
+            if self.fds.add_off(i * 8).read_i64() == fd && self.evs.add_off(i * 8).read_i64() == ev {
+                let cur_tok = self.toks.add_off(i * 8).read_i64()
+                if expected_tok != 0 && cur_tok != expected_tok { return false }
+                let last = self.count - 1
+                self.fds.add_off(i * 8).write_i64(self.fds.add_off(last * 8).read_i64())
+                self.evs.add_off(i * 8).write_i64(self.evs.add_off(last * 8).read_i64())
+                self.toks.add_off(i * 8).write_i64(self.toks.add_off(last * 8).read_i64())
+                self.count = last
+                return true
+            }
+        }
+        false
+    }
+
+    /// Snapshots stable `(fd, ev, tok)` tuples under lock so concurrent swap-remove during
+    /// out-of-lock `WSAPoll` NEVER corrupts the delivered `wait_token`!
+    @mem.no_heap
+    pub fn take_snapshot(self) int {
+        for i in 0..self.count {
+            self.snap_fds.add_off(i * 8).write_i64(self.fds.add_off(i * 8).read_i64())
+            self.snap_evs.add_off(i * 8).write_i64(self.evs.add_off(i * 8).read_i64())
+            self.snap_toks.add_off(i * 8).write_i64(self.toks.add_off(i * 8).read_i64())
+        }
+        self.count
+    }
+}
+
+pub record V1EpollOp {
+    pub op   int // 0=NOOP, 1=ADD, 2=MOD, 3=DEL
+    pub mask int // bit0=READ, bit1=WRITE
+}
+
+pub record V1LinuxEpollMap {
+    pub entries V1Addr // 32B per slot: +0 active(1), +8 fd, +16 r_tok, +24 w_tok
+    pub cap     int
+}
+
+impl V1LinuxEpollMap {
+    @mem.no_heap
+    pub fn new(cap int) V1LinuxEpollMap {
+        V1LinuxEpollMap { entries = v1_alloc_zeroed(cap * 32), cap = cap }
+    }
+
+    @mem.no_heap
+    pub fn destroy(self) {
+        self.entries.free_raw()
+    }
+
+    @mem.no_heap
+    pub fn add_dir(self, fd int, is_write int, tok int) V1EpollOp {
+        var free_i = -1
+        for i in 0..self.cap {
+            let p = self.entries.add_off(i * 32)
+            if p.read_i64() != 0 {
+                if p.add_off(8).read_i64() == fd {
+                    if is_write != 0 { p.add_off(24).write_i64(tok) } else { p.add_off(16).write_i64(tok) }
+                    let rb = if p.add_off(16).read_i64() != 0 { 1 } else { 0 }
+                    let wb = if p.add_off(24).read_i64() != 0 { 2 } else { 0 }
+                    let m = rb | wb
+                    return V1EpollOp { op = 2, mask = m } // EPOLL_CTL_MOD
+                }
+            } else if free_i < 0 {
+                free_i = i
+            }
+        }
+        if free_i < 0 { return V1EpollOp { op = 0, mask = 0 } }
+        let p = self.entries.add_off(free_i * 32)
+        p.write_i64(1)
+        p.add_off(8).write_i64(fd)
+        p.add_off(16).write_i64(if is_write == 0 { tok } else { 0 })
+        p.add_off(24).write_i64(if is_write != 0 { tok } else { 0 })
+        V1EpollOp { op = 1, mask = if is_write != 0 { 2 } else { 1 } } // EPOLL_CTL_ADD
+    }
+
+    @mem.no_heap
+    pub fn del_dir(self, fd int, is_write int, expected_tok int) V1EpollOp {
+        for i in 0..self.cap {
+            let p = self.entries.add_off(i * 32)
+            if p.read_i64() != 0 && p.add_off(8).read_i64() == fd {
+                let off = if is_write != 0 { 24 } else { 16 }
+                let cur = p.add_off(off).read_i64()
+                if expected_tok != 0 && cur != expected_tok {
+                    return V1EpollOp { op = 0, mask = 0 }
+                }
+                p.add_off(off).write_i64(0)
+                let rem_r = p.add_off(16).read_i64()
+                let rem_w = p.add_off(24).read_i64()
+                let rb = if rem_r != 0 { 1 } else { 0 }
+                let wb = if rem_w != 0 { 2 } else { 0 }
+                let m = rb | wb
+                if m == 0 {
+                    p.write_i64(0)
+                    return V1EpollOp { op = 3, mask = 0 } // EPOLL_CTL_DEL only when both cleared!
+                }
+                return V1EpollOp { op = 2, mask = m } // EPOLL_CTL_MOD keeping peer direction!
+            }
+        }
+        V1EpollOp { op = 0, mask = 0 }
+    }
+}
+
+// =========================================================================
+// 4. 64-Byte `V1Task` Head & 4-Step `AcqRel xchg(Done)` Terminal Protocol
+// =========================================================================
+
+@ffi.repr(u8)
+pub enum V1TaskState {
+    Free = 0
+    Running = 1
+    Parked = 2
+    Done = 3
+    Detached = 4
+}
+
+impl V1TaskState {
+    @inline
+    @mem.no_heap
+    pub pure fn code(self) int { self.tag().as(int) }
+}
+
+@ffi.repr(i32)
+pub enum V1TaskOff {
+    Closure = 0
+    Result = 8
+    State = 16
+    ResultDtor = 24
+    LargeFrame = 32
+    FrameDtor = 40
+    WaitToken = 48
+    JoinShard = 56
+    TaskBytes = 64
+}
+
+impl V1TaskOff {
+    @inline
+    @mem.no_heap
+    pub pure fn off(self) int { self.tag().as(int) }
+}
+
+pub record V1JoinShard {
+    pub mu       V1Addr
+    pub cv       V1Addr
+    pub wake_cnt V1Addr
+}
+
+impl V1JoinShard {
+    @mem.no_heap
+    pub fn new() V1JoinShard {
+        V1JoinShard { mu = v1_mu_new(), cv = v1_cv_new(), wake_cnt = v1_alloc_zeroed(8) }
+    }
+
+    @mem.no_heap
+    pub fn destroy(self) {
+        self.cv.cv_free()
+        self.mu.mu_free()
+        self.wake_cnt.free_raw()
+    }
+
+    @mem.no_heap
+    pub fn wake(self) {
+        self.mu.mu_lock()
+        unsafe { discard atomic_fetch_add_raw(self.wake_cnt.as_mut_i64(), 1, 3) }
+        self.cv.cv_broadcast()
+        self.mu.mu_unlock()
+    }
+
+    @mem.no_heap
+    pub fn park_until_done(self, task V1Addr) {
+        let st_p = task.add_off(V1TaskOff.State.off()).as_mut_i64()
+        self.mu.mu_lock()
+        let prev = unsafe { atomic_cas_val_raw(st_p, V1TaskState.Running.code(), V1TaskState.Parked.code(), 3, 1) }
+        if prev == V1TaskState.Running.code() || prev == V1TaskState.Parked.code() {
+            while unsafe { atomic_load_raw(st_p, 1) } == V1TaskState.Parked.code() {
+                self.cv.cv_wait(self.mu)
+            }
+        }
+        self.mu.mu_unlock()
+    }
+}
+
+pub record V1TaskProto {}
+
+impl V1TaskProto {
+    @mem.no_heap
+    pub fn alloc_task(large_frame V1Addr, frame_dtor Ptr[CVoid], res_dtor Ptr[CVoid], shard V1Addr) V1Addr {
+        let t = v1_alloc_zeroed(V1TaskOff.TaskBytes.off())
+        if t.is_null() { return V1_NULL }
+        t.add_off(V1TaskOff.State.off()).write_i64(V1TaskState.Running.code())
+        t.add_off(V1TaskOff.LargeFrame.off()).write_i64(large_frame.raw().wrapping_as(int))
+        t.add_off(V1TaskOff.FrameDtor.off()).write_i64(frame_dtor.as(usize).wrapping_as(int))
+        t.add_off(V1TaskOff.ResultDtor.off()).write_i64(res_dtor.as(usize).wrapping_as(int))
+        t.add_off(V1TaskOff.JoinShard.off()).write_i64(shard.raw().wrapping_as(int))
+        t
+    }
+
+    /// Exact 4-step `task_terminal_and_frame.taut` completion protocol:
+    ///   1. Move owned `res` into `task.result`.
+    ///   2. Eagerly free large coroutine frame BEFORE `xchg(Done)` (zero `LargeFrame`).
+    ///   3. Pre-save `join_shard` locally BEFORE `xchg(Done)` (ZERO post-`Done` reads of `task`!).
+    ///   4. Atomic `AcqRel xchg(State, Done)`:
+    ///      - `Parked` -> wake saved `join_shard`;
+    ///      - `Detached` -> exclusive owner cleanup (`result_dtor(res)` + free 64B head!).
+    pub fn complete(task V1Addr, res int) int {
+        task.add_off(V1TaskOff.Result.off()).write_i64(res)
+        let frame = V1Addr.from(task.add_off(V1TaskOff.LargeFrame.off()).read_i64().wrapping_as(usize))
+        let fdtor = task.add_off(V1TaskOff.FrameDtor.off()).read_i64().wrapping_as(usize).as(Ptr[CVoid])
+        task.add_off(V1TaskOff.LargeFrame.off()).write_i64(0)
+        if !frame.is_null() {
+            if fdtor.as(usize) != 0usize {
+                discard unsafe { c_call_ptr(fdtor, frame.raw().wrapping_as(int)) }
+            } else {
+                frame.free_raw()
+            }
+        }
+        let saved_shard_box = V1Addr.from(task.add_off(V1TaskOff.JoinShard.off()).read_i64().wrapping_as(usize))
+        let prev = unsafe {
+            atomic_xchg_raw(task.add_off(V1TaskOff.State.off()).as_mut_i64(), V1TaskState.Done.code(), 3)
+        }
+        if prev == V1TaskState.Parked.code() {
+            if !saved_shard_box.is_null() {
+                let sh = V1JoinShard {
+                    mu = V1Addr.from(saved_shard_box.read_i64().wrapping_as(usize)),
+                    cv = V1Addr.from(saved_shard_box.add_off(8).read_i64().wrapping_as(usize)),
+                    wake_cnt = V1Addr.from(saved_shard_box.add_off(16).read_i64().wrapping_as(usize)),
+                }
+                sh.wake()
+            }
+        } else if prev == V1TaskState.Detached.code() {
+            let rdtor = task.add_off(V1TaskOff.ResultDtor.off()).read_i64().wrapping_as(usize).as(Ptr[CVoid])
+            task.add_off(V1TaskOff.ResultDtor.off()).write_i64(0)
+            task.free_raw()
+            if rdtor.as(usize) != 0usize {
+                discard unsafe { c_call_ptr(rdtor, res) }
+            }
+        }
+        prev
+    }
+
+    pub fn detach(task V1Addr) int {
+        let st_p = task.add_off(V1TaskOff.State.off()).as_mut_i64()
+        var st = unsafe { atomic_load_raw(st_p, 1) }
+        while true {
+            if st == V1TaskState.Done.code() {
+                let rdtor = task.add_off(V1TaskOff.ResultDtor.off()).read_i64().wrapping_as(usize).as(Ptr[CVoid])
+                let res = task.add_off(V1TaskOff.Result.off()).read_i64()
+                task.add_off(V1TaskOff.ResultDtor.off()).write_i64(0)
+                task.free_raw()
+                if rdtor.as(usize) != 0usize {
+                    discard unsafe { c_call_ptr(rdtor, res) }
+                }
+                return 1
+            }
+            if st == V1TaskState.Free.code() || st == V1TaskState.Detached.code() {
+                return 0
+            }
+            let prev = unsafe { atomic_cas_val_raw(st_p, st, V1TaskState.Detached.code(), 3, 1) }
+            if prev == st { return 2 }
+            st = prev
+        }
+        0
+    }
+
+    pub fn join_after_done(task V1Addr) int {
+        let res = task.add_off(V1TaskOff.Result.off()).read_i64()
+        task.free_raw()
+        res
+    }
+
+    /// Executes a callback across ANY dispatch boundary (`worker`, `inline_join`, `work_help`,
+    /// `yield`, `ffi_reentry`) while enforcing `M.active_region` save-null-restore!
+    pub fn run_guarded_boundary(m V1Addr, fn_ptr Ptr[CVoid], arg int) int {
+        let saved = V1RegionGuard.enter(m)
+        let r = if fn_ptr.as(usize) != 0usize {
+            unsafe { c_call_ptr(fn_ptr, arg) }
+        } else {
+            0
+        }
+        V1RegionGuard.exit(m, saved)
+        r
+    }
+}

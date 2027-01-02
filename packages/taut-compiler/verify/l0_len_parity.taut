@@ -21,11 +21,12 @@ pure fn is_builtin_len_container_name(tn Text) bool {
 }
 
 /// Returns `true` iff `owner_tn` is a user-defined non-container type that defines a custom
-/// `len(self)` method (e.g. `record BadLen { ... } impl BadLen { pub pure fn len(self) Int { -1 } }`).
+/// `len(self)` or `is_empty(self)` method (fail-closed guard against custom overrides).
 pure fn type_has_custom_len(owner_tn Text, types TypeTable) bool {
     !owner_tn.is_empty()
         && !is_builtin_len_container_name(owner_tn)
-        && types.find_method(owner_tn, "len").is_some()
+        && (types.find_method(owner_tn, "len").is_some()
+            || types.find_method(owner_tn, "is_empty").is_some())
 }
 
 /// Sound guard: returns `true` ONLY when `recv.len()` refers to a builtin container length
@@ -75,6 +76,76 @@ pure fn env_allows_builtin_len_d(arena syntax.AstArena, recv syntax.ExprId, env 
         }
     }
     true
+}
+
+/// Checks if an AST expression references an identifier `target`.
+pure fn expr_mentions_ident(arena syntax.AstArena, eid syntax.ExprId, target Text, depth int) bool {
+    if depth > VERIFY_MAX_DEPTH {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return false }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == target {
+        return true
+    }
+    if en.lhs.is_some() && expr_mentions_ident(arena, en.lhs, target, v_inc(depth)) {
+        return true
+    }
+    if en.rhs.is_some() && expr_mentions_ident(arena, en.rhs, target, v_inc(depth)) {
+        return true
+    }
+    if en.cond.is_some() && expr_mentions_ident(arena, en.cond, target, v_inc(depth)) {
+        return true
+    }
+    var i = 0
+    while i < en.args.len() {
+        if expr_mentions_ident(arena, en.args[i], target, v_inc(depth)) {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Refines container length interval in `env` from builtin `<recv>.is_empty()` (`true => len()==0`,
+/// `false => len()>=1`), respecting `env_allows_builtin_len` (fail-closed for custom `is_empty()`).
+pure fn refine_env_from_is_empty_cond(
+    arena syntax.AstArena,
+    cn syntax.ExprNode,
+    polarity bool,
+    eff_snames List[Text],
+    eff_sexprs List[syntax.ExprId],
+    inout env L0Env
+) {
+    if cn.kind.tag() != syntax.ExprKind.ExMethodCall.tag()
+        || cn.text != "is_empty" || cn.args.len() != 0 {
+        return
+    }
+    let recv_id = resolve_subst_expr(arena, cn.lhs, eff_snames, eff_sexprs)
+    if !env_allows_builtin_len(arena, recv_id, env) {
+        return
+    }
+    match expr_arr_key_in_env(arena, recv_id, env) {
+        Some(aname) => {
+            if !env.has_binding(aname ++ ".len") {
+                let cur = env.get_len(aname)
+                if polarity {
+                    env.set_len(aname, cur.intersect(Interval.point(0)))
+                    propagate_len_const_to_eq_vars(aname, syntax.BinOpKind.BinEq.tag(), 0, env)
+                } else {
+                    env.set_len(aname, cur.refine_ge(1))
+                    propagate_len_const_to_eq_vars(aname, syntax.BinOpKind.BinGe.tag(), 1, env)
+                    env.add_ne_const("#len:" ++ aname, 0)
+                }
+                if env.get_len(aname).empty {
+                    env.unreachable = true
+                }
+            }
+        }
+        None => {}
+    }
 }
 
 /// Env-aware canonical container-length target extractor (`len(arr)` AND builtin `arr.len()`).

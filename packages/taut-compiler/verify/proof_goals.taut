@@ -390,6 +390,16 @@ impl CursorProofGoals {
 pub record VerifierGoalEngine {}
 
 impl VerifierGoalEngine {
+    /// Complete exposed user-facing tactic catalog surfaced in `CursorProofGoals.exposed_tactics`.
+    pub pure fn exposed_goal_tactics() List[Text]
+        ensures result.len() >= 15
+    {
+        [
+            "rfl", "refl", "rw", "rewrite", "rw_rev", "rewrite_back", "omega", "bv",
+            "norm_num", "linarith", "ring", "congr", "unfold", "use", "specialize",
+        ]
+    }
+
     pure fn decl_clause_status(rep VerifyReport, fn_name Text) (bool, bool, bool) {
         var any_proved = false
         var any_refuted = false
@@ -477,7 +487,7 @@ impl VerifierGoalEngine {
                 step_goal_after = ""
                 step_history = []
                 calc_edges = []
-                exposed_tactics = CheckedTacticKind.exposed_tactic_names()
+                exposed_tactics = VerifierGoalEngine.exposed_goal_tactics()
                 cursor_line = ctx0.cursor_line
                 cursor_col = ctx0.cursor_col
             }
@@ -507,7 +517,7 @@ impl VerifierGoalEngine {
                 step_goal_after = ""
                 step_history = []
                 calc_edges = []
-                exposed_tactics = CheckedTacticKind.exposed_tactic_names()
+                exposed_tactics = VerifierGoalEngine.exposed_goal_tactics()
                 cursor_line = ctx.cursor_line
                 cursor_col = ctx.cursor_col
             }
@@ -797,7 +807,7 @@ impl VerifierGoalEngine {
             step_goal_after = step_after
             step_history = step_hist
             calc_edges = calc_edg
-            exposed_tactics = CheckedTacticKind.exposed_tactic_names()
+            exposed_tactics = VerifierGoalEngine.exposed_goal_tactics()
             cursor_line = ctx.cursor_line
             cursor_col = ctx.cursor_col
         }
@@ -817,60 +827,12 @@ impl VerifierGoalEngine {
         VerifierGoalEngine.query_at_offset(parsed, src, rep, off)
     }
 
-    /// Suggests canonical `D-85` call-syntax tactics (`refl()`, `omega()`, `induction(n)`, ...) for `goal_target`.
+    /// Suggests canonical `D-85` call-syntax tactics (`rfl()`, `norm_num()`, `linarith()`, `ring()`,
+    /// `congr()`, `induction(x)`, `omega()`, `use(w)`, `specialize(h, x)`, ...) for `goal_target`.
     pub pure fn suggest_canonical_tactics(goal_target Text, hyps List[syntax.CursorHyp]) List[Text]
         ensures goal_target.len() == 0 => result.len() == 0
     {
-        var out List[Text] = []
-        if goal_target.len() > 0 {
-            let t = syntax.d85_strip_parens(goal_target)
-            if t == "true" {
-                out.push("trivial()")
-            } else if !t.is_empty() {
-                if syntax.d85_split_generic2(t, "And").is_some() || syntax.d85_split_binop(t, "&&", false).is_some() {
-                    out.push("split()")
-                }
-                if syntax.d85_split_generic2(t, "Or").is_some() || syntax.d85_split_binop(t, "||", false).is_some() {
-                    out.push("left()")
-                    out.push("right()")
-                }
-                if syntax.d85_split_imp(t).is_some() { out.push("intro(h)") }
-                if syntax.d85_split_binop(t, "==", false).is_some() {
-                    out.push("refl()")
-                    out.push("omega()")
-                    out.push("sym()")
-                    if t.contains("+") || t.contains("*") {
-                        out.push("induction(n)")
-                        out.push("rewrite(ih)")
-                    }
-                } else if syntax.d85_split_binop(t, "<=", false).is_some()
-                    || syntax.d85_split_binop(t, "<", false).is_some()
-                    || syntax.d85_split_binop(t, ">=", false).is_some()
-                    || syntax.d85_split_binop(t, ">", false).is_some() {
-                    out.push("omega()")
-                }
-                var hi = 0
-                while hi < hyps.len() {
-                    let h = hyps[hi]
-                    if !h.name.is_empty() {
-                        if syntax.d85_strip_parens(h.prop) == t { out.push("exact(" ++ h.name ++ ")") }
-                        else if syntax.d85_split_generic2(h.prop, "And").is_some()
-                            || syntax.d85_split_generic2(h.prop, "Or").is_some() {
-                            out.push("cases(" ++ h.name ++ ")")
-                        }
-                        else if syntax.d85_split_binop(h.prop, "==", false).is_some() {
-                            out.push("rewrite(" ++ h.name ++ ")")
-                        }
-                    }
-                    hi = v_inc(hi)
-                }
-                if out.len() == 0 {
-                    out.push("assumption()")
-                    out.push("omega()")
-                }
-            }
-        }
-        out
+        if goal_target.len() == 0 { [] } else { ProofTacticsExt.suggest_tactics(goal_target, hyps) }
     }
 }
 
@@ -968,13 +930,7 @@ impl D85ProofScriptEngine {
                 }
                 Ok([cur_g])
             }
-            D85TacticOp.D85Induction => {
-                if d85_find_hyp(g.hyps, a0).is_none() {
-                    return Err("`induction(" ++ a0 ++ ")`: variable `" ++ a0 ++ "` is not introduced in scope")
-                }
-                let sh = d85_push_hyp(g.hyps, D85Hyp { name = "ih", prop = g.target, kind = "ih" })
-                Ok([g.with_target(syntax.d85_subst_ident(g.target, a0, "0")), g.with_hyps(sh).with_target(syntax.d85_subst_ident(g.target, a0, "succ(" ++ a0 ++ ")"))])
-            }
+            D85TacticOp.D85Induction => ProofTacticsExt.step_induction(arena, prog, g, a0)
             D85TacticOp.D85Cases => {
                 let h = match d85_find_hyp(g.hyps, a0) { Some(v) => v, None => { return Err("`cases(" ++ a0 ++ ")`: unknown hypothesis `" ++ a0 ++ "`") } }
                 match syntax.d85_split_generic2(h.prop, "And") {
@@ -1017,8 +973,8 @@ impl D85ProofScriptEngine {
                 let src_p = if is_rev { pat_r } else { pat_l }
                 let dst_p = if is_rev { pat_l } else { pat_r }
                 let (gl, gr) = match syntax.d85_split_binop(g.target, "==", false) { Some(p) => p, None => { return Err("`" ++ st.canonical_call_text() ++ "` requires an equality goal") } }
-                match ptac_rewrite_term(gl, src_p, dst_p, lparams, 0) { Some(nl) => { return Ok([g.with_target(nl ++ " == " ++ ptac_peano_norm(gr, 0))]) }, None => {} }
-                match ptac_rewrite_term(gr, src_p, dst_p, lparams, 0) {
+                match ProofTacticsExt.rewrite_general_term(gl, src_p, dst_p, lparams, 0) { Some(nl) => { return Ok([g.with_target(nl ++ " == " ++ ptac_peano_norm(gr, 0))]) }, None => {} }
+                match ProofTacticsExt.rewrite_general_term(gr, src_p, dst_p, lparams, 0) {
                     Some(nr) => Ok([g.with_target(ptac_peano_norm(gl, 0) ++ " == " ++ nr)])
                     None => Err("`" ++ st.canonical_call_text() ++ "` did not match goal `" ++ g.target ++ "`")
                 }
@@ -1103,7 +1059,7 @@ impl D85ProofScriptEngine {
                 }
                 let hk = if syntax.d85_split_binop(hprop, "==", false).is_some() { "eq" } else { "prop" }
                 let cont_g = g.with_hyps(d85_push_hyp(g.hyps, D85Hyp { name = a0, prop = hprop, kind = hk }))
-                if proved_h { Ok([cont_g]) } else { Ok([D85Subgoal { hyps = g.hyps, target = hprop, forall_vars = [], pending_hyps = g.pending_hyps, revealed_fns = g.revealed_fns }, cont_g]) }
+                if proved_h { Ok([cont_g]) } else { Ok([D85Subgoal { hyps = g.hyps, target = hprop, forall_vars = [], forall_var_types = [], pending_hyps = g.pending_hyps, revealed_fns = g.revealed_fns }, cont_g]) }
             }
             D85TacticOp.D85Calc => {
                 let eff = g.effective_hyps()
@@ -1131,8 +1087,15 @@ impl D85ProofScriptEngine {
             D85TacticOp.D85Reveal => {
                 var rev = g.revealed_fns
                 if !list_has_text(rev, a0) { rev.push(a0) }
-                Ok([D85Subgoal { hyps = g.hyps, target = g.target, forall_vars = g.forall_vars, pending_hyps = g.pending_hyps, revealed_fns = rev }])
+                Ok([D85Subgoal { hyps = g.hyps, target = g.target, forall_vars = g.forall_vars, forall_var_types = g.forall_var_types, pending_hyps = g.pending_hyps, revealed_fns = rev }])
             }
+            D85TacticOp.D85NormNum => ProofTacticsExt.step_norm_num(g)
+            D85TacticOp.D85Linarith => ProofTacticsExt.step_linarith(g)
+            D85TacticOp.D85Ring => ProofTacticsExt.step_ring(g)
+            D85TacticOp.D85Congr => ProofTacticsExt.step_congr(g)
+            D85TacticOp.D85Unfold => ProofTacticsExt.step_unfold(arena, prog, g, a0)
+            D85TacticOp.D85Use => ProofTacticsExt.step_use(g, a0)
+            D85TacticOp.D85Specialize => ProofTacticsExt.step_specialize(g, st.args)
             D85TacticOp.D85Sorry | D85TacticOp.D85Unknown => Err("unknown tactic `" ++ st.canonical_call_text() ++ "`")
         }
     }

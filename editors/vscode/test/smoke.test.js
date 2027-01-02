@@ -342,3 +342,245 @@ test('VS Code client helpers parse test outputs, quote shell args, and discover 
     ['inline_t', 'multi_t', 'kw_t']
   );
 });
+
+test('3-mode Proof Display (default / math / programming): formatProofText, decorations & infoview', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(EXT_DIR, 'package.json'), 'utf8'));
+  const styleProp = pkg.contributes.configuration.properties['taut.proofDisplay.style'];
+  assert.deepEqual(styleProp.enum, ['default', 'math', 'programming']);
+  assert.equal(styleProp.default, 'default');
+  assert.ok(
+    pkg.contributes.commands.some((c) => c.command === 'taut.switchProofDisplayStyle'),
+    'package.json must register taut.switchProofDisplayStyle command'
+  );
+  assert.ok(
+    pkg.contributes.keybindings.some(
+      (k) => k.command === 'taut.switchProofDisplayStyle' && k.mac === 'cmd+alt+m' && k.key === 'ctrl+alt+m'
+    ),
+    'package.json must bind cmd+alt+m / ctrl+alt+m to taut.switchProofDisplayStyle'
+  );
+
+  const {
+    normalizeProofDisplayStyle,
+    getProofDisplayStatusLabel,
+    formatProofText,
+    computeProofStyleDecorations,
+    renderProofGoalsHtml,
+  } = require('../client.js');
+
+  assert.equal(normalizeProofDisplayStyle('math'), 'math');
+  assert.equal(normalizeProofDisplayStyle('PROGRAMMING'), 'programming');
+  assert.equal(normalizeProofDisplayStyle('invalid'), 'default');
+  assert.equal(getProofDisplayStatusLabel('default'), '$(symbol-operator) Taut: Default');
+  assert.equal(getProofDisplayStatusLabel('math'), '$(symbol-operator) Taut: Math (∀⊢⇒)');
+  assert.equal(getProofDisplayStatusLabel('programming'), '$(symbol-operator) Taut: Code (forall/=>)');
+
+  // 1. `formatProofText` across all 3 modes
+  const tautContract = [
+    'proof fn trans(a Int, b Int, c Int)',
+    '    requires a <= b && b <= c && a != c',
+    '    ensures a <= c ==> !(a > c) || exists k Int { k >= 0 -> forall x Int { x == x } }',
+    '    invariant a <= c',
+    '    decreases c - a',
+  ].join('\n');
+
+  assert.equal(formatProofText(tautContract, 'default'), tautContract);
+
+  const mathOut = formatProofText(tautContract, 'math');
+  assert.ok(mathOut.includes('Theorem trans(a Int, b Int, c Int)'), `expected Theorem, got: ${mathOut}`);
+  assert.ok(mathOut.includes('⊩ a ≤ b ∧ b ≤ c ∧ a ≠ c'), `expected math requires line, got: ${mathOut}`);
+  assert.ok(
+    mathOut.includes('⊢ a ≤ c ⇒ ¬(a > c) ∨ ∃ k Int { k ≥ 0 → ∀ x Int { x = x } }'),
+    `expected math ensures line, got: ${mathOut}`
+  );
+  assert.ok(mathOut.includes('□ a ≤ c'), `expected math invariant, got: ${mathOut}`);
+  assert.ok(mathOut.includes('↓ c - a'), `expected math decreases, got: ${mathOut}`);
+
+  // Reverse math -> programming conversion
+  const progOut = formatProofText(mathOut, 'programming');
+  assert.ok(progOut.includes('proof fn trans(a Int, b Int, c Int)'), `expected proof fn, got: ${progOut}`);
+  assert.ok(progOut.includes('requires a <= b && b <= c && a != c'), `expected ASCII requires, got: ${progOut}`);
+  assert.ok(
+    progOut.includes('ensures a <= c => !(a > c) || exists k Int { k >= 0 -> forall x Int { x = x } }'),
+    `expected ASCII ensures, got: ${progOut}`
+  );
+  assert.ok(progOut.includes('invariant a <= c'), `expected ASCII invariant, got: ${progOut}`);
+  assert.ok(progOut.includes('decreases c - a'), `expected ASCII decreases, got: ${progOut}`);
+  assert.equal(formatProofText('⊢ₚ x ≤ y\n⊨ x ≠ z', 'programming'), 'requires x <= y\nensures x != z');
+
+  // Preservation of string literals, comments, and macro `!`
+  const withStrings = 'let s = "requires a <= b && !c" // ensures x == y\nassert !ok && double_it!(x) == 2';
+  const mathStr = formatProofText(withStrings, 'math');
+  assert.ok(mathStr.includes('"requires a <= b && !c"'), 'string literal must never be rewritten');
+  assert.ok(mathStr.includes('// ensures x == y'), 'line comment must never be rewritten');
+  assert.ok(mathStr.includes('¬ok ∧ double_it!(x) = 2'), `macro ! must stay intact, got: ${mathStr}`);
+
+  const progStr = formatProofText('let s = "∀ x, ⊢ x ≤ y" // ⊩ comment\n⊩ x ≤ y', 'programming');
+  assert.ok(progStr.includes('"∀ x, ⊢ x ≤ y"'), 'math inside string literal must stay intact');
+  assert.ok(progStr.includes('// ⊩ comment'), 'math inside comment must stay intact');
+  assert.ok(progStr.endsWith('requires x <= y'), `code outside string/comment must convert, got: ${progStr}`);
+
+  // 2. `computeProofStyleDecorations` across all 3 modes (scoping, strings/comments, cursor exclusion)
+  const sampleFile = [
+    'pub pure fn clamped(x int) int',
+    '    requires x >= 0 && x <= 100',
+    '    ensures result >= 0 => result <= 100',
+    '{',
+    '    var y = x + 1',
+    '    let msg = "requires x <= 0" // ensures y == 1',
+    '    assert y >= 1 by {',
+    '        linarith()',
+    '    }',
+    '    y',
+    '}',
+    '',
+    'pub proof fn thm(a Int, b Int)',
+    '    requires a <= b',
+    '    ensures a != b ==> a < b',
+    '{',
+    '    proof {',
+    '        linarith()',
+    '    }',
+    '}',
+  ].join('\n');
+
+  assert.deepEqual(computeProofStyleDecorations(sampleFile, 'default'), []);
+
+  const mathDecos = computeProofStyleDecorations(sampleFile, 'math');
+  // Line 1: requires, >=, &&, <=
+  const l1Glyphs = mathDecos.filter((d) => d.line === 1).map((d) => d.replacementGlyph);
+  assert.deepEqual(l1Glyphs, ['⊩', '≥', '∧', '≤']);
+  // Line 2: ensures, >=, =>, <=
+  const l2Glyphs = mathDecos.filter((d) => d.line === 2).map((d) => d.replacementGlyph);
+  assert.deepEqual(l2Glyphs, ['⊢', '≥', '⇒', '≤']);
+  // Line 4 (`var y = x + 1`): regular imperative assignment MUST have 0 decorations
+  assert.equal(mathDecos.filter((d) => d.line === 4).length, 0, 'imperative assignment must not be decorated');
+  // Line 5 (string + comment): 0 decorations
+  assert.equal(mathDecos.filter((d) => d.line === 5).length, 0, 'strings & comments must not be decorated');
+  // Line 6 (`assert y >= 1 by {`): `>=` decorated
+  assert.deepEqual(mathDecos.filter((d) => d.line === 6).map((d) => d.replacementGlyph), ['≥']);
+  // Line 12 (`pub proof fn thm`): `proof fn` -> `Theorem`
+  assert.deepEqual(mathDecos.filter((d) => d.line === 12).map((d) => d.replacementGlyph), ['Theorem']);
+  // Line 14 (`ensures a != b ==> a < b`): `⊢`, `≠`, `⇒`
+  assert.deepEqual(mathDecos.filter((d) => d.line === 14).map((d) => d.replacementGlyph), ['⊢', '≠', '⇒']);
+
+  // Cursor active-line exclusion reveals raw text automatically
+  const exclDecos = computeProofStyleDecorations(sampleFile, 'math', { excludeLine: 1 });
+  assert.equal(exclDecos.filter((d) => d.line === 1).length, 0, 'cursor active line must be excluded');
+  assert.ok(exclDecos.filter((d) => d.line === 2).length > 0, 'other contract lines remain decorated');
+
+  // Programming mode overlays Unicode math glyphs back to ASCII
+  const unicodeDoc = 'Theorem f(x Int)\n    ⊩ x ≤ 10 ∧ x ≠ 0\n    ⊢ ∀ y Int { y ≥ 0 ⇒ x ≤ y }\nlet s = "∀ ⊢"\n';
+  const progDecos = computeProofStyleDecorations(unicodeDoc, 'programming', { excludeLine: 0 });
+  assert.equal(progDecos.filter((d) => d.line === 0).length, 0, 'excluded line 0 must have 0 overlays');
+  assert.deepEqual(
+    progDecos.filter((d) => d.line === 1).map((d) => d.replacementGlyph),
+    ['requires', '<=', '&&', '!=']
+  );
+  assert.deepEqual(
+    progDecos.filter((d) => d.line === 2).map((d) => d.replacementGlyph),
+    ['ensures', 'forall', '>=', '=>', '<=']
+  );
+  assert.equal(progDecos.filter((d) => d.line === 3).length, 0, 'string literal math glyphs must not be decorated');
+
+  // 3. `renderProofGoalsHtml` across all 3 styles for BOTH `CursorProofGoals` JSON and legacy shape + HTML escaping
+  const cursorResp = {
+    inProof: true,
+    verifierBacked: true,
+    theorem: 'nat_add_zero',
+    declKind: 'proof_fn',
+    status: 'unfinished',
+    branch: 'Nat.Succ(k)',
+    branchAssumptions: ['n == Nat.Succ(k) && k >= 0'],
+    hypotheses: [{ name: 'ih', prop: 'nat_add(k, Nat.Zero) == k', kind: 'ih', line: 5 }],
+    goals: [
+      {
+        id: 0,
+        kind: 'ensures',
+        target: 'nat_add(n, Nat.Zero) == n',
+        specializedTarget: 'nat_add(Nat.Succ(k), Nat.Zero) == Nat.Succ(k)',
+        status: 'unfinished',
+        reason: 'outstanding <script>alert(1)</script>',
+      },
+    ],
+    outstandingGoals: [
+      {
+        id: 0,
+        kind: 'ensures',
+        target: 'nat_add(n, Nat.Zero) == n',
+        specializedTarget: 'nat_add(Nat.Succ(k), Nat.Zero) == Nat.Succ(k)',
+        status: 'unfinished',
+        reason: 'outstanding <script>alert(1)</script>',
+      },
+    ],
+    hasSorry: true,
+    transitivelyTainted: false,
+    depKernelReplayed: false,
+    stepHistory: [
+      {
+        stepIndex: 0,
+        line: 4,
+        tactic: 'induction(n)',
+        goalBefore: 'nat_add(n, Nat.Zero) == n',
+        goalAfter: 'nat_add(Nat.Succ(k), Nat.Zero) == Nat.Succ(k)',
+        status: 'applied',
+        kernelRule: 'EufUnsat',
+        detail: '',
+      },
+    ],
+    calcEdges: [
+      {
+        edgeIndex: 1,
+        line: 6,
+        col: 9,
+        op: '==',
+        lhs: 'a + b',
+        rhs: 'b + a',
+        justification: 'ring()',
+        status: 'proved',
+        kernelRule: 'EufUnsat',
+        reason: '',
+      },
+    ],
+    suggestedTactics: ['unfold(nat_add)', 'rewrite(ih)', 'rfl()'],
+  };
+
+  const htmlDef = renderProofGoalsHtml(cursorResp, 'default');
+  assert.ok(htmlDef.includes('data-proof-style="default"'), 'must render style toggle toolbar');
+  assert.ok(htmlDef.includes('⊢ nat_add(Nat.Succ(k), Nat.Zero) == Nat.Succ(k)'), 'default uses ⊢ and raw ==');
+  assert.ok(htmlDef.includes('sorry() Tainted'), 'must show sorry taint badge');
+  assert.ok(htmlDef.includes('unfold(nat_add)'), 'must render suggested tactics');
+  assert.ok(htmlDef.includes('induction(n)'), 'must render step history');
+  assert.ok(htmlDef.includes('ring()'), 'must render calc chain');
+  assert.ok(!htmlDef.includes('<script>alert(1)</script>'), 'HTML escaping must neutralize script injection');
+  assert.ok(htmlDef.includes('&lt;script&gt;alert(1)&lt;/script&gt;'), 'escaped text must appear safely');
+
+  const htmlMath = renderProofGoalsHtml(cursorResp, 'math');
+  assert.ok(htmlMath.includes('n = Nat.Succ(k) ∧ k ≥ 0'), 'math infoview must format branch assumptions');
+  assert.ok(htmlMath.includes('⊢ nat_add(Nat.Succ(k), Nat.Zero) = Nat.Succ(k)'), 'math infoview must format goals');
+
+  const htmlProg = renderProofGoalsHtml(
+    {
+      ...cursorResp,
+      branchAssumptions: ['n == Nat.Succ(k) ∧ k ≥ 0'],
+      outstandingGoals: [{ id: 0, kind: 'ensures', target: '∀ x Int { x ≥ 0 ⇒ x == x }', status: 'unfinished' }],
+    },
+    'programming'
+  );
+  assert.ok(htmlProg.includes('ensures: forall x Int { x &gt;= 0 =&gt; x == x }'), `programming mode must use ensures: and ASCII ops, got: ${htmlProg}`);
+  assert.ok(htmlProg.includes('n == Nat.Succ(k) &amp;&amp; k &gt;= 0'), 'programming mode must format math assumptions back to ASCII');
+
+  // Legacy schema compatibility
+  const legacyHtml = renderProofGoalsHtml(
+    {
+      inProof: true,
+      theorem: 'legacy_thm',
+      status: 'open',
+      stepIndex: 0,
+      goalType: 'forall n Int { n >= 0 => n == n }',
+      goals: [{ hyps: [{ name: 'h', ty: 'n >= 0' }], target: 'n == n' }],
+    },
+    'math'
+  );
+  assert.ok(legacyHtml.includes('legacy_thm') && legacyHtml.includes('∀ n Int { n ≥ 0 ⇒ n = n }'));
+  assert.ok(legacyHtml.includes('⊢ n = n'));
+});

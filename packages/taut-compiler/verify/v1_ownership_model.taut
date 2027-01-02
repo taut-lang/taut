@@ -1,0 +1,597 @@
+// packages/taut-compiler/verify/v1_ownership_model.taut
+// Taut 1.0 Unique Ownership, Exclusive `ref` Borrow & Scoped `region` Core Model:
+//   - Zero-cost nominal IDs (`RegionId`, `MarkId`, `EpochId`)
+//   - `@ffi.repr(u8)` closed enums (`V1DiagCode`, `OwnershipStateKind`, `ParamPassMode`,
+//     `DropKind`, `RegionBackingKind`, `OomPolicyKind`)
+//   - Formally verified pure decision kernels (path overlap, call aliasing matrix,
+//     region append/rewind/reset rules, cross-`.await` safety, `@mem.no_heap` policy)
+//   - Shared AST path extraction, backward liveness, and type Copy/Drop classifier
+// Strictly ZERO `_ =>` wildcards on closed compiler enums (`H22`).
+
+import std.ffi
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Zero-Cost Nominal IDs (`D-54`)
+// ============================================================================
+
+@derive(Eq, Ord, Hash, Display)
+pub type RegionId = int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type MarkId = int where self >= 0
+
+@derive(Eq, Ord, Hash, Display)
+pub type EpochId = int where self >= 0
+
+// ============================================================================
+// 2. `@ffi.repr(u8)` Closed Semantic & Diagnostic Enums (`D-60`)
+// ============================================================================
+
+@ffi.repr(u8)
+@derive(Eq)
+pub enum V1DiagCode {
+    E0830 = 0
+    E0831 = 1
+    E0832 = 2
+    E0833 = 3
+    E0834 = 4
+    E0835 = 5
+    E0862 = 6
+    E0863 = 7
+    E0864 = 8
+    E0865 = 9
+    E0866 = 10
+    E0867 = 11
+}
+
+impl V1DiagCode {
+    @deny(wildcard_match)
+    pub pure fn code_str(self) Text
+        ensures result.len() == 5
+    {
+        match self {
+            V1DiagCode.E0830 => "E0830"
+            V1DiagCode.E0831 => "E0831"
+            V1DiagCode.E0832 => "E0832"
+            V1DiagCode.E0833 => "E0833"
+            V1DiagCode.E0834 => "E0834"
+            V1DiagCode.E0835 => "E0835"
+            V1DiagCode.E0862 => "E0862"
+            V1DiagCode.E0863 => "E0863"
+            V1DiagCode.E0864 => "E0864"
+            V1DiagCode.E0865 => "E0865"
+            V1DiagCode.E0866 => "E0866"
+            V1DiagCode.E0867 => "E0867"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn to_legacy_diag_code(self) DiagCode
+        ensures result.tag() <= 33u8
+    {
+        match self {
+            V1DiagCode.E0830 | V1DiagCode.E0835 | V1DiagCode.E0867 => DiagCode.E0821
+            V1DiagCode.E0831 => DiagCode.E0501
+            V1DiagCode.E0832 | V1DiagCode.E0834 | V1DiagCode.E0863 | V1DiagCode.E0864 | V1DiagCode.E0865 => {
+                DiagCode.E0880
+            }
+            V1DiagCode.E0833 => DiagCode.E0881
+            V1DiagCode.E0862 => DiagCode.E0860
+            V1DiagCode.E0866 => DiagCode.E0701
+        }
+    }
+}
+
+@ffi.repr(u8)
+@derive(Eq)
+pub enum OwnershipStateKind {
+    Owned          = 0
+    Moved          = 1
+    BorrowedRead   = 2
+    BorrowedRef    = 3
+    PartiallyMoved = 4
+}
+
+impl OwnershipStateKind {
+    @deny(wildcard_match)
+    pub pure fn label(self) Text
+        ensures result.len() > 0
+    {
+        match self {
+            OwnershipStateKind.Owned => "Owned"
+            OwnershipStateKind.Moved => "Moved"
+            OwnershipStateKind.BorrowedRead => "BorrowedRead"
+            OwnershipStateKind.BorrowedRef => "BorrowedRef"
+            OwnershipStateKind.PartiallyMoved => "PartiallyMoved"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn can_read(self) bool
+        ensures (self.tag() == 0u8 || self.tag() == 2u8) => result
+        ensures (self.tag() == 1u8 || self.tag() == 3u8 || self.tag() == 4u8) => !result
+    {
+        match self {
+            OwnershipStateKind.Owned | OwnershipStateKind.BorrowedRead => true
+            OwnershipStateKind.Moved | OwnershipStateKind.BorrowedRef | OwnershipStateKind.PartiallyMoved => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn can_ref_borrow(self) bool
+        ensures result == (self.tag() == 0u8)
+    {
+        match self {
+            OwnershipStateKind.Owned => true
+            OwnershipStateKind.Moved | OwnershipStateKind.BorrowedRead | OwnershipStateKind.BorrowedRef
+                | OwnershipStateKind.PartiallyMoved => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn can_move(self) bool
+        ensures result == (self.tag() == 0u8)
+    {
+        match self {
+            OwnershipStateKind.Owned => true
+            OwnershipStateKind.Moved | OwnershipStateKind.BorrowedRead | OwnershipStateKind.BorrowedRef
+                | OwnershipStateKind.PartiallyMoved => false
+        }
+    }
+}
+
+@ffi.repr(u8)
+@derive(Eq)
+pub enum ParamPassMode {
+    PassBorrowRead = 0
+    PassRef        = 1
+    PassOwn        = 2
+}
+
+impl ParamPassMode {
+    @deny(wildcard_match)
+    pub pure fn label(self) Text
+        ensures result.len() > 0
+    {
+        match self {
+            ParamPassMode.PassBorrowRead => "let"
+            ParamPassMode.PassRef => "ref"
+            ParamPassMode.PassOwn => "own"
+        }
+    }
+
+    /// Pairwise call-argument aliasing conflict kernel:
+    /// - Disjoint paths (`!overlap`) never conflict.
+    /// - Overlapping paths where EITHER arg is `ref` conflict (`f(ref x, ref x)` & `f(x, ref x)` rejected!).
+    /// - Overlapping paths where EITHER arg is `own` on a non-Copy type conflict.
+    /// - Simultaneous read-only borrows (`let`, `let`) never conflict.
+    pub pure fn conflicts_with(self, other ParamPassMode, overlap bool, is_copy bool) bool
+        ensures !overlap => !result
+        ensures (overlap && (self.tag() == 1u8 || other.tag() == 1u8)) => result
+    {
+        if !overlap {
+            return false
+        }
+        if self.tag() == ParamPassMode.PassRef.tag() || other.tag() == ParamPassMode.PassRef.tag() {
+            return true
+        }
+        if !is_copy && (self.tag() == ParamPassMode.PassOwn.tag() || other.tag() == ParamPassMode.PassOwn.tag()) {
+            return true
+        }
+        false
+    }
+}
+
+@ffi.repr(u8)
+@derive(Eq)
+pub enum DropKind {
+    DropTrivial    = 0
+    DropNonTrivial = 1
+    DropLinear     = 2
+}
+
+impl DropKind {
+    @deny(wildcard_match)
+    pub pure fn label(self) Text
+        ensures result.len() > 0
+    {
+        match self {
+            DropKind.DropTrivial => "TrivialDrop"
+            DropKind.DropNonTrivial => "NonTrivialDrop"
+            DropKind.DropLinear => "Linear"
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn needs_drop_glue(self) bool
+        ensures result == (self.tag() != 0u8)
+    {
+        match self {
+            DropKind.DropTrivial => false
+            DropKind.DropNonTrivial | DropKind.DropLinear => true
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_linear(self) bool
+        ensures result == (self.tag() == 2u8)
+    {
+        match self {
+            DropKind.DropLinear => true
+            DropKind.DropTrivial | DropKind.DropNonTrivial => false
+        }
+    }
+}
+
+@ffi.repr(u8)
+@derive(Eq)
+pub enum RegionBackingKind {
+    BackingHeapChunks  = 0
+    BackingFixedBuf    = 1
+    BackingImplicit    = 2
+    BackingParamShared = 3
+    BackingParamRef    = 4
+}
+
+impl RegionBackingKind {
+    @deny(wildcard_match)
+    pub pure fn is_local_stack_backed(self) bool
+        ensures result == (self.tag() <= 2u8)
+    {
+        match self {
+            RegionBackingKind.BackingHeapChunks | RegionBackingKind.BackingFixedBuf
+                | RegionBackingKind.BackingImplicit => true
+            RegionBackingKind.BackingParamShared | RegionBackingKind.BackingParamRef => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn uses_heap(self) bool
+        ensures (self.tag() == 0u8 || self.tag() == 2u8) => result
+        ensures (self.tag() == 1u8 || self.tag() == 3u8 || self.tag() == 4u8) => !result
+    {
+        match self {
+            RegionBackingKind.BackingHeapChunks | RegionBackingKind.BackingImplicit => true
+            RegionBackingKind.BackingFixedBuf | RegionBackingKind.BackingParamShared
+                | RegionBackingKind.BackingParamRef => false
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn has_reset_permission(self) bool
+        ensures result == (self.tag() != 3u8)
+    {
+        match self {
+            RegionBackingKind.BackingParamShared => false
+            RegionBackingKind.BackingHeapChunks | RegionBackingKind.BackingFixedBuf
+                | RegionBackingKind.BackingImplicit | RegionBackingKind.BackingParamRef => true
+        }
+    }
+}
+
+@ffi.repr(u8)
+@derive(Eq)
+pub enum OomPolicyKind {
+    OomDefault      = 0
+    OomFailClosed   = 1
+    OomTrap         = 2
+    OomFallbackHeap = 3
+}
+
+impl OomPolicyKind {
+    @deny(wildcard_match)
+    pub pure fn allows_no_heap(self) bool
+        ensures result == (self.tag() != 3u8)
+    {
+        match self {
+            OomPolicyKind.OomFallbackHeap => false
+            OomPolicyKind.OomDefault | OomPolicyKind.OomFailClosed | OomPolicyKind.OomTrap => true
+        }
+    }
+}
+
+// ============================================================================
+// 3. Verified Pure Decision Kernels (100% L0 Auto-Proved)
+// ============================================================================
+
+/// Returns `true` iff place paths `a` and `b` denote overlapping memory locations:
+/// - Equal paths (`"s.a"` vs `"s.a"`) overlap.
+/// - Ancestor/descendant paths (`"s"` vs `"s.a"`, `"s.a"` vs `"s.a.x"`) overlap.
+/// - Disjoint sibling fields (`"s.a"` vs `"s.b"`, `"s.a"` vs `"s.ab"`) do NOT overlap.
+/// - Dynamic array indices (`"xs[*]"`) overlap any index on the same base (`"xs[0]"`, `"xs[*]"`).
+pub pure fn v1_paths_overlap(a Text, b Text) bool
+    ensures (a.len() == 0 || b.len() == 0) => !result
+    ensures (a.len() > 0 && b.len() > 0 && a == b) => result
+{
+    if a.len() == 0 || b.len() == 0 {
+        return false
+    }
+    if a == b {
+        return true
+    }
+    let na = a.len()
+    let nb = b.len()
+    if nb > na && b.starts_with(a) {
+        let ch = b.byte_at(na)
+        if ch == b'.' || ch == b'[' {
+            return true
+        }
+    }
+    if na > nb && a.starts_with(b) {
+        let ch = a.byte_at(nb)
+        if ch == b'.' || ch == b'[' {
+            return true
+        }
+    }
+    // Fail-closed wildcard index overlap: `base[*]` overlaps any `base[k]`
+    let a_star = a.ends_with("[*]")
+    let b_star = b.ends_with("[*]")
+    if a_star && na > 3 {
+        let a_base = a.slice(0, na - 3)
+        let al = a_base.len()
+        if al >= 0 && nb > al && b.starts_with(a_base) && b.byte_at(al) == b'[' {
+            return true
+        }
+    }
+    if b_star && nb > 3 {
+        let b_base = b.slice(0, nb - 3)
+        let bl = b_base.len()
+        if bl >= 0 && na > bl && a.starts_with(b_base) && a.byte_at(bl) == b'[' {
+            return true
+        }
+    }
+    false
+}
+
+/// Fail-closed `r.rewind(m)` soundness gate: requires reset permission, exact same `region`,
+/// and zero live views allocated at or after `m`'s epoch.
+pub pure fn v1_region_rewind_allowed(
+    has_reset_perm bool,
+    mark_region_id int,
+    target_region_id int,
+    has_live_view_in_range bool
+) bool
+    ensures result == (has_reset_perm && mark_region_id > 0 && mark_region_id == target_region_id && !has_live_view_in_range)
+{
+    has_reset_perm && mark_region_id > 0 && mark_region_id == target_region_id && !has_live_view_in_range
+}
+
+/// Fail-closed `r.reset()` soundness gate: requires reset permission and zero live views from `r`.
+pub pure fn v1_region_reset_allowed(has_reset_perm bool, has_any_live_view bool) bool
+    ensures result == (has_reset_perm && !has_any_live_view)
+{
+    has_reset_perm && !has_any_live_view
+}
+
+/// Fail-closed V1 cross-`.await` soundness gate: forbids active local/implicit regions,
+/// live region-derived views, and live `ref` borrows or `@linear` resources across suspension.
+pub pure fn v1_await_crossing_allowed(
+    has_active_local_region bool,
+    has_live_region_view bool,
+    has_live_ref_or_linear bool
+) bool
+    ensures result == (!has_active_local_region && !has_live_region_view && !has_live_ref_or_linear)
+{
+    !has_active_local_region && !has_live_region_view && !has_live_ref_or_linear
+}
+
+/// Fail-closed `@mem.no_heap` region backing gate: forbids heap-backed regions and heap OOM fallbacks.
+pub pure fn v1_no_heap_region_allowed(
+    in_no_heap bool,
+    backing RegionBackingKind,
+    oom OomPolicyKind
+) bool
+    ensures !in_no_heap => result
+{
+    if !in_no_heap {
+        return true
+    }
+    !backing.uses_heap() && oom.allows_no_heap()
+}
+
+// ============================================================================
+// 4. Diagnostics, Drop Plans & Report Records
+// ============================================================================
+
+pub record V1Diag {
+    pub code    V1DiagCode
+    pub message Text
+    pub hint    Text
+    pub line    int
+    pub col     int
+}
+
+impl V1Diag {
+    pub pure fn new(code V1DiagCode, message Text, hint Text, sp syntax.Span) V1Diag
+        ensures result.code.tag() == code.tag()
+    {
+        V1Diag {
+            code = code
+            message = message
+            hint = hint
+            line = sp.line
+            col = sp.col
+        }
+    }
+
+    pub pure fn format(self) Text
+        ensures result.len() > 0
+    {
+        let b = text.TextBuilder.new()
+        b.push("error[")
+        b.push(self.code.code_str())
+        b.push("] at ")
+        b.push_int(self.line)
+        b.push(":")
+        b.push_int(self.col)
+        b.push(": ")
+        b.push(self.message)
+        if !self.hint.is_empty() {
+            b.push(" (hint: ")
+            b.push(self.hint)
+            b.push(")")
+        }
+        b.finish()
+    }
+
+    pub pure fn to_verify_diag(self) Diag
+        ensures result.line == self.line && result.col == self.col
+    {
+        Diag {
+            code = self.code.to_legacy_diag_code()
+            message = "[" ++ self.code.code_str() ++ "] " ++ self.message
+            hint = self.hint
+            line = self.line
+            col = self.col
+        }
+    }
+}
+
+pub record V1LocalDropPlan {
+    pub fn_name                  Text
+    pub var_name                 Text
+    pub ty_name                  Text
+    pub drop_kind                DropKind
+    pub in_region_scope          bool
+    pub implicit_region_eligible bool
+    pub needs_dtor_list_entry    bool
+    pub reason                   Text
+}
+
+pub record V1CheckReport {
+    pub ok                  bool
+    pub diagnostics         List[V1Diag]
+    pub drop_plans          List[V1LocalDropPlan]
+    pub drop_traces         List[V1DropTraceEntry]
+    pub region_dtor_order   List[Text]
+    pub fns_checked         int
+    pub regions_checked     int
+    pub await_sites_checked int
+}
+
+impl V1CheckReport {
+    pub pure fn empty() V1CheckReport
+        ensures result.ok && result.diagnostics.len() == 0
+    {
+        V1CheckReport {
+            ok = true
+            diagnostics = []
+            drop_plans = []
+            drop_traces = []
+            region_dtor_order = []
+            fns_checked = 0
+            regions_checked = 0
+            await_sites_checked = 0
+        }
+    }
+
+    /// Returns the deterministic LIFO variable drop order at scope exit for `fn_name` (Case 1).
+    pub pure fn drop_order_for(self, fn_name Text) List[Text]
+        ensures self.drop_traces.len() == 0 => result.len() == 0
+    {
+        var out List[Text] = []
+        if self.drop_traces.len() == 0 {
+            return out
+        }
+        var i = 0
+        while i < self.drop_traces.len()
+            invariant i >= 0
+        {
+            let dt = self.drop_traces[i]
+            if dt.fn_name == fn_name && dt.drops_at_exit {
+                out.push(dt.var_name)
+            }
+            i = v_inc(i)
+        }
+        out
+    }
+
+    pub pure fn find_drop_trace(self, fn_name Text, var_name Text) Option[V1DropTraceEntry]
+        ensures self.drop_traces.len() == 0 => result.is_none()
+    {
+        if self.drop_traces.len() == 0 {
+            return None
+        }
+        var i = 0
+        while i < self.drop_traces.len()
+            invariant i >= 0
+        {
+            let dt = self.drop_traces[i]
+            if dt.fn_name == fn_name && dt.var_name == var_name {
+                return Some(dt)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn has_code(self, code V1DiagCode) bool
+        ensures self.diagnostics.len() == 0 => !result
+    {
+        if self.diagnostics.len() == 0 {
+            return false
+        }
+        var i = 0
+        while i < self.diagnostics.len()
+            invariant i >= 0
+        {
+            if self.diagnostics[i].code.tag() == code.tag() {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pub pure fn to_verify_diags(self) List[Diag]
+        ensures result.len() == self.diagnostics.len()
+    {
+        var out List[Diag] = []
+        var i = 0
+        while i < self.diagnostics.len()
+            invariant i >= 0 && out.len() == i
+        {
+            out.push(self.diagnostics[i].to_verify_diag())
+            i = v_inc(i)
+        }
+        out
+    }
+
+    pub pure fn find_drop_plan(self, fn_name Text, var_name Text) Option[V1LocalDropPlan]
+        ensures self.drop_plans.len() == 0 => result.is_none()
+    {
+        if self.drop_plans.len() == 0 {
+            return None
+        }
+        var i = 0
+        while i < self.drop_plans.len()
+            invariant i >= 0
+        {
+            let dp = self.drop_plans[i]
+            if dp.fn_name == fn_name && dp.var_name == var_name {
+                return Some(dp)
+            }
+            i = v_inc(i)
+        }
+        None
+    }
+
+    pub pure fn format_human(self) Text
+        ensures self.ok => result == "V1_VERIFY_OK"
+    {
+        if self.ok {
+            return "V1_VERIFY_OK"
+        }
+        let b = text.TextBuilder.new()
+        var i = 0
+        while i < self.diagnostics.len()
+            invariant i >= 0
+        {
+            b.push_line(self.diagnostics[i].format())
+            i = v_inc(i)
+        }
+        b.finish()
+    }
+}

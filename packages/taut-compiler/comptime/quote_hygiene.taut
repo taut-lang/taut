@@ -826,7 +826,11 @@ impl ComptimeEvaluator {
             }
             ExBlock | ExUnsafe | ExWrapping => {
                 self.rewrite_def_site_imports_in_expr(e.lhs, locals, ct_step_inc(depth))
-                self.rewrite_def_site_imports_in_stmts(e.stmts, locals, ct_step_inc(depth))
+                var blk_l = locals
+                if e.is_region_block() && !e.raw_body.is_empty() {
+                    blk_l.push(e.raw_body)
+                }
+                self.rewrite_def_site_imports_in_stmts(e.stmts, blk_l, ct_step_inc(depth))
             }
             ExBinary | ExUnary | ExImplies | ExRange | ExCoalesce | ExCast | ExCall | ExTupleIdx | ExIndex
                 | ExSlice | ExTry | ExAwait | ExMacroCall | ExTuple | ExList | ExArrayRepeat | ExPackBits | ExOld
@@ -843,6 +847,37 @@ impl ComptimeEvaluator {
             }
             ExInt | ExFloat | ExBool | ExStr | ExCStr | ExByteStr | ExFStr | ExContinue => {}
         }
+    }
+
+    /// Instantiates a block / `unsafe` / `wrapping` / lexical `region` expression,
+    /// handling allocator expression instantiation and scoped `region` handle shadowing.
+    pure fn instantiate_block_like_expr(
+        inout self,
+        eid syntax.ExprId,
+        e syntax.ExprNode,
+        inout env CtEnv,
+        depth int
+    ) Result[syntax.ExprId, ComptimeError] {
+        let nlhs = if e.is_region_block() && e.lhs.is_some() {
+            self.instantiate_expr(e.lhs, env, ct_step_inc(depth))?
+        } else {
+            e.lhs
+        }
+        let saved_rt = self.runtime_locals
+        if e.is_region_block() && !e.raw_body.is_empty() {
+            self.runtime_locals.push(e.raw_body)
+        }
+        let nstmts_res = self.instantiate_stmts(e.stmts, env, ct_step_inc(depth))
+        self.runtime_locals = saved_rt
+        let nstmts = nstmts_res?
+        let idx = eid.raw() - 1
+        if idx >= 0 && idx < self.ctx.arena.exprs.len() {
+            var ne = self.ctx.arena.exprs[idx]
+            ne.lhs = nlhs
+            ne.stmts = nstmts
+            self.ctx.arena.exprs[idx] = ne
+        }
+        Ok(eid)
     }
 
     /// Instantiates a single declaration (expanding generic headers `[comptime for ...]`,

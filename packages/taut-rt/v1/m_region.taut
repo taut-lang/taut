@@ -1,0 +1,340 @@
+// packages/taut-rt/v1/m_region.taut
+// Live-Runnable Zero-Legacy Pure-Taut V1 `RegionDesc`:
+//   - Lazy open (`0 B` / `0` chunks until first alloc; tracks `g_implicit_region_chunks`)
+//   - Stable-address geometric chunk growth (`512 -> 1024 -> ... -> 65536` B, never `realloc`ed)
+//   - `@mem.no_heap` `FixedBuf` atomic `object + dtor_list` commit/rollback (restores cursor & runs
+//     destructor exact-once on `dtor_list` OOM, zero hidden heap fallback!)
+//   - `mark`/`rewind` verifying mark ownership (`region_id`) & `active_borrows == 0`, LIFO dtors first
+//   - Single-pointer `M.active_region` save-null-restore dispatch & FFI re-entry guards
+
+import std.ffi
+import std.mem
+
+@ffi.repr(u32)
+pub enum V1RegPolicy {
+    HeapGeometric = 0
+    FixedBufFailClosed = 1
+    FixedBufTrap = 2
+}
+
+const V1_CHUNK_HDR int = 24
+const V1_DTOR_NODE int = 24
+const V1_INIT_CHUNK int = 512
+const V1_MAX_CHUNK int = 65536
+
+@static_global var g_next_reg_id int = 1
+@static_global var g_implicit_reg_chunks int = 0
+@static_global var g_live_reg_chunks int = 0
+
+@mem.no_heap
+pub fn v1_implicit_region_chunks() int {
+    unsafe { atomic_load_raw(static_addr(g_implicit_reg_chunks), 1) }
+}
+
+@mem.no_heap
+pub fn v1_live_region_chunks() int {
+    unsafe { atomic_load_raw(static_addr(g_live_reg_chunks), 1) }
+}
+
+@mem.no_heap
+pub pure fn v1_align_up_usize(addr usize, align int) usize {
+    let a = align.wrapping_as(usize)
+    let mask = a.wrapping_sub(1usize)
+    addr.wrapping_add(mask) & (0usize.wrapping_sub(a))
+}
+
+@mem.no_heap
+pub pure fn v1_next_chunk_cap(cur_cap int) int {
+    if cur_cap < V1_INIT_CHUNK {
+        V1_INIT_CHUNK
+    } else if cur_cap >= V1_MAX_CHUNK / 2 {
+        V1_MAX_CHUNK
+    } else {
+        cur_cap * 2
+    }
+}
+
+pub record V1RegionMark {
+    pub region_id       int
+    pub saved_chunk     V1Addr
+    pub saved_cur       V1Addr
+    pub saved_dtor_head V1Addr
+}
+
+impl V1RegionMark {
+    @mem.no_heap
+    pub pure fn is_owned_by(self, rid int) bool {
+        self.region_id != 0 && self.region_id == rid
+    }
+}
+
+/// Stack-owned or heap-owned `RegionDesc` (`0 B` / `0` chunks on lazy open).
+@ffi.repr(C)
+pub record V1RegionDesc {
+    pub cur            V1Addr
+    pub end            V1Addr
+    pub head_chunk     V1Addr
+    pub dtor_head      V1Addr
+    pub region_id      int
+    pub next_chunk_cap int
+    pub policy         u32
+    pub chunk_count    u32
+    pub active_borrows u32
+    pub is_implicit    u32
+    pub fixed_base     V1Addr
+    pub fixed_cap      int
+}
+
+impl V1RegionDesc {
+    @mem.no_heap
+    pub fn new_lazy(is_implicit bool) V1RegionDesc {
+        let rid = unsafe { atomic_fetch_add_raw(static_addr(g_next_reg_id), 1, 0) }
+        V1RegionDesc {
+            cur = V1_NULL,
+            end = V1_NULL,
+            head_chunk = V1_NULL,
+            dtor_head = V1_NULL,
+            region_id = rid,
+            next_chunk_cap = V1_INIT_CHUNK,
+            policy = V1RegPolicy.HeapGeometric.tag(),
+            chunk_count = 0u32,
+            active_borrows = 0u32,
+            is_implicit = if is_implicit { 1u32 } else { 0u32 },
+            fixed_base = V1_NULL,
+            fixed_cap = 0,
+        }
+    }
+
+    @mem.no_heap
+    pub fn new_fixed_buf(buf V1Addr, buf_len int, trap_on_oom bool) V1RegionDesc {
+        let rid = unsafe { atomic_fetch_add_raw(static_addr(g_next_reg_id), 1, 0) }
+        let clamped = if buf_len > 0 { buf_len } else { 0 }
+        let base = if clamped > 0 { buf } else { V1_NULL }
+        let end_p = if !base.is_null() { base.add_off(clamped) } else { V1_NULL }
+        V1RegionDesc {
+            cur = base,
+            end = end_p,
+            head_chunk = V1_NULL,
+            dtor_head = V1_NULL,
+            region_id = rid,
+            next_chunk_cap = 0,
+            policy = if trap_on_oom { V1RegPolicy.FixedBufTrap.tag() } else { V1RegPolicy.FixedBufFailClosed.tag() },
+            chunk_count = 0u32,
+            active_borrows = 0u32,
+            is_implicit = 0u32,
+            fixed_base = base,
+            fixed_cap = clamped,
+        }
+    }
+
+    @mem.no_heap
+    pub fn chunks_allocated(self) int {
+        self.chunk_count.as(int)
+    }
+
+    @mem.no_heap
+    pub fn mark(self) V1RegionMark {
+        V1RegionMark {
+            region_id = self.region_id,
+            saved_chunk = self.head_chunk,
+            saved_cur = self.cur,
+            saved_dtor_head = self.dtor_head,
+        }
+    }
+
+    @mem.no_heap
+    pub fn borrow_enter(inout self) {
+        self.active_borrows = self.active_borrows.wrapping_add(1u32)
+    }
+
+    @mem.no_heap
+    pub fn borrow_exit(inout self) {
+        if self.active_borrows > 0u32 {
+            self.active_borrows = self.active_borrows.wrapping_sub(1u32)
+        }
+    }
+
+    @mem.no_heap
+    fn try_bump_fast(inout self, size int, align int) V1Addr {
+        if self.cur.is_null() || size < 0 { return V1_NULL }
+        let aligned = v1_align_up_usize(self.cur.raw(), align)
+        let sz_u = size.wrapping_as(usize)
+        if aligned < self.cur.raw() || aligned > self.end.raw() || sz_u > self.end.raw().wrapping_sub(aligned) {
+            return V1_NULL
+        }
+        self.cur = V1Addr.from(aligned.wrapping_add(sz_u))
+        V1Addr.from(aligned)
+    }
+
+    @mem.no_heap
+    pub fn try_alloc_raw(inout self, size int, req_align int) V1Addr {
+        let align = if req_align == 64 {
+            64
+        } else if req_align == 32 {
+            32
+        } else if req_align == 16 {
+            16
+        } else if req_align == 8 {
+            8
+        } else if req_align == 4 {
+            4
+        } else if req_align == 2 {
+            2
+        } else {
+            1
+        }
+        let fast = self.try_bump_fast(size, align)
+        if !fast.is_null() { return fast }
+        if self.policy != V1RegPolicy.HeapGeometric.tag() {
+            // FixedBuf: strictly `@mem.no_heap`, NEVER falls back to malloc!
+            return V1_NULL
+        }
+        let min_payload = size + align
+        let cap_pick = if min_payload > self.next_chunk_cap { min_payload } else { self.next_chunk_cap }
+        let total = V1_CHUNK_HDR + cap_pick
+        let raw = V1Addr.from_cvoid(unsafe { malloc(total.wrapping_as(usize)) })
+        if raw.is_null() { return V1_NULL }
+        let data_start = raw.add_off(V1_CHUNK_HDR)
+        let data_end = raw.add_off(total)
+        raw.write_i64(self.head_chunk.raw().wrapping_as(int))
+        raw.add_off(8).write_i64(cap_pick)
+        raw.add_off(16).write_i64(data_end.raw().wrapping_as(int))
+        self.head_chunk = raw
+        self.cur = data_start
+        self.end = data_end
+        self.chunk_count = self.chunk_count.wrapping_add(1u32)
+        self.next_chunk_cap = v1_next_chunk_cap(self.next_chunk_cap)
+        unsafe { discard atomic_fetch_add_raw(static_addr(g_live_reg_chunks), 1, 3) }
+        if self.is_implicit != 0u32 {
+            unsafe { discard atomic_fetch_add_raw(static_addr(g_implicit_reg_chunks), 1, 3) }
+        }
+        self.try_bump_fast(size, align)
+    }
+
+    /// Atomic `object + dtor_list` commit/rollback (`m_region_nesting_and_fixedbuf.taut`).
+    pub fn try_alloc_with_dtor(
+        inout self,
+        size int,
+        align int,
+        init_fn Ptr[CVoid],
+        init_ctx int,
+        dtor_fn Ptr[CVoid],
+    ) V1Addr {
+        let saved_cur = self.cur
+        let saved_end = self.end
+        let saved_chunk = self.head_chunk
+        let obj = self.try_alloc_raw(size, align)
+        if obj.is_null() { return V1_NULL }
+        if init_fn.as(usize) != 0usize {
+            discard unsafe { c_call_ptr(init_fn, obj.raw().wrapping_as(int), init_ctx) }
+        }
+        if dtor_fn.as(usize) == 0usize {
+            return obj
+        }
+        let node = self.try_alloc_raw(V1_DTOR_NODE, 8)
+        if node.is_null() {
+            // ATOMIC ROLLBACK: run destructor EXACTLY ONCE and restore cursor + chunks!
+            discard unsafe { c_call_ptr(dtor_fn, obj.raw().wrapping_as(int)) }
+            var c = self.head_chunk
+            while !c.is_null() && c != saved_chunk {
+                let prev = V1Addr.from(c.read_i64().wrapping_as(usize))
+                c.free_raw()
+                unsafe { discard atomic_fetch_sub_raw(static_addr(g_live_reg_chunks), 1, 3) }
+                c = prev
+            }
+            self.head_chunk = saved_chunk
+            self.cur = saved_cur
+            self.end = saved_end
+            return V1_NULL
+        }
+        node.write_i64(self.dtor_head.raw().wrapping_as(int))
+        node.add_off(8).write_i64(dtor_fn.as(usize).wrapping_as(int))
+        node.add_off(16).write_i64(obj.raw().wrapping_as(int))
+        self.dtor_head = node
+        obj
+    }
+
+    /// Rewinds region to `mk` verifying ownership & `active_borrows == 0`, running LIFO dtors FIRST.
+    pub fn rewind(inout self, mk V1RegionMark) bool {
+        if !mk.is_owned_by(self.region_id) { return false }
+        if self.active_borrows != 0u32 { return false }
+        var d = self.dtor_head
+        while !d.is_null() && d != mk.saved_dtor_head {
+            let prev_d = V1Addr.from(d.read_i64().wrapping_as(usize))
+            let dtor_p = d.add_off(8).read_i64().wrapping_as(usize).as(Ptr[CVoid])
+            let obj_i = d.add_off(16).read_i64()
+            if dtor_p.as(usize) != 0usize {
+                discard unsafe { c_call_ptr(dtor_p, obj_i) }
+            }
+            d = prev_d
+        }
+        self.dtor_head = mk.saved_dtor_head
+        if self.head_chunk == mk.saved_chunk {
+            self.cur = mk.saved_cur
+            return true
+        }
+        var c = self.head_chunk
+        while !c.is_null() && c != mk.saved_chunk {
+            let prev_c = V1Addr.from(c.read_i64().wrapping_as(usize))
+            c.free_raw()
+            unsafe { discard atomic_fetch_sub_raw(static_addr(g_live_reg_chunks), 1, 3) }
+            c = prev_c
+        }
+        self.head_chunk = mk.saved_chunk
+        self.cur = mk.saved_cur
+        if !mk.saved_chunk.is_null() {
+            self.end = V1Addr.from(mk.saved_chunk.add_off(16).read_i64().wrapping_as(usize))
+        } else if self.policy != V1RegPolicy.HeapGeometric.tag() {
+            self.end = self.fixed_base.add_off(self.fixed_cap)
+        } else {
+            self.end = V1_NULL
+        }
+        true
+    }
+
+    pub fn close(inout self) {
+        let base_mk = V1RegionMark {
+            region_id = self.region_id,
+            saved_chunk = V1_NULL,
+            saved_cur = if self.policy != V1RegPolicy.HeapGeometric.tag() { self.fixed_base } else { V1_NULL },
+            saved_dtor_head = V1_NULL,
+        }
+        self.active_borrows = 0u32
+        discard self.rewind(base_mk)
+    }
+}
+
+/// Single-pointer `M.active_region` save-null-restore guard for dispatch, join, yield, and FFI re-entry.
+pub record V1RegionGuard {}
+
+impl V1RegionGuard {
+    @inline
+    @mem.no_heap
+    pub fn enter(m V1Addr) V1Addr {
+        if m.is_null() { return V1_NULL }
+        let slot = m.add_off(MField.ActiveRegion.off())
+        let saved = V1Addr.from(slot.read_i64().wrapping_as(usize))
+        slot.write_i64(0)
+        saved
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn exit(m V1Addr, saved V1Addr) {
+        if !m.is_null() {
+            m.add_off(MField.ActiveRegion.off()).write_i64(saved.raw().wrapping_as(int))
+        }
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn ffi_reentry_enter() V1Addr {
+        V1RegionGuard.enter(V1Tls.get_m())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn ffi_reentry_exit(saved V1Addr) {
+        V1RegionGuard.exit(V1Tls.get_m(), saved)
+    }
+}

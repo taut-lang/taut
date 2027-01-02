@@ -1,0 +1,576 @@
+// packages/taut-compiler/syntax/v1_surface_test.taut
+// Comprehensive FTDD positive & negative-control test suite for Taut 1.0 (`D-91`) Syntax Surface:
+//   1. `let`/`var`/`ref`/`own` parameters, local bindings, call-site args, fn types, lambdas & legacy `inout` bridge
+//   2. Lexical `region` blocks (anonymous, named, `region r(alloc)`, `region r = alloc`), `r Region` params & zero keyword theft
+//   3. Canonical 33-domain + 7-bare `V1AnnotationRegistry` & 30-hard + 14-contextual `V1KeywordRegistry`
+//   4. Lossless `SyntaxFmt` (`format_program` + `format_source`) roundtrip & idempotence across all constructs & 40 annotations.
+
+import std.os.io
+import std.text
+
+fn must_parse(label Text, src Text) ParseOutput {
+    match Parser.parse_source(src) {
+        Ok(out) => {
+            assert out.errors.len() == 0
+            out
+        }
+        Err(e) => {
+            io.println("PARSE_FAIL [" ++ label ++ "]: " ++ e.format("v1.taut"))
+            assert false
+            var empty = AstArena.new()
+            let pid = empty.alloc_node_id()
+            ParseOutput {
+                arena = empty
+                program = ProgramNode { id = pid, decls = [], span = Span.zero() }
+                errors = []
+            }
+        }
+    }
+}
+
+fn must_fail_parse(label Text, src Text, expected_code Text) {
+    match Parser.parse_source(src) {
+        Ok(_) => {
+            io.println("EXPECTED_PARSE_ERR [" ++ label ++ "] but succeeded")
+            assert false
+        }
+        Err(e) => {
+            if !expected_code.is_empty() && e.code != expected_code {
+                io.println("ERR_CODE_MISMATCH [" ++ label ++ "]: want=" ++ expected_code ++ " got=" ++ e.code ++ " (" ++ e.message ++ ")")
+                assert false
+            }
+        }
+    }
+}
+
+@test
+fn test_v1_param_modes_bindings_callsites_and_bootstrap_compat() {
+    let src = """
+pub record Buf {
+    pub data List[int]
+}
+
+impl Buf {
+    pub fn inspect(self, cfg Text) int {
+        let copy = cfg
+        var total = self.data.len()
+        ref items = self.data
+        let n = items.len()
+        total + n
+    }
+
+    pub fn push_one(ref self, own item int) {
+        self.data.push(item)
+    }
+
+    pub fn legacy_push(inout self, item int) {
+        self.data.push(item)
+    }
+
+    pub fn consume_self(own self) int {
+        self.data.len()
+    }
+}
+
+pub type MutCb = fn(ref List[int], own Text, inout int, bool) int
+
+pub fn callers(ref b Buf, own msg Text, inout legacy_n int) int {
+    ref xs = b.data
+    ref (p0, p1) = (1, 2)
+    let f = |ref a int, own s Text, inout k int| a + k
+    let legacy_lam = |own| own
+    discard FixedBuf.of(ref xs)
+    discard send(own msg)
+    discard send(target = ref xs, payload = own msg)
+    discard legacy_call(inout legacy_n)
+    p0 + p1
+}
+
+// Bootstrap bridge compatibility: existing `own` & `region` identifiers MUST still parse!
+pub pure fn bridge_legacy_idents(inout self, target Text, own bool, region List[bool]) bool {
+    let own2 = own || (region.len() > 0)
+    let own = target.len() > 0
+    own && own2
+}
+"""
+    let out = must_parse("v1_modes", src)
+    let a = out.arena
+    assert out.program.decls.len() == 5
+
+    // 1. Check `impl Buf` methods: `inspect`, `push_one`, `legacy_push`, `consume_self`
+    let imp = a.decls[out.program.decls[1].raw() - 1]
+    assert imp.methods.len() == 4
+
+    let m_inspect = a.decls[imp.methods[0].raw() - 1]
+    assert m_inspect.params.len() == 2
+    assert m_inspect.params[0].is_borrowed() && !m_inspect.params[0].is_inout
+    assert m_inspect.params[1].is_borrowed() && !m_inspect.params[1].is_inout
+    // Check local `let` / `var` / `ref` binding modes in `inspect` body
+    let st_let = a.stmts[m_inspect.body[0].raw() - 1]
+    let st_var = a.stmts[m_inspect.body[1].raw() - 1]
+    let st_ref = a.stmts[m_inspect.body[2].raw() - 1]
+    assert st_let.effective_binding_mode().is_let() && !st_let.is_ref_binding()
+    assert st_var.effective_binding_mode().is_var() && !st_var.is_ref_binding()
+    assert st_ref.effective_binding_mode().is_ref() && st_ref.is_ref_binding()
+    assert st_ref.name == "items"
+
+    let m_push = a.decls[imp.methods[1].raw() - 1]
+    assert m_push.params.len() == 2
+    assert m_push.params[0].is_ref() && m_push.params[0].is_inout && !m_push.params[0].is_legacy_inout
+    assert m_push.params[1].is_own() && !m_push.params[1].is_inout && !m_push.params[1].is_legacy_inout
+
+    let m_leg = a.decls[imp.methods[2].raw() - 1]
+    assert m_leg.params[0].is_ref() && m_leg.params[0].is_inout && m_leg.params[0].is_legacy_inout
+
+    let m_close = a.decls[imp.methods[3].raw() - 1]
+    assert m_close.params.len() == 1
+    assert m_close.params[0].is_own() && !m_close.params[0].is_ref() && !m_close.params[0].is_inout
+
+    // 2. Check function type `fn(ref List[int], own Text, inout int, bool) int`
+    let d_cb = a.decls[out.program.decls[2].raw() - 1]
+    let cb_ty = a.types[d_cb.ret_ty.raw() - 1]
+    assert cb_ty.args.len() == 4
+    assert cb_ty.effective_param_mode(0).is_ref() && !cb_ty.is_param_legacy_inout(0) && cb_ty.param_inout[0]
+    assert cb_ty.effective_param_mode(1).is_own() && !cb_ty.param_inout[1]
+    assert cb_ty.effective_param_mode(2).is_ref() && cb_ty.is_param_legacy_inout(2) && cb_ty.param_inout[2]
+    assert cb_ty.effective_param_mode(3).is_default() && !cb_ty.param_inout[3]
+
+    // 3. Check `callers`: params + call-site `ref`/`own`/`inout` modes + tuple `ref` binding
+    let d_call = a.decls[out.program.decls[3].raw() - 1]
+    assert d_call.params[0].is_ref() && !d_call.params[0].is_legacy_inout
+    assert d_call.params[1].is_own()
+    assert d_call.params[2].is_ref() && d_call.params[2].is_legacy_inout
+
+    let st_ref_tup = a.stmts[d_call.body[1].raw() - 1]
+    assert st_ref_tup.is_ref_binding() && st_ref_tup.pat.is_some()
+
+    let st_c1 = a.stmts[d_call.body[4].raw() - 1]
+    let ex_c1 = a.exprs[st_c1.expr.raw() - 1]
+    assert ex_c1.call_arg_mode(0).is_ref() && !ex_c1.call_arg_is_legacy_inout(0)
+
+    let st_c2 = a.stmts[d_call.body[5].raw() - 1]
+    let ex_c2 = a.exprs[st_c2.expr.raw() - 1]
+    assert ex_c2.call_arg_mode(0).is_own()
+
+    let st_c3 = a.stmts[d_call.body[6].raw() - 1]
+    let ex_c3 = a.exprs[st_c3.expr.raw() - 1]
+    assert ex_c3.arg_names[0] == "target" && ex_c3.call_arg_mode(0).is_ref()
+    assert ex_c3.arg_names[1] == "payload" && ex_c3.call_arg_mode(1).is_own()
+
+    // 4. Check legacy `own bool` & `region List[bool]` bridge identifiers
+    let d_br = a.decls[out.program.decls[4].raw() - 1]
+    assert d_br.params.len() == 4
+    assert d_br.params[2].name == "own" && d_br.params[2].is_borrowed()
+    assert d_br.params[3].name == "region" && d_br.params[3].is_borrowed()
+
+    // 5. Formatter roundtrip + idempotence
+    let fp = SyntaxFmt.format_program(a, out.program)
+    assert fp.contains("pub fn push_one(ref self, own item int)")
+    assert fp.contains("pub fn legacy_push(inout self, item int)")
+    assert fp.contains("pub fn consume_self(own self) int")
+    assert fp.contains("fn(ref List[int], own Text, inout int, bool) int")
+    match SyntaxFmt.format_source(src) {
+        Err(e) => {
+            io.println("FMT_ERR: " ++ e)
+            assert false
+        }
+        Ok(f1) => {
+            assert f1.contains("ref items = self.data")
+            assert f1.contains("FixedBuf.of(ref xs)")
+            assert f1.contains("send(own msg)")
+            match SyntaxFmt.format_source(f1) {
+                Ok(f2) => { assert f2 == f1 }
+                Err(_) => { assert false }
+            }
+        }
+    }
+
+    // 6. Negative controls: conflicting/duplicate passing modes & wildcard ref binding
+    must_fail_parse("dup_ref_own_param", "fn bad(ref own x int) {}\n", "E0019")
+    must_fail_parse("dup_inout_ref_param", "fn bad(inout ref x int) {}\n", "E0019")
+    must_fail_parse("dup_own_ref_param", "fn bad(own ref x int) {}\n", "E0019")
+    must_fail_parse("dup_fn_type_mode", "type Bad = fn(ref own int) int\n", "E0019")
+    must_fail_parse("dup_call_arg_mode", "fn bad(x int) { f(ref own x) }\n", "E0019")
+    must_fail_parse("wildcard_ref_bind", "fn bad() { ref _ = 1 }\n", "E0018")
+}
+
+@test
+fn test_v1_lexical_region_blocks_and_contextual_non_theft() {
+    let src = """
+pub fn build_tree(n int, r Region) int {
+    r.alloc(n)
+}
+
+pub fn reset_scratch(ref r Region) {
+    r.reset()
+}
+
+pub fn region_showcase(ref buf [u8; 256]) int {
+    region {
+        var tmp = [1, 2, 3]
+        discard tmp.len()
+    }
+    region r {
+        let v = build_tree(4, r)
+        discard v
+    }
+    region r(FixedBuf.of(ref buf)) {
+        let v = r.alloc(42)
+        discard v
+    }
+    region r = FixedBuf[1024] {
+        let v = r.alloc(7)
+        discard v
+    }
+    region r = Region.fixed(4096) {
+        let v = r.alloc(9)
+        discard v
+    }
+    let out = region scratch(FixedBuf.of(ref buf)) {
+        scratch.alloc(99)
+    }
+    out
+}
+
+pub record CloudCfg {
+    pub region Text
+}
+
+pub fn region_ident_not_stolen(cfg CloudCfg, region int) int {
+    let r1 = cfg.region
+    var region_local = region + 1
+    let call_v = region(42)
+    r1.len() + region_local + call_v
+}
+"""
+    let out = must_parse("v1_regions", src)
+    let a = out.arena
+    assert out.program.decls.len() == 5
+
+    // Check `build_tree(n int, r Region)` and `reset_scratch(ref r Region)`
+    let d_bt = a.decls[out.program.decls[0].raw() - 1]
+    assert d_bt.params[1].name == "r" && d_bt.params[1].is_borrowed()
+    let d_rs = a.decls[out.program.decls[1].raw() - 1]
+    assert d_rs.params[0].name == "r" && d_rs.params[0].is_ref() && !d_rs.params[0].is_legacy_inout
+
+    // Check all 5 statement-level regions + 1 expression-level region inside `region_showcase`
+    let d_show = a.decls[out.program.decls[2].raw() - 1]
+    assert d_show.body.len() == 7
+
+    let r0 = a.exprs[a.stmts[d_show.body[0].raw() - 1].expr.raw() - 1]
+    assert r0.is_region_block() && r0.region_form.tag() == RegionForm.RfAnonymous.tag()
+    assert r0.region_name() == "" && !r0.region_alloc_expr().is_some()
+
+    let r1 = a.exprs[a.stmts[d_show.body[1].raw() - 1].expr.raw() - 1]
+    assert r1.is_region_block() && r1.region_form.tag() == RegionForm.RfNamed.tag()
+    assert r1.region_name() == "r" && !r1.region_alloc_expr().is_some()
+
+    let r2 = a.exprs[a.stmts[d_show.body[2].raw() - 1].expr.raw() - 1]
+    assert r2.is_region_block() && r2.region_form.tag() == RegionForm.RfCallAlloc.tag()
+    assert r2.region_name() == "r" && r2.region_alloc_expr().is_some()
+    let r2_alloc = a.exprs[r2.region_alloc_expr().raw() - 1]
+    assert r2_alloc.call_arg_mode(0).is_ref()
+
+    let r3 = a.exprs[a.stmts[d_show.body[3].raw() - 1].expr.raw() - 1]
+    assert r3.is_region_block() && r3.region_form.tag() == RegionForm.RfAssignAlloc.tag()
+    assert r3.region_name() == "r" && r3.region_alloc_expr().is_some()
+    assert SyntaxFmt.expr_to_text(a, r3.region_alloc_expr()) == "FixedBuf[1024]"
+
+    let r4 = a.exprs[a.stmts[d_show.body[4].raw() - 1].expr.raw() - 1]
+    assert r4.is_region_block() && r4.region_form.tag() == RegionForm.RfAssignAlloc.tag()
+    assert r4.region_name() == "r" && r4.region_alloc_expr().is_some()
+    assert SyntaxFmt.expr_to_text(a, r4.region_alloc_expr()) == "Region.fixed(4096)"
+
+    let st_out = a.stmts[d_show.body[5].raw() - 1]
+    let r5 = a.exprs[st_out.expr.raw() - 1]
+    assert r5.is_region_block() && r5.region_form.tag() == RegionForm.RfCallAlloc.tag()
+    assert r5.region_name() == "scratch" && r5.region_alloc_expr().is_some()
+
+    // Inline expression formatting roundtrip for all region forms
+    assert SyntaxFmt.expr_to_text(a, a.stmts[d_show.body[0].raw() - 1].expr).starts_with("region { ")
+    assert SyntaxFmt.expr_to_text(a, a.stmts[d_show.body[1].raw() - 1].expr).starts_with("region r { ")
+    assert SyntaxFmt.expr_to_text(a, a.stmts[d_show.body[2].raw() - 1].expr).starts_with("region r(FixedBuf.of(ref buf)) { ")
+    assert SyntaxFmt.expr_to_text(a, a.stmts[d_show.body[3].raw() - 1].expr).starts_with("region r = FixedBuf[1024] { ")
+    assert SyntaxFmt.expr_to_text(a, a.stmts[d_show.body[4].raw() - 1].expr).starts_with("region r = Region.fixed(4096) { ")
+
+    // Source formatter roundtrip & idempotence
+    match SyntaxFmt.format_source(src) {
+        Err(e) => {
+            io.println("REGION_FMT_ERR: " ++ e)
+            assert false
+        }
+        Ok(f1) => {
+            assert f1.contains("region r(FixedBuf.of(ref buf)) {")
+            assert f1.contains("region r = FixedBuf[1024] {")
+            assert f1.contains("region r = Region.fixed(4096) {")
+            match SyntaxFmt.format_source(f1) {
+                Ok(f2) => { assert f2 == f1 }
+                Err(_) => { assert false }
+            }
+        }
+    }
+
+    // Negative control: `region r = FixedBuf[1024]` without `{ ... }` body MUST fail closed
+    must_fail_parse("region_missing_body", "fn bad() {\n    region r = FixedBuf[1024]\n    let x = 1\n}\n", "E0016")
+}
+
+@test
+fn test_v1_annotation_registry_33_domain_plus_7_bare_and_keywords() {
+    // 1. Exact locked cardinalities: 7 bare + 6 domain prefixes (5+5+7+8+6+2 = 33) = 40 total
+    let bare = V1AnnotationRegistry.bare_meta_directives()
+    let dom = V1AnnotationRegistry.core_domain_annotations()
+    let all = V1AnnotationRegistry.all_v1_core_annotations()
+    assert bare.len() == 7
+    assert dom.len() == 33
+    assert all.len() == 40
+
+    let n_layout = V1AnnotationRegistry.domain_annotations_for(V1AttrNamespace.NsLayout).len()
+    let n_ffi = V1AnnotationRegistry.domain_annotations_for(V1AttrNamespace.NsFfi).len()
+    let n_mem = V1AnnotationRegistry.domain_annotations_for(V1AttrNamespace.NsMem).len()
+    let n_verify = V1AnnotationRegistry.domain_annotations_for(V1AttrNamespace.NsVerify).len()
+    let n_codegen = V1AnnotationRegistry.domain_annotations_for(V1AttrNamespace.NsCodegen).len()
+    let n_lock = V1AnnotationRegistry.domain_annotations_for(V1AttrNamespace.NsLock).len()
+    assert n_layout == 5
+    assert n_ffi == 5
+    assert n_mem == 7
+    assert n_verify == 8
+    assert n_codegen == 6
+    assert n_lock == 2
+    assert n_layout + n_ffi + n_mem + n_verify + n_codegen + n_lock == 33
+
+    // 2. Every single one of the 40 canonical entries is unique and classifies as V1Core (with or without `@`)
+    var i = 0
+    while i < all.len() {
+        let p = all[i]
+        assert V1AnnotationRegistry.classify(p).is_core()
+        assert V1AnnotationRegistry.classify("@" ++ p).is_core()
+        assert V1AnnotationRegistry.is_v1_core(p)
+        var j = step_inc(i)
+        while j < all.len() {
+            assert all[j] != p
+            j = step_inc(j)
+        }
+        i = step_inc(i)
+    }
+
+    // 3. Explicitly verify retained `@verify.{unique_result,gate,requires_gate}` are V1Core in NsVerify
+    assert V1AnnotationRegistry.classify("@verify.unique_result").is_core()
+    assert V1AnnotationRegistry.namespace_of("@verify.unique_result").tag() == V1AttrNamespace.NsVerify.tag()
+    assert V1AnnotationRegistry.classify("@verify.gate").is_core()
+    assert V1AnnotationRegistry.namespace_of("@verify.gate").tag() == V1AttrNamespace.NsVerify.tag()
+    assert V1AnnotationRegistry.classify("@verify.requires_gate").is_core()
+    assert V1AnnotationRegistry.namespace_of("@verify.requires_gate").tag() == V1AttrNamespace.NsVerify.tag()
+
+    // 4. Explicitly verify `@mem.borrow` and `@mem.consume` (and key migrations) classify as V1DeprecatedMigrate
+    let c_borrow = V1AnnotationRegistry.classify("@mem.borrow")
+    assert c_borrow.is_deprecated_migrate() && c_borrow.payload_text() == "ref"
+    let c_consume = V1AnnotationRegistry.classify("@mem.consume")
+    assert c_consume.is_deprecated_migrate() && c_consume.payload_text() == "own"
+    let c_arena = V1AnnotationRegistry.classify("@mem.arena")
+    assert c_arena.is_deprecated_migrate() && c_arena.payload_text() == "region"
+    let c_repr = V1AnnotationRegistry.classify("@ffi.repr")
+    assert c_repr.is_deprecated_migrate() && c_repr.payload_text() == "layout.repr"
+    let c_cf = V1AnnotationRegistry.classify("@verify.checkfree")
+    assert c_cf.is_deprecated_migrate() && c_cf.payload_text() == "verify.no_trap"
+    let c_lean = V1AnnotationRegistry.classify("@verify.lean")
+    assert c_lean.is_deprecated_migrate() && c_lean.payload_text() == "verify.external"
+    let c_lm = V1AnnotationRegistry.classify("@lean_model")
+    assert c_lm.is_deprecated_migrate() && c_lm.payload_text() == "verify.external"
+    let c_inl = V1AnnotationRegistry.classify("@inline")
+    assert c_inl.is_deprecated_migrate() && c_inl.payload_text() == "codegen.inline"
+    let c_sec = V1AnnotationRegistry.classify("@codegen.link_section")
+    assert c_sec.is_deprecated_migrate() && c_sec.payload_text() == "codegen.section"
+    let c_cfg = V1AnnotationRegistry.classify("@cfg")
+    assert c_cfg.is_deprecated_migrate() && c_cfg.payload_text() == "target"
+    let c_ddl = V1AnnotationRegistry.classify("@ddl.table")
+    assert c_ddl.is_deprecated_migrate() && c_ddl.payload_text() == "db.table"
+
+    // 5. Explicitly verify retired zombies & 0-RC removals classify as V1Retired(diag_code)
+    let r_nocow = V1AnnotationRegistry.classify("@mem.no_cow")
+    assert r_nocow.is_retired() && r_nocow.payload_text() == "E0461"
+    let r_fip = V1AnnotationRegistry.classify("@mem.fip")
+    assert r_fip.is_retired() && r_fip.payload_text() == "E0461"
+    let r_pin = V1AnnotationRegistry.classify("@verify.pin")
+    assert r_pin.is_retired() && r_pin.payload_text() == "E0456"
+    let r_sm = V1AnnotationRegistry.classify("@verify.strict_match")
+    assert r_sm.is_retired() && r_sm.payload_text() == "E0457"
+    let r_ind = V1AnnotationRegistry.classify("@verify.induct")
+    assert r_ind.is_retired() && r_ind.payload_text() == "E0458"
+    let r_trig = V1AnnotationRegistry.classify("@verify.trigger")
+    assert r_trig.is_retired() && r_trig.payload_text() == "E0464"
+    let r_sync = V1AnnotationRegistry.classify("@sync.axis")
+    assert r_sync.is_retired() && r_sync.payload_text() == "E0466"
+
+    // 6. Library-registered `pub attr` & unknown annotations classify as Unknown
+    assert V1AnnotationRegistry.classify("@serde.rename").is_unknown()
+    assert V1AnnotationRegistry.classify("@gpu.kernel").is_unknown()
+    assert V1AnnotationRegistry.classify("@web.get").is_unknown()
+    assert V1AnnotationRegistry.classify("@db.table").is_unknown()
+    assert V1AnnotationRegistry.classify("").is_unknown()
+
+    // 7. Keyword registry exact counts: 30 hard + 14 contextual = 44 (zero overlap)
+    let hard = V1KeywordRegistry.hard_keywords()
+    let ctx = V1KeywordRegistry.contextual_keywords()
+    assert hard.len() == 30
+    assert ctx.len() == 14
+    var hi = 0
+    while hi < hard.len() {
+        assert V1KeywordRegistry.classify(hard[hi]).tag() == V1KeywordClass.KwHard.tag()
+        hi = step_inc(hi)
+    }
+    var ci = 0
+    while ci < ctx.len() {
+        assert V1KeywordRegistry.classify(ctx[ci]).tag() == V1KeywordClass.KwContextual.tag()
+        ci = step_inc(ci)
+    }
+    assert V1KeywordRegistry.classify("inout").tag() == V1KeywordClass.KwRetired.tag()
+    assert V1KeywordRegistry.retired_replacement("inout") == "ref"
+    assert V1KeywordRegistry.classify("union").tag() == V1KeywordClass.KwRetired.tag()
+    assert V1KeywordRegistry.retired_replacement("union") == "@ffi.union"
+    assert V1KeywordRegistry.classify("user_ident").tag() == V1KeywordClass.KwIdent.tag()
+}
+
+@test
+fn test_v1_all_40_annotations_parse_audit_and_fmt_roundtrip() {
+    let src = """
+@file(mem.no_heap, verify.no_trap, deny(clone))
+
+@layout.repr(C)
+@layout.packed
+@layout.align(16)
+@layout.niche(0)
+@layout.flat
+@derive(Eq)
+@target(os = "macos")
+@allow(redundant_check)
+@deny(clone)
+@mem.linear
+@mem.view
+@mem.borrows(owner)
+@ffi.union
+pub record AllRec {
+    pub x int
+}
+
+@mem.static
+@mem.thread_local
+@embed("data.bin")
+pub const STATIC_BLOB int = 0
+
+@ffi.export("taut_v1_entry")
+@ffi.link("m")
+@ffi.c_src("shim.c")
+@ffi.nonblocking
+@mem.no_heap
+@mem.max_stack(4096)
+@verify.no_trap
+@verify.law
+@verify.model_check(max_depth = 8)
+@verify.opaque
+@verify.external("proofs/lean4/Demo.lean#thm")
+@verify.unique_result
+@verify.gate("auth_ok")
+@verify.requires_gate("auth_ok")
+@codegen.inline
+@codegen.noinline
+@codegen.cold
+@codegen.used
+@codegen.section(".text.hot")
+@codegen.musttail
+@lock.lattice
+@lock.acquires("L0")
+@test
+pub pure fn all_attrs_fn(x int) int {
+    x
+}
+"""
+    let out = must_parse("all_40_attrs", src)
+    let audited = V1AnnotationRegistry.audit_program(out.arena, out.program)
+    assert audited.len() == 40
+    var ai = 0
+    while ai < audited.len() {
+        assert audited[ai].kind.is_core()
+        ai = step_inc(ai)
+    }
+
+    // Also verify `@file(mem.no_heap, verify.no_trap, deny(clone))` passes FileAttrEngine!
+    match FileAttrEngine.normalize_source(src) {
+        Err(e) => {
+            io.println("FILE_ATTR_ERR: " ++ e.format("v1.taut"))
+            assert false
+        }
+        Ok(nr) => {
+            assert nr.is_ok()
+            match nr.find_fn("all_attrs_fn") {
+                None => { assert false }
+                Some(fa) => {
+                    assert fa.has_attr_path("mem.no_heap")
+                    assert fa.has_attr_path("verify.no_trap")
+                    assert fa.has_deny_lint(nr.parsed.arena, "clone")
+                }
+            }
+        }
+    }
+
+    // Formatter roundtrip preserves every single one of the 40 annotations losslessly!
+    let fp = SyntaxFmt.format_program(out.arena, out.program)
+    assert fp.contains("@verify.unique_result")
+    assert fp.contains("@verify.gate(\"auth_ok\")")
+    assert fp.contains("@verify.requires_gate(\"auth_ok\")")
+    assert fp.contains("@codegen.section(\".text.hot\")")
+    assert fp.contains("@lock.acquires(\"L0\")")
+    match SyntaxFmt.format_source(src) {
+        Err(e) => {
+            io.println("FMT_40_ERR: " ++ e)
+            assert false
+        }
+        Ok(f1) => {
+            match SyntaxFmt.format_source(f1) {
+                Ok(f2) => { assert f2 == f1 }
+                Err(_) => { assert false }
+            }
+        }
+    }
+}
+
+@test
+fn test_v1_ref_return_multi_borrows_and_named_if_hypothesis() {
+    let src = """
+pub fn get_or_insert(ref self, k int, own v List[int]) ref List[int] {
+    self.buckets[0]
+}
+
+pub fn parse(input Bytes, r Region) Ast @mem.borrows(input, r) {
+    r.alloc(input.len())
+}
+
+pub fn pick_first(a Bytes, b Bytes) Span[u8] @mem.borrows(a) {
+    Span.from_bytes(a)
+}
+
+pub fn check_hyp(ref xs List[int]) int {
+    if h: xs.len() > 0 {
+        return xs[0]
+    }
+    0
+}
+"""
+    let out = must_parse("v1_v4_surface", src)
+    assert out.program.decls.len() == 4
+    let d0 = out.arena.decls[out.program.decls[0].raw() - 1]
+    assert d0.is_ref_return()
+    assert d0.params[0].is_ref() && d0.params[2].is_own()
+    let d1 = out.arena.decls[out.program.decls[1].raw() - 1]
+    assert !d1.is_ref_return()
+    assert d1.attrs.len() == 1 && d1.attrs[0].path == "mem.borrows" && d1.attrs[0].args.len() == 2
+    let d2 = out.arena.decls[out.program.decls[2].raw() - 1]
+    assert d2.attrs.len() == 1 && d2.attrs[0].path == "mem.borrows" && d2.attrs[0].args.len() == 1
+    let d3 = out.arena.decls[out.program.decls[3].raw() - 1]
+    let st0 = out.arena.stmts[d3.body[0].raw() - 1]
+    let if_e = out.arena.exprs[st0.expr.raw() - 1]
+    assert if_e.kind.tag() == ExprKind.ExIf.tag() && if_e.raw_body == "h"
+    let fp = SyntaxFmt.format_program(out.arena, out.program)
+    assert fp.contains(") ref List[int]")
+    assert fp.contains("@mem.borrows(input, r)")
+    assert fp.contains("@mem.borrows(a)")
+}

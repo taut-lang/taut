@@ -1,0 +1,1221 @@
+// packages/taut-compiler/verify/adt_induction.taut
+// Stage-3 Pure-Taut Automatic Structural Induction Engine for User-Defined Recursive `enum` ADTs:
+//   - Exhaustive inductive `match` + nested `match` + `if`/`else` arm exploration
+//   - Fail-closed Strict Subterm Decrease Guard with anti-shadowing & mutual-recursion rejection
+//   - Unified IH injection (unit lemmas & value-returning recursive measures) + verified callee `ensures`
+//   - D-80 IEEE-754 float non-reflexivity guard
+//   - Zero `taut_kernel` / `BigInt` imports -> 100% self-hostable in `compiler_selfhost_main.taut`
+//   - Zero closed-enum `_ =>` wildcards (`H22`).
+
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Induction Target Descriptor & D-80 Reflexivity Gate
+// ============================================================================
+
+record AdtIndTarget {
+    self_qname    Text
+    self_short    Text
+    owner_ty      Text
+    has_self      bool
+    param_names   List[Text]
+    param_tys     List[Text]
+    ret_ty        Text
+    rec_param_idx int
+    ind_enum_name Text
+    goal_eid      syntax.ExprId
+    req_eids      List[syntax.ExprId]
+}
+
+record AdtSpanKey {
+    line int
+    col  int
+}
+
+pure fn adt_span_list_has(xs List[AdtSpanKey], line int, col int) bool {
+    var i = 0
+    while i < xs.len() {
+        if xs[i].line == line && xs[i].col == col {
+            return true
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn adt_span_list_push(inout xs List[AdtSpanKey], line int, col int) {
+    if line > 0 && !adt_span_list_has(xs, line, col) {
+        xs.push(AdtSpanKey { line = line, col = col })
+    }
+}
+
+/// D-80 fail-closed reflexivity check on symbolic terms:
+/// rejects `lhs == rhs` if any subterm has a float type or a non-reflexive enum type.
+pure fn adt_term_is_eq_reflexive(
+    arena AdtTermArena,
+    tid AdtTermId,
+    enums AdtEnumTable,
+    depth int
+) bool {
+    if depth > 24 {
+        return false
+    }
+    let nd = arena.get(tid)
+    if adt_is_float_ty_name(nd.ty_name) {
+        return false
+    }
+    if !nd.ty_name.is_empty() {
+        match enums.find_enum(nd.ty_name) {
+            Some(es) => if !es.eq_reflexive { return false }
+            None => {}
+        }
+    }
+    var i = 0
+    while i < nd.args.len() {
+        if !adt_term_is_eq_reflexive(arena, nd.args[i], enums, v_inc(depth)) {
+            return false
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+// ============================================================================
+// 2. Compound Predicate Discharge & Hypothesis Injection
+// ============================================================================
+
+/// Discharges predicate AST `pred_eid` with polarity `pol` under `ctx`.
+/// NEVER silently drops any conjunct; fail-closed on unsupported constructs.
+pure fn adt_discharge_pred(
+    arena syntax.AstArena,
+    pred_eid syntax.ExprId,
+    pol bool,
+    enums AdtEnumTable,
+    fns AdtFnCatalog,
+    ctx AdtArmCtx,
+    depth int
+) Option[(ProofTier, Text)] {
+    if depth > 16 || !pred_eid.is_some() {
+        return None
+    }
+    let en = match arena_get_expr(arena, pred_eid) {
+        Some(e) => e
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
+        let bv = en.text == "true"
+        let eff = if pol { bv } else { !bv }
+        if eff {
+            return Some((ProofTier.TierL0Interval, "Stage-3 ADT induction tautological bool"))
+        }
+        return None
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+        return adt_discharge_pred(arena, en.lhs, !pol, enums, fns, ctx, v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExImplies.tag() && pol {
+        var sub = ctx.clone_ctx()
+        adt_inject_pred_as_hyp(arena, en.lhs, true, enums, fns, sub, v_inc(depth))
+        return adt_discharge_pred(arena, en.rhs, true, enums, fns, sub, v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIf.tag() && en.stmts.len() == 1 && en.rhs.is_some() {
+        let ts = match arena_get_stmt(arena, en.stmts[0]) {
+            Some(s) => s
+            None => { return None }
+        }
+        if ts.kind.tag() != syntax.StmtKind.StExpr.tag() {
+            return None
+        }
+        var c_t = ctx.clone_ctx()
+        var c_f = ctx.clone_ctx()
+        let cond_t = adt_lower_expr(arena, en.cond, enums, fns, c_t, 0)?
+        let cond_f = adt_lower_expr(arena, en.cond, enums, fns, c_f, 0)?
+        c_t.add_bool(cond_t, true)
+        c_f.add_bool(cond_f, false)
+        let r_t = adt_discharge_pred(arena, ts.expr, pol, enums, fns, c_t, v_inc(depth))
+        let r_f = adt_discharge_pred(arena, en.rhs, pol, enums, fns, c_f, v_inc(depth))
+        if r_t.is_some() && r_f.is_some() {
+            return r_t
+        }
+        return None
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        if (pol && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag())
+            || (!pol && en.bin_op.tag() == syntax.BinOpKind.BinOr.tag()) {
+            let a = adt_discharge_pred(arena, en.lhs, pol, enums, fns, ctx, v_inc(depth))?
+            discard adt_discharge_pred(arena, en.rhs, pol, enums, fns, ctx, v_inc(depth))?
+            return Some(a)
+        }
+        if (pol && en.bin_op.tag() == syntax.BinOpKind.BinOr.tag())
+            || (!pol && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag()) {
+            match adt_discharge_pred(arena, en.lhs, pol, enums, fns, ctx, v_inc(depth)) {
+                Some(a) => { return Some(a) }
+                None => { return adt_discharge_pred(arena, en.rhs, pol, enums, fns, ctx, v_inc(depth)) }
+            }
+        }
+        let op_tag = if pol { en.bin_op.tag() } else { flip_cmp_op(en.bin_op.tag()) }
+        if op_tag != syntax.BinOpKind.BinNone.tag() {
+            var work = ctx.clone_ctx()
+            let l_tid = adt_lower_expr(arena, en.lhs, enums, fns, work, 0)?
+            let r_tid = adt_lower_expr(arena, en.rhs, enums, fns, work, 0)?
+            if op_tag == syntax.BinOpKind.BinEq.tag() {
+                if !adt_term_is_eq_reflexive(work.arena, l_tid, enums, 0)
+                    || !adt_term_is_eq_reflexive(work.arena, r_tid, enums, 0) {
+                    return None
+                }
+                return adt_prove_eq_with_split(arena, enums, fns, work, l_tid, r_tid, 2, 0)
+            }
+            return adt_prove_ineq_with_split(arena, enums, fns, work, l_tid, op_tag, r_tid, 2, 0)
+        }
+    }
+    // General boolean predicate expression (e.g. `is_sorted(insert_sorted(x, xs))`)
+    var work = ctx.clone_ctx()
+    let b_tid = adt_lower_expr(arena, pred_eid, enums, fns, work, 0)?
+    adt_saturate_ctx(arena, enums, fns, work)
+    if work.arena.overflowed {
+        return None
+    }
+    match work.euf.find_bool_in_class(work.arena, b_tid) {
+        Some(bv) => if bv == pol {
+            return Some((ProofTier.TierKernelFarkas, "Stage-3 ADT structural induction boolean predicate"))
+        }
+        None => {}
+    }
+    None
+}
+
+/// Injects predicate AST `pred_eid` (with polarity `pol`) as verified hypothesis(es) into `ctx`.
+pure fn adt_inject_pred_as_hyp(
+    arena syntax.AstArena,
+    pred_eid syntax.ExprId,
+    pol bool,
+    enums AdtEnumTable,
+    fns AdtFnCatalog,
+    inout ctx AdtArmCtx,
+    depth int
+) {
+    if depth > 16 || !pred_eid.is_some() || ctx.arena.overflowed {
+        return
+    }
+    let en = match arena_get_expr(arena, pred_eid) {
+        Some(e) => e
+        None => { return }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+        adt_inject_pred_as_hyp(arena, en.lhs, !pol, enums, fns, ctx, v_inc(depth))
+        return
+    }
+    if en.kind.tag() == syntax.ExprKind.ExImplies.tag() && pol {
+        if adt_discharge_pred(arena, en.lhs, true, enums, fns, ctx, v_inc(depth)).is_some() {
+            adt_inject_pred_as_hyp(arena, en.rhs, true, enums, fns, ctx, v_inc(depth))
+        }
+        return
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        if (pol && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag())
+            || (!pol && en.bin_op.tag() == syntax.BinOpKind.BinOr.tag()) {
+            adt_inject_pred_as_hyp(arena, en.lhs, pol, enums, fns, ctx, v_inc(depth))
+            adt_inject_pred_as_hyp(arena, en.rhs, pol, enums, fns, ctx, v_inc(depth))
+            return
+        }
+        let op_tag = if pol { en.bin_op.tag() } else { flip_cmp_op(en.bin_op.tag()) }
+        if op_tag != syntax.BinOpKind.BinNone.tag() {
+            match adt_lower_expr(arena, en.lhs, enums, fns, ctx, 0) {
+                Some(l_tid) => match adt_lower_expr(arena, en.rhs, enums, fns, ctx, 0) {
+                    Some(r_tid) => {
+                        if op_tag == syntax.BinOpKind.BinEq.tag() {
+                            ctx.add_eq(l_tid, r_tid)
+                        } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+                            ctx.add_ineq(l_tid, syntax.BinOpKind.BinLt, r_tid)
+                        } else if op_tag == syntax.BinOpKind.BinLe.tag() {
+                            ctx.add_ineq(l_tid, syntax.BinOpKind.BinLe, r_tid)
+                        } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+                            ctx.add_ineq(l_tid, syntax.BinOpKind.BinGt, r_tid)
+                        } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                            ctx.add_ineq(l_tid, syntax.BinOpKind.BinGe, r_tid)
+                        } else if op_tag == syntax.BinOpKind.BinNe.tag() {
+                            ctx.add_ineq(l_tid, syntax.BinOpKind.BinNe, r_tid)
+                        }
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+            return
+        }
+    }
+    match adt_lower_expr(arena, pred_eid, enums, fns, ctx, 0) {
+        Some(b_tid) => { ctx.add_bool(b_tid, pol) }
+        None => {}
+    }
+}
+
+/// Evaluates a callee's `requires` clauses under `ctx` with callee formal params substituted by `arg_tids`.
+/// Returns `true` iff EVERY `requires` clause is proved.
+pure fn adt_check_callee_requires(
+    arena syntax.AstArena,
+    req_eids List[syntax.ExprId],
+    param_names List[Text],
+    param_tys List[Text],
+    arg_tids List[AdtTermId],
+    enums AdtEnumTable,
+    fns AdtFnCatalog,
+    ctx AdtArmCtx
+) bool {
+    if req_eids.len() == 0 {
+        return true
+    }
+    var req_ctx = ctx.clone_ctx()
+    req_ctx.subst_names = []
+    req_ctx.subst_terms = []
+    req_ctx.subst_tys = []
+    var pi = 0
+    while pi < param_names.len() && pi < arg_tids.len() && pi < param_tys.len() {
+        req_ctx.bind(param_names[pi], arg_tids[pi], param_tys[pi])
+        pi = v_inc(pi)
+    }
+    var ri = 0
+    while ri < req_eids.len() {
+        if adt_discharge_pred(arena, req_eids[ri], true, enums, fns, req_ctx, 0).is_none() {
+            return false
+        }
+        ri = v_inc(ri)
+    }
+    true
+}
+
+/// Injects `ens_eids` from a verified callee or structurally decreasing IH into `ctx`
+/// with formal params bound to `arg_tids` and `"result"` bound to `call_tid`.
+pure fn adt_inject_callee_ensures(
+    arena syntax.AstArena,
+    ens_eids List[syntax.ExprId],
+    param_names List[Text],
+    param_tys List[Text],
+    arg_tids List[AdtTermId],
+    call_tid AdtTermId,
+    ret_ty Text,
+    enums AdtEnumTable,
+    fns AdtFnCatalog,
+    inout ctx AdtArmCtx
+) {
+    let saved_n = ctx.subst_names
+    let saved_t = ctx.subst_terms
+    let saved_y = ctx.subst_tys
+    ctx.subst_names = []
+    ctx.subst_terms = []
+    ctx.subst_tys = []
+    var pi = 0
+    while pi < param_names.len() && pi < arg_tids.len() && pi < param_tys.len() {
+        ctx.bind(param_names[pi], arg_tids[pi], param_tys[pi])
+        pi = v_inc(pi)
+    }
+    ctx.bind("result", call_tid, ret_ty)
+    var ei = 0
+    while ei < ens_eids.len() {
+        adt_inject_pred_as_hyp(arena, ens_eids[ei], true, enums, fns, ctx, 0)
+        ei = v_inc(ei)
+    }
+    ctx.subst_names = saved_n
+    ctx.subst_terms = saved_t
+    ctx.subst_tys = saved_y
+}
+
+// ============================================================================
+// 3. Call Collector: Verified IH & Prior Verified Lemma Hypothesis Injection
+// ============================================================================
+
+/// Walks an expression executed in the current arm, verifies strict decrease on every self-call,
+/// verifies `requires` on every IH/lemma call, and injects IH & verified callee `ensures` into `ctx`.
+/// Exhaustive over all 42 `ExprKind` variants (0 `_ =>`).
+pure fn adt_process_expr_calls(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    target AdtIndTarget,
+    strict_subterms List[Text],
+    enums AdtEnumTable,
+    fns AdtFnCatalog,
+    inout ctx AdtArmCtx,
+    inout proved_req_spans List[AdtSpanKey],
+    depth int
+) bool {
+    if depth > ADT_MAX_DEPTH || !eid.is_some() || ctx.arena.overflowed {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(e) => e
+        None => { return false }
+    }
+    match en.kind {
+        syntax.ExprKind.ExInt | syntax.ExprKind.ExBool | syntax.ExprKind.ExIdent => true
+        syntax.ExprKind.ExField | syntax.ExprKind.ExUnary => adt_process_expr_calls(
+            arena, en.lhs, target, strict_subterms, enums, fns, ctx, proved_req_spans, v_inc(depth)
+        )
+        syntax.ExprKind.ExBinary => {
+            adt_process_expr_calls(
+                arena, en.lhs, target, strict_subterms, enums, fns, ctx, proved_req_spans, v_inc(depth)
+            ) && adt_process_expr_calls(
+                arena, en.rhs, target, strict_subterms, enums, fns, ctx, proved_req_spans, v_inc(depth)
+            )
+        }
+        syntax.ExprKind.ExCall | syntax.ExprKind.ExMethodCall => {
+            // Process receiver and argument subexpressions first (inside-out evaluation order!)
+            if !adt_process_expr_calls(
+                arena, en.lhs, target, strict_subterms, enums, fns, ctx, proved_req_spans, v_inc(depth)
+            ) {
+                return false
+            }
+            var ai = 0
+            while ai < en.args.len() {
+                if !adt_process_expr_calls(
+                    arena, en.args[ai], target, strict_subterms, enums, fns, ctx, proved_req_spans, v_inc(depth)
+                ) {
+                    return false
+                }
+                ai = v_inc(ai)
+            }
+            // Case A: Recursive self-call (IH injection gated on strict subterm decrease + `requires`!)
+            match adt_extract_self_call_rec_arg(
+                arena, en, target.self_short, target.owner_ty, target.has_self, target.rec_param_idx
+            ) {
+                Some(rec_arg_eid) => {
+                    if target.rec_param_idx < 0 || !rec_arg_eid.is_some() || call_has_named_args(en.arg_names) {
+                        return false
+                    }
+                    let dec_ok = match arena_get_expr(arena, rec_arg_eid) {
+                        Some(an) => an.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && list_has_text(strict_subterms, an.text)
+                        None => false
+                    }
+                    if !dec_ok {
+                        return false
+                    }
+                    var arg_tids List[AdtTermId] = []
+                    if target.has_self && en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() {
+                        match adt_lower_expr(arena, en.lhs, enums, fns, ctx, 0) {
+                            Some(rt) => { arg_tids.push(rt) }
+                            None => { return false }
+                        }
+                    }
+                    var bi = 0
+                    while bi < en.args.len() {
+                        match adt_lower_expr(arena, en.args[bi], enums, fns, ctx, 0) {
+                            Some(at) => { arg_tids.push(at) }
+                            None => { return false }
+                        }
+                        bi = v_inc(bi)
+                    }
+                    if arg_tids.len() != target.param_names.len() {
+                        return false
+                    }
+                    if !adt_check_callee_requires(
+                        arena, target.req_eids, target.param_names, target.param_tys, arg_tids, enums, fns, ctx
+                    ) {
+                        return false
+                    }
+                    if target.req_eids.len() > 0 {
+                        adt_span_list_push(proved_req_spans, en.span.line, en.span.col)
+                    }
+                    let call_tid = ctx.arena.intern_call(target.self_qname, target.ret_ty, arg_tids)
+                    ctx.sync()
+                    adt_inject_callee_ensures(
+                        arena,
+                        [target.goal_eid],
+                        target.param_names,
+                        target.param_tys,
+                        arg_tids,
+                        call_tid,
+                        target.ret_ty,
+                        enums,
+                        fns,
+                        ctx
+                    )
+                    return true
+                }
+                None => {}
+            }
+            // Case B: Call to another pure function or method (inject `ensures` ONLY if verified, non-opaque, & `requires` proved!)
+            if call_has_named_args(en.arg_names) {
+                return true
+            }
+            var callee_opt Option[AdtFnEntry] = None
+            var is_inst_method = false
+            if en.kind.tag() == syntax.ExprKind.ExCall.tag() {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(cn) => if cn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                        callee_opt = fns.find_fn(cn.text)
+                    }
+                    None => {}
+                }
+            } else {
+                let recv_id_nm = match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() { ln.text } else { "" }
+                    None => ""
+                }
+                let is_ctor_head = !recv_id_nm.is_empty() && ctx.lookup(recv_id_nm).is_none()
+                    && enums.find_ctor_qualified(recv_id_nm, en.text).is_some()
+                if !is_ctor_head {
+                    match adt_lower_expr(arena, en.lhs, enums, fns, ctx, 0) {
+                        Some(rt) => {
+                            callee_opt = fns.find_method(ctx.arena.get(rt).ty_name, en.text)
+                            is_inst_method = true
+                        }
+                        None => {}
+                    }
+                }
+            }
+            match callee_opt {
+                Some(fe) => {
+                    if fe.qname == target.self_qname {
+                        return false
+                    }
+                    if fe.ensures_eids.len() > 0 && fe.is_pure && !fe.is_opaque && !fe.is_axiom
+                        && !fe.has_sorry && !fe.has_type_params && !fe.has_inout
+                        && fe.is_verified_ensures && !fe.is_failed_ensures {
+                        var arg_tids List[AdtTermId] = []
+                        var lower_ok = true
+                        if is_inst_method && fe.has_self {
+                            match adt_lower_expr(arena, en.lhs, enums, fns, ctx, 0) {
+                                Some(rt) => { arg_tids.push(rt) }
+                                None => { lower_ok = false }
+                            }
+                        }
+                        var bi = 0
+                        while lower_ok && bi < en.args.len() {
+                            match adt_lower_expr(arena, en.args[bi], enums, fns, ctx, 0) {
+                                Some(at) => { arg_tids.push(at) }
+                                None => { lower_ok = false }
+                            }
+                            bi = v_inc(bi)
+                        }
+                        if lower_ok && arg_tids.len() == fe.param_names.len() {
+                            if adt_check_callee_requires(
+                                arena, fe.requires_eids, fe.param_names, fe.param_tys, arg_tids, enums, fns, ctx
+                            ) {
+                                if fe.requires_eids.len() > 0 {
+                                    adt_span_list_push(proved_req_spans, en.span.line, en.span.col)
+                                }
+                                let call_tid = ctx.arena.intern_call(fe.qname, fe.ret_ty, arg_tids)
+                                ctx.sync()
+                                adt_inject_callee_ensures(
+                                    arena,
+                                    fe.ensures_eids,
+                                    fe.param_names,
+                                    fe.param_tys,
+                                    arg_tids,
+                                    call_tid,
+                                    fe.ret_ty,
+                                    enums,
+                                    fns,
+                                    ctx
+                                )
+                            } else if fe.requires_eids.len() > 0 {
+                                return false
+                            }
+                        }
+                    }
+                }
+                None => {}
+            }
+            true
+        }
+        syntax.ExprKind.ExIf => {
+            adt_process_expr_calls(
+                arena, en.cond, target, strict_subterms, enums, fns, ctx, proved_req_spans, v_inc(depth)
+            )
+        }
+        syntax.ExprKind.ExMatch | syntax.ExprKind.ExBlock => true
+        syntax.ExprKind.ExFloat | syntax.ExprKind.ExStr | syntax.ExprKind.ExCStr | syntax.ExprKind.ExByteStr
+            | syntax.ExprKind.ExFStr | syntax.ExprKind.ExImplies | syntax.ExprKind.ExRange
+            | syntax.ExprKind.ExCoalesce | syntax.ExprKind.ExCast | syntax.ExprKind.ExTupleIdx
+            | syntax.ExprKind.ExIndex | syntax.ExprKind.ExSlice | syntax.ExprKind.ExTry
+            | syntax.ExprKind.ExAwait | syntax.ExprKind.ExMacroCall | syntax.ExprKind.ExTuple
+            | syntax.ExprKind.ExList | syntax.ExprKind.ExArrayRepeat | syntax.ExprKind.ExRecordLit
+            | syntax.ExprKind.ExLambda | syntax.ExprKind.ExComptime | syntax.ExprKind.ExUnsafe
+            | syntax.ExprKind.ExWrapping | syntax.ExprKind.ExOld | syntax.ExprKind.ExPackBits
+            | syntax.ExprKind.ExQuote | syntax.ExprKind.ExUnquote | syntax.ExprKind.ExForall
+            | syntax.ExprKind.ExExists | syntax.ExprKind.ExBreak | syntax.ExprKind.ExContinue => false
+    }
+}
+
+// ============================================================================
+// 4. Arm Explorer (Nested `match`, `if`/`else`, `let`, Sequential Calls)
+// ============================================================================
+
+/// Binds a concrete variant `v` of `es` onto `sub_ctx` matching `pm`, creating fresh capture-free
+/// symbolic variables and updating `arm_subs` (with anti-shadowing & transitive subterm preservation).
+pure fn adt_bind_variant_in_arm(
+    arena syntax.AstArena,
+    scrut_eid syntax.ExprId,
+    scrut_tid AdtTermId,
+    es AdtEnumSpec,
+    v AdtVariantSpec,
+    pm AdtPatMatch,
+    ind_enum_name Text,
+    scrut_is_ind_or_sub bool,
+    base_subs List[Text],
+    inout sub_ctx AdtArmCtx
+) List[Text] {
+    var field_tids List[AdtTermId] = []
+    var fi = 0
+    while fi < v.field_tys.len() {
+        var pfx = "f"
+        if !pm.is_catchall {
+            var bi = 0
+            while bi < pm.binds.len() {
+                if pm.binds[bi].field_idx == fi && pm.binds[bi].var_name != "_" {
+                    pfx = pm.binds[bi].var_name
+                    break
+                }
+                bi = v_inc(bi)
+            }
+        }
+        let ftid = sub_ctx.arena.intern_fresh_var(pfx, v.field_tys[fi])
+        field_tids.push(ftid)
+        fi = v_inc(fi)
+    }
+    let ctor_tid = sub_ctx.arena.intern_ctor(v.full_name, es.name, field_tids)
+    sub_ctx.sync()
+    sub_ctx.add_eq(scrut_tid, ctor_tid)
+    match arena_get_expr(arena, scrut_eid) {
+        Some(sn) => if sn.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+            sub_ctx.bind(sn.text, ctor_tid, es.name)
+        }
+        None => {}
+    }
+    var arm_subs = base_subs
+    if pm.is_catchall {
+        if !pm.catch_var.is_empty() && pm.catch_var != "_" {
+            sub_ctx.bind(pm.catch_var, ctor_tid, es.name)
+            arm_subs = adt_remove_name(arm_subs, pm.catch_var)
+        }
+        return arm_subs
+    }
+    var bi = 0
+    while bi < pm.binds.len() {
+        let b = pm.binds[bi]
+        if b.var_name != "_" && b.field_idx >= 0 && b.field_idx < field_tids.len() {
+            sub_ctx.bind(b.var_name, field_tids[b.field_idx], b.ty_name)
+            arm_subs = adt_remove_name(arm_subs, b.var_name)
+            if scrut_is_ind_or_sub && es.name == ind_enum_name && b.is_rec_subterm {
+                arm_subs.push(b.var_name)
+            }
+        }
+        bi = v_inc(bi)
+    }
+    arm_subs
+}
+
+/// Verifies a statement list inside an arm, handling `let`, `if`, nested `match`, lemma/IH calls,
+/// and leaf value return + goal discharge.
+pure fn adt_verify_arm_stmts(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    target AdtIndTarget,
+    strict_subterms List[Text],
+    enums AdtEnumTable,
+    fns AdtFnCatalog,
+    ctx AdtArmCtx,
+    inout proved_req_spans List[AdtSpanKey],
+    depth int
+) Option[(ProofTier, Text)] {
+    if depth > ADT_MAX_DEPTH || ctx.arena.overflowed {
+        return None
+    }
+    let n = stmts.len()
+    if n == 0 {
+        if target.ret_ty != "Unit" && !target.ret_ty.is_empty() {
+            return None
+        }
+        return adt_discharge_pred(arena, target.goal_eid, true, enums, fns, ctx, 0)
+    }
+    var cur_ctx = ctx.clone_ctx()
+    var cur_subs = strict_subterms
+    var idx = 0
+    while idx < n {
+        let st = match arena_get_stmt(arena, stmts[idx]) {
+            Some(s) => s
+            None => { return None }
+        }
+        let is_last = v_inc(idx) == n
+        if is_last && st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+            return adt_verify_arm_expr(
+                arena, st.expr, target, cur_subs, enums, fns, cur_ctx, proved_req_spans, v_inc(depth)
+            )
+        }
+        match st.kind {
+            syntax.StmtKind.StLet => {
+                if !adt_process_expr_calls(
+                    arena, st.expr, target, cur_subs, enums, fns, cur_ctx, proved_req_spans, 0
+                ) {
+                    return None
+                }
+                let val_tid = adt_lower_expr(arena, st.expr, enums, fns, cur_ctx, 0)?
+                if !st.name.is_empty() && st.name != "_" {
+                    cur_ctx.bind(st.name, val_tid, cur_ctx.arena.get(val_tid).ty_name)
+                    cur_subs = adt_remove_name(cur_subs, st.name)
+                }
+            }
+            syntax.StmtKind.StExpr => {
+                let en = match arena_get_expr(arena, st.expr) {
+                    Some(e) => e
+                    None => { return None }
+                }
+                if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+                    var rest List[syntax.StmtId] = []
+                    var ri = v_inc(idx)
+                    while ri < n {
+                        rest.push(stmts[ri])
+                        ri = v_inc(ri)
+                    }
+                    if !adt_process_expr_calls(
+                        arena, en.cond, target, cur_subs, enums, fns, cur_ctx, proved_req_spans, 0
+                    ) {
+                        return None
+                    }
+                    var t_ctx = cur_ctx.clone_ctx()
+                    var e_ctx = cur_ctx.clone_ctx()
+                    let ct = adt_lower_expr(arena, en.cond, enums, fns, t_ctx, 0)?
+                    let cf = adt_lower_expr(arena, en.cond, enums, fns, e_ctx, 0)?
+                    t_ctx.add_bool(ct, true)
+                    e_ctx.add_bool(cf, false)
+                    var t_all List[syntax.StmtId] = []
+                    var ti = 0
+                    while ti < en.stmts.len() {
+                        t_all.push(en.stmts[ti])
+                        ti = v_inc(ti)
+                    }
+                    var r1 = 0
+                    while r1 < rest.len() {
+                        t_all.push(rest[r1])
+                        r1 = v_inc(r1)
+                    }
+                    let res_t = adt_verify_arm_stmts(
+                        arena, t_all, target, cur_subs, enums, fns, t_ctx, proved_req_spans, v_inc(depth)
+                    )?
+                    var e_all List[syntax.StmtId] = []
+                    if en.rhs.is_some() {
+                        match arena_get_expr(arena, en.rhs) {
+                            Some(er) => if er.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                                var ei = 0
+                                while ei < er.stmts.len() {
+                                    e_all.push(er.stmts[ei])
+                                    ei = v_inc(ei)
+                                }
+                            } else {
+                                return None
+                            }
+                            None => { return None }
+                        }
+                    }
+                    var r2 = 0
+                    while r2 < rest.len() {
+                        e_all.push(rest[r2])
+                        r2 = v_inc(r2)
+                    }
+                    discard adt_verify_arm_stmts(
+                        arena, e_all, target, cur_subs, enums, fns, e_ctx, proved_req_spans, v_inc(depth)
+                    )?
+                    return Some(res_t)
+                }
+                if !adt_process_expr_calls(
+                    arena, st.expr, target, cur_subs, enums, fns, cur_ctx, proved_req_spans, 0
+                ) {
+                    return None
+                }
+            }
+            syntax.StmtKind.StDiscard => {
+                if !adt_process_expr_calls(
+                    arena, st.expr, target, cur_subs, enums, fns, cur_ctx, proved_req_spans, 0
+                ) {
+                    return None
+                }
+            }
+            syntax.StmtKind.StAssert => {
+                discard adt_discharge_pred(arena, st.expr, true, enums, fns, cur_ctx, 0)?
+                adt_inject_pred_as_hyp(arena, st.expr, true, enums, fns, cur_ctx, 0)
+            }
+            syntax.StmtKind.StVar | syntax.StmtKind.StAssign | syntax.StmtKind.StReturn | syntax.StmtKind.StWhile
+                | syntax.StmtKind.StFor | syntax.StmtKind.StBreak | syntax.StmtKind.StContinue
+                | syntax.StmtKind.StDefer | syntax.StmtKind.StGhost | syntax.StmtKind.StProof
+                | syntax.StmtKind.StPhase | syntax.StmtKind.StDecl => {
+                return None
+            }
+        }
+        idx = v_inc(idx)
+    }
+    if target.ret_ty != "Unit" && !target.ret_ty.is_empty() {
+        return None
+    }
+    adt_discharge_pred(arena, target.goal_eid, true, enums, fns, cur_ctx, 0)
+}
+
+/// Verifies an arm expression (splitting nested `match`, `if`/`else`, `block`, or discharging leaf).
+pure fn adt_verify_arm_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    target AdtIndTarget,
+    strict_subterms List[Text],
+    enums AdtEnumTable,
+    fns AdtFnCatalog,
+    ctx AdtArmCtx,
+    inout proved_req_spans List[AdtSpanKey],
+    depth int
+) Option[(ProofTier, Text)] {
+    if depth > ADT_MAX_DEPTH || !eid.is_some() || ctx.arena.overflowed {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(e) => e
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+        return adt_verify_arm_stmts(
+            arena, en.stmts, target, strict_subterms, enums, fns, ctx, proved_req_spans, v_inc(depth)
+        )
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIf.tag() {
+        var base_ctx = ctx.clone_ctx()
+        if !adt_process_expr_calls(
+            arena, en.cond, target, strict_subterms, enums, fns, base_ctx, proved_req_spans, 0
+        ) {
+            return None
+        }
+        var t_ctx = base_ctx.clone_ctx()
+        var e_ctx = base_ctx.clone_ctx()
+        let ct = adt_lower_expr(arena, en.cond, enums, fns, t_ctx, 0)?
+        let cf = adt_lower_expr(arena, en.cond, enums, fns, e_ctx, 0)?
+        t_ctx.add_bool(ct, true)
+        e_ctx.add_bool(cf, false)
+        let res_t = adt_verify_arm_stmts(
+            arena, en.stmts, target, strict_subterms, enums, fns, t_ctx, proved_req_spans, v_inc(depth)
+        )?
+        if en.rhs.is_some() {
+            discard adt_verify_arm_expr(
+                arena, en.rhs, target, strict_subterms, enums, fns, e_ctx, proved_req_spans, v_inc(depth)
+            )?
+        } else {
+            discard adt_verify_arm_stmts(
+                arena, [], target, strict_subterms, enums, fns, e_ctx, proved_req_spans, v_inc(depth)
+            )?
+        }
+        return Some(res_t)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMatch.tag() {
+        var base_ctx = ctx.clone_ctx()
+        if !adt_process_expr_calls(
+            arena, en.lhs, target, strict_subterms, enums, fns, base_ctx, proved_req_spans, 0
+        ) {
+            return None
+        }
+        let scrut_tid = adt_lower_expr(arena, en.lhs, enums, fns, base_ctx, 0)?
+        let scrut_ty = base_ctx.arena.get(scrut_tid).ty_name
+        let es = enums.find_enum(scrut_ty)?
+        if !adt_match_is_exhaustive(arena, en.arms, es, enums) {
+            return None
+        }
+        let scrut_is_sub = match arena_get_expr(arena, en.lhs) {
+            Some(sn) => sn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                && list_has_text(strict_subterms, sn.text)
+            None => false
+        }
+        var best = (ProofTier.TierKernelFarkas, "Stage-3 ADT structural induction")
+        var vi = 0
+        while vi < es.variants.len() {
+            let v = es.variants[vi]
+            let (arm_i, pm) = adt_find_first_arm_for_variant(arena, en.arms, es, v, enums)?
+            if arm_i < 0 || arm_i >= en.arms.len() {
+                return None
+            }
+            var sub_ctx = base_ctx.clone_ctx()
+            let sub_subs = adt_bind_variant_in_arm(
+                arena, en.lhs, scrut_tid, es, v, pm, target.ind_enum_name,
+                scrut_is_sub, strict_subterms, sub_ctx
+            )
+            best = adt_verify_arm_expr(
+                arena, en.arms[arm_i].body, target, sub_subs, enums, fns, sub_ctx, proved_req_spans, v_inc(depth)
+            )?
+            vi = v_inc(vi)
+        }
+        return Some(best)
+    }
+    // Leaf expression: process all calls (injecting IH + verified lemma `ensures`), bind `result`, discharge goal!
+    var leaf_ctx = ctx.clone_ctx()
+    if !adt_process_expr_calls(
+        arena, eid, target, strict_subterms, enums, fns, leaf_ctx, proved_req_spans, 0
+    ) {
+        return None
+    }
+    if target.ret_ty != "Unit" && !target.ret_ty.is_empty() {
+        let res_tid = adt_lower_expr(arena, eid, enums, fns, leaf_ctx, 0)?
+        leaf_ctx.bind("result", res_tid, target.ret_ty)
+    }
+    adt_discharge_pred(arena, target.goal_eid, true, enums, fns, leaf_ctx, 0)
+}
+
+// ============================================================================
+// 5. `L0Verifier` Entry Points (`try_prove_adt_induction` & Wiring)
+// ============================================================================
+
+impl L0Verifier {
+    /// Attempts sound, fail-closed Stage-3 Pure-Taut Structural Induction (Mode A) or
+    /// non-recursive symbolic ADT unfolding + lemma discharge (Mode B) for one `ensures` clause.
+    pure fn try_prove_adt_induction(
+        self,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        ecid syntax.ExprId
+    ) Option[(ProofTier, Text, List[AdtSpanKey])] {
+        if !d.is_pure || d.is_unsafe || d.type_params.len() > 0 || d.body.len() == 0 {
+            return None
+        }
+        if attrs_has(d.attrs, "verify.opaque") || attrs_has(d.attrs, "proof.axiom") {
+            return None
+        }
+        let enums = AdtEnumTable.from_arena(arena)
+        if enums.enums.len() == 0 {
+            return None
+        }
+        if !adt_stmts_are_pure(arena, d.body, true, 0) {
+            return None
+        }
+        let owner_ty = self.active_self_ty
+        let self_qname = if owner_ty.is_empty() { d.name } else { owner_ty ++ "." ++ d.name }
+        var pnames List[Text] = []
+        var ptys List[Text] = []
+        var has_self = false
+        var pi = 0
+        while pi < d.params.len() {
+            let p = d.params[pi]
+            if p.is_inout {
+                return None
+            }
+            pnames.push(p.name)
+            if pi == 0 && p.name == "self" && !owner_ty.is_empty() {
+                has_self = true
+                ptys.push(owner_ty)
+            } else {
+                ptys.push(adt_canonical_ty_name(arena, p.ty))
+            }
+            pi = v_inc(pi)
+        }
+        let ret_ty = if d.ret_ty.is_some() { adt_canonical_ty_name(arena, d.ret_ty) } else { "Unit" }
+        var req_eids List[syntax.ExprId] = []
+        var ci = 0
+        while ci < d.clauses.len() && ci < d.clause_kinds.len() {
+            if d.clause_kinds[ci] == "requires" {
+                req_eids.push(d.clauses[ci])
+            }
+            ci = v_inc(ci)
+        }
+        let fns = AdtFnCatalog.from_arena(
+            arena, enums, self.verified_ensures_fns, self.failed_ensures_fns, self.proof_state.has_std_proof
+        )
+
+        // Check Mode A: trailing `match param_k { ... }` on an inductive enum parameter
+        let last_idx = v_dec(d.body.len())
+        var match_node_opt Option[syntax.ExprNode] = None
+        if last_idx < d.body.len() {
+            match arena_get_stmt(arena, d.body[last_idx]) {
+                Some(ls) => if ls.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                    match arena_get_expr(arena, ls.expr) {
+                        Some(le) => if le.kind.tag() == syntax.ExprKind.ExMatch.tag() {
+                            match_node_opt = Some(le)
+                        }
+                        None => {}
+                    }
+                }
+                None => {}
+            }
+        }
+        var prefix_stmts List[syntax.StmtId] = []
+        var pbi = 0
+        while pbi < last_idx && pbi < d.body.len() {
+            prefix_stmts.push(d.body[pbi])
+            pbi = v_inc(pbi)
+        }
+
+        // Seed entry context with parameter symbolic variables + leading pure statements (for Mode A check)
+        var entry_ctx = AdtArmCtx.new(self.const_table)
+        var param_tids List[AdtTermId] = []
+        pi = 0
+        while pi < pnames.len() && pi < ptys.len() {
+            let ptid = entry_ctx.arena.intern_fresh_var(pnames[pi], ptys[pi])
+            entry_ctx.bind(pnames[pi], ptid, ptys[pi])
+            param_tids.push(ptid)
+            pi = v_inc(pi)
+        }
+        entry_ctx.sync()
+
+        var proved_req_spans List[AdtSpanKey] = []
+
+        match match_node_opt {
+            Some(me) => {
+                let scrut_nm = match arena_get_expr(arena, me.lhs) {
+                    Some(sn) => if sn.kind.tag() == syntax.ExprKind.ExIdent.tag() { sn.text } else { "" }
+                    None => ""
+                }
+                var rec_idx = -1
+                pi = 0
+                while pi < pnames.len() {
+                    if pnames[pi] == scrut_nm {
+                        rec_idx = pi
+                        break
+                    }
+                    pi = v_inc(pi)
+                }
+                // Prefix statements must NOT shadow `scrut_nm` and must contain ZERO self-calls!
+                var prefix_shadow = false
+                var psi = 0
+                while psi < prefix_stmts.len() {
+                    match arena_get_stmt(arena, prefix_stmts[psi]) {
+                        Some(ps) => if ps.kind.tag() == syntax.StmtKind.StLet.tag() && ps.name == scrut_nm {
+                            prefix_shadow = true
+                        }
+                        None => { prefix_shadow = true }
+                    }
+                    psi = v_inc(psi)
+                }
+                if !prefix_shadow && rec_idx >= 0 && rec_idx < ptys.len() && rec_idx < param_tids.len() {
+                    let ind_ty = ptys[rec_idx]
+                    match enums.find_enum(ind_ty) {
+                        Some(es) => if es.is_inductive && adt_match_is_exhaustive(arena, me.arms, es, enums) {
+                            // Global Strict Subterm Decrease Guard BEFORE exploring arms!
+                            var p_saw = false
+                            let pref_dec_ok = adt_check_decrease_stmts(
+                                arena, prefix_stmts, d.name, owner_ty, has_self, ind_ty,
+                                rec_idx, [], enums, p_saw, 0
+                            )
+                            var all_arms_dec = pref_dec_ok && !p_saw
+                            var vi0 = 0
+                            while all_arms_dec && vi0 < es.variants.len() {
+                                let v0 = es.variants[vi0]
+                                match adt_find_first_arm_for_variant(arena, me.arms, es, v0, enums) {
+                                    Some((ai0, pm0)) => if ai0 >= 0 && ai0 < me.arms.len() {
+                                        var subs0 List[Text] = []
+                                        if !pm0.is_catchall {
+                                            var bi0 = 0
+                                            while bi0 < pm0.binds.len() {
+                                                if pm0.binds[bi0].is_rec_subterm
+                                                    && !list_has_text(subs0, pm0.binds[bi0].var_name) {
+                                                    subs0.push(pm0.binds[bi0].var_name)
+                                                }
+                                                bi0 = v_inc(bi0)
+                                            }
+                                        }
+                                        var arm_saw0 = false
+                                        if !adt_check_decrease_expr(
+                                            arena, me.arms[ai0].body, d.name, owner_ty, has_self, ind_ty,
+                                            rec_idx, subs0, enums, arm_saw0, 0
+                                        ) {
+                                            all_arms_dec = false
+                                        }
+                                    } else {
+                                        all_arms_dec = false
+                                    }
+                                    None => { all_arms_dec = false }
+                                }
+                                vi0 = v_inc(vi0)
+                            }
+                            if all_arms_dec {
+                                let target = AdtIndTarget {
+                                    self_qname = self_qname
+                                    self_short = d.name
+                                    owner_ty = owner_ty
+                                    has_self = has_self
+                                    param_names = pnames
+                                    param_tys = ptys
+                                    ret_ty = ret_ty
+                                    rec_param_idx = rec_idx
+                                    ind_enum_name = ind_ty
+                                    goal_eid = ecid
+                                    req_eids = req_eids
+                                }
+                                // Execute any leading pure statements once on entry_ctx
+                                var pref_ok = true
+                                var pi2 = 0
+                                while pref_ok && pi2 < prefix_stmts.len() {
+                                    match arena_get_stmt(arena, prefix_stmts[pi2]) {
+                                        Some(ps) => {
+                                            if ps.kind.tag() == syntax.StmtKind.StLet.tag() {
+                                                if !adt_process_expr_calls(
+                                                    arena, ps.expr, target, [], enums, fns,
+                                                    entry_ctx, proved_req_spans, 0
+                                                ) {
+                                                    pref_ok = false
+                                                } else {
+                                                    match adt_lower_expr(arena, ps.expr, enums, fns, entry_ctx, 0) {
+                                                        Some(vt) => if !ps.name.is_empty() && ps.name != "_" {
+                                                            entry_ctx.bind(ps.name, vt, entry_ctx.arena.get(vt).ty_name)
+                                                        }
+                                                        None => { pref_ok = false }
+                                                    }
+                                                }
+                                            } else if ps.kind.match(syntax.StmtKind.StExpr | syntax.StmtKind.StDiscard) {
+                                                if !adt_process_expr_calls(
+                                                    arena, ps.expr, target, [], enums, fns,
+                                                    entry_ctx, proved_req_spans, 0
+                                                ) {
+                                                    pref_ok = false
+                                                }
+                                            } else {
+                                                pref_ok = false
+                                            }
+                                        }
+                                        None => { pref_ok = false }
+                                    }
+                                    pi2 = v_inc(pi2)
+                                }
+                                if pref_ok {
+                                    var best = (ProofTier.TierKernelFarkas, "Stage-3 ADT structural induction")
+                                    var all_ok = true
+                                    var vi = 0
+                                    while all_ok && vi < es.variants.len() {
+                                        let v = es.variants[vi]
+                                        match adt_find_first_arm_for_variant(arena, me.arms, es, v, enums) {
+                                            Some((arm_i, pm)) => if arm_i >= 0 && arm_i < me.arms.len() {
+                                                var arm_ctx = entry_ctx.clone_ctx()
+                                                let arm_subs = adt_bind_variant_in_arm(
+                                                    arena, me.lhs, param_tids[rec_idx], es, v, pm,
+                                                    ind_ty, true, [], arm_ctx
+                                                )
+                                                // Seed `d`'s `requires` clauses AFTER specializing `scrut_nm := Ctor(...)`!
+                                                var rqi = 0
+                                                while rqi < req_eids.len() {
+                                                    adt_inject_pred_as_hyp(arena, req_eids[rqi], true, enums, fns, arm_ctx, 0)
+                                                    rqi = v_inc(rqi)
+                                                }
+                                                match adt_verify_arm_expr(
+                                                    arena, me.arms[arm_i].body, target, arm_subs,
+                                                    enums, fns, arm_ctx, proved_req_spans, 0
+                                                ) {
+                                                    Some(res) => { best = res }
+                                                    None => { all_ok = false }
+                                                }
+                                            } else {
+                                                all_ok = false
+                                            }
+                                            None => { all_ok = false }
+                                        }
+                                        vi = v_inc(vi)
+                                    }
+                                    if all_ok {
+                                        return Some((best.0, best.1, proved_req_spans))
+                                    }
+                                }
+                            }
+                        }
+                        None => {}
+                    }
+                }
+            }
+            None => {}
+        }
+
+        // Mode B: Non-inductive pure ADT symbolic proof (0 self-calls allowed!)
+        var saw_self_b = false
+        if !adt_check_decrease_stmts(
+            arena, d.body, d.name, owner_ty, has_self, "", -1, [], enums, saw_self_b, 0
+        ) || saw_self_b {
+            return None
+        }
+        let target_b = AdtIndTarget {
+            self_qname = self_qname
+            self_short = d.name
+            owner_ty = owner_ty
+            has_self = has_self
+            param_names = pnames
+            param_tys = ptys
+            ret_ty = ret_ty
+            rec_param_idx = -1
+            ind_enum_name = ""
+            goal_eid = ecid
+            req_eids = req_eids
+        }
+        var b_ctx = entry_ctx.clone_ctx()
+        var rqi2 = 0
+        while rqi2 < req_eids.len() {
+            adt_inject_pred_as_hyp(arena, req_eids[rqi2], true, enums, fns, b_ctx, 0)
+            rqi2 = v_inc(rqi2)
+        }
+        match adt_verify_arm_stmts(arena, d.body, target_b, [], enums, fns, b_ctx, proved_req_spans, 0) {
+            Some(res_b) => Some((res_b.0, res_b.1, proved_req_spans))
+            None => None
+        }
+    }
+
+    /// Runs standard L0 `check_ensures_clause`; when L0 returns `Unsupported` (never `Refuted`),
+    /// attempts sound Stage-3 ADT Structural Induction and upgrades ONLY on complete fail-closed proof!
+    pure fn check_ensures_with_adt_ind(
+        inout self,
+        arena syntax.AstArena,
+        d syntax.DeclNode,
+        ecid syntax.ExprId,
+        ens_env L0Env,
+        eff_tail_eid syntax.ExprId,
+        res_iv Interval,
+        types TypeTable
+    ) {
+        if self.suppress_diags {
+            return
+        }
+        let diag_before = self.diagnostics.len()
+        let cl_before = self.clause_outcomes.len()
+        let ref_before = self.clauses_refuted
+        let unsup_before = self.clauses_unsupported
+        self.check_ensures_clause(
+            arena,
+            ecid,
+            d.name,
+            d.body,
+            ens_env,
+            eff_tail_eid,
+            res_iv,
+            true,
+            types,
+            d.span
+        )
+        if self.clauses_unsupported <= unsup_before || self.clauses_refuted > ref_before {
+            return
+        }
+        if !d.is_pure || d.is_unsafe || d.type_params.len() > 0 || attrs_has(d.attrs, "verify.opaque")
+            || attrs_has(d.attrs, "proof.axiom") {
+            return
+        }
+        if self.proof_state.has_std_proof && SorryTaintAnalyzer.decl_has_direct_sorry(arena, d) {
+            return
+        }
+        match self.try_prove_adt_induction(arena, d, ecid) {
+            Some((tier, detail, proved_req_spans)) => {
+                if self.diagnostics.len() > diag_before {
+                    var kept_d List[Diag] = []
+                    var di = 0
+                    while di < diag_before && di < self.diagnostics.len() {
+                        let dg = self.diagnostics[di]
+                        let drop_req = dg.code.tag() == DiagCode.E0411.tag()
+                            && dg.message.contains("may violate precondition `requires`")
+                            && adt_span_list_has(proved_req_spans, dg.line, dg.col)
+                        if !drop_req {
+                            kept_d.push(dg)
+                        }
+                        di = v_inc(di)
+                    }
+                    self.diagnostics = kept_d
+                }
+                if self.clause_outcomes.len() > cl_before {
+                    var kept_c List[ClauseOutcome] = []
+                    var ci = 0
+                    while ci < cl_before && ci < self.clause_outcomes.len() {
+                        kept_c.push(self.clause_outcomes[ci])
+                        ci = v_inc(ci)
+                    }
+                    self.clause_outcomes = kept_c
+                }
+                self.clauses_unsupported = unsup_before
+                self.add_proof(tier, "`ensures` postcondition on `" ++ d.name ++ "` (" ++ detail ++ ")", d.span)
+                self.record_clause_outcome(d.name, ClauseKind.ClauseEnsures, ClauseStatus.Proved, detail, d.span)
+            }
+            None => {}
+        }
+    }
+}

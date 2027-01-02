@@ -1,0 +1,703 @@
+// packages/taut-compiler/verify/v1_v4_acceptance_test.taut
+// Complete 20/20 Hard Compiler Semantic Acceptance Suite for Taut 1.0 v4
+// (`taut-1.0-orthogonal-language-redesign.md` §3.3.5, Cases 1–20, Positive & Negative Controls).
+
+import std.testing
+
+const V4_PRELUDE Text = """
+    pub record Pair {
+        pub a List[int]
+        pub b List[int]
+    }
+    pub record Table {
+        pub buckets List[List[int]]
+    }
+    impl Table {
+        pub fn get_or_insert(ref self, k int, own v List[int]) ref List[int] {
+            self.buckets[k]
+        }
+        pub fn clear(ref self) {}
+    }
+    pub record Span[T] {
+        pub ptr int
+        pub len int
+    }
+    impl[T] Span[T] {
+        @mem.borrows(b)
+        pub pure fn from_bytes(b Bytes) Span[u8] {
+            Span { ptr = 0, len = b.len() }
+        }
+        pub pure fn len(self) int { self.len }
+    }
+    pub record Region {}
+    pub record RegionMark {}
+    pub record FixedBuf {}
+    pub enum OomPolicy {
+        FailClosed
+        Trap
+        FallbackHeap
+    }
+    pub record Channel[T] {}
+    impl[T] Channel[T] {
+        pub fn send(ref self, own v T) {}
+    }
+    pub record Shared[T] {
+        pub val T
+    }
+    impl[T] Shared[T] {
+        pub fn new(own v T) Shared[T] { Shared { val = v } }
+    }
+    @mem.view
+    pub record TreeNode {
+        pub val int
+    }
+    @mem.view
+    pub record Ast {
+        pub nodes int
+    }
+    @mem.linear
+    pub record FileHandle {
+        pub fd int
+    }
+    pub record ResHolder {
+        pub data List[int]
+    }
+    pub fn inspect(xs List[int]) int { xs.len() }
+    pub fn use_int(x int) int { x }
+    pub fn use_node(n TreeNode) int { n.val }
+    pub fn use_ast(a Ast) int { a.nodes }
+    pub fn use_list(xs List[int]) int { xs.len() }
+    pub fn make_list() List[int] { [1, 2, 3] }
+    pub fn take_own(own x List[int]) int { x.len() }
+    pub fn id[T](own x T) T { x }
+    pub fn append(ref xs List[int]) { xs.push(42) }
+    pub fn build_tree(n int, r Region) TreeNode @mem.borrows(r) {
+        TreeNode { val = n }
+    }
+    pub fn parse(input Bytes, r Region) Ast @mem.borrows(input, r) {
+        Ast { nodes = input.len() }
+    }
+    pub fn pick_first(a Bytes, b Bytes) Span[u8] @mem.borrows(a) {
+        Span.from_bytes(a)
+    }
+    pub fn mutate_bytes(ref b Bytes) {}
+    pub async fn fetch_async() int { 1 }
+    pub fn spawn(f Fn) {}
+"""
+
+// ============================================================================
+// Cases 1–6: Gap 1 (`let` NEVER moves), `var`/`own` moves, Gap 2 (`ref V` return) & Disjoint `ref`
+// ============================================================================
+
+@test
+fn test_v4_case01_let_never_moves_or_shifts_drop_order() {
+    let src = V4_PRELUDE ++ """
+    pub fn without_trailing() int {
+        let x = [1, 2, 3]
+        let y = x
+        y.len()
+    }
+    pub fn with_trailing() int {
+        let x = [1, 2, 3]
+        let y = x
+        let n = y.len()
+        let m = inspect(x)
+        n + m
+    }
+    pub fn owned_rvalue_let() int {
+        let a = make_list()
+        let b = make_list()
+        a.len() + b.len()
+    }
+"""
+    let rep = V1OwnershipRegionChecker.check_source(src)
+    testing.assert_true(rep.ok, "Case01 ok: " ++ rep.format_human())
+    let d1 = rep.drop_order_for("without_trailing")
+    let d2 = rep.drop_order_for("with_trailing")
+    testing.assert_true(d1.len() == 1 && d1[0] == "x", "Case01 d1 must be [x]")
+    testing.assert_true(d2.len() == 1 && d2[0] == "x", "Case01 d2 must be [x]")
+    match rep.find_drop_trace("without_trailing", "y") {
+        Some(t) => { testing.assert_true(!t.is_owner && !t.drops_at_exit, "Case01 y must borrow, not own") }
+        None => { testing.assert_true(false, "Case01 missing drop trace for y") }
+    }
+    let d3 = rep.drop_order_for("owned_rvalue_let")
+    testing.assert_true(d3.len() == 2 && d3[0] == "b" && d3[1] == "a", "Case01 LIFO owned rvalue drops [b, a]")
+}
+
+@test
+fn test_v4_case02_var_moves_and_rejects_use_after_move() {
+    let ok_src = V4_PRELUDE ++ """
+    pub fn var_move_ok() int {
+        let x = [1, 2, 3]
+        var y = x
+        y.push(4)
+        y.len()
+    }
+"""
+    let ok_rep = V1OwnershipRegionChecker.check_source(ok_src)
+    testing.assert_true(ok_rep.ok, "Case02 ok: " ++ ok_rep.format_human())
+    let drops = ok_rep.drop_order_for("var_move_ok")
+    testing.assert_true(drops.len() == 1 && drops[0] == "y", "Case02 drops must be [y]")
+
+    let bad_src = V4_PRELUDE ++ """
+    pub fn var_move_uam() int {
+        let x = [1, 2, 3]
+        var y = x
+        x.len() + y.len()
+    }
+"""
+    let bad_rep = V1OwnershipRegionChecker.check_source(bad_src)
+    testing.assert_true(!bad_rep.ok && bad_rep.has_code(V1DiagCode.E0830), "Case02 neg E0830: " ++ bad_rep.format_human())
+}
+
+@test
+fn test_v4_case03_own_param_uam_and_reinit_recovery() {
+    let bad_src = V4_PRELUDE ++ """
+    pub fn own_uam() int {
+        var x = [1, 2, 3]
+        let n = take_own(x)
+        n + x.len()
+    }
+"""
+    let bad_rep = V1OwnershipRegionChecker.check_source(bad_src)
+    testing.assert_true(!bad_rep.ok && bad_rep.has_code(V1DiagCode.E0830), "Case03 neg E0830: " ++ bad_rep.format_human())
+
+    let ok_src = V4_PRELUDE ++ """
+    pub fn own_reinit_ok() int {
+        var x = [1, 2, 3]
+        let n = take_own(x)
+        x = make_list()
+        n + x.len()
+    }
+"""
+    let ok_rep = V1OwnershipRegionChecker.check_source(ok_src)
+    testing.assert_true(ok_rep.ok, "Case03 reinit ok: " ++ ok_rep.format_human())
+}
+
+@test
+fn test_v4_case04_and_05_cross_fn_ref_return_host_lock_and_asap() {
+    let bad_ref = V4_PRELUDE ++ """
+    pub fn host_conflict_ref() {
+        var table = Table { buckets = [] }
+        ref bucket = table.get_or_insert(0, [])
+        table.clear()
+        bucket.push(42)
+    }
+"""
+    let r_bad_ref = V1OwnershipRegionChecker.check_source(bad_ref)
+    testing.assert_true(
+        !r_bad_ref.ok && (r_bad_ref.has_code(V1DiagCode.E0831) || r_bad_ref.has_code(V1DiagCode.E0832)),
+        "Case04a neg ref host conflict: " ++ r_bad_ref.format_human()
+    )
+
+    let bad_let = V4_PRELUDE ++ """
+    pub fn host_conflict_let() int {
+        var table = Table { buckets = [] }
+        let bucket = table.get_or_insert(0, [])
+        table.clear()
+        bucket.len()
+    }
+"""
+    let r_bad_let = V1OwnershipRegionChecker.check_source(bad_let)
+    testing.assert_true(
+        !r_bad_let.ok && (r_bad_let.has_code(V1DiagCode.E0831) || r_bad_let.has_code(V1DiagCode.E0832)),
+        "Case04b neg let host conflict: " ++ r_bad_let.format_human()
+    )
+
+    let bad_callee = V4_PRELUDE ++ """
+    pub fn bad_ref_callee(ref t Table) ref List[int] {
+        var loc = [1, 2]
+        return loc
+    }
+"""
+    let r_bad_callee = V1OwnershipRegionChecker.check_source(bad_callee)
+    testing.assert_true(
+        !r_bad_callee.ok && r_bad_callee.has_code(V1DiagCode.E0833),
+        "Case04c neg callee local ref return: " ++ r_bad_callee.format_human()
+    )
+
+    let ok_asap = V4_PRELUDE ++ """
+    pub fn host_asap_ok() {
+        var table = Table { buckets = [] }
+        ref bucket = table.get_or_insert(0, [])
+        bucket.push(42)
+        table.clear()
+    }
+"""
+    let r_ok = V1OwnershipRegionChecker.check_source(ok_asap)
+    testing.assert_true(r_ok.ok, "Case05 asap ok: " ++ r_ok.format_human())
+}
+
+@test
+fn test_v4_case06_disjoint_vs_overlapping_ref_fields() {
+    let ok_src = V4_PRELUDE ++ """
+    pub fn disjoint_refs() int {
+        var s = Pair { a = [1], b = [2] }
+        ref a = s.a
+        ref b = s.b
+        a.push(10)
+        b.push(20)
+        a.len() + b.len()
+    }
+"""
+    let r_ok = V1OwnershipRegionChecker.check_source(ok_src)
+    testing.assert_true(r_ok.ok, "Case06 disjoint ok: " ++ r_ok.format_human())
+
+    let bad_src = V4_PRELUDE ++ """
+    pub fn overlapping_refs() int {
+        var s = Pair { a = [1], b = [2] }
+        ref r1 = s
+        ref r2 = s.a
+        r2.push(10)
+        r1.b.len()
+    }
+"""
+    let rep = V1OwnershipRegionChecker.check_source(bad_src)
+    testing.assert_true(!rep.ok && rep.has_code(V1DiagCode.E0831), "Case06 overlap E0831: " ++ rep.format_human())
+}
+
+// ============================================================================
+// Cases 7–8: Gap 3 — Multi-Origin `@mem.borrows(input, r)` & Subset `@mem.borrows(a)`
+// ============================================================================
+
+@test
+fn test_v4_case07_multi_origin_borrows_input_and_region() {
+    let ok_src = V4_PRELUDE ++ """
+    pub fn multi_ok(input Bytes) int {
+        var out = 0
+        region r {
+            let ast = parse(input, r)
+            out = use_ast(ast)
+        }
+        out
+    }
+"""
+    let r_ok = V1OwnershipRegionChecker.check_source(ok_src)
+    testing.assert_true(r_ok.ok, "Case07 ok: " ++ r_ok.format_human())
+
+    let bad_input_mut = V4_PRELUDE ++ """
+    pub fn multi_bad_input() int {
+        var input = Bytes.new()
+        var out = 0
+        region r {
+            let ast = parse(input, r)
+            mutate_bytes(ref input)
+            out = use_ast(ast)
+        }
+        out
+    }
+"""
+    let r_im = V1OwnershipRegionChecker.check_source(bad_input_mut)
+    testing.assert_true(
+        !r_im.ok && (r_im.has_code(V1DiagCode.E0832) || r_im.has_code(V1DiagCode.E0831)),
+        "Case07 neg input mut: " ++ r_im.format_human()
+    )
+
+    let bad_reg_reset = V4_PRELUDE ++ """
+    pub fn multi_bad_reset(input Bytes) int {
+        var out = 0
+        region r {
+            let ast = parse(input, r)
+            r.reset()
+            out = use_ast(ast)
+        }
+        out
+    }
+"""
+    let r_rr = V1OwnershipRegionChecker.check_source(bad_reg_reset)
+    testing.assert_true(!r_rr.ok && r_rr.has_code(V1DiagCode.E0864), "Case07 neg r.reset: " ++ r_rr.format_human())
+
+    let bad_reg_escape = V4_PRELUDE ++ """
+    pub fn multi_bad_escape(input Bytes) Ast {
+        region r {
+            let ast = parse(input, r)
+            return ast
+        }
+    }
+"""
+    let r_re = V1OwnershipRegionChecker.check_source(bad_reg_escape)
+    testing.assert_true(!r_re.ok && r_re.has_code(V1DiagCode.E0864), "Case07 neg r escape: " ++ r_re.format_human())
+}
+
+@test
+fn test_v4_case08_subset_borrows_allows_unborrowed_param_mutation() {
+    let ok_src = V4_PRELUDE ++ """
+    pub fn subset_ok() int {
+        let a = Bytes.new()
+        var b = Bytes.new()
+        let s = pick_first(a, b)
+        mutate_bytes(ref b)
+        s.len()
+    }
+"""
+    let r_ok = V1OwnershipRegionChecker.check_source(ok_src)
+    testing.assert_true(r_ok.ok, "Case08 ok: " ++ r_ok.format_human())
+
+    let bad_a = V4_PRELUDE ++ """
+    pub fn subset_bad_a() int {
+        var a = Bytes.new()
+        let b = Bytes.new()
+        let s = pick_first(a, b)
+        mutate_bytes(ref a)
+        s.len()
+    }
+"""
+    let r_a = V1OwnershipRegionChecker.check_source(bad_a)
+    testing.assert_true(
+        !r_a.ok && (r_a.has_code(V1DiagCode.E0832) || r_a.has_code(V1DiagCode.E0831)),
+        "Case08 neg a mut: " ++ r_a.format_human()
+    )
+
+    let bad_body = V4_PRELUDE ++ """
+    pub fn bad_pick_first(a Bytes, b Bytes) Span[u8] @mem.borrows(a) {
+        return Span.from_bytes(b)
+    }
+"""
+    let r_b = V1OwnershipRegionChecker.check_source(bad_body)
+    testing.assert_true(!r_b.ok && r_b.has_code(V1DiagCode.E0833), "Case08 neg body: " ++ r_b.format_human())
+}
+
+// ============================================================================
+// Cases 9–13: Gap 4 — Generic, Container, Wrapper, `Shared` & `spawn`/`Channel`/`.await` Gates
+// ============================================================================
+
+@test
+fn test_v4_case09_generic_id_escape_rejected() {
+    let bad_src = V4_PRELUDE ++ """
+    pub fn generic_escape(n int) TreeNode {
+        region r {
+            let t = build_tree(n, r)
+            return id(t)
+        }
+    }
+"""
+    let rep = V1OwnershipRegionChecker.check_source(bad_src)
+    testing.assert_true(!rep.ok && rep.has_code(V1DiagCode.E0864), "Case09 generic escape: " ++ rep.format_human())
+}
+
+@test
+fn test_v4_case10_container_escape_rejected() {
+    let bad_inner = V4_PRELUDE ++ """
+    pub fn container_escape_inner(n int) List[TreeNode] {
+        region r {
+            var xs List[TreeNode] = []
+            xs.push(build_tree(n, r))
+            return xs
+        }
+    }
+"""
+    let r1 = V1OwnershipRegionChecker.check_source(bad_inner)
+    testing.assert_true(!r1.ok && r1.has_code(V1DiagCode.E0864), "Case10a inner container escape: " ++ r1.format_human())
+
+    let bad_outer = V4_PRELUDE ++ """
+    pub fn container_escape_outer(n int) int {
+        var xs List[TreeNode] = []
+        region r {
+            let t = build_tree(n, r)
+            xs.push(t)
+        }
+        xs.len()
+    }
+"""
+    let r2 = V1OwnershipRegionChecker.check_source(bad_outer)
+    testing.assert_true(!r2.ok && r2.has_code(V1DiagCode.E0864), "Case10b outer container escape: " ++ r2.format_human())
+}
+
+@test
+fn test_v4_case11_option_and_result_wrapper_escape_rejected() {
+    let bad_opt = V4_PRELUDE ++ """
+    pub fn option_escape(n int) Option[TreeNode] {
+        region r {
+            let t = build_tree(n, r)
+            return Some(t)
+        }
+    }
+"""
+    let r_opt = V1OwnershipRegionChecker.check_source(bad_opt)
+    testing.assert_true(!r_opt.ok && r_opt.has_code(V1DiagCode.E0864), "Case11a Option escape: " ++ r_opt.format_human())
+
+    let bad_res = V4_PRELUDE ++ """
+    pub fn result_escape(n int) Result[TreeNode, int] {
+        region r {
+            let t = build_tree(n, r)
+            return Ok(t)
+        }
+    }
+"""
+    let r_res = V1OwnershipRegionChecker.check_source(bad_res)
+    testing.assert_true(!r_res.ok && r_res.has_code(V1DiagCode.E0864), "Case11b Result escape: " ++ r_res.format_human())
+}
+
+@test
+fn test_v4_case12_shared_empty_origin_gate() {
+    let bad_ctor = V4_PRELUDE ++ """
+    pub fn shared_from_region(n int) {
+        region r {
+            let t = build_tree(n, r)
+            let sh = Shared.new(t)
+            discard sh
+        }
+    }
+"""
+    let r1 = V1OwnershipRegionChecker.check_source(bad_ctor)
+    testing.assert_true(!r1.ok && r1.has_code(V1DiagCode.E0864), "Case12a Shared.new(t): " ++ r1.format_human())
+
+    let bad_ty = V4_PRELUDE ++ """
+    pub record BadSharedWrap {
+        pub node Shared[TreeNode]
+    }
+"""
+    let r2 = V1OwnershipRegionChecker.check_source(bad_ty)
+    testing.assert_true(!r2.ok && r2.has_code(V1DiagCode.E0864), "Case12b Shared[TreeNode]: " ++ r2.format_human())
+
+    let ok_src = V4_PRELUDE ++ """
+    pub fn shared_owned_ok() Shared[List[int]] {
+        let owned = make_list()
+        Shared.new(owned)
+    }
+"""
+    let r_ok = V1OwnershipRegionChecker.check_source(ok_src)
+    testing.assert_true(r_ok.ok, "Case12c Shared owned ok: " ++ r_ok.format_human())
+}
+
+@test
+fn test_v4_case13_spawn_channel_await_empty_origin_gate() {
+    let bad_spawn = V4_PRELUDE ++ """
+    pub fn spawn_region_capture(n int) {
+        region r {
+            let t = build_tree(n, r)
+            spawn(|| t.val)
+        }
+    }
+"""
+    let r_sp = V1OwnershipRegionChecker.check_source(bad_spawn)
+    testing.assert_true(!r_sp.ok && r_sp.has_code(V1DiagCode.E0862), "Case13a spawn capture: " ++ r_sp.format_human())
+
+    let bad_chan = V4_PRELUDE ++ """
+    pub fn chan_send_region(ref ch Channel[TreeNode], n int) {
+        region r {
+            let t = build_tree(n, r)
+            ch.send(t)
+        }
+    }
+"""
+    let r_ch = V1OwnershipRegionChecker.check_source(bad_chan)
+    testing.assert_true(!r_ch.ok && r_ch.has_code(V1DiagCode.E0862), "Case13b chan.send: " ++ r_ch.format_human())
+
+    let bad_await_reg = V4_PRELUDE ++ """
+    pub async fn await_region_view(r Region) int {
+        let t = build_tree(1, r)
+        let x = fetch_async().await
+        t.val + x
+    }
+"""
+    let r_aw1 = V1OwnershipRegionChecker.check_source(bad_await_reg)
+    testing.assert_true(!r_aw1.ok && r_aw1.has_code(V1DiagCode.E0862), "Case13c await region: " ++ r_aw1.format_human())
+
+    let bad_await_loc = V4_PRELUDE ++ """
+    pub async fn await_local_origin(a Bytes, b Bytes) int {
+        let s = pick_first(a, b)
+        let x = fetch_async().await
+        s.len() + x
+    }
+"""
+    let r_aw2 = V1OwnershipRegionChecker.check_source(bad_await_loc)
+    testing.assert_true(!r_aw2.ok && r_aw2.has_code(V1DiagCode.E0862), "Case13d await local: " ++ r_aw2.format_human())
+}
+
+// ============================================================================
+// Cases 14–19: Gap 5 Tier Isolation, `@mem.no_heap`, LIFO `dtor_list`, `rewind`/`mark` & `@mem.linear`
+// ============================================================================
+
+@test
+fn test_v4_case14_and_15_cross_fn_ref_in_region_and_no_heap_gate() {
+    let ok_14 = V4_PRELUDE ++ """
+    pub fn case14_caller() int {
+        var out List[int] = []
+        region {
+            append(ref out)
+        }
+        use_list(out)
+    }
+"""
+    let r_14 = V1OwnershipRegionChecker.check_source(ok_14)
+    testing.assert_true(r_14.ok, "Case14 ok: " ++ r_14.format_human())
+
+    let bad_15a = V4_PRELUDE ++ """
+    @mem.no_heap
+    pub fn no_heap_calls_append(ref out List[int]) {
+        append(ref out)
+    }
+"""
+    let r_15a = V1OwnershipRegionChecker.check_source(bad_15a)
+    testing.assert_true(!r_15a.ok && r_15a.has_code(V1DiagCode.E0866), "Case15a no_heap append: " ++ r_15a.format_human())
+
+    let bad_15b = V4_PRELUDE ++ """
+    @mem.no_heap
+    pub fn no_heap_fallback(ref buf Bytes) int {
+        region r(FixedBuf.of(ref buf, OomPolicy.FallbackHeap)) {
+            let t = build_tree(1, r)
+            t.val
+        }
+    }
+"""
+    let r_15b = V1OwnershipRegionChecker.check_source(bad_15b)
+    testing.assert_true(!r_15b.ok && r_15b.has_code(V1DiagCode.E0866), "Case15b fallback heap: " ++ r_15b.format_human())
+
+    let ok_15 = V4_PRELUDE ++ """
+    @mem.no_heap
+    pub fn no_heap_fixed_ok(ref buf Bytes) int {
+        region r(FixedBuf.of(ref buf, OomPolicy.FailClosed)) {
+            let t = build_tree(1, r)
+            t.val
+        }
+    }
+"""
+    let r_ok15 = V1OwnershipRegionChecker.check_source(ok_15)
+    testing.assert_true(r_ok15.ok, "Case15c fixed ok: " ++ r_ok15.format_human())
+}
+
+@test
+fn test_v4_case16_region_dtor_list_strict_lifo() {
+    let src = V4_PRELUDE ++ """
+    pub fn lifo_region_dtors() int {
+        let v1 = ResHolder { data = [1] }
+        let v2 = ResHolder { data = [2] }
+        region r {
+            let a = r.alloc(v1)
+            let b = r.alloc(v2)
+            discard a
+            discard b
+        }
+        0
+    }
+"""
+    let rep = V1OwnershipRegionChecker.check_source(src)
+    testing.assert_true(rep.ok, "Case16 ok: " ++ rep.format_human())
+    testing.assert_true(
+        rep.region_dtor_order.len() == 2 && rep.region_dtor_order[0] == "b" && rep.region_dtor_order[1] == "a",
+        "Case16 LIFO dtor order must be [b, a]"
+    )
+}
+
+@test
+fn test_v4_case17_18_19_region_rewind_cross_mark_and_linear_reject() {
+    let bad_17 = V4_PRELUDE ++ """
+    pub fn rewind_uaf() int {
+        var out = 0
+        region r {
+            let m = r.mark()
+            let v = r.alloc(TreeNode { val = 7 })
+            r.rewind(m)
+            out = use_node(v)
+        }
+        out
+    }
+"""
+    let r_17 = V1OwnershipRegionChecker.check_source(bad_17)
+    testing.assert_true(!r_17.ok && r_17.has_code(V1DiagCode.E0864), "Case17a rewind uaf: " ++ r_17.format_human())
+
+    let ok_17 = V4_PRELUDE ++ """
+    pub fn rewind_pre_mark_survives() int {
+        var out = 0
+        region r {
+            let kept = r.alloc(TreeNode { val = 10 })
+            let m = r.mark()
+            let tmp = r.alloc(TreeNode { val = 20 })
+            let tval = use_node(tmp)
+            r.rewind(m)
+            out = use_node(kept) + tval
+        }
+        out
+    }
+"""
+    let r_ok17 = V1OwnershipRegionChecker.check_source(ok_17)
+    testing.assert_true(r_ok17.ok, "Case17b pre-mark survives: " ++ r_ok17.format_human())
+
+    let bad_18 = V4_PRELUDE ++ """
+    pub fn cross_region_rewind() {
+        region r1 {
+            let m = r1.mark()
+            region r2 {
+                r2.rewind(m)
+            }
+        }
+    }
+"""
+    let r_18 = V1OwnershipRegionChecker.check_source(bad_18)
+    testing.assert_true(!r_18.ok && r_18.has_code(V1DiagCode.E0865), "Case18 cross-region: " ++ r_18.format_human())
+
+    let bad_19 = V4_PRELUDE ++ """
+    pub fn linear_in_region() {
+        let fh = FileHandle { fd = 3 }
+        region r {
+            let h = r.alloc(fh)
+            discard h
+        }
+    }
+"""
+    let r_19 = V1OwnershipRegionChecker.check_source(bad_19)
+    testing.assert_true(!r_19.ok && r_19.has_code(V1DiagCode.E0867), "Case19 linear in region: " ++ r_19.format_human())
+}
+
+// ============================================================================
+// Case 20: Proof-Fact Invalidation Through Direct Mutation & `ref` Alias Projections (0 False Greens!)
+// ============================================================================
+
+@test
+fn test_v4_case20_proof_fact_invalidation_direct_and_ref_alias() {
+    let ok_direct = """
+    pub fn direct_ok(xs List[int]) int {
+        if h: xs.len() > 0 {
+            return xs[0]
+        }
+        0
+    }
+"""
+    let r_ok1 = PureVerifier.check_source(ok_direct, true)
+    testing.assert_true(r_ok1.ok, "Case20a direct ok")
+
+    let bad_direct = """
+    pub fn direct_stale(ref xs List[int]) int {
+        if h: xs.len() > 0 {
+            xs.clear()
+            return xs[0]
+        }
+        0
+    }
+"""
+    let r_bad1 = PureVerifier.check_source(bad_direct, true)
+    testing.assert_true(!r_bad1.ok && r_bad1.diagnostics.len() > 0, "Case20b direct stale MUST fail")
+
+    let ok_alias = """
+    pub record Wrap {
+        pub xs List[int]
+    }
+    pub fn alias_ok(ref s Wrap) int {
+        if h: s.xs.len() > 0 {
+            ref alias = s.xs
+            discard alias.len()
+            return s.xs[0]
+        }
+        0
+    }
+"""
+    let r_ok2 = PureVerifier.check_source(ok_alias, true)
+    testing.assert_true(r_ok2.ok, "Case20c alias ok")
+
+    let bad_alias = """
+    pub record Wrap {
+        pub xs List[int]
+    }
+    pub fn alias_stale(ref s Wrap) int {
+        if h: s.xs.len() > 0 {
+            ref alias = s.xs
+            alias.clear()
+            return s.xs[0]
+        }
+        0
+    }
+"""
+    let r_bad2 = PureVerifier.check_source(bad_alias, true)
+    testing.assert_true(!r_bad2.ok && r_bad2.diagnostics.len() > 0, "Case20d ref alias stale MUST fail")
+}

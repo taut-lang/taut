@@ -300,6 +300,16 @@ pure fn cov_pure_deleg_expr(a sx.AstArena, eid sx.ExprId, pfns tv.StrIndex, d in
         }
         return has_call_arm
     }
+    if cov_ek(en, sx.ExprKind.ExCoalesce) {
+        let lo = cov_deleg_call(a, en.lhs, pfns, nd) || cov_pure_deleg_expr(a, en.lhs, pfns, nd)
+        let rdiv = match tv.arena_get_expr(a, cov_unw(a, en.rhs)) {
+            Some(re) => re.kind.match(sx.ExprKind.ExBreak | sx.ExprKind.ExContinue)
+                || (cov_ek(re, sx.ExprKind.ExBlock) && re.stmts.len() == 1 && cov_pure_deleg_stmts(a, re.stmts, pfns, true, true, false, nd))
+            None => false
+        }
+        let ro = rdiv || cov_elit(a, en.rhs, 0) || cov_path(a, en.rhs, 0) || cov_acc(a, en.rhs, 0) || cov_ctor(a, en.rhs, pfns, 0) || cov_deleg_arg(a, en.rhs, pfns, nd) || cov_pure_deleg_expr(a, en.rhs, pfns, nd)
+        return (lo || cov_path(a, en.lhs, nd) || cov_acc(a, en.lhs, nd)) && ro && (lo || cov_pure_deleg_expr(a, en.rhs, pfns, nd))
+    }
     if cov_ek(en, sx.ExprKind.ExBinary) && en.bin_op.tag() == sx.BinOpKind.BinConcat.tag() {
         return cov_deleg_arg(a, en.lhs, pfns, nd) && cov_deleg_arg(a, en.rhs, pfns, nd)
     }
