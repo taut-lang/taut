@@ -1238,7 +1238,9 @@ impl ProjectLoader {
     }
 
     /// Formats a deterministic human-readable report for `--check-graph`.
-    pub pure fn format_report(proj LoadedProject) Text {
+    pub pure fn format_report(proj LoadedProject) Text
+        ensures result == proj.format_graph_report()
+    {
         proj.format_graph_report()
     }
 
