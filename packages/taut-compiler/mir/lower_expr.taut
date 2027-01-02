@@ -968,7 +968,7 @@ impl AstLowerer {
                             None => {}
                         }
                     }
-                    if ln.text.match("Float32x4" | "Float64x2" | "Int32x4" | "Int64x2" | "UInt8x16" | "V128") {
+                    if self.is_builtin_simd_static_target(ln.text) {
                         let sv_args = self.lower_expr_list(e.args, depth)?
                         let sv = self.try_lower_simd_static(eid, ln.text, e.text, sv_args)?
                         if sv.is_some() { return Ok(sv) }

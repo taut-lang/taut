@@ -551,6 +551,32 @@ impl FileAttrNormalizer {
         }
     }
 
+    /// Returns `true` iff `en` is the compiler-desugared 2-arm boolean membership predicate
+    /// `x.match(A | B)` -> `match x { A | B => true, _ => false }`.
+    pure fn is_bool_membership_match(arena syntax.AstArena, en syntax.ExprNode) bool {
+        if en.arms.len() != 2 {
+            return false
+        }
+        let a0 = en.arms[0]
+        let a1 = en.arms[1]
+        if a0.guard.is_some() || a1.guard.is_some() {
+            return false
+        }
+        let b0_ok = match arena_get_expr(arena, a0.body) {
+            Some(be0) => be0.kind.tag() == syntax.ExprKind.ExBool.tag() && be0.text == "true"
+            None => false
+        }
+        let b1_ok = match arena_get_expr(arena, a1.body) {
+            Some(be1) => be1.kind.tag() == syntax.ExprKind.ExBool.tag() && be1.text == "false"
+            None => false
+        }
+        let p1_ok = match arena_get_pat(arena, a1.pat) {
+            Some(pn1) => pn1.kind.tag() == syntax.PatKind.PatWild.tag()
+            None => false
+        }
+        b0_ok && b1_ok && p1_ok
+    }
+
     pure fn check_deny_wildcard_expr(
         arena syntax.AstArena,
         eid syntax.ExprId,
@@ -565,6 +591,7 @@ impl FileAttrNormalizer {
         match en.kind {
             syntax.ExprKind.ExMatch => {
                 FileAttrNormalizer.check_deny_wildcard_expr(arena, en.lhs, fn_name, diags, v_inc(depth))
+                let is_mem_pred = FileAttrNormalizer.is_bool_membership_match(arena, en)
                 var has_variant = false
                 var ai = 0
                 while ai < en.arms.len() {
@@ -576,7 +603,7 @@ impl FileAttrNormalizer {
                 var bi = 0
                 while bi < en.arms.len() {
                     let arm = en.arms[bi]
-                    if has_variant && !arm.guard.is_some() {
+                    if has_variant && !is_mem_pred && !arm.guard.is_some() {
                         match arena_get_pat(arena, arm.pat) {
                             Some(pn) => if pn.kind.tag() == syntax.PatKind.PatWild.tag() {
                                 diags.push(Diag.new(

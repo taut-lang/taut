@@ -637,3 +637,343 @@ pub fn main() int {
     let (rc, out) = s2_run_kbc_native("v090_next4_spawn_poll", kbc)
     assert rc == 0 && out.contains("SPAWN_CAPTURE_LARGE_STDERR_OK")
 }
+
+fn s2_lower_opt_and_emit_kbc(mod_name Text, src Text, target Text) (mir.MirModule, Bytes) {
+    var m = match mir.AstLowerer.lower_source(mod_name, src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("lower_source failed (" ++ mod_name ++ "): " ++ e)
+            assert false
+            mir.MirModule.new(mod_name)
+        }
+    }
+    match m.validate_ssa() {
+        Ok(_) => {}
+        Err(e) => {
+            io.println("validate_ssa failed (" ++ mod_name ++ "): " ++ e)
+            assert false
+        }
+    }
+    match m.run_inline_and_spec_pass() {
+        Ok(_) => {}
+        Err(e) => {
+            io.println("inline/spec failed (" ++ mod_name ++ "): " ++ e)
+            assert false
+        }
+    }
+    let planner = mir.PerceusPlanner.new()
+    match planner.run_module(m) {
+        Ok(_) => {}
+        Err(e) => {
+            io.println("perceus failed (" ++ mod_name ++ "): " ++ e)
+            assert false
+        }
+    }
+    let emitter = mir.KbcEmitter.new()
+    let kbc = match emitter.emit_module_for_target(m, target) {
+        Ok(b) => b
+        Err(e) => {
+            io.println("emit_module_for_target failed (" ++ mod_name ++ "): " ++ e)
+            assert false
+            Bytes.with_capacity(0)
+        }
+    }
+    (m, kbc)
+}
+
+fn s2_run_kbc_native_shell(tag Text, kbc Bytes, shell_cmd_prefix Text, check_live0 bool) (int, Text) {
+    let kova = s2_find_kova()
+    assert kova == "kova" || fs.is_file(kova)
+    let target = s2_detect_target()
+    let base = "/tmp/taut_s2_exec_" ++ tag
+    let kbc_p = base ++ ".kbc"
+    let obj_p = base ++ ".o"
+    let bin_p = base ++ ".bin"
+    match fs.write_bytes(kbc_p, kbc) {
+        Ok(_) => {}
+        Err(_) => { assert false }
+    }
+    let kr = process.Process.spawn_capture(kova, ["compile", kbc_p, target, obj_p, "-O2"])
+    if !kr.is_ok() {
+        io.println("kova failed (" ++ tag ++ "): " ++ kr.stderr ++ kr.stdout)
+    }
+    assert kr.is_ok()
+    let cc_args = if target.ends_with("-linux") { [obj_p, "-o", bin_p, "-lm"] } else { [obj_p, "-o", bin_p] }
+    let lr = process.Process.spawn_capture("cc", cc_args)
+    if !lr.is_ok() {
+        io.println("cc link failed (" ++ tag ++ "): " ++ lr.stderr ++ lr.stdout)
+    }
+    assert lr.is_ok()
+    let cmd = if check_live0 {
+        shell_cmd_prefix ++ "TAUT_PRINT_STATS=1 " ++ bin_p
+    } else {
+        shell_cmd_prefix ++ bin_p
+    }
+    let rr = process.Process.spawn_capture("/bin/sh", ["-c", cmd])
+    discard process.Process.spawn_capture("rm", ["-f", kbc_p, obj_p, bin_p])
+    let combined = rr.stdout ++ "\n" ++ rr.stderr
+    if check_live0 {
+        if !combined.contains("live_objects=0") {
+            io.println("RC live_objects=0 check failed (" ++ tag ++ "): " ++ combined)
+        }
+        assert combined.contains("live_objects=0")
+    }
+    (rr.exit_code, rr.stdout)
+}
+
+@test
+fn test_v090_next6_ecosystem_unblockers_1_2_4_5_7_8_9b_11_e2e() {
+    let target = s2_detect_target()
+
+    // Bug #1 (`carve`): Nominal `type` wrapping a forward `record` preserves multi-word size & `.raw()` field access!
+    let src_bug1 = """
+pub type LangFlagsHandle = LangOptionFlags
+
+pub record LangOptionFlags {
+    pub cxx_rtti bool
+    pub c_std    int
+}
+
+pub fn check_handle(h LangFlagsHandle) int {
+    let r = h.raw()
+    if r.cxx_rtti && r.c_std == 17 { 17 } else { 0 }
+}
+
+pub fn main() int {
+    let f = LangOptionFlags { cxx_rtti = true, c_std = 17 }
+    let h = LangFlagsHandle.from(f)
+    if !h.raw().cxx_rtti || h.raw().c_std != 17 {
+        return 1
+    }
+    if check_handle(h) != 17 {
+        return 2
+    }
+    println("NEXT6_BUG1_OK")
+    0
+}
+"""
+    let (m1, kbc1) = s2_lower_opt_and_emit_kbc("next6_bug1_distinct_fwd_rec", src_bug1, target)
+    assert m1.distincts.len() >= 1
+    assert !m1.distincts[0].base_ty.name.starts_with("__TypeParam:")
+    assert m1.distincts[0].base_ty.name == "LangOptionFlags"
+    assert m1.distincts[0].base_ty.word_len == 2
+    let (rc1, out1) = s2_run_kbc_native_shell("next6_bug1_distinct_fwd_rec", kbc1, "", true)
+    assert rc1 == 0 && out1.contains("NEXT6_BUG1_OK")
+
+    // Bug #2 (`taut-lean`): `io.read_line()` piped stdin lines (`\n`, `\r\n`, empty line, >64B growth, partial EOF, EOF -> None) + live=0!
+    let src_bug2 = """
+import std.os.io
+
+pub fn main() int {
+    var lines List[Text] = []
+    var keep = true
+    while keep {
+        match io.read_line() {
+            Some(s) => { lines.push(s) }
+            None => { keep = false }
+        }
+    }
+    if lines.len() != 5 { return 11 }
+    if lines[0] != "alpha" { return 12 }
+    if lines[1] != "beta" { return 13 }
+    if lines[2] != "" { return 14 }
+    if lines[3].len() != 90 || !lines[3].starts_with("XXXX") { return 15 }
+    if lines[4] != "tail_no_nl" { return 16 }
+    // Subsequent call after EOF must stay None
+    match io.read_line() {
+        Some(_) => { return 17 }
+        None => {}
+    }
+    io.println("NEXT6_BUG2_OK")
+    0
+}
+"""
+    let (_, kbc2) = s2_lower_opt_and_emit_kbc("next6_bug2_io_readline", src_bug2, target)
+    let pipe_cmd = "python3 -c \"import sys; sys.stdout.write('alpha\\nbeta\\r\\n\\n' + 'X'*90 + '\\ntail_no_nl')\" | "
+    let (rc2, out2) = s2_run_kbc_native_shell("next6_bug2_io_readline", kbc2, pipe_cmd, true)
+    assert rc2 == 0 && out2.contains("NEXT6_BUG2_OK")
+
+    // Bug #4 (`wasmvm`): User-defined `record V128 { pub lo u64, pub hi u64 }` is NOT hijacked as hardware SIMD `K_TY_V128`!
+    let src_bug4 = """
+pub record V128 {
+    pub lo u64
+    pub hi u64
+}
+
+impl V128 {
+    pub pure fn zero() V128 {
+        V128 { lo = 0u64, hi = 0u64 }
+    }
+
+    pub pure fn from_u64x2(a u64, b u64) V128 {
+        V128 { lo = a, hi = b }
+    }
+
+    pub pure fn xor(self, o V128) V128 {
+        V128 { lo = self.lo ^ o.lo, hi = self.hi ^ o.hi }
+    }
+}
+
+pub fn main() int {
+    let z = V128.zero()
+    let a = V128.from_u64x2(10u64, 20u64)
+    let b = V128.from_u64x2(3u64, 5u64)
+    let c = a.xor(b)
+    if z.lo != 0u64 || z.hi != 0u64 { return 21 }
+    if c.lo != 9u64 || c.hi != 17u64 { return 22 }
+    println("NEXT6_BUG4_OK")
+    0
+}
+"""
+    let (m4, kbc4) = s2_lower_opt_and_emit_kbc("next6_bug4_user_v128", src_bug4, target)
+    assert m4.find_record("V128") >= 0
+    let (rc4, out4) = s2_run_kbc_native_shell("next6_bug4_user_v128", kbc4, "", true)
+    assert rc4 == 0 && out4.contains("NEXT6_BUG4_OK")
+
+    // Bug #5 (`wasmvm`): `Thread.id() -> ThreadHandle` (`is_valid()`, `.raw()`, `ThreadHandle.from`) in sync shim!
+    let src_bug5 = """
+import std.sync
+
+pub fn main() int {
+    let th = sync.thread_start(|| 42)
+    let tid = th.id()
+    if !tid.is_valid() || tid.raw() == 0 { return 31 }
+    if th.join() != 42 { return 32 }
+    println("NEXT6_BUG5_OK")
+    0
+}
+"""
+    let (_, kbc5) = s2_lower_opt_and_emit_kbc("next6_bug5_thread_id", src_bug5, target)
+    let (rc5, out5) = s2_run_kbc_native_shell("next6_bug5_thread_id", kbc5, "", true)
+    assert rc5 == 0 && out5.contains("NEXT6_BUG5_OK")
+
+    // Bug #7 (`pivot`) & Bug #9b (`wasmvm` generic `Ptr[T]`):
+    //   `Ptr[f32].read().as(f64)` emits IEEE-754 `fpext`, `MutPtr[f32]`/`MutPtr[float]` `.write()`/`.read()` exact,
+    //   AND generic `Ptr[T].read()`/`MutPtr[T].write()` monomorphizes cleanly (and unused generic `Ptr[T]` does not fail)!
+    let src_bug7_9b = """
+extern "C" {
+    fn malloc(sz usize) MutPtr[u8]
+    fn free(p MutPtr[u8])
+}
+
+pub fn unused_generic_ptr_read[T](p Ptr[T]) T {
+    p.read()
+}
+
+pub fn generic_ptr_write[T](p MutPtr[T], v T) {
+    p.write(v)
+}
+
+pub fn generic_ptr_read[T](p Ptr[T]) T {
+    p.read()
+}
+
+pub fn main() int {
+    let raw = malloc(32usize)
+    let pf MutPtr[f32] = raw.as(MutPtr[f32])
+    pf.write(1.5f32)
+    pf.add(1).write(-3.25f32)
+    let rp Ptr[f32] = pf.as_ptr()
+    let d0 = rp.read().as(float)
+    let d1 = rp.add(1).read().as(float)
+    if d0 != 1.5 || d1 != -3.25 {
+        free(raw)
+        return 41
+    }
+    let pd MutPtr[float] = raw.add(16).as(MutPtr[float])
+    pd.write(-7.5)
+    let rd Ptr[float] = pd.as_ptr()
+    if rd.read() != -7.5 {
+        free(raw)
+        return 42
+    }
+    let pu MutPtr[u32] = raw.add(8).as(MutPtr[u32])
+    generic_ptr_write(pu, 0x12345678u32)
+    let ru Ptr[u32] = pu.as_ptr()
+    if generic_ptr_read(ru) != 0x12345678u32 {
+        free(raw)
+        return 43
+    }
+    let gf = generic_ptr_read(rp).as(float)
+    if gf != 1.5 {
+        free(raw)
+        return 44
+    }
+    free(raw)
+    println("NEXT6_BUG7_9B_OK")
+    0
+}
+"""
+    let (m7, kbc7) = s2_lower_opt_and_emit_kbc("next6_bug7_9b_ptr_float_mono", src_bug7_9b, target)
+    assert m7.find_func("unused_generic_ptr_read") < 0
+    assert m7.find_func("generic_ptr_read__mono__UInt32") >= 0
+    assert m7.find_func("generic_ptr_read__mono__Float32") >= 0
+    let (rc7, out7) = s2_run_kbc_native_shell("next6_bug7_9b_ptr_float_mono", kbc7, "", true)
+    assert rc7 == 0 && out7.contains("NEXT6_BUG7_9B_OK")
+
+    // Bug #8 (`pivot`): `.as_cstr_ptr()` Perceus RC borrow protection (direct temp, inlined wrapper,
+    //   cross-block use, and `.add(1)` offset) with ZERO UAF AND exact `live=0`!
+    let src_bug8 = """
+extern "C" {
+    fn strlen(s Ptr[u8]) usize
+}
+
+pub fn wrap_c_strlen(s Text) usize {
+    let p = s.as_cstr_ptr()
+    strlen(p)
+}
+
+pub fn wrap_c_strlen_tail(s Text, flag bool) usize {
+    let p = s.as_cstr_ptr()
+    if flag {
+        strlen(p.add(1))
+    } else {
+        strlen(p)
+    }
+}
+
+pub fn main() int {
+    let p_direct = ("hel" ++ "lo").as_cstr_ptr()
+    let n1 = strlen(p_direct)
+    let n2 = wrap_c_strlen("wor" ++ "ld!")
+    let n3 = wrap_c_strlen_tail("abc" ++ "def", true)
+    let n4 = wrap_c_strlen_tail("xy" ++ "zw", false)
+    if n1 != 5usize || n2 != 6usize || n3 != 5usize || n4 != 4usize {
+        return 51
+    }
+    println("NEXT6_BUG8_OK")
+    0
+}
+"""
+    let (_, kbc8) = s2_lower_opt_and_emit_kbc("next6_bug8_cstr_rc", src_bug8, target)
+    let (rc8, out8) = s2_run_kbc_native_shell("next6_bug8_cstr_rc", kbc8, "", true)
+    assert rc8 == 0 && out8.contains("NEXT6_BUG8_OK")
+
+    // Bug #11 (`gantry`): Plain non-`@ffi.repr` unit enum `.as(int)` / `.as!(u8)` extracts discriminant via `OpEnumTag`!
+    let src_bug11 = """
+pub enum Kind {
+    A
+    B
+    C
+}
+
+pub record Flag {
+    pub kind Kind
+}
+
+pub fn main() int {
+    let fl = Flag { kind = Kind.C }
+    let b = (fl.kind.as(int)).as!(u8)
+    let b2 = Kind.B.as!(u8)
+    let b0 = Kind.A.as(int)
+    if b != 2u8 || b2 != 1u8 || b0 != 0 {
+        return 61
+    }
+    println("NEXT6_BUG11_OK")
+    0
+}
+"""
+    let (_, kbc11) = s2_lower_opt_and_emit_kbc("next6_bug11_enum_cast", src_bug11, target)
+    let (rc11, out11) = s2_run_kbc_native_shell("next6_bug11_enum_cast", kbc11, "", true)
+    assert rc11 == 0 && out11.contains("NEXT6_BUG11_OK")
+}

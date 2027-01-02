@@ -713,6 +713,102 @@ impl AstLowerer {
         false
     }
 
+    pure fn type_id_mentions_tparam(
+        self,
+        tid syntax.TypeId,
+        tp_names List[Text],
+        depth int
+    ) bool {
+        if depth > 16 || !tid.is_some() {
+            return false
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= self.arena.types.len() {
+            return false
+        }
+        let tn = self.arena.types[idx]
+        if mir_mono_find_bound_idx(tp_names, tn.name) >= 0 {
+            return true
+        }
+        var ai = 0
+        while ai < tn.args.len()
+            invariant ai >= 0
+        {
+            if self.type_id_mentions_tparam(tn.args[ai], tp_names, mir_inc(depth)) {
+                return true
+            }
+            ai = mir_inc(ai)
+        }
+        false
+    }
+
+    pure fn type_id_has_generic_ptr_or_span(
+        self,
+        tid syntax.TypeId,
+        tp_names List[Text],
+        depth int
+    ) bool {
+        if depth > 16 || !tid.is_some() {
+            return false
+        }
+        let idx = tid.raw() - 1
+        if idx < 0 || idx >= self.arena.types.len() {
+            return false
+        }
+        let tn = self.arena.types[idx]
+        let head = if tn.name.ends_with(".Ptr") {
+            "Ptr"
+        } else if tn.name.ends_with(".MutPtr") {
+            "MutPtr"
+        } else if tn.name.ends_with(".Span") {
+            "Span"
+        } else if tn.name.ends_with(".MutSpan") {
+            "MutSpan"
+        } else {
+            tn.name
+        }
+        if head.match("Ptr" | "MutPtr" | "Span" | "MutSpan") && tn.args.len() >= 1 {
+            if self.type_id_mentions_tparam(tn.args[0], tp_names, mir_inc(depth)) {
+                return true
+            }
+        }
+        var ai = 0
+        while ai < tn.args.len()
+            invariant ai >= 0
+        {
+            if self.type_id_has_generic_ptr_or_span(tn.args[ai], tp_names, mir_inc(depth)) {
+                return true
+            }
+            ai = mir_inc(ai)
+        }
+        false
+    }
+
+    /// Returns true iff `d` MUST be monomorphized on demand (trait-bounded type params OR
+    /// generic `Ptr[T]`/`MutPtr[T]`/`Span[T]`/`MutSpan[T]` whose element width depends on `T`).
+    pure fn decl_requires_mono(self, d syntax.DeclNode) bool {
+        if AstLowerer.decl_has_trait_bound_type_params(d) {
+            return true
+        }
+        let tp_names = AstLowerer.collect_decl_type_param_names(d)
+        if tp_names.len() == 0 {
+            return false
+        }
+        if self.type_id_has_generic_ptr_or_span(d.ret_ty, tp_names, 0) {
+            return true
+        }
+        var pi = 0
+        while pi < d.params.len()
+            invariant pi >= 0
+        {
+            if self.type_id_has_generic_ptr_or_span(d.params[pi].ty, tp_names, 0) {
+                return true
+            }
+            pi = mir_inc(pi)
+        }
+        false
+    }
+
     pure fn find_mono_template(self, full_name Text) int {
         var i = 0
         while i < self.mono_templates.len()

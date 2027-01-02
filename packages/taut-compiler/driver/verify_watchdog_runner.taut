@@ -1077,7 +1077,7 @@ impl CompilerPipeline {
             && !opts.strict_coverage
         var pre_obj_key = ""
         if pre_eligible {
-            match CompilerPipeline.bundle_entry_path(src_path, opts.std_override, false) {
+            match CompilerPipeline.bundle_entry_path_with_opts(src_path, opts, false) {
                 Ok(bp) => {
                     // Multi-package builds validate & reuse per-package `.kbc` units in `PkgKbcCache`
                     // (catching any corrupted `.kbc` fail-closed!) and then hit Level-B `ObjCowCache`

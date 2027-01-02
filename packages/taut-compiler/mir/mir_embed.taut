@@ -584,6 +584,8 @@ impl AstLowerer {
         let celem = mir_canonical_prim_name(raw_elem)
         let is_ptr_elem = celem.match("Ptr" | "MutPtr" | "CStr") || raw_elem.starts_with("Ptr[")
             || raw_elem.starts_with("MutPtr[")
+        let is_f32_elem = celem == "Float32"
+        let is_f64_elem = celem == "Float64" || celem == "Float"
         let elem_bits = mir_ptr_scalar_bits(celem, self.ptr_bits == 32, is_ptr_elem)?
         let raw_load_ty = if elem_bits == 64 {
             if celem.match("UInt64" | "USize") || is_ptr_elem { MirType.uint64() } else { MirType.int64() }
@@ -607,7 +609,7 @@ impl AstLowerer {
         let fidx = self.ensure_freestanding_mmio_extern(intr_name, is_write, raw_load_ty)
         let zero_off = self.emit_const_int_typed(0, MirType.usize_ty(self.ptr_bits))
         if is_write && arg_vals.len() >= 1 {
-            let val_c = self.coerce_mir_int(arg_vals[0], raw_load_ty)
+            let val_c = self.coerce_ptr_write_val(arg_vals[0], raw_load_ty, is_f32_elem, is_f64_elem)
             var ins = MirInst.make(MirValId.none(), MirOpKind.OpCall, MirType.unit())
             ins.imm_str = intr_name
             ins.imm_int = fidx
@@ -621,14 +623,7 @@ impl AstLowerer {
         ins.imm_int = fidx
         ins.args = [recv, zero_off]
         self.emit_inst(ins)
-        if is_ptr_elem {
-            let p_res = self.fresh_val(MirType.ptr_ty())
-            var ic = MirInst.make(p_res, MirOpKind.OpIntCast, MirType.ptr_ty())
-            ic.a0 = dst
-            self.emit_inst(ic)
-            return Ok(p_res)
-        }
-        Ok(dst)
+        Ok(self.convert_ptr_read_val(dst, is_f32_elem, is_f64_elem, is_ptr_elem))
     }
 
     pure fn find_bitfield_def(self, name Text) int {

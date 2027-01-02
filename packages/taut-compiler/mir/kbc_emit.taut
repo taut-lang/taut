@@ -270,7 +270,9 @@ impl KbcEmitter {
     pure fn inst_result_mty(m MirModule, ins MirInst, m2k_mty List[MirType]) MirType {
         if ins.op.tag() == MirOpKind.OpCopy.tag() {
             let a0_m = kbc_map_mty(m2k_mty, ins.a0.raw())
-            if ins.ty.is_float() || a0_m.is_float() {
+            if ins.ty.is_float() || a0_m.is_float()
+                || (ins.ty.kind.tag() == MirTypeKind.MtPtr.tag() && !ins.ty.is_v128() && !a0_m.is_v128())
+                || (ins.ty.kind.tag() == MirTypeKind.MtRecord.tag() && !ins.ty.name.is_empty()) {
                 return ins.ty
             }
             return a0_m

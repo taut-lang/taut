@@ -15,8 +15,13 @@ impl MirType {
     pub pure fn is_v128(self) bool
         ensures result => self.kind.tag() == MirTypeKind.MtPtr.tag()
     {
-        let ok = self.name.match("V128" | "Float32x4" | "Float64x2" | "Int32x4" | "Int64x2" | "UInt8x16")
-        if self.kind.tag() != MirTypeKind.MtPtr.tag() { false } else { ok }
+        if self.kind.tag() != MirTypeKind.MtPtr.tag() {
+            return false
+        }
+        if self.name == "V128" {
+            return self.elem_name == "v128"
+        }
+        self.name.match("Float32x4" | "Float64x2" | "Int32x4" | "Int64x2" | "UInt8x16")
     }
 
     /// Returns `true` iff `self` is a concrete `List[Float32]` stored with contiguous 4-byte elements.

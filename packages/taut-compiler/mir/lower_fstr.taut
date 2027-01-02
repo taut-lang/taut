@@ -683,11 +683,18 @@ impl AstLowerer {
 }
 
 pure fn std_shim_io_src() Text {
-    "impl io {\n"
+    "extern \"C\" { fn __mir_os_read_line(inout eof_out int) Text }\n"
+        ++ "impl io {\n"
         ++ "    pub fn print(s Text) { discard __mir_os_write_fd(1, s) }\n"
         ++ "    pub fn println(s Text) { discard __mir_os_write_fd(1, s); discard __mir_os_write_fd(1, \"\\n\") }\n"
         ++ "    pub fn eprint(s Text) { discard __mir_os_write_fd(2, s) }\n"
         ++ "    pub fn eprintln(s Text) { discard __mir_os_write_fd(2, s); discard __mir_os_write_fd(2, \"\\n\") }\n"
+        ++ "    pub fn read_line() Option[Text] {\n"
+        ++ "        var eof = 0\n"
+        ++ "        let line = __mir_os_read_line(eof)\n"
+        ++ "        if eof != 0 { return None }\n"
+        ++ "        Some(line)\n"
+        ++ "    }\n"
         ++ "}\n"
 }
 

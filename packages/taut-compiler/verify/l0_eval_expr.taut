@@ -616,6 +616,7 @@ impl L0Verifier {
                         None => {}
                     }
                 }
+                let pre_m_req_diags = self.diagnostics.len()
                 if !owner_tn.is_empty() {
                     if !self.check_method_call_contracts(arena, en, owner_tn, recv_iv, arg_ivs, env, types) {
                         return Interval.top()
@@ -760,15 +761,9 @@ impl L0Verifier {
                                 )
                                 self.restore_span_cursor_snap_after_mut(owner_tn, en.text, saved_sc_snap, env)
                                 self.apply_call_frame_args(arena, en.args, en.arg_names, 1, fsum, env)
-                                self.mark_method_call_inout_wheres(
-                                    arena,
-                                    owner_tn,
-                                    en.text,
-                                    en.args,
-                                    en.arg_names,
-                                    1,
-                                    types,
-                                    env
+                                self.finish_method_call_inout_post(
+                                    arena, owner_tn, en.text, en.args, en.arg_names, 1,
+                                    en.lhs, self.diagnostics.len() == pre_m_req_diags, types, env
                                 )
                                 if fsum.params[0].is_inout && types.find_record(owner_tn).is_some()
                                     && !self.callee_defers_checks(owner_tn ++ "." ++ en.text) {
@@ -795,15 +790,9 @@ impl L0Verifier {
                                     arena, en.args, en.arg_names, 0, fsum, syntax.ExprId.none(), false, fsum.fn_name, en.span, env
                                 )
                                 self.apply_call_frame_args(arena, en.args, en.arg_names, 0, fsum, env)
-                                self.mark_method_call_inout_wheres(
-                                    arena,
-                                    owner_tn,
-                                    en.text,
-                                    en.args,
-                                    en.arg_names,
-                                    0,
-                                    types,
-                                    env
+                                self.finish_method_call_inout_post(
+                                    arena, owner_tn, en.text, en.args, en.arg_names, 0,
+                                    syntax.ExprId.none(), self.diagnostics.len() == pre_m_req_diags, types, env
                                 )
                             }
                         }
@@ -1116,6 +1105,7 @@ impl L0Verifier {
                                 if !applied_private {
                                     self.has_last_call_lin = false
                                     self.last_call_eid = syntax.ExprId.none()
+                                    let pre_req_diags = self.diagnostics.len()
                                     self.check_callee_requires_clauses(
                                         arena,
                                         cn.text,
@@ -1155,30 +1145,9 @@ impl L0Verifier {
                                             }
                                         }
                                     }
-                                    if !self.callee_defers_checks(cn.text) {
-                                        match arena_get_decl(arena, fs.decl_id) {
-                                            Some(fd) => {
-                                                if fd.kind.tag() == syntax.DeclKind.DkFn.tag() && !fd.is_unsafe {
-                                                    var wpi = 0
-                                                    while wpi < ord_args.len() && wpi < fs.param_inout.len()
-                                                        && wpi < fs.param_tys.len() {
-                                                        if fs.param_inout[wpi] && ord_args[wpi].is_some() {
-                                                            let p_rec = unwrap_underlying_int_head_name(
-                                                                arena, types, types.get(fs.param_tys[wpi]).name, 0
-                                                            )
-                                                            if types.find_record(p_rec).is_some() {
-                                                                self.mark_callee_where_preserved(
-                                                                    arena, types, p_rec, ord_args[wpi], env
-                                                                )
-                                                            }
-                                                        }
-                                                        wpi = v_inc(wpi)
-                                                    }
-                                                }
-                                            }
-                                            None => {}
-                                        }
-                                    }
+                                    self.finish_fn_call_inout_post(
+                                        arena, cn.text, fs, ord_args, self.diagnostics.len() == pre_req_diags, types, env
+                                    )
                                 }
                                 let call_ret0 = self.eval_callee_ensures_ret(
                                     arena,

@@ -10839,3 +10839,170 @@ pub pure fn reslice_safe_ptr_delta(
     )
     testing.assert_true(ls.contains("Int.mul_nonneg"), "Pattern 5 MUST include Int.mul_nonneg for lo * elem_sz >= 0")
 }
+
+@test
+fn test_next6_dot_match_wildcard_exempt_and_inout_ensures_reseed() {
+    // 1. Bug #3 POS: `x.match(A | B)` inside `@deny(wildcard_match)` and `@file(deny(wildcard_match))` MUST pass!
+    let pos_dot_match = """
+@file(deny(wildcard_match))
+pub enum TokKind { Ident, Num, Plus, Minus }
+
+@deny(wildcard_match)
+pub pure fn is_atom(k TokKind) bool {
+    k.match(TokKind.Ident | TokKind.Num)
+}
+
+pub pure fn is_op(k TokKind) bool {
+    k.match(TokKind.Plus | TokKind.Minus)
+}
+"""
+    let r_dm = PureVerifier.check_source(pos_dot_match, false)
+    testing.assert_true(r_dm.ok, "next6 #3 POS: x.match(A | B) inside @deny(wildcard_match) must pass")
+
+    // 2. Bug #3 NEG: Genuine `_ => ...` wildcard arms inside `@deny(wildcard_match)` MUST STILL fail E0301!
+    let neg_wc1 = """
+pub enum TokKind { Ident, Num, Plus }
+
+@deny(wildcard_match)
+pub pure fn bad_wc(k TokKind) int {
+    match k {
+        TokKind.Ident => 1
+        _ => 2
+    }
+}
+"""
+    let r_nwc1 = PureVerifier.check_source(neg_wc1, false)
+    testing.assert_true(!r_nwc1.ok && r_nwc1.has_code(DiagCode.E0301), "next6 #3 NEG1: match with _ => 2 MUST fail E0301")
+
+    let neg_wc2 = """
+pub enum TokKind { Ident, Num, Plus }
+
+@deny(wildcard_match)
+pub pure fn bad_wc_inv_bool(k TokKind) bool {
+    match k {
+        TokKind.Ident => false
+        _ => true
+    }
+}
+"""
+    let r_nwc2 = PureVerifier.check_source(neg_wc2, false)
+    testing.assert_true(!r_nwc2.ok && r_nwc2.has_code(DiagCode.E0301), "next6 #3 NEG2: inverted bool wildcard arm MUST fail E0301")
+
+    // 3. Bug #10 POS: Stage-3 L0 `inout` argument postcondition (`ensures`) re-seeding across `?` calls,
+    //    forward calls, and method calls!
+    let pos_inout = """
+pub pure fn run_forward(inout i int) Result[bool, Text]
+    requires i >= 0
+    ensures i >= 0
+{
+    discard step(i)?
+    discard step(i)?
+    Ok(true)
+}
+
+pub pure fn step(inout i int) Result[bool, Text]
+    requires i >= 0
+    ensures i >= 0
+{
+    if i < 1000 {
+        i = i + 1
+    }
+    Ok(true)
+}
+
+pub pure fn run_two(inout i int) Result[bool, Text]
+    requires i >= 0
+    ensures i >= 0
+{
+    discard step(i)?
+    discard step(i)?
+    Ok(true)
+}
+
+pub record Cursor {
+    pub limit int
+}
+
+impl Cursor {
+    pub pure fn step_bounded(self, inout idx int) Result[bool, Text]
+        requires idx >= 0 && idx <= 50
+        ensures idx >= 0 && idx <= 50
+    {
+        if idx < 50 {
+            idx = idx + 1
+        }
+        Ok(true)
+    }
+
+    pub pure fn step_twice(self, inout idx int) Result[bool, Text]
+        requires idx >= 0 && idx <= 50
+        ensures idx >= 0 && idx <= 50
+    {
+        discard self.step_bounded(idx)?
+        discard self.step_bounded(idx)?
+        Ok(true)
+    }
+}
+"""
+    let r_pio = PureVerifier.check_source(pos_inout, false)
+    var pio_msg = ""
+    var pi = 0
+    while pi < r_pio.diagnostics.len() {
+        pio_msg = pio_msg ++ " | " ++ r_pio.diagnostics[pi].message
+        pi = v_inc(pi)
+    }
+    testing.assert_true(r_pio.ok && r_pio.all_clauses_proved(), "next6 #10 POS failed:" ++ pio_msg)
+
+    // 4. Bug #10 NEG-1: Callee WITHOUT `ensures i >= 0` MUST STILL fail E0411 on the second call!
+    let neg_no_ens = """
+pub pure fn step_no_ens(inout i int) Result[bool, Text]
+    requires i >= 0
+{
+    if i < 1000 {
+        i = i + 1
+    }
+    Ok(true)
+}
+
+pub pure fn bad_run_two(inout i int) Result[bool, Text]
+    requires i >= 0
+    ensures i >= 0
+{
+    discard step_no_ens(i)?
+    discard step_no_ens(i)?
+    Ok(true)
+}
+"""
+    let r_nne = PureVerifier.check_source(neg_no_ens, false)
+    testing.assert_true(!r_nne.ok && r_nne.has_code(DiagCode.E0411), "next6 #10 NEG1: callee without ensures MUST fail E0411")
+
+    // 5. Bug #10 NEG-2: Callee with conditional `match result { Ok(_) => i >= 0, Err(_) => true }`
+    //    MUST NOT unconditionally re-seed `i >= 0` across arbitrary paths!
+    let neg_cond_ens = """
+pub pure fn step_cond(inout i int) Result[bool, Text]
+    requires i >= 0
+    ensures match result {
+        Ok(_) => i >= 0
+        Err(_) => true
+    }
+{
+    if i > 10 {
+        i = -1
+        return Err("bad")
+    }
+    Ok(true)
+}
+
+pub pure fn bad_cond_caller(inout i int) Result[bool, Text]
+    requires i >= 0
+    ensures i >= 0
+{
+    let r = step_cond(i)
+    discard r
+    discard step_cond(i)?
+    Ok(true)
+}
+"""
+    let r_nce = PureVerifier.check_source(neg_cond_ens, false)
+    testing.assert_true(!r_nce.ok && r_nce.has_code(DiagCode.E0411), "next6 #10 NEG2: result-conditional ensures MUST NOT unconditionally re-seed")
+}

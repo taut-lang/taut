@@ -123,7 +123,7 @@ pure fn mir_module_resolve_elem_ty(m MirModule, raw_key Text, ptr_bits int, dept
     if k == "Bool" { return MirType.bool_ty() }
     if k.match("Float32" | "Float16" | "BFloat16") { return MirType.float32() }
     if k == "Float" || k == "Float64" { return MirType.float64() }
-    if k == "V128" { return MirType.v128() }
+    if k == "V128" && m.find_record("V128") < 0 { return MirType.v128() }
     if k == "Float32x4" { return MirType.f32x4() }
     if k == "Float64x2" { return MirType.f64x2() }
     if k == "Int32x4" { return MirType.i32x4() }

@@ -450,7 +450,7 @@ impl Resolver {
         } else if type_qual_name == "UInt8x16" {
             (method_name == "splat" && argc == 1)
                 || (method_name.match("load_bytes" | "load_text") && argc == 2)
-        } else if type_qual_name == "V128" {
+        } else if type_qual_name == "V128" && !self.types.find_record("V128").is_some() {
             (method_name == "load" && argc == 1)
                 || (method_name.match("store" | "load_bytes" | "load_text" | "from_u64x2") && argc == 2)
         } else {
@@ -518,7 +518,7 @@ impl Resolver {
                 || (method_name == "reduce_sum" && argc == 0) {
                 rty_opt = Some(self.types.ty_int())
             }
-        } else if recv_name == "V128" {
+        } else if recv_name == "V128" && !self.types.find_record("V128").is_some() {
             if method_name == "lane_u64" && argc == 1 {
                 rty_opt = Some(self.types.lookup_named_type("UInt64"))
             } else if (method_name.match("and" | "or" | "xor" | "aes_enc" | "aes_enc_last" | "aes_dec" | "aes_dec_last")
