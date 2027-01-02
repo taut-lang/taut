@@ -441,8 +441,8 @@ impl CompilerPipeline {
             if already {
                 continue
             }
-            if visited_paths.len() >= 256 {
-                return Err("error[E0101]: local import graph exceeded maximum 256 files at `" ++ cur ++ "`")
+            if visited_paths.len() >= 512 {
+                return Err("error[E0101]: local import graph exceeded maximum 512 files at `" ++ cur ++ "`")
             }
             let src = match fs.read(cur) {
                 Ok(s) => s

@@ -1246,27 +1246,27 @@ pub fn main() int {
     let s_parse = CompilerPipeline.check_source("pub fn broken( {", false)
     assert !s_parse.ok && s_parse.json_body.contains("\"code\":\"E0100\"")
 
-    //    3f. #28: Exceeding 256 local imported files fails closed with `E0101` (never silently truncates)!
-    let lim_dir = "/tmp/tautc_t4_lim257"
+    //    3f. #28: Exceeding 512 local imported files fails closed with `E0101` (never silently truncates)!
+    let lim_dir = "/tmp/tautc_t4_lim513"
     discard fs.mkdir_all(lim_dir)
     var li = 0
-    while li < 257 {
+    while li < 513 {
         let lp = lim_dir ++ "/m_" ++ text.from_int(li) ++ ".taut"
-        let lsrc = if li + 1 < 257 {
+        let lsrc = if li + 1 < 513 {
             "import \"./m_" ++ text.from_int(li + 1) ++ ".taut\"\npub pure fn f_" ++ text.from_int(li) ++ "() int { "
                 ++ text.from_int(li) ++ " }\n"
         } else {
-            "pub pure fn f_256() int { 256 }\n"
+            "pub pure fn f_512() int { 512 }\n"
         }
         assert fs.write(lp, lsrc).is_ok()
         li = d_inc(li)
     }
     match CompilerPipeline.bundle_source_with_local_imports(lim_dir ++ "/m_0.taut") {
         Ok(_) => { assert false }
-        Err(msg) => { assert msg.contains("E0101") && msg.contains("256") }
+        Err(msg) => { assert msg.contains("E0101") && msg.contains("512") }
     }
     li = 0
-    while li < 257 {
+    while li < 513 {
         discard fs.remove_file(lim_dir ++ "/m_" ++ text.from_int(li) ++ ".taut")
         li = d_inc(li)
     }

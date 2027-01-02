@@ -1067,7 +1067,8 @@ impl ExprNode {
     }
 
     pub pure fn is_region_block(self) bool {
-        self.kind.tag() == ExprKind.ExBlock.tag() && self.region_form.is_region()
+        self.kind.tag() == ExprKind.ExBlock.tag()
+            && self.region_form.tag() != RegionForm.RfNone.tag()
     }
 
     pub pure fn region_name(self) Text {
