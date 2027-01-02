@@ -24,12 +24,6 @@ pub record LocalScopeEntry {
     pub lid  MirLocalId
 }
 
-pub record StaticVarBinding {
-    pub name   Text
-    pub ty     MirType
-    pub is_tls bool
-}
-
 // `MirProvedFlag`, `MirCallHintKind`, `MirExprTypeHint`, `MirProvedSiteHint`,
 // `MirResolvedCallHint`, and `MirLowerConfig` live in `main_return.taut`.
 
@@ -1014,10 +1008,12 @@ impl AstLowerer {
                                     let midx = mdid.raw() - 1
                                     if midx >= 0 && midx < self.arena.decls.len() {
                                         let md = self.arena.decls[midx]
-                                        let new_efid = self.module.funcs.len()
-                                        match self.register_fn_sig(md, md.name, "", true) {
-                                            Ok(_) => { self.record_fn_decl_id(new_efid, mdid) }
-                                            Err(e) => { return Err(e) }
+                                        if self.module.find_func(md.name) < 0 {
+                                            let new_efid = self.module.funcs.len()
+                                            match self.register_fn_sig(md, md.name, "", true) {
+                                                Ok(_) => { self.record_fn_decl_id(new_efid, mdid) }
+                                                Err(e) => { return Err(e) }
+                                            }
                                         }
                                     }
                                 }

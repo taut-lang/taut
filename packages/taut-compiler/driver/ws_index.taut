@@ -2,6 +2,7 @@
 // O(1) indexed symbol, private-rename, and per-declaration local-binding tables for
 // AST/token-aware package bundling (`workspace_cmd.taut`, `pkg_kbc_cache.taut`).
 
+import std.os.env
 import std.os.fs
 import std.text
 import taut_compiler.loader
@@ -162,7 +163,8 @@ impl WsSymTable {
         mod_key Text,
         sym_name Text,
         is_pub bool,
-        is_pub_pkg bool
+        is_pub_pkg bool,
+        is_extern bool
     ) Result[bool, Text] {
         if sym_name.is_empty() || sym_name == "main" {
             return Ok(true)
@@ -170,27 +172,35 @@ impl WsSymTable {
         let other_idx = self.find_sym_other_mod_idx(mod_key, sym_name)
         if other_idx >= 0 && other_idx < self.syms.len() {
             let other = self.syms[other_idx]
-            let vis_a = other.is_pub || (other.is_pub_pkg && ws_same_pkg_root(other.mod_key, mod_key))
-            let vis_b = is_pub || (is_pub_pkg && ws_same_pkg_root(other.mod_key, mod_key))
-            if vis_a && vis_b && (other.mod_key == entry_mod_key || mod_key == entry_mod_key) {
-                return Err(
-                    "error[E0104]: ambiguous top-level symbol `" ++ sym_name
-                        ++ "` declared in both `" ++ other.mod_key ++ "` and `" ++ mod_key
-                        ++ "` cannot be soundly flattened"
-                )
-            }
-            if !vis_a || (vis_a && vis_b) {
-                self.add_priv_rename(other.mod_key, sym_name)
-            }
-            if !vis_b || (vis_a && vis_b) {
+            if other.is_extern && is_extern {
+                // Identical C ABI `extern "C"` linker symbols across modules: never alpha-rename or reject.
+            } else if other.is_extern {
                 self.add_priv_rename(mod_key, sym_name)
+            } else if is_extern {
+                self.add_priv_rename(other.mod_key, sym_name)
+            } else {
+                let vis_a = other.is_pub || (other.is_pub_pkg && ws_same_pkg_root(other.mod_key, mod_key))
+                let vis_b = is_pub || (is_pub_pkg && ws_same_pkg_root(other.mod_key, mod_key))
+                if vis_a && vis_b && (other.mod_key == entry_mod_key || mod_key == entry_mod_key) {
+                    return Err(
+                        "error[E0104]: ambiguous top-level symbol `" ++ sym_name
+                            ++ "` declared in both `" ++ other.mod_key ++ "` and `" ++ mod_key
+                            ++ "` cannot be soundly flattened"
+                    )
+                }
+                if !vis_a || (vis_a && vis_b) {
+                    self.add_priv_rename(other.mod_key, sym_name)
+                }
+                if !vis_b || (vis_a && vis_b) {
+                    self.add_priv_rename(mod_key, sym_name)
+                }
             }
         }
         let existing = self.find_sym_in_mod(mod_key, sym_name)
         if existing < 0 || existing >= self.syms.len() {
             let sidx = self.syms.len()
             self.syms.push(ModSymEntry {
-                    mod_key = mod_key, sym_name = sym_name, is_pub = is_pub, is_pub_pkg = is_pub_pkg, reexport_from = ""
+                    mod_key = mod_key, sym_name = sym_name, is_pub = is_pub, is_pub_pkg = is_pub_pkg, reexport_from = "", is_extern = is_extern
             })
             self.mod_sym_idx.insert_if_absent(mod_key, sym_name, sidx)
             let bidx = self.sym_name_idx.get(sym_name)
@@ -209,13 +219,15 @@ impl WsSymTable {
                     self.has_multi_priv_mods = true
                 }
             }
-        } else if (is_pub && !self.syms[existing].is_pub) || (is_pub_pkg && !self.syms[existing].is_pub_pkg) {
+        } else if (is_pub && !self.syms[existing].is_pub) || (is_pub_pkg && !self.syms[existing].is_pub_pkg)
+            || (is_extern && !self.syms[existing].is_extern) {
             self.syms[existing] = ModSymEntry {
                 mod_key = mod_key
                 sym_name = sym_name
                 is_pub = self.syms[existing].is_pub || is_pub
                 is_pub_pkg = self.syms[existing].is_pub_pkg || is_pub_pkg
                 reexport_from = ""
+                is_extern = self.syms[existing].is_extern || is_extern
             }
         }
         Ok(true)
@@ -231,7 +243,12 @@ impl WsSymTable {
         }
         let sidx = self.syms.len()
         self.syms.push(ModSymEntry {
-                mod_key = dst_mod, sym_name = sym_name, is_pub = true, is_pub_pkg = false, reexport_from = origin_mod
+                mod_key = dst_mod
+                sym_name = sym_name
+                is_pub = true
+                is_pub_pkg = false
+                reexport_from = origin_mod
+                is_extern = false
         })
         self.mod_sym_idx.insert_if_absent(dst_mod, sym_name, sidx)
         let bidx = self.sym_name_idx.get(sym_name)
@@ -344,7 +361,7 @@ impl WsSymTable {
                     || dk == syntax.DeclKind.DkConst.tag()
                     || dk == syntax.DeclKind.DkStaticVar.tag()
                     || dk == syntax.DeclKind.DkMacro.tag() {
-                    discard self.push_sym_checked(entry_mod_key, mod_key, d.name, is_pub, is_pub_pkg)?
+                    discard self.push_sym_checked(entry_mod_key, mod_key, d.name, is_pub, is_pub_pkg, false)?
                 } else if dk == syntax.DeclKind.DkExtern.tag() {
                     var mi = 0
                     while mi < d.methods.len() {
@@ -353,7 +370,7 @@ impl WsSymTable {
                             let md = arena.decls[mdid - 1]
                             let m_pub = md.vis.tag() == syntax.VisKind.VisPub.tag()
                             let m_pub_pkg = md.vis.tag() == syntax.VisKind.VisPubPkg.tag()
-                            discard self.push_sym_checked(entry_mod_key, mod_key, md.name, m_pub, m_pub_pkg)?
+                            discard self.push_sym_checked(entry_mod_key, mod_key, md.name, m_pub, m_pub_pkg, true)?
                         }
                         mi = d_inc(mi)
                     }
@@ -727,19 +744,20 @@ pure fn check_fstr_interp_tokens_indexed(
             continue
         }
         if !prev_dot && t.is_kind(syntax.TokKind.Ident) {
-            let target_mod = ws_find_qual_target(qts, t.text)
-            if !target_mod.is_empty() {
-                var di = d_inc(i)
-                while di < itoks.len() && ws_is_trivia_tok(itoks[di])
+            let (target_mod, q_end_i) = ws_match_qual_in_fstr_toks(itoks, i, qts)
+            if !target_mod.is_empty() && q_end_i >= 0 && q_end_i < itoks.len() {
+                var di = d_inc(q_end_i)
+                while di >= 0 && di < itoks.len() && ws_is_trivia_tok(itoks[di])
                     invariant di >= 0
                 {
                     di = d_inc(di)
                 }
                 if di >= 0 && di < itoks.len() && itoks[di].is_kind(syntax.TokKind.Dot) {
                     let mi = d_inc(di)
-                    let is_contig_dot = di == d_inc(i) && mi >= 0 && mi < itoks.len()
+                    let q_end_tok = itoks[q_end_i]
+                    let is_contig_dot = di == d_inc(q_end_i) && mi >= 0 && mi < itoks.len()
                         && itoks[mi].is_kind(syntax.TokKind.Ident)
-                        && t.span.end.raw() == itoks[di].span.start.raw()
+                        && q_end_tok.span.end.raw() == itoks[di].span.start.raw()
                         && itoks[di].span.end.raw() == itoks[mi].span.start.raw()
                     if !is_contig_dot || mi < 0 || mi >= itoks.len() {
                         return Err(
@@ -777,6 +795,26 @@ pure fn check_fstr_interp_tokens_indexed(
                     }
                     prev_dot = false
                     i = d_inc(mi)
+                    continue
+                }
+            }
+            let cur_renamed = sym_tbl.find_priv_rename(cur_mod, t.text)
+            if !cur_renamed.is_empty() && !dlocals.has_local_at(arena, prog, tstart, t.text) {
+                var nxt_r = d_inc(i)
+                while nxt_r < itoks.len() && ws_is_trivia_tok(itoks[nxt_r])
+                    invariant nxt_r >= 0
+                {
+                    nxt_r = d_inc(nxt_r)
+                }
+                let is_label = nxt_r < itoks.len() && itoks[nxt_r].is_kind(syntax.TokKind.Eq)
+                if !is_label {
+                    cuts.push(WsByteEdit {
+                            start = interp_abs_off + t.span.start.raw()
+                            end = interp_abs_off + t.span.end.raw()
+                            repl = cur_renamed
+                    })
+                    prev_dot = false
+                    i = d_inc(i)
                     continue
                 }
             }
@@ -1052,4 +1090,210 @@ pub fn ws_bundle_standalone_d26_dir(
             link_libs = all_link_libs
             link_frameworks = all_link_fws
     })
+}
+
+/// Pure helper walking directory segments from `abs_dir` upward to `pkg_root` (exclusive) and
+/// returning `true` if any segment is an excluded non-library directory (`fixtures`, `proofs`,
+/// `benchmarks`, `bench`, `examples`, `tests`, `target`, etc.).
+pure fn ws_path_has_excluded_segment_to_root(abs_dir Text, pkg_root Text) bool
+    ensures abs_dir.len() == 0 => !result
+{
+    if abs_dir.len() == 0 {
+        return false
+    }
+    let root = loader.PathUtil.normalize(pkg_root)
+    var cur = loader.PathUtil.normalize(abs_dir)
+    var steps = 0
+    while steps < 32 && !cur.is_empty() && cur != "/" && cur != "." && cur != root
+        invariant steps >= 0
+    {
+        let seg = loader.PathUtil.file_name(cur)
+        if loader.ProjectLoader.is_excluded_submodule_dir(seg)
+            || seg.match("benchmarks" | "bench" | "examples" | "tests") {
+            return true
+        }
+        let par = loader.PathUtil.parent_dir(cur)
+        if par == cur || par.is_empty() {
+            break
+        }
+        cur = par
+        steps = d_inc(steps)
+    }
+    false
+}
+
+/// Returns `true` iff `pdir` sits inside an enclosing `[package]` manifest (never a `[workspace]`
+/// root) and NO directory segment from `pdir` up to that package root is an excluded non-library dir.
+fn ws_single_file_enclosing_pkg_allows_d26(pdir Text) bool
+    ensures pdir.len() == 0 => !result
+{
+    if pdir.len() == 0 {
+        return false
+    }
+    let pm = match loader.ManifestParser.find_enclosing_package_manifest(pdir) {
+        Ok(Some(m)) => m
+        Ok(None) => { return false }
+        // @allow(silent_err_swallow: fallback to standalone bundling when package manifest probe fails)
+        Err(_) => { return false }
+    }
+    let abs_pdir = loader.ManifestParser.resolve_abs_dir(pdir, env.Env.cwd())
+    !ws_path_has_excluded_segment_to_root(abs_pdir, pm.root_dir)
+}
+
+/// Registers both the default/explicit tail alias (`kova`) and any multi-segment dotted import path
+/// (`backend.kova` and `eff_mk`) into `qts` so full-path references like `backend.kova.foo()` rewrite
+/// identically to `kova.foo()` during multi-package bundling.
+pure fn ws_register_qual_targets_for_import(
+    inout qts List[QualTarget],
+    raw_path Text,
+    alias Text,
+    mk Text,
+    eff_mk Text,
+    fpath Text
+) Result[bool, Text] {
+    let q = if !alias.is_empty() { alias } else { module_key_default_alias(mk) }
+    if !q.is_empty() {
+        let prev_t = ws_find_qual_target(qts, q)
+        if !prev_t.is_empty() && prev_t != eff_mk {
+            return Err(
+                "error[E0104]: ambiguous import qualifier `" ++ q
+                    ++ "` maps to both `" ++ prev_t ++ "` and `" ++ eff_mk
+                    ++ "` in `" ++ fpath ++ "`"
+            )
+        }
+        if prev_t.is_empty() {
+            qts.push(QualTarget { qual = q, target_mod = eff_mk })
+        }
+    }
+    if alias.is_empty() && raw_path.contains(".") && !raw_path.contains("{") && !raw_path.contains("*") {
+        if ws_find_qual_target(qts, raw_path).is_empty() {
+            qts.push(QualTarget { qual = raw_path, target_mod = eff_mk })
+        }
+        if eff_mk != raw_path && eff_mk.contains(".") && ws_find_qual_target(qts, eff_mk).is_empty() {
+            qts.push(QualTarget { qual = eff_mk, target_mod = eff_mk })
+        }
+    }
+    Ok(true)
+}
+
+/// Indexes the first segment of every dotted `QualTarget` (`backend.kova` -> `"backend"`) for O(1) lookup.
+pure fn ws_build_dotted_qual_prefix_idx(qts List[QualTarget]) taut_verify_pure.StrIndex {
+    var idx = taut_verify_pure.StrIndex.new()
+    var i = 0
+    while i < qts.len()
+        invariant i >= 0
+    {
+        let q = qts[i].qual
+        match q.find(".") {
+            Some(dot) => {
+                if dot > 0 && dot < q.len() {
+                    idx.insert_if_absent(q[0..dot], 1)
+                }
+            }
+            None => {}
+        }
+        i = d_inc(i)
+    }
+    idx
+}
+
+/// Matches either the longest multi-segment dotted `QualTarget` starting at `ti` (`backend.kova`)
+/// or falls back to a single-ident `QualTarget` (`kova`), returning `(qslot, last_qual_tok_idx)`.
+pure fn ws_match_dotted_qual_in_toks(
+    toks List[syntax.Token],
+    ti int,
+    qts List[QualTarget],
+    qt_idx taut_verify_pure.StrIndex,
+    dotted_pfx taut_verify_pure.StrIndex
+) (int, int) {
+    if ti < 0 || ti >= toks.len() || qts.len() == 0 {
+        return (-1, ti)
+    }
+    let first = toks[ti].text
+    if dotted_pfx.get(first) >= 0 {
+        var best_slot = -1
+        var best_end = ti
+        var cand = first
+        var cur = ti
+        var segs = 0
+        while segs < 8
+            invariant segs >= 0
+        {
+            var di = d_inc(cur)
+            while di < toks.len() && ws_is_trivia_tok(toks[di])
+                invariant di >= 0
+            {
+                di = d_inc(di)
+            }
+            if di >= toks.len() || !toks[di].is_kind(syntax.TokKind.Dot) {
+                break
+            }
+            var si = d_inc(di)
+            while si < toks.len() && ws_is_trivia_tok(toks[si])
+                invariant si >= 0
+            {
+                si = d_inc(si)
+            }
+            if si >= toks.len() || !toks[si].is_kind(syntax.TokKind.Ident) {
+                break
+            }
+            // @allow(loop_text_concat: bounded <=8 dotted module path segments)
+            cand = cand ++ "." ++ toks[si].text
+            let hit = qt_idx.get(cand)
+            if hit >= 0 && hit < qts.len() {
+                best_slot = hit
+                best_end = si
+            }
+            cur = si
+            segs = d_inc(segs)
+        }
+        if best_slot >= 0 {
+            return (best_slot, best_end)
+        }
+    }
+    (qt_idx.get(first), ti)
+}
+
+/// Matches a dotted or single-ident `QualTarget` at `i` inside f-string interpolation tokens.
+pure fn ws_match_qual_in_fstr_toks(
+    itoks List[syntax.Token],
+    i int,
+    qts List[QualTarget]
+) (Text, int) {
+    if i < 0 || i >= itoks.len() || qts.len() == 0 {
+        return ("", i)
+    }
+    var best_mod = ""
+    var best_end = i
+    var cand = itoks[i].text
+    let s_hit = ws_find_qual_target(qts, cand)
+    if !s_hit.is_empty() {
+        best_mod = s_hit
+    }
+    var cur = i
+    var segs = 0
+    while segs < 8
+        invariant segs >= 0 && cur >= 0 && cur < itoks.len()
+    {
+        let di = d_inc(cur)
+        let si = d_inc(di)
+        if di < 0 || di >= itoks.len() || si < 0 || si >= itoks.len()
+            || !itoks[di].is_kind(syntax.TokKind.Dot) || !itoks[si].is_kind(syntax.TokKind.Ident) {
+            break
+        }
+        if itoks[cur].span.end.raw() != itoks[di].span.start.raw()
+            || itoks[di].span.end.raw() != itoks[si].span.start.raw() {
+            break
+        }
+        // @allow(loop_text_concat: bounded <=8 dotted module path segments)
+        cand = cand ++ "." ++ itoks[si].text
+        let d_hit = ws_find_qual_target(qts, cand)
+        if !d_hit.is_empty() {
+            best_mod = d_hit
+            best_end = si
+        }
+        cur = si
+        segs = d_inc(segs)
+    }
+    (best_mod, best_end)
 }

@@ -42,6 +42,21 @@ impl AstLowerer {
             self.emit_inst(cmp)
             return Some(dst)
         }
+        if method_name.match("as_ptr" | "as_mut_ptr") && arg_vals.len() == 0 {
+            let pty = MirType {
+                kind = MirTypeKind.MtPtr
+                name = if method_name == "as_mut_ptr" { "MutPtr" } else { "Ptr" }
+                word_len = 1
+                elem_name = "UInt8"
+                err_name = ""
+            }
+            let dst = self.fresh_val(pty)
+            var fg = MirInst.make(dst, MirOpKind.OpFieldGet, pty)
+            fg.a0 = recv
+            fg.imm_int = 0
+            self.emit_inst(fg)
+            return Some(dst)
+        }
         None
     }
 

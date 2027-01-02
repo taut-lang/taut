@@ -1002,12 +1002,18 @@ impl KbcFnBuf {
                 Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, def_kty))
             }
             MirOpKind.OpParam | MirOpKind.OpBlockParam | MirOpKind.OpLocalAlloc => Ok((0, def_kty))
+            MirOpKind.OpFloatParse => {
+                if ins.imm_str.is_empty() {
+                    return Err("freestanding --no-runtime forbids heap/runtime call: strtod")
+                }
+                Ok((KbcEmitter.emit_inst(self, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?, def_kty))
+            }
             MirOpKind.OpListNew | MirOpKind.OpListPush | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpListSet
                 | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpListElemAddr | MirOpKind.OpBytesNew
                 | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet | MirOpKind.OpBytesSet
                 | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpTextLen | MirOpKind.OpTextConcat
                 | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpTextSlice | MirOpKind.OpTextFromFloat
-                | MirOpKind.OpFloatParse | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr => {
+                | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr => {
                 Err("freestanding --no-runtime forbids heap/runtime call: " ++ ins.op.name())
             }
         }

@@ -4813,3 +4813,107 @@ fn main() {
     let (rc_sh, out_sh) = run_kbc_native_for_test("wave4_ffi_shadow", kbc_sh)
     assert rc_sh == 0 && out_sh.contains("WAVE4_FFI_SHADOW_OK")
 }
+
+@test
+fn test_wave4_hosted_mutptr_of_c_record_and_noescape_ftdd() {
+    let src = """
+import std.ffi
+import std.text
+
+@ffi.repr(C)
+pub record CTimeSpecTest {
+    pub sec  int
+    pub nsec int
+}
+
+@ffi.repr(C)
+pub record PairRec {
+    pub a int
+    pub b int
+}
+
+extern "C" fn memcpy(dst MutPtr[CVoid], src Ptr[CVoid], n usize) MutPtr[CVoid]
+extern "C" fn nanosleep(req Ptr[CVoid], rem MutPtr[CVoid]) i32
+
+pub fn main() int {
+    let src_r = PairRec { a = 111, b = 222 }
+    var dst_r = PairRec { a = 0, b = 0 }
+    unsafe {
+        discard memcpy(
+            MutPtr.of(dst_r).as(MutPtr[CVoid]),
+            Ptr.of(src_r).as(Ptr[CVoid]),
+            16usize
+        )
+    }
+    if dst_r.a != 111 || dst_r.b != 222 { return 1 }
+
+    // MVS CoW detachment check: mutating an aliased record via MutPtr.of must not clobber `orig`
+    let orig = PairRec { a = 10, b = 20 }
+    var alias = orig
+    unsafe {
+        discard memcpy(
+            MutPtr.of(alias).as(MutPtr[CVoid]),
+            Ptr.of(src_r).as(Ptr[CVoid]),
+            16usize
+        )
+    }
+    if alias.a != 111 || alias.b != 222 || orig.a != 10 || orig.b != 20 { return 2 }
+
+    // Real C syscall roundtrip with `@ffi.repr(C)` struct (1 microsecond)
+    var ts = CTimeSpecTest { sec = 0, nsec = 1000 }
+    let rc_ns = unsafe { nanosleep(MutPtr.of(ts).as(Ptr[CVoid]), MutPtr[CVoid].null()) }
+    if rc_ns != 0i32 { return 3 }
+
+    // Escaped scalar local via `MutPtr.of` must clear `K_FLAG_NOESCAPE` so C writes are observed
+    var sx int = 0
+    let sv int = 987654321
+    unsafe {
+        discard memcpy(
+            MutPtr.of(sx).as(MutPtr[CVoid]),
+            Ptr.of(sv).as(Ptr[CVoid]),
+            8usize
+        )
+    }
+    if sx != 987654321 { return 4 }
+
+    let tb = text.TextBuilder.new()
+    let wn = tb.push_str("ok")
+    if wn != 2 || tb.finish() != "ok" { return 5 }
+
+    var b = "AB".to_bytes()
+    b.push(0u8)
+    let bp = b.as_ptr()
+    if bp.is_null() { return 6 }
+    var b0 u8 = 0u8
+    unsafe {
+        discard memcpy(MutPtr.of(b0).as(MutPtr[CVoid]), bp.as(Ptr[CVoid]), 1usize)
+    }
+    if b0 != 65u8 { return 7 }
+
+    println("WAVE4_MUTPTR_CREC_OK")
+    0
+}
+"""
+    var m = match mir.AstLowerer.lower_source("wave4_mutptr_crec", src) {
+        Ok(mm) => mm
+        Err(e) => {
+            io.println("wave4_mutptr_crec lower err: " ++ e)
+            assert false
+            return
+        }
+    }
+    assert m.validate_ssa().is_ok()
+    let planner = mir.PerceusPlanner.new()
+    assert planner.run_module(m).is_ok()
+    assert m.validate_ssa().is_ok()
+    let kbc = match mir.KbcEmitter.new().emit_module_for_target(m, detect_kova_target_for_mir_test()) {
+        Ok(bs) => bs
+        Err(e) => {
+            io.println("wave4_mutptr_crec kbc err: " ++ e)
+            assert false
+            return
+        }
+    }
+    let (rc, out) = run_kbc_native_for_test("wave4_mutptr_crec", kbc)
+    assert rc == 0 && out.contains("WAVE4_MUTPTR_CREC_OK")
+}

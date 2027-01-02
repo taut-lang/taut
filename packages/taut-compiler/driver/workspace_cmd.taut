@@ -38,6 +38,7 @@ record ModSymEntry {
     is_pub        bool
     is_pub_pkg    bool
     reexport_from Text
+    is_extern     bool = false
 }
 
 pure fn ws_mod_root_pkg(mod_key Text) Text {
@@ -199,7 +200,8 @@ pure fn ws_push_sym_checked(
     mod_key Text,
     sym_name Text,
     is_pub bool,
-    is_pub_pkg bool
+    is_pub_pkg bool,
+    is_extern bool
 ) Result[bool, Text] {
     if sym_name.is_empty() || sym_name == "main" {
         return Ok(true)
@@ -207,34 +209,44 @@ pure fn ws_push_sym_checked(
     let other_idx = ws_find_sym_other_mod_idx(syms, mod_key, sym_name)
     if other_idx >= 0 && other_idx < syms.len() {
         let other = syms[other_idx]
-        let vis_a = other.is_pub || (other.is_pub_pkg && ws_same_pkg_root(other.mod_key, mod_key))
-        let vis_b = is_pub || (is_pub_pkg && ws_same_pkg_root(other.mod_key, mod_key))
-        if vis_a && vis_b && (other.mod_key == entry_mod_key || mod_key == entry_mod_key) {
-            return Err(
-                "error[E0104]: ambiguous top-level symbol `" ++ sym_name
-                    ++ "` declared in both `" ++ other.mod_key ++ "` and `" ++ mod_key
-                    ++ "` cannot be soundly flattened"
-            )
-        }
-        if !vis_a || (vis_a && vis_b) {
-            ws_add_priv_rename(renames, other.mod_key, sym_name)
-        }
-        if !vis_b || (vis_a && vis_b) {
+        if other.is_extern && is_extern {
+            // Identical C ABI `extern "C"` linker symbols across modules: never alpha-rename or reject.
+        } else if other.is_extern {
             ws_add_priv_rename(renames, mod_key, sym_name)
+        } else if is_extern {
+            ws_add_priv_rename(renames, other.mod_key, sym_name)
+        } else {
+            let vis_a = other.is_pub || (other.is_pub_pkg && ws_same_pkg_root(other.mod_key, mod_key))
+            let vis_b = is_pub || (is_pub_pkg && ws_same_pkg_root(other.mod_key, mod_key))
+            if vis_a && vis_b && (other.mod_key == entry_mod_key || mod_key == entry_mod_key) {
+                return Err(
+                    "error[E0104]: ambiguous top-level symbol `" ++ sym_name
+                        ++ "` declared in both `" ++ other.mod_key ++ "` and `" ++ mod_key
+                        ++ "` cannot be soundly flattened"
+                )
+            }
+            if !vis_a || (vis_a && vis_b) {
+                ws_add_priv_rename(renames, other.mod_key, sym_name)
+            }
+            if !vis_b || (vis_a && vis_b) {
+                ws_add_priv_rename(renames, mod_key, sym_name)
+            }
         }
     }
     let existing = ws_find_sym_in_mod(syms, mod_key, sym_name)
     if existing < 0 || existing >= syms.len() {
         syms.push(ModSymEntry {
-                mod_key = mod_key, sym_name = sym_name, is_pub = is_pub, is_pub_pkg = is_pub_pkg, reexport_from = ""
+                mod_key = mod_key, sym_name = sym_name, is_pub = is_pub, is_pub_pkg = is_pub_pkg, reexport_from = "", is_extern = is_extern
         })
-    } else if (is_pub && !syms[existing].is_pub) || (is_pub_pkg && !syms[existing].is_pub_pkg) {
+    } else if (is_pub && !syms[existing].is_pub) || (is_pub_pkg && !syms[existing].is_pub_pkg)
+        || (is_extern && !syms[existing].is_extern) {
         syms[existing] = ModSymEntry {
             mod_key = mod_key
             sym_name = sym_name
             is_pub = syms[existing].is_pub || is_pub
             is_pub_pkg = syms[existing].is_pub_pkg || is_pub_pkg
             reexport_from = ""
+            is_extern = syms[existing].is_extern || is_extern
         }
     }
     Ok(true)
@@ -266,7 +278,7 @@ pure fn collect_file_top_level_syms(
                 || dk == syntax.DeclKind.DkConst.tag()
                 || dk == syntax.DeclKind.DkStaticVar.tag()
                 || dk == syntax.DeclKind.DkMacro.tag() {
-                discard ws_push_sym_checked(syms, renames, entry_mod_key, mod_key, d.name, is_pub, is_pub_pkg)?
+                discard ws_push_sym_checked(syms, renames, entry_mod_key, mod_key, d.name, is_pub, is_pub_pkg, false)?
             } else if dk == syntax.DeclKind.DkExtern.tag() {
                 var mi = 0
                 while mi < d.methods.len() {
@@ -275,7 +287,7 @@ pure fn collect_file_top_level_syms(
                         let md = arena.decls[mdid - 1]
                         let m_pub = md.vis.tag() == syntax.VisKind.VisPub.tag()
                         let m_pub_pkg = md.vis.tag() == syntax.VisKind.VisPubPkg.tag()
-                        discard ws_push_sym_checked(syms, renames, entry_mod_key, mod_key, md.name, m_pub, m_pub_pkg)?
+                        discard ws_push_sym_checked(syms, renames, entry_mod_key, mod_key, md.name, m_pub, m_pub_pkg, true)?
                     }
                     mi = d_inc(mi)
                 }
@@ -576,7 +588,7 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
         let bound_idx = collect_file_bound_names_index(lf.arena, lf.program)
         var qi = 0
         while qi < qts.len() {
-            if bound_idx.get(qts[qi].qual) >= 0 {
+            if !qts[qi].qual.contains(".") && bound_idx.get(qts[qi].qual) >= 0 {
                 return Err(
                     "error[E0104]: inlined module qualifier `" ++ qts[qi].qual
                         ++ "` is shadowed by a binding in `" ++ lf.path ++ "`"
@@ -648,6 +660,7 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
     var cut_cur = 0
     let n_init_cuts = sorted_init_cuts.len()
     var qt_idx = taut_verify_pure.StrIndex.new()
+    var dotted_pfx = taut_verify_pure.StrIndex.new()
     if qts.len() > 0 {
         qt_idx = taut_verify_pure.StrIndex.with_capacity(qts.len())
         var qti = 0
@@ -655,6 +668,7 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
             qt_idx.insert_if_absent(qts[qti].qual, qti)
             qti = d_inc(qti)
         }
+        dotted_pfx = ws_build_dotted_qual_prefix_idx(qts)
     }
     var dlocals = WsDeclLocalsIndex.empty()
 
@@ -698,10 +712,10 @@ pure fn rewrite_inlined_file_ast_aware_indexed(
             }
         }
         if !prev_non_trivia_dot && !prev_at && tok.is_kind(syntax.TokKind.Ident) {
-            let qslot = if qts.len() > 0 { qt_idx.get(tok.text) } else { -1 }
+            let (qslot, q_end_ti) = ws_match_dotted_qual_in_toks(toks, ti, qts, qt_idx, dotted_pfx)
             if qslot >= 0 && qslot < qts.len() {
                 let target_mod = qts[qslot].target_mod
-                var dot_i = d_inc(ti)
+                var dot_i = d_inc(q_end_ti)
                 while dot_i < toks.len() && ws_is_trivia_tok(toks[dot_i]) {
                     dot_i = d_inc(dot_i)
                 }
@@ -920,24 +934,11 @@ impl CompilerPipeline {
             return Ok(bp)
         }
         if !fname.ends_with("_test.taut")
-            && !loader.ProjectLoader.is_excluded_submodule_dir(loader.PathUtil.file_name(pdir))
-            && ws_dir_has_d26_non_main_siblings(pdir, fname) {
-            let has_enclosing = match loader.ManifestParser.find_enclosing_package_manifest(pdir) {
-                Ok(Some(_)) => true
-                Ok(None) => match loader.ManifestParser.find_enclosing_workspace_manifest(pdir) {
-                    Ok(Some(_)) => true
-                    Ok(None) => false
-                    // @allow(silent_err_swallow: fallback to standalone bundling when workspace manifest probe fails)
-                    Err(_) => false
-                }
-                // @allow(silent_err_swallow: fallback to standalone bundling when package manifest probe fails)
-                Err(_) => false
-            }
-            if has_enclosing {
-                let bp = CompilerPipeline.bundle_package_dir_with_entry_opts(pdir, norm_p, opts, include_tests)?
-                if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
-                return Ok(bp)
-            }
+            && ws_dir_has_d26_non_main_siblings(pdir, fname)
+            && ws_single_file_enclosing_pkg_allows_d26(pdir) {
+            let bp = CompilerPipeline.bundle_package_dir_with_entry_opts(pdir, norm_p, opts, include_tests)?
+            if bp.files_bundled < 1 { return Err("error[E0101]: empty bundle") }
+            return Ok(bp)
         }
         if (fname == "main.taut" || (include_tests && fname.ends_with("_test.taut")))
             && ws_dir_has_d26_non_main_siblings(pdir, fname) {
@@ -1159,20 +1160,7 @@ impl CompilerPipeline {
                                 sym_tbl.syms
                             )?
                         } else if !imp.raw_path.contains(".*") {
-                            let q = if !imp.alias.is_empty() { imp.alias } else { module_key_default_alias(mk) }
-                            if !q.is_empty() {
-                                let prev_t = ws_find_qual_target(qts, q)
-                                if !prev_t.is_empty() && prev_t != eff_mk {
-                                    return Err(
-                                        "error[E0104]: ambiguous import qualifier `" ++ q
-                                            ++ "` maps to both `" ++ prev_t ++ "` and `" ++ eff_mk
-                                            ++ "` in `" ++ lf.path ++ "`"
-                                    )
-                                }
-                                if prev_t.is_empty() {
-                                    qts.push(QualTarget { qual = q, target_mod = eff_mk })
-                                }
-                            }
+                            discard ws_register_qual_targets_for_import(qts, imp.raw_path, imp.alias, mk, eff_mk, lf.path)?
                         }
                     } else if !mk.starts_with("./") && !mk.starts_with("../") && !mk.ends_with(".taut") {
                         let imp_stmt = ws_format_hoisted_import_stmt(imp.raw_path, imp.alias, mk)

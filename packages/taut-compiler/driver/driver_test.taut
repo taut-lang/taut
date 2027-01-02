@@ -3150,3 +3150,106 @@ fn test_wave4_gantry_unblockers_d26_subpkg_selective_regex_and_dir_ffi_cov_ftdd(
 
     remove_temp_dir_best_effort(tmp)
 }
+
+@test
+fn test_wave4_fstr_const_collision_and_workspace_d26_exclusion_ftdd() {
+    let tmp = match make_unique_temp_dir("tautc_w4_fstr_d26") {
+        Ok(d) => d
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+
+    // 1. Colliding `pub const CORO_MAX_FRAME_BYTES` in two subpackages referenced BOTH bare AND
+    //    inside `{...}` f-string interpolations must alpha-rename consistently (no undefined ident)!
+    let col_pkg = loader.PathUtil.join(tmp, "col_pkg")
+    let mod_a = loader.PathUtil.join(col_pkg, "alpha")
+    let mod_b = loader.PathUtil.join(col_pkg, "beta")
+    assert fs.mkdir_all(mod_a)
+    assert fs.mkdir_all(mod_b)
+    assert fs.write(
+        loader.PathUtil.join(col_pkg, "taut.toml"),
+        "[package]\nname = \"col_pkg\"\nversion = \"0.1.0\"\n"
+    ).is_ok()
+    assert fs.write(
+        loader.PathUtil.join(mod_a, "a.taut"),
+        "extern \"C\" fn getpid() i32\npub const CORO_MAX_FRAME_BYTES int = 65536\npub fn alpha_lim() int { if unsafe { getpid() } >= 0i32 { CORO_MAX_FRAME_BYTES } else { 0 } }\n"
+    ).is_ok()
+    assert fs.write(
+        loader.PathUtil.join(mod_b, "b.taut"),
+        "extern \"C\" fn getpid() i32\npub const CORO_MAX_FRAME_BYTES int = 1000000000\npub fn beta_msg(sz int) Text {\n    let _p = unsafe { getpid() }\n    if sz > CORO_MAX_FRAME_BYTES { f\"overflow {CORO_MAX_FRAME_BYTES}B\" } else { f\"ok {CORO_MAX_FRAME_BYTES}B\" }\n}\n"
+    ).is_ok()
+    assert fs.write(
+        loader.PathUtil.join(col_pkg, "main.taut"),
+        "import col_pkg.alpha\nimport col_pkg.beta\npub fn main() int {\n    let m = col_pkg.beta.beta_msg(1)\n    if col_pkg.alpha.alpha_lim() == 65536 && beta.beta_msg(1).contains(\"1000000000\") && m.contains(\"1000000000\") { 0 } else { 1 }\n}\n"
+    ).is_ok()
+    match CompilerPipeline.bundle_package_dir(col_pkg, "", false) {
+        Ok(bp) => {
+            assert bp.source.contains("M__col_pkg_beta__CORO_MAX_FRAME_BYTES")
+            assert bp.source.contains("overflow {M__col_pkg_beta__CORO_MAX_FRAME_BYTES}B")
+            assert !bp.source.contains("__getpid")
+            match mir.AstLowerer.lower_source("col_pkg_mir", bp.source) {
+                Ok(mm) => {
+                    var pid_cnt = 0
+                    var fi = 0
+                    while fi < mm.funcs.len() {
+                        if mm.funcs[fi].name == "getpid" { pid_cnt += 1 }
+                        fi += 1
+                    }
+                    assert pid_cnt == 1
+                }
+                Err(_) => { assert false }
+            }
+        }
+        Err(_) => { assert false }
+    }
+
+    // 2. Negative control: sibling files inside `benchmarks/sub/` under a `[workspace]` manifest
+    //    MUST NOT trigger D-26 single-file sibling bundling!
+    let ws_root = loader.PathUtil.join(tmp, "ws_root")
+    let ws_bench = loader.PathUtil.join(loader.PathUtil.join(ws_root, "benchmarks"), "svcomp")
+    assert fs.mkdir_all(ws_bench)
+    assert fs.write(
+        loader.PathUtil.join(ws_root, "taut.toml"),
+        "[workspace]\nmembers = [\"pkg_m\"]\n"
+    ).is_ok()
+    let ws_a = loader.PathUtil.join(ws_bench, "a.taut")
+    assert fs.write(ws_a, "pub fn bench_a() int { 1 }\n").is_ok()
+    assert fs.write(loader.PathUtil.join(ws_bench, "b.taut"), "pub fn bench_b_bad() int { 2 }\n").is_ok()
+    match CompilerPipeline.bundle_entry_path(ws_a, "", false) {
+        Ok(bp) => {
+            assert bp.files_bundled == 1
+            assert !bp.source.contains("bench_b_bad")
+        }
+        Err(_) => { assert false }
+    }
+
+    // 3. Negative control: nested `benchmarks/sub/`, `tests/sub/`, and `fixtures/sub/` under a
+    //    `[package]` manifest MUST NOT bundle siblings, while `runtime/` STILL bundles siblings!
+    let pkg_root = loader.PathUtil.join(tmp, "pkg_root")
+    assert fs.mkdir_all(pkg_root)
+    assert fs.write(
+        loader.PathUtil.join(pkg_root, "taut.toml"),
+        "[package]\nname = \"pkg_root\"\nversion = \"0.1.0\"\n"
+    ).is_ok()
+    let excl_dirs = ["benchmarks/sub", "tests/sub", "fixtures/sub"]
+    var ei = 0
+    while ei < excl_dirs.len() {
+        let sub = loader.PathUtil.join(pkg_root, excl_dirs[ei])
+        assert fs.mkdir_all(sub)
+        let fa = loader.PathUtil.join(sub, "a.taut")
+        assert fs.write(fa, "pub fn only_a() int { 1 }\n").is_ok()
+        assert fs.write(loader.PathUtil.join(sub, "b.taut"), "pub fn sibling_b_leak() int { 2 }\n").is_ok()
+        match CompilerPipeline.bundle_entry_path(fa, "", false) {
+            Ok(bp) => {
+                assert bp.files_bundled == 1
+                assert !bp.source.contains("sibling_b_leak")
+            }
+            Err(_) => { assert false }
+        }
+        ei = ei + 1
+    }
+
+    remove_temp_dir_best_effort(tmp)
+}

@@ -347,13 +347,8 @@ impl DepTautMetaCache {
                                     lf.path, eff_mk, lm.key, imp.raw_path, sym_tbl.syms
                                 ).is_err() { return None }
                             } else if !imp.raw_path.contains(".*") {
-                                let q = if !imp.alias.is_empty() { imp.alias } else { module_key_default_alias(mk) }
-                                if !q.is_empty() {
-                                    let prev_t = ws_find_qual_target(qts, q)
-                                    if !prev_t.is_empty() && prev_t != eff_mk { return None }
-                                    if prev_t.is_empty() {
-                                        qts.push(QualTarget { qual = q, target_mod = eff_mk })
-                                    }
+                                if ws_register_qual_targets_for_import(qts, imp.raw_path, imp.alias, mk, eff_mk, lf.path).is_err() {
+                                    return None
                                 }
                             }
                         } else if !mk.starts_with("./") && !mk.starts_with("../") && !mk.ends_with(".taut") {

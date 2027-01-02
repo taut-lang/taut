@@ -949,6 +949,9 @@ impl AstLowerer {
                             elem_name = AstLowerer.mir_type_key(lty)
                             err_name = ""
                         }
+                        if lty.kind.tag() == MirTypeKind.MtRecord.tag() {
+                            return Ok(Some(self.emit_ptr_of_record_local(lid, lty, tname, pty)))
+                        }
                         let dst = self.fresh_val(pty)
                         var la = MirInst.make(dst, MirOpKind.OpLocalAddr, pty)
                         la.local_id = MirLocalId.from(lid)
@@ -956,10 +959,9 @@ impl AstLowerer {
                         return Ok(Some(dst))
                     }
                 }
-                if an.kind.tag() == syntax.ExprKind.ExField.tag() {
+                if an.kind.match(syntax.ExprKind.ExField | syntax.ExprKind.ExIndex) {
                     let place_ty = self.infer_place_type(aeid, 0)
                     if place_ty.kind.tag() != MirTypeKind.MtUnit.tag() {
-                        let faddr = self.lower_inout_place_addr(aeid, mir_inc(depth))?
                         let pty = MirType {
                             kind = MirTypeKind.MtPtr
                             name = tname
@@ -967,29 +969,20 @@ impl AstLowerer {
                             elem_name = AstLowerer.mir_type_key(place_ty)
                             err_name = ""
                         }
-                        let vr = faddr.raw()
+                        if place_ty.kind.tag() == MirTypeKind.MtRecord.tag() {
+                            let rec_v = if tname == "MutPtr" {
+                                self.ensure_place_unique(aeid, mir_inc(depth))?
+                            } else {
+                                self.lower_expr(aeid, mir_inc(depth))?
+                            }
+                            return Ok(Some(self.emit_ptr_of_record_val(rec_v, pty)))
+                        }
+                        let paddr = self.lower_inout_place_addr(aeid, mir_inc(depth))?
+                        let vr = paddr.raw()
                         if vr >= 0 && vr < self.val_tys.len() {
                             self.val_tys[vr] = pty
                         }
-                        return Ok(Some(faddr))
-                    }
-                }
-                if an.kind.tag() == syntax.ExprKind.ExIndex.tag() {
-                    let place_ty = self.infer_place_type(aeid, 0)
-                    if place_ty.kind.tag() != MirTypeKind.MtUnit.tag() {
-                        let eaddr = self.lower_inout_place_addr(aeid, mir_inc(depth))?
-                        let pty = MirType {
-                            kind = MirTypeKind.MtPtr
-                            name = tname
-                            word_len = 1
-                            elem_name = AstLowerer.mir_type_key(place_ty)
-                            err_name = ""
-                        }
-                        let vr = eaddr.raw()
-                        if vr >= 0 && vr < self.val_tys.len() {
-                            self.val_tys[vr] = pty
-                        }
-                        return Ok(Some(eaddr))
+                        return Ok(Some(paddr))
                     }
                 }
             }
@@ -1006,6 +999,9 @@ impl AstLowerer {
                 word_len = 1
                 elem_name = AstLowerer.mir_type_key(aty)
                 err_name = ""
+            }
+            if aty.kind.tag() == MirTypeKind.MtRecord.tag() {
+                return Ok(Some(self.emit_ptr_of_record_local(tmp_lid.raw(), aty, tname, pty)))
             }
             let dst = self.fresh_val(pty)
             var la = MirInst.make(dst, MirOpKind.OpLocalAddr, pty)

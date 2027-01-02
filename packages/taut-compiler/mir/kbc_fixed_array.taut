@@ -577,6 +577,101 @@ pure fn kbc_prealloc_hosted_array_slots(
     }
 }
 
+/// Marks hosted local slots whose `OpLocalAddr` address escapes beyond `OpCowEnsureUnique`
+/// (e.g. `MutPtr.of(x)`, `Ptr.of(x)`, or `inout` calls), so `K_OP_STACK_SLOT` emits `K_FLAG_NONE`
+/// instead of `K_FLAG_NOESCAPE`.
+pure fn kbc_hosted_compute_escaped_locals(mf MirFunc) List[bool] {
+    let nloc = mf.locals.len()
+    var escaped = List.filled(if nloc > 0 { nloc } else { 1 }, false)
+    let cap = if mf.next_val >= 0 { mir_inc(mf.next_val) } else { 1 }
+    var addr_lid = List.filled(cap, -1)
+    var bi = 0
+    while bi < mf.blocks.len()
+        invariant bi >= 0
+    {
+        let blk = mf.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len()
+            invariant ii >= 0
+        {
+            let ins = blk.insts[ii]
+            if ins.op.tag() == MirOpKind.OpLocalAddr.tag() && ins.dst.is_some() {
+                let dr = ins.dst.raw()
+                let lr = ins.local_id.raw()
+                if dr >= 0 && dr < cap && lr >= 0 && lr < nloc {
+                    addr_lid[dr] = lr
+                }
+            }
+            ii = mir_inc(ii)
+        }
+        bi = mir_inc(bi)
+    }
+    bi = 0
+    while bi < mf.blocks.len()
+        invariant bi >= 0
+    {
+        let blk = mf.blocks[bi]
+        var ii = 0
+        while ii < blk.insts.len()
+            invariant ii >= 0
+        {
+            let ins = blk.insts[ii]
+            if ins.op.tag() != MirOpKind.OpCowEnsureUnique.tag() {
+                let a0r = ins.a0.raw()
+                if ins.a0.is_some() && a0r >= 0 && a0r < cap && addr_lid[a0r] >= 0 && addr_lid[a0r] < escaped.len() {
+                    escaped[addr_lid[a0r]] = true
+                }
+                let a1r = ins.a1.raw()
+                if ins.a1.is_some() && a1r >= 0 && a1r < cap && addr_lid[a1r] >= 0 && addr_lid[a1r] < escaped.len() {
+                    escaped[addr_lid[a1r]] = true
+                }
+                var ai = 0
+                while ai < ins.args.len()
+                    invariant ai >= 0
+                {
+                    let ar = ins.args[ai].raw()
+                    if ins.args[ai].is_some() && ar >= 0 && ar < cap && addr_lid[ar] >= 0 && addr_lid[ar] < escaped.len() {
+                        escaped[addr_lid[ar]] = true
+                    }
+                    ai = mir_inc(ai)
+                }
+            }
+            ii = mir_inc(ii)
+        }
+        let tm = blk.term
+        let cr = tm.cond.raw()
+        if tm.cond.is_some() && cr >= 0 && cr < cap && addr_lid[cr] >= 0 && addr_lid[cr] < escaped.len() {
+            escaped[addr_lid[cr]] = true
+        }
+        let rr = tm.ret_val.raw()
+        if tm.ret_val.is_some() && rr >= 0 && rr < cap && addr_lid[rr] >= 0 && addr_lid[rr] < escaped.len() {
+            escaped[addr_lid[rr]] = true
+        }
+        var tai = 0
+        while tai < tm.args.len()
+            invariant tai >= 0
+        {
+            let ar = tm.args[tai].raw()
+            if tm.args[tai].is_some() && ar >= 0 && ar < cap && addr_lid[ar] >= 0 && addr_lid[ar] < escaped.len() {
+                escaped[addr_lid[ar]] = true
+            }
+            tai = mir_inc(tai)
+        }
+        var tei = 0
+        while tei < tm.else_args.len()
+            invariant tei >= 0
+        {
+            let ar = tm.else_args[tei].raw()
+            if tm.else_args[tei].is_some() && ar >= 0 && ar < cap && addr_lid[ar] >= 0 && addr_lid[ar] < escaped.len() {
+                escaped[addr_lid[ar]] = true
+            }
+            tei = mir_inc(tei)
+        }
+        bi = mir_inc(bi)
+    }
+    escaped
+}
+
 /// Allocates all hosted local stack slots (`inout` param reuse, direct `OP_STACK_SLOT` for `MtArray`,
 /// 16B `V128`, or 8B scalar/RC slot zero-initialized for RC locals).
 pure fn kbc_hosted_alloc_local_slots(
@@ -586,6 +681,7 @@ pure fn kbc_hosted_alloc_local_slots(
     param_off int,
     inout fb KbcFnBuf
 ) Result[List[int], Text] {
+    let loc_escaped = kbc_hosted_compute_escaped_locals(mf)
     var loc_slots List[int] = []
     var li = 0
     while li < mf.locals.len()
@@ -616,9 +712,10 @@ pure fn kbc_hosted_alloc_local_slots(
             loc_slots.push(slot)
         } else {
             let is_v128 = mf.locals[li].ty.is_v128()
+            let slot_flags = if li < loc_escaped.len() && loc_escaped[li] { K_FLAG_NONE } else { K_FLAG_NOESCAPE }
             let slot = fb.emit(
                 K_OP_STACK_SLOT,
-                K_FLAG_NOESCAPE,
+                slot_flags,
                 K_TY_PTR,
                 0,
                 if is_v128 { 16 } else { 8 },

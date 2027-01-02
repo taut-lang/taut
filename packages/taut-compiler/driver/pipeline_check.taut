@@ -97,25 +97,14 @@ impl CompilerPipeline {
             let norm_p = loader.PathUtil.normalize(path)
             let pdir = loader.PathUtil.parent_dir(norm_p)
             let fname = loader.PathUtil.file_name(norm_p)
-            if !pdir.is_empty() && !fname.ends_with("_test.taut") {
-                let has_enclosing = match loader.ManifestParser.find_enclosing_package_manifest(pdir) {
-                    Ok(Some(_)) => true
-                    Ok(None) => match loader.ManifestParser.find_enclosing_workspace_manifest(pdir) {
-                        Ok(Some(_)) => true
-                        Ok(None) => false
-                        // @allow(silent_err_swallow: fallback to single-file bundle when workspace manifest probe fails)
-                        Err(_) => false
-                    }
-                    // @allow(silent_err_swallow: fallback to single-file bundle when package manifest probe fails)
-                    Err(_) => false
+            if !pdir.is_empty() && !fname.ends_with("_test.taut")
+                && ws_single_file_enclosing_pkg_allows_d26(pdir)
+                && cov_discover_dir_taut_files(pdir).len() > 1 {
+                let bp = CompilerPipeline.bundle_package_dir_with_entry_opts(pdir, norm_p, opts, false)?
+                if bp.files_bundled < 1 {
+                    return Err("error[E0101]: empty bundle")
                 }
-                if has_enclosing && cov_discover_dir_taut_files(pdir).len() > 1 {
-                    let bp = CompilerPipeline.bundle_package_dir_with_entry_opts(pdir, norm_p, opts, false)?
-                    if bp.files_bundled < 1 {
-                        return Err("error[E0101]: empty bundle")
-                    }
-                    return Ok(bp)
-                }
+                return Ok(bp)
             }
         }
         let bp = CompilerPipeline.bundle_entry_path_with_opts(path, opts, false)?

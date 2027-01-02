@@ -897,12 +897,18 @@ pure fn emit_freestanding_inst(
             }
             Ok(KbcEmitter.emit_inst(fb, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?)
         }
+        MirOpKind.OpFloatParse => {
+            if ins.imm_str.is_empty() {
+                return Err("freestanding --no-runtime forbids heap/runtime call: strtod")
+            }
+            Ok(KbcEmitter.emit_inst(fb, m, ins, m2k, m2k_ty, m2k_mty, loc_slots, rt)?)
+        }
         MirOpKind.OpListNew | MirOpKind.OpListPush | MirOpKind.OpListLen | MirOpKind.OpListGet | MirOpKind.OpListSet
             | MirOpKind.OpListFilled | MirOpKind.OpListPop | MirOpKind.OpListElemAddr | MirOpKind.OpBytesNew
             | MirOpKind.OpBytesPush | MirOpKind.OpBytesLen | MirOpKind.OpBytesGet | MirOpKind.OpBytesSet
             | MirOpKind.OpTbPushStr | MirOpKind.OpTbFinish | MirOpKind.OpTextLen | MirOpKind.OpTextConcat
             | MirOpKind.OpTextEq | MirOpKind.OpTextFromInt | MirOpKind.OpTextSlice | MirOpKind.OpTextFromFloat
-            | MirOpKind.OpFloatParse | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr => {
+            | MirOpKind.OpPrintInt | MirOpKind.OpPrintStr => {
             Err("freestanding --no-runtime forbids heap/runtime call: " ++ ins.op.name())
         }
         MirOpKind.OpArrayRepeat | MirOpKind.OpArrayNew | MirOpKind.OpArrayGet | MirOpKind.OpArraySet
@@ -956,6 +962,16 @@ pure fn mir_freestanding_op_forbidden_sym(op MirOpKind) Text {
             | MirOpKind.OpArrayNew | MirOpKind.OpArrayRepeat | MirOpKind.OpArrayGet | MirOpKind.OpArraySet
             | MirOpKind.OpArrayElemAddr => ""
     }
+}
+
+/// Instruction-aware freestanding runtime-call audit: allows compile-time float literals
+/// (`OpFloatParse` with non-empty `imm_str`, lowered directly to zero-call `K_OP_CONST_FLOAT`)
+/// while forbidding runtime string-to-float `strtod` calls (`imm_str.is_empty()`).
+pure fn mir_freestanding_inst_forbidden_sym(ins MirInst) Text {
+    if ins.op.tag() == MirOpKind.OpFloatParse.tag() && !ins.imm_str.is_empty() {
+        return ""
+    }
+    mir_freestanding_op_forbidden_sym(ins.op)
 }
 
 pure fn mir_check_freestanding_target_ty(

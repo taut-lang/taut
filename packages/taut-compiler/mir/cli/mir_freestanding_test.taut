@@ -807,15 +807,38 @@ pub fn main() int {
     assert m_bytes.verify_mir_freestanding().is_err()
     assert mir.KbcEmitter.emit_mir_to_kbc_with_options(m_bytes, opts).is_err()
 
-    let src_strtod = """
+    // Compile-time float literals (`OpFloatParse` with non-empty `imm_str`) lower to zero-call
+    // `K_OP_CONST_FLOAT` and MUST pass 64-bit freestanding `--no-runtime`.
+    let src_float_lit = """
 pub fn main() int {
     let x = 1.5
     x.as!(int)
 }
 """
-    let m_strtod = match mir.AstLowerer.lower_source("bad_strtod", src_strtod) {
+    let m_lit = match mir.AstLowerer.lower_source("ok_float_lit", src_float_lit) {
         Ok(mm) => mm
         Err(_) => { assert false return }
+    }
+    assert m_lit.verify_mir_freestanding().is_ok()
+    assert mir.KbcEmitter.emit_mir_to_kbc_with_options(m_lit, opts).is_ok()
+
+    // Runtime string-to-float parsing (`OpFloatParse` with empty `imm_str` -> libc `strtod`)
+    // MUST still fail closed in freestanding `--no-runtime`.
+    var m_strtod = m_lit
+    var fi = 0
+    while fi < m_strtod.funcs.len() {
+        var bi = 0
+        while bi < m_strtod.funcs[fi].blocks.len() {
+            var ii = 0
+            while ii < m_strtod.funcs[fi].blocks[bi].insts.len() {
+                if m_strtod.funcs[fi].blocks[bi].insts[ii].op.tag() == mir.MirOpKind.OpFloatParse.tag() {
+                    m_strtod.funcs[fi].blocks[bi].insts[ii].imm_str = ""
+                }
+                ii = ii + 1
+            }
+            bi = bi + 1
+        }
+        fi = fi + 1
     }
     match m_strtod.verify_mir_freestanding() {
         Ok(_) => { assert false }
