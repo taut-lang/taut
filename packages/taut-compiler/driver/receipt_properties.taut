@@ -6,7 +6,7 @@
 import std.encoding.json
 import std.text
 import taut_compiler.syntax
-import taut_kernel
+import taut_audit
 import taut_verify_pure
 
 pub record ReceiptPropertyBuilder {}
@@ -14,8 +14,8 @@ pub record ReceiptPropertyBuilder {}
 impl ReceiptPropertyBuilder {
     pure fn collect_property_endpoints(
         rep taut_verify_pure.VerifyReport, mir_ok bool, lean_ok bool, skip bool
-    ) List[taut_kernel.PropertyEndpoint] {
-        var out List[taut_kernel.PropertyEndpoint] = []
+    ) List[taut_audit.PropertyEndpoint] {
+        var out List[taut_audit.PropertyEndpoint] = []
         if skip { return out }
         let g_err = rep.has_code(taut_verify_pure.DiagCode.E0821) || rep.has_code(taut_verify_pure.DiagCode.E0763)
         var seen_rids = taut_verify_pure.StrIndex.with_capacity(
@@ -29,10 +29,10 @@ impl ReceiptPropertyBuilder {
             if co.kind.tag() == taut_verify_pure.ClauseKind.ClauseEnsures.tag() {
                 let ord = next_ord_idx(efn_idx, ecnts, co.fn_name)
                 let rid = co.fn_name ++ "::ensures::" ++ text.from_int(ord)
-                let sk = if lean_ok { taut_kernel.PropertySolverKind.Lean4 } else if co.detail.contains("DepKernel") { taut_kernel.PropertySolverKind.DepKernel } else if co.detail.contains("Farkas")
-                    || co.detail.contains("farkas") { taut_kernel.PropertySolverKind.KernelFarkas } else { taut_kernel.PropertySolverKind.L0Interval }
+                let sk = if lean_ok { taut_audit.PropertySolverKind.Lean4 } else if co.detail.contains("DepKernel") { taut_audit.PropertySolverKind.DepKernel } else if co.detail.contains("Farkas")
+                    || co.detail.contains("farkas") { taut_audit.PropertySolverKind.KernelFarkas } else { taut_audit.PropertySolverKind.L0Interval }
                 let ep = if co.status.tag() == taut_verify_pure.ClauseStatus.Proved.tag()
-                    && !rep.sorry_taint.is_tainted(co.fn_name) { mk_p(rid, co.fn_name, taut_kernel.PropertyKind.FunctionalSpec, taut_kernel.ProofEndpoint.Hir, sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, co.fn_name, taut_kernel.PropertyKind.FunctionalSpec) }
+                    && !rep.sorry_taint.is_tainted(co.fn_name) { mk_p(rid, co.fn_name, taut_audit.PropertyKind.FunctionalSpec, taut_audit.ProofEndpoint.Hir, sk) } else { taut_audit.PropertyEndpoint.unproved(rid, co.fn_name, taut_audit.PropertyKind.FunctionalSpec) }
                 push_uniq_prop_idx(out, seen_rids, ep)
             }
             ci = d_inc(ci)
@@ -43,7 +43,7 @@ impl ReceiptPropertyBuilder {
             fsi = fsi - 1
             fs_idx.insert_if_absent(rep.hir.fn_safety[fsi].fn_name, fsi)
         }
-        let fr_sk = if lean_ok { taut_kernel.PropertySolverKind.Lean4 } else { taut_kernel.PropertySolverKind.L0Interval }
+        let fr_sk = if lean_ok { taut_audit.PropertySolverKind.Lean4 } else { taut_audit.PropertySolverKind.L0Interval }
         var fi = 0
         while fi < rep.hir.frames.len() {
             let fm = rep.hir.frames[fi]
@@ -58,7 +58,7 @@ impl ReceiptPropertyBuilder {
                         push_uniq_prop_idx(
                             out,
                             seen_rids,
-                            if !fs.has_diag { mk_p(rid, fm.fn_name, taut_kernel.PropertyKind.Frame, taut_kernel.ProofEndpoint.Hir, fr_sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, fm.fn_name, taut_kernel.PropertyKind.Frame) }
+                            if !fs.has_diag { mk_p(rid, fm.fn_name, taut_audit.PropertyKind.Frame, taut_audit.ProofEndpoint.Hir, fr_sk) } else { taut_audit.PropertyEndpoint.unproved(rid, fm.fn_name, taut_audit.PropertyKind.Frame) }
                         )
                     }
                     pi = d_inc(pi)
@@ -66,25 +66,25 @@ impl ReceiptPropertyBuilder {
             }
             fi = d_inc(fi)
         }
-        let sep = if mir_ok { taut_kernel.ProofEndpoint.Mir } else { taut_kernel.ProofEndpoint.Hir }
+        let sep = if mir_ok { taut_audit.ProofEndpoint.Mir } else { taut_audit.ProofEndpoint.Hir }
         var si = 0
         while si < rep.hir.fn_safety.len() {
             let fs = rep.hir.fn_safety[si]
             if fs.has_safety_proof || fs.has_safety_diag {
                 let rid = fs.fn_name ++ "::safety::arith_bounds"
-                let sk = if fs.best_tier.tag() == taut_verify_pure.ProofTier.TierDepKernel.tag() { taut_kernel.PropertySolverKind.DepKernel } else if fs.best_tier.tag() == taut_verify_pure.ProofTier.TierKernelFarkas.tag() { taut_kernel.PropertySolverKind.KernelFarkas } else if fs.best_tier.tag() == taut_verify_pure.ProofTier.TierKernelBvBounds.tag() { taut_kernel.PropertySolverKind.KernelBvBounds } else { taut_kernel.PropertySolverKind.L0Interval }
+                let sk = if fs.best_tier.tag() == taut_verify_pure.ProofTier.TierDepKernel.tag() { taut_audit.PropertySolverKind.DepKernel } else if fs.best_tier.tag() == taut_verify_pure.ProofTier.TierKernelFarkas.tag() { taut_audit.PropertySolverKind.KernelFarkas } else if fs.best_tier.tag() == taut_verify_pure.ProofTier.TierKernelBvBounds.tag() { taut_audit.PropertySolverKind.KernelBvBounds } else { taut_audit.PropertySolverKind.L0Interval }
                 push_uniq_prop_idx(
                     out,
                     seen_rids,
                     if !fs.has_safety_diag && !g_err
-                        && !rep.sorry_taint.is_tainted(fs.fn_name) { mk_p(rid, fs.fn_name, taut_kernel.PropertyKind.Safety, sep, sk) } else { taut_kernel.PropertyEndpoint.unproved(rid, fs.fn_name, taut_kernel.PropertyKind.Safety) }
+                        && !rep.sorry_taint.is_tainted(fs.fn_name) { mk_p(rid, fs.fn_name, taut_audit.PropertyKind.Safety, sep, sk) } else { taut_audit.PropertyEndpoint.unproved(rid, fs.fn_name, taut_audit.PropertyKind.Safety) }
                 )
             }
             si = d_inc(si)
         }
         out
     }
-    pub pure fn to_json_array(eps List[taut_kernel.PropertyEndpoint]) json.JsonValue {
+    pub pure fn to_json_array(eps List[taut_audit.PropertyEndpoint]) json.JsonValue {
         var arr List[json.JsonValue] = []
         var i = 0
         while i < eps.len() {
@@ -94,30 +94,30 @@ impl ReceiptPropertyBuilder {
         json.JArr(arr)
     }
     /// Fail-closed consumer query API: verifies SHA-256 seals & layer ceilings FIRST via `ReceiptAuditor`.
-    pub pure fn query_sealed_receipt(receipt_json Text, root_id Text) Result[Option[taut_kernel.PropertyEndpoint], Text]
+    pub pure fn query_sealed_receipt(receipt_json Text, root_id Text) Result[Option[taut_audit.PropertyEndpoint], Text]
         ensures match result { Ok(_) => receipt_json.len() > 0, Err(_) => true }
     {
         if receipt_json.len() == 0 { return Err("FAIL-CLOSED: empty receipt JSON") }
-        let rep = taut_kernel.ReceiptAuditor.new().audit_json(receipt_json)
+        let rep = taut_audit.ReceiptAuditor.new().audit_json(receipt_json)
         if !rep.result.is_verified() { return Err("FAIL-CLOSED: " ++ rep.result.err_message()) }
         let root = match json.JsonValue.parse(receipt_json) { Ok(v) => v, Err(e) => { return Err(e.message) } }
         match root.get("property_endpoints") {
             None => Ok(None)
-            Some(pv) => match taut_kernel.PropertyEndpoint.parse_list(pv) { Ok(eps) => Ok(taut_kernel.PropertyEndpoint.query_by_root_id(eps, root_id)), Err(e) => Err(e.format()) }
+            Some(pv) => match taut_audit.PropertyEndpoint.parse_list(pv) { Ok(eps) => Ok(taut_audit.PropertyEndpoint.query_by_root_id(eps, root_id)), Err(e) => Err(e.format()) }
         }
     }
 
     /// Returns the first proved `FunctionalSpec` endpoint matching `qname` (or `bare_name` fallback).
     pure fn fn_best_spec_endpoint(
-        eps List[taut_kernel.PropertyEndpoint],
+        eps List[taut_audit.PropertyEndpoint],
         qname Text,
         bare_name Text
-    ) Option[taut_kernel.PropertyEndpoint] {
-        var fallback Option[taut_kernel.PropertyEndpoint] = None
+    ) Option[taut_audit.PropertyEndpoint] {
+        var fallback Option[taut_audit.PropertyEndpoint] = None
         var i = 0
         while i < eps.len() {
             let ep = eps[i]
-            if ep.kind.tag() == taut_kernel.PropertyKind.FunctionalSpec.tag() && ep.is_proved() {
+            if ep.kind.tag() == taut_audit.PropertyKind.FunctionalSpec.tag() && ep.is_proved() {
                 if ep.fn_name == qname {
                     return Some(ep)
                 }
@@ -131,12 +131,12 @@ impl ReceiptPropertyBuilder {
     }
 
     /// Returns `true` iff any `Safety` or `Frame` property endpoint for `qname` is unproved.
-    pure fn fn_has_unproved_safety_or_frame(eps List[taut_kernel.PropertyEndpoint], qname Text) bool {
+    pure fn fn_has_unproved_safety_or_frame(eps List[taut_audit.PropertyEndpoint], qname Text) bool {
         var i = 0
         while i < eps.len() {
             let ep = eps[i]
             if ep.fn_name == qname
-                && ep.kind.tag() != taut_kernel.PropertyKind.FunctionalSpec.tag()
+                && ep.kind.tag() != taut_audit.PropertyKind.FunctionalSpec.tag()
                 && !ep.is_proved() {
                 return true
             }
@@ -148,7 +148,7 @@ impl ReceiptPropertyBuilder {
     /// Aggregates typed per-function verification status directly from `VerifyReport` + `PropertyEndpoint`s.
     pure fn fn_verify_status(
         rep taut_verify_pure.VerifyReport,
-        eps List[taut_kernel.PropertyEndpoint],
+        eps List[taut_audit.PropertyEndpoint],
         qn Text,
         bare Text,
         start_ln int,
@@ -263,11 +263,11 @@ impl FnVerifyStatus {
 pure fn mk_p(
     rid Text,
     fnm Text,
-    k taut_kernel.PropertyKind,
-    ep taut_kernel.ProofEndpoint,
-    sk taut_kernel.PropertySolverKind
-) taut_kernel.PropertyEndpoint {
-    match taut_kernel.PropertyEndpoint.try_new(rid, fnm, k, Some(ep), sk) { Ok(p) => p, Err(_) => taut_kernel.PropertyEndpoint.unproved(rid, fnm, k) }
+    k taut_audit.PropertyKind,
+    ep taut_audit.ProofEndpoint,
+    sk taut_audit.PropertySolverKind
+) taut_audit.PropertyEndpoint {
+    match taut_audit.PropertyEndpoint.try_new(rid, fnm, k, Some(ep), sk) { Ok(p) => p, Err(_) => taut_audit.PropertyEndpoint.unproved(rid, fnm, k) }
 }
 pure fn next_ord(inout fns List[Text], inout cnts List[int], fnm Text) int {
     var i = 0
@@ -296,9 +296,9 @@ pure fn next_ord_idx(inout fns taut_verify_pure.StrIndex, inout cnts List[int], 
     0
 }
 pure fn push_uniq_prop_idx(
-    inout dst List[taut_kernel.PropertyEndpoint],
+    inout dst List[taut_audit.PropertyEndpoint],
     inout seen taut_verify_pure.StrIndex,
-    e taut_kernel.PropertyEndpoint
+    e taut_audit.PropertyEndpoint
 ) {
     if seen.get(e.root_id) >= 0 { return }
     seen.insert_if_absent(e.root_id, dst.len())
@@ -336,7 +336,7 @@ pub record CovVerifyIdx {
 impl CovVerifyIdx {
     pub pure fn build(
         rep taut_verify_pure.VerifyReport,
-        eps List[taut_kernel.PropertyEndpoint]
+        eps List[taut_audit.PropertyEndpoint]
     ) CovVerifyIdx
         ensures result.clause_next.len() == rep.clause_outcomes.len()
     {
@@ -345,7 +345,7 @@ impl CovVerifyIdx {
         var ei = 0
         while ei < eps.len() {
             let ep = eps[ei]
-            if ep.kind.tag() == taut_kernel.PropertyKind.FunctionalSpec.tag() {
+            if ep.kind.tag() == taut_audit.PropertyKind.FunctionalSpec.tag() {
                 if ep.is_proved() {
                     best_sp.insert_if_absent(ep.fn_name, ei)
                 }
@@ -477,10 +477,10 @@ impl CovVerifyIdx {
 
     pure fn best_spec_endpoint(
         self,
-        eps List[taut_kernel.PropertyEndpoint],
+        eps List[taut_audit.PropertyEndpoint],
         qname Text,
         bare_name Text
-    ) Option[taut_kernel.PropertyEndpoint] {
+    ) Option[taut_audit.PropertyEndpoint] {
         let qi = self.best_spec_idx.get(qname)
         if qi >= 0 && qi < eps.len() {
             return Some(eps[qi])
@@ -571,7 +571,7 @@ impl CovVerifyIdx {
 /// `--allow-partial-coverage` (`PartialCoverage`) and `--unproved` (`Unproved`).
 pub record ReceiptCoverageStamp {
     pub active                  bool
-    pub mode                    taut_kernel.ReceiptCoverageMode
+    pub mode                    taut_audit.ReceiptCoverageMode
     pub full_coverage_certified bool
     pub auto_proved             int
     pub external_lean           int
@@ -583,7 +583,7 @@ impl ReceiptCoverageStamp {
     pub pure fn none() ReceiptCoverageStamp {
         ReceiptCoverageStamp {
             active = false
-            mode = taut_kernel.ReceiptCoverageMode.FullCertified
+            mode = taut_audit.ReceiptCoverageMode.FullCertified
             full_coverage_certified = false
             auto_proved = 0
             external_lean = 0
@@ -595,7 +595,7 @@ impl ReceiptCoverageStamp {
     pub pure fn unproved() ReceiptCoverageStamp {
         ReceiptCoverageStamp {
             active = true
-            mode = taut_kernel.ReceiptCoverageMode.Unproved
+            mode = taut_audit.ReceiptCoverageMode.Unproved
             full_coverage_certified = false
             auto_proved = 0
             external_lean = 0
@@ -615,12 +615,12 @@ impl ReceiptCoverageStamp {
             i = d_inc(i)
         }
         let mode = match policy {
-            CoveragePolicy.UnprovedOptOut => taut_kernel.ReceiptCoverageMode.Unproved
-            CoveragePolicy.PartialAllowed => taut_kernel.ReceiptCoverageMode.PartialCoverage
+            CoveragePolicy.UnprovedOptOut => taut_audit.ReceiptCoverageMode.Unproved
+            CoveragePolicy.PartialAllowed => taut_audit.ReceiptCoverageMode.PartialCoverage
             CoveragePolicy.FullRequired => if cov.full_coverage_ok {
-                taut_kernel.ReceiptCoverageMode.FullCertified
+                taut_audit.ReceiptCoverageMode.FullCertified
             } else {
-                taut_kernel.ReceiptCoverageMode.PartialCoverage
+                taut_audit.ReceiptCoverageMode.PartialCoverage
             }
         }
         let cert = mode.is_full_certified()
@@ -666,7 +666,7 @@ impl ReceiptCoverageStamp {
         if !self.active || self.full_coverage_certified {
             return None
         }
-        if self.mode == taut_kernel.ReceiptCoverageMode.Unproved {
+        if self.mode == taut_audit.ReceiptCoverageMode.Unproved {
             Some("unproved_opt_out")
         } else {
             Some("partial_coverage")

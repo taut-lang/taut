@@ -161,7 +161,7 @@ fn test_repo_gates_h12_to_h21_h23_h25_negative_controls() {
         li += 1
     }
     write_fixture(td, "packages/taut-compiler/verify/huge.taut", b15.finish())
-    write_fixture(td, "packages/taut-kernel/farkas.taut", "import std.net\n")
+    write_fixture(td, "packages/taut-kernel/farkas.taut", "import std.net\nimport taut_audit\n")
     write_fixture(td, "std/core/bad.c", "int x = 0;\n")
     write_fixture(
         td,

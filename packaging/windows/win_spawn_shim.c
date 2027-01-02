@@ -569,6 +569,20 @@ int __mir_os_utimensat_unused(int dirfd, const char *path, const void *times, in
     return 0;
 }
 
+void __mir_os_drain_fd_stub(int out_fd, int err_fd, void *out_res, void *err_res) {
+    (void)out_fd;
+    (void)err_fd;
+    (void)out_res;
+    (void)err_res;
+}
+
+int __mir_os_poll_unused(void *fds, int nfds, int timeout) {
+    (void)fds;
+    (void)nfds;
+    (void)timeout;
+    return -1;
+}
+
 void *__mir_os_vmem_alloc_unused(void *p, int64_t n) {
     (void)p;
     (void)n;

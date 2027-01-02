@@ -9,7 +9,7 @@ import std.text
 import taut_compiler.loader
 import taut_compiler.syntax
 import taut_compiler_driver.spec
-import taut_kernel
+import taut_audit
 import taut_verify_pure as tv
 
 impl VerifyFineCache {
@@ -583,27 +583,27 @@ impl ObjCowCache {
 
 impl ReceiptEmitter {
     @deny(wildcard_match)
-    pub pure fn canonical_layer_label(layer taut_kernel.CanonicalLayer) Text {
+    pub pure fn canonical_layer_label(layer taut_audit.CanonicalLayer) Text {
         match layer {
-            taut_kernel.CanonicalLayer.FrontendSmt => "frontend_smt"
-            taut_kernel.CanonicalLayer.Lean4Replay => "lean4_replay"
-            taut_kernel.CanonicalLayer.TautLeanReplay => "taut_lean_replay"
-            taut_kernel.CanonicalLayer.DepKernelReplay => "dep_kernel_replay"
-            taut_kernel.CanonicalLayer.Lean4Export => "lean4_export"
-            taut_kernel.CanonicalLayer.KovaMirKirTv => "kova_mir_kir_tv"
-            taut_kernel.CanonicalLayer.LlvmMirIrTv => "llvm_mir_ir_tv"
-            taut_kernel.CanonicalLayer.MachineCodeLeafTv => "machine_code_leaf_tv"
+            taut_audit.CanonicalLayer.FrontendSmt => "frontend_smt"
+            taut_audit.CanonicalLayer.Lean4Replay => "lean4_replay"
+            taut_audit.CanonicalLayer.TautLeanReplay => "taut_lean_replay"
+            taut_audit.CanonicalLayer.DepKernelReplay => "dep_kernel_replay"
+            taut_audit.CanonicalLayer.Lean4Export => "lean4_export"
+            taut_audit.CanonicalLayer.KovaMirKirTv => "kova_mir_kir_tv"
+            taut_audit.CanonicalLayer.LlvmMirIrTv => "llvm_mir_ir_tv"
+            taut_audit.CanonicalLayer.MachineCodeLeafTv => "machine_code_leaf_tv"
         }
     }
 
     @deny(wildcard_match)
-    pub pure fn receipt_verdict_label(v taut_kernel.ReceiptVerdict) Text {
+    pub pure fn receipt_verdict_label(v taut_audit.ReceiptVerdict) Text {
         match v {
-            taut_kernel.ReceiptVerdict.ProvedClean => "PROVED_CLEAN"
-            taut_kernel.ReceiptVerdict.ProvedWithAssumptions => "PROVED_WITH_ASSUMPTIONS"
-            taut_kernel.ReceiptVerdict.ProvedWithAxioms => "PROVED_WITH_AXIOMS"
-            taut_kernel.ReceiptVerdict.Tainted => "TAINTED"
-            taut_kernel.ReceiptVerdict.Failed => "FAILED"
+            taut_audit.ReceiptVerdict.ProvedClean => "PROVED_CLEAN"
+            taut_audit.ReceiptVerdict.ProvedWithAssumptions => "PROVED_WITH_ASSUMPTIONS"
+            taut_audit.ReceiptVerdict.ProvedWithAxioms => "PROVED_WITH_AXIOMS"
+            taut_audit.ReceiptVerdict.Tainted => "TAINTED"
+            taut_audit.ReceiptVerdict.Failed => "FAILED"
         }
     }
 }

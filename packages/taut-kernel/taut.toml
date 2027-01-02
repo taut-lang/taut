@@ -2,4 +2,4 @@
 name = "taut_kernel"
 version = "0.6.1"
 edition = "2026"
-description = "Formally verified 100% Pure-Taut Proof Kernel: Farkas linear arithmetic, EUF congruence closure, exact BV bounds, De Bruijn dependent type checker, and fail-closed JSON receipt auditor."
+description = "Minimal formally verified 100% Pure-Taut Mathematical Proof-Checking TCB (<= 6.5K LOC, zero JSON/crypto/FS): Farkas linear arithmetic, EUF congruence closure, exact BV bounds, and De Bruijn dependent type checker."

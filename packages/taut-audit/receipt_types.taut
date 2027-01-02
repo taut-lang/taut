@@ -5,6 +5,7 @@
 import std.encoding.json
 import std.ffi
 import std.text
+import taut_kernel as tk
 
 // =========================================================================
 // 1. Nominal Domain Counts (`D-54`, `D-64`)
@@ -41,14 +42,14 @@ pub enum AuditStatus {
 
 impl AuditStatus {
     @deny(wildcard_match)
-    pub pure fn from_result(res CheckResult) AuditStatus
-        ensures res.verdict.raw() == VerdictTag.Verified.tag() => result.tag() == AuditStatus.Verified.tag()
-        ensures res.verdict.raw() == VerdictTag.Tampered.tag() => result.tag() == AuditStatus.Tampered.tag()
-        ensures (res.verdict.raw() != VerdictTag.Verified.tag() && res.verdict.raw() != VerdictTag.Tampered.tag()) => result.tag() == AuditStatus.Rejected.tag()
+    pub pure fn from_result(res tk.CheckResult) AuditStatus
+        ensures res.verdict.raw() == tk.VerdictTag.Verified.tag() => result.tag() == AuditStatus.Verified.tag()
+        ensures res.verdict.raw() == tk.VerdictTag.Tampered.tag() => result.tag() == AuditStatus.Tampered.tag()
+        ensures (res.verdict.raw() != tk.VerdictTag.Verified.tag() && res.verdict.raw() != tk.VerdictTag.Tampered.tag()) => result.tag() == AuditStatus.Rejected.tag()
     {
-        if res.verdict.raw() == VerdictTag.Verified.tag() {
+        if res.verdict.raw() == tk.VerdictTag.Verified.tag() {
             AuditStatus.Verified
-        } else if res.verdict.raw() == VerdictTag.Tampered.tag() {
+        } else if res.verdict.raw() == tk.VerdictTag.Tampered.tag() {
             AuditStatus.Tampered
         } else {
             AuditStatus.Rejected
@@ -659,46 +660,46 @@ pub pure fn classify_aggregate_safety_verdict(
 // 4. Strict JSON Field Extraction Helpers
 // =========================================================================
 
-pure fn parse_nonblank_text_list(v json.JsonValue, field Text, forbid_dups bool) Result[List[Text], KernelErr] {
-    let arr = json_as_array_strict(v) ?? return Err(KernelErr.new(InvalidFormat, "`" ++ field ++ "` must be a JSON array"))
+pure fn parse_nonblank_text_list(v json.JsonValue, field Text, forbid_dups bool) Result[List[Text], tk.KernelErr] {
+    let arr = json_as_array_strict(v) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`" ++ field ++ "` must be a JSON array"))
     var out List[Text] = []
     var i = 0
     while i < arr.len() {
-        let s = arr[i].as_str() ?? return Err(KernelErr.new(InvalidFormat, "non-string element in `" ++ field ++ "`"))
+        let s = arr[i].as_str() ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "non-string element in `" ++ field ++ "`"))
         if is_blank_text(s) || has_outer_whitespace(s) {
-            return Err(KernelErr.new(InvalidFormat, "blank or padded element in `" ++ field ++ "`"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "blank or padded element in `" ++ field ++ "`"))
         }
-        if forbid_dups && text_list_contains(out, s) {
-            return Err(KernelErr.new(InvalidFormat, "duplicate element `" ++ s ++ "` in `" ++ field ++ "`"))
+        if forbid_dups && audit_text_list_contains(out, s) {
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "duplicate element `" ++ s ++ "` in `" ++ field ++ "`"))
         }
         out.push(s)
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
     Ok(out)
 }
 
-pure fn get_req_obligation_count(obj json.JsonValue, key Text) Result[ObligationCount, KernelErr] {
-    let v = obj.get(key) ?? return Err(KernelErr.new(InvalidFormat, "missing required integer field `" ++ key ++ "`"))
-    let n = v.as_int() ?? return Err(KernelErr.new(InvalidFormat, "non-integer count in `" ++ key ++ "`"))
-    let cnt = ObligationCount.try_from(n) ?? return Err(KernelErr.new(InvalidFormat, "negative count in `" ++ key ++ "`"))
+pure fn get_req_obligation_count(obj json.JsonValue, key Text) Result[ObligationCount, tk.KernelErr] {
+    let v = obj.get(key) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "missing required integer field `" ++ key ++ "`"))
+    let n = v.as_int() ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "non-integer count in `" ++ key ++ "`"))
+    let cnt = ObligationCount.try_from(n) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "negative count in `" ++ key ++ "`"))
     Ok(cnt)
 }
 
-pure fn get_opt_obligation_count(obj json.JsonValue, key Text) Result[ObligationCount, KernelErr] {
+pure fn get_opt_obligation_count(obj json.JsonValue, key Text) Result[ObligationCount, tk.KernelErr] {
     match obj.get(key) {
         None => Ok(ObligationCount.from(0))
         Some(v) => {
-            let n = v.as_int() ?? return Err(KernelErr.new(InvalidFormat, "non-integer count in `" ++ key ++ "`"))
-            let cnt = ObligationCount.try_from(n) ?? return Err(KernelErr.new(InvalidFormat, "negative count in `" ++ key ++ "`"))
+            let n = v.as_int() ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "non-integer count in `" ++ key ++ "`"))
+            let cnt = ObligationCount.try_from(n) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "negative count in `" ++ key ++ "`"))
             Ok(cnt)
         }
     }
 }
 
-pure fn get_req_nonblank_str(obj json.JsonValue, key Text, ctx Text) Result[Text, KernelErr] {
-    let s = obj.get_str(key) ?? return Err(KernelErr.new(InvalidFormat, ctx ++ " missing string `" ++ key ++ "`"))
+pure fn get_req_nonblank_str(obj json.JsonValue, key Text, ctx Text) Result[Text, tk.KernelErr] {
+    let s = obj.get_str(key) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, ctx ++ " missing string `" ++ key ++ "`"))
     if is_blank_text(s) || has_outer_whitespace(s) {
-        return Err(KernelErr.new(InvalidFormat, ctx ++ " has blank or padded `" ++ key ++ "`"))
+        return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, ctx ++ " has blank or padded `" ++ key ++ "`"))
     }
     Ok(s)
 }
@@ -710,10 +711,10 @@ pure fn append_unique_texts(inout dst List[Text], src List[Text])
     while i < src.len()
         invariant dst.len() >= old(dst.len())
     {
-        if !text_list_contains(dst, src[i]) {
+        if !audit_text_list_contains(dst, src[i]) {
             dst.push(src[i])
         }
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
 }
 
@@ -722,11 +723,11 @@ pure fn text_list_has_blank_or_dup(xs List[Text]) bool {
     var i = 0
     while i < xs.len() {
         let s = xs[i]
-        if is_blank_text(s) || has_outer_whitespace(s) || text_list_contains(seen, s) {
+        if is_blank_text(s) || has_outer_whitespace(s) || audit_text_list_contains(seen, s) {
             return true
         }
         seen.push(s)
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
     false
 }
@@ -949,27 +950,27 @@ impl PropertyEndpoint {
         k PropertyKind,
         epo Option[ProofEndpoint],
         sk PropertySolverKind
-    ) Result[PropertyEndpoint, KernelErr]
+    ) Result[PropertyEndpoint, tk.KernelErr]
         ensures match result {
         Ok(pe) => pe.proved_endpoint.tag() != OptionalEndpoint.Process.tag()
         Err(_) => true
     }
     {
         if is_blank_text(rid) || has_outer_whitespace(rid) || is_blank_text(fnm) || has_outer_whitespace(fnm) {
-            return Err(KernelErr.new(InvalidFormat, "blank `root_id`/`fn_name`"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "blank `root_id`/`fn_name`"))
         }
         if sk == PropertySolverKind.Unproved {
-            if epo.is_some() { return Err(KernelErr.new(DigestMismatch, "unproved `" ++ rid ++ "` has endpoint")) }
+            if epo.is_some() { return Err(tk.KernelErr.new(tk.KernelErrCode.DigestMismatch, "unproved `" ++ rid ++ "` has endpoint")) }
             return Ok(PropertyEndpoint.unproved(rid, fnm, k))
         }
-        let ep = epo ?? return Err(KernelErr.new(DigestMismatch, "proved `" ++ rid ++ "` missing endpoint"))
+        let ep = epo ?? return Err(tk.KernelErr.new(tk.KernelErrCode.DigestMismatch, "proved `" ++ rid ++ "` missing endpoint"))
         match ep {
             ProofEndpoint.Hir => Ok(PropertyEndpoint { root_id = rid, fn_name = fnm, kind = k, proved_endpoint = OptionalEndpoint.Hir, solver_kind = sk })
             ProofEndpoint.Mir => Ok(PropertyEndpoint { root_id = rid, fn_name = fnm, kind = k, proved_endpoint = OptionalEndpoint.Mir, solver_kind = sk })
             ProofEndpoint.Kir => Ok(PropertyEndpoint { root_id = rid, fn_name = fnm, kind = k, proved_endpoint = OptionalEndpoint.Kir, solver_kind = sk })
             ProofEndpoint.Object => Ok(PropertyEndpoint { root_id = rid, fn_name = fnm, kind = k, proved_endpoint = OptionalEndpoint.Object, solver_kind = sk })
             ProofEndpoint.LinkedImage => Ok(PropertyEndpoint { root_id = rid, fn_name = fnm, kind = k, proved_endpoint = OptionalEndpoint.LinkedImage, solver_kind = sk })
-            ProofEndpoint.Process => Err(KernelErr.new(DigestMismatch, "property `" ++ rid ++ "` cannot claim `process`"))
+            ProofEndpoint.Process => Err(tk.KernelErr.new(tk.KernelErrCode.DigestMismatch, "property `" ++ rid ++ "` cannot claim `process`"))
         }
     }
     pub pure fn unproved(root_id Text, fn_name Text, kind PropertyKind) PropertyEndpoint {
@@ -996,48 +997,48 @@ impl PropertyEndpoint {
         .set("kind", json.JStr(self.kind.label())).set("proved_endpoint", ep_j).set("solver_kind", json.JStr(self.solver_kind.label()))
     }
     @deny(wildcard_match)
-    pub pure fn from_json(obj json.JsonValue) Result[PropertyEndpoint, KernelErr]
+    pub pure fn from_json(obj json.JsonValue) Result[PropertyEndpoint, tk.KernelErr]
         ensures match result {
         Ok(pe) => pe.proved_endpoint.tag() != OptionalEndpoint.Process.tag()
         Err(_) => true
     }
     {
-        if !json_is_object(obj) { return Err(KernelErr.new(InvalidFormat, "`property_endpoints` entry not object")) }
+        if !json_is_object(obj) { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`property_endpoints` entry not object")) }
         let rid = get_req_nonblank_str(obj, "root_id", "`property_endpoints`")?
         let fnm = get_req_nonblank_str(obj, "fn_name", "`property_endpoints`")?
         let kr = get_req_nonblank_str(obj, "kind", "`property_endpoints`")?
-        let k = PropertyKind.parse(kr) ?? return Err(KernelErr.new(InvalidFormat, "invalid `kind` `" ++ kr ++ "`"))
+        let k = PropertyKind.parse(kr) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "invalid `kind` `" ++ kr ++ "`"))
         let sr = get_req_nonblank_str(obj, "solver_kind", "`property_endpoints`")?
-        let sk = PropertySolverKind.parse(sr) ?? return Err(KernelErr.new(InvalidFormat, "invalid `solver_kind` `" ++ sr ++ "`"))
-        let ev = obj.get("proved_endpoint") ?? return Err(KernelErr.new(InvalidFormat, "missing `proved_endpoint`"))
+        let sk = PropertySolverKind.parse(sr) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "invalid `solver_kind` `" ++ sr ++ "`"))
+        let ev = obj.get("proved_endpoint") ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "missing `proved_endpoint`"))
         let epo Option[ProofEndpoint] = match ev {
             json.JNull => None
-            json.JStr(s) => Some(ProofEndpoint.parse(s) ?? return Err(KernelErr.new(InvalidFormat, "invalid `proved_endpoint` `" ++ s ++ "`")))
-            json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JArr(_) | json.JObj(_) => { return Err(KernelErr.new(InvalidFormat, "`proved_endpoint` must be string/null")) }
+            json.JStr(s) => Some(ProofEndpoint.parse(s) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "invalid `proved_endpoint` `" ++ s ++ "`")))
+            json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JArr(_) | json.JObj(_) => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`proved_endpoint` must be string/null")) }
         }
         match PropertyEndpoint.try_new(rid, fnm, k, epo, sk) {
             Ok(pe) => Ok(pe)
             Err(e) => Err(e)
         }
     }
-    pub pure fn parse_list(val json.JsonValue) Result[List[PropertyEndpoint], KernelErr]
+    pub pure fn parse_list(val json.JsonValue) Result[List[PropertyEndpoint], tk.KernelErr]
         ensures match result {
         Ok(xs) => xs.len() >= 0
         Err(_) => true
     }
     {
-        let arr = json_as_array_strict(val) ?? return Err(KernelErr.new(InvalidFormat, "`property_endpoints` not array"))
+        let arr = json_as_array_strict(val) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`property_endpoints` not array"))
         var out List[PropertyEndpoint] = []
         var seen List[Text] = []
         var i = 0
         while i < arr.len() {
             let pe = PropertyEndpoint.from_json(arr[i])?
-            if text_list_contains(seen, pe.root_id) {
-                return Err(KernelErr.new(DigestMismatch, "dup `root_id` `" ++ pe.root_id ++ "`"))
+            if audit_text_list_contains(seen, pe.root_id) {
+                return Err(tk.KernelErr.new(tk.KernelErrCode.DigestMismatch, "dup `root_id` `" ++ pe.root_id ++ "`"))
             }
             seen.push(pe.root_id)
             out.push(pe)
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         Ok(out)
     }
@@ -1053,7 +1054,7 @@ impl PropertyEndpoint {
         var i = 0
         while i < eps.len() {
             if eps[i].root_id == root_id { return Some(eps[i]) }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         None
     }

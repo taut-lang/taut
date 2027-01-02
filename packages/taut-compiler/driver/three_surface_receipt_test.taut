@@ -28,13 +28,12 @@ import std.os.fs
 import std.os.io
 import std.text
 import taut_compiler.loader
-import taut_kernel
-
+import taut_audit
 fn find_repo_root_for_3s_tests() Text {
     var cur = env.Env.cwd()
     var step = 0
     while step < 8 {
-        if fs.is_file(loader.PathUtil.join(cur, "packages/taut-kernel/receipt_surfaces.taut")) {
+        if fs.is_file(loader.PathUtil.join(cur, "packages/taut-audit/receipt_surfaces.taut")) {
             return cur
         }
         let par = loader.PathUtil.parent_dir(cur)
@@ -88,12 +87,12 @@ pub fn sort_weak(inout a Arr2)
 
     // --- Surface A MUST be 100% GREEN (all obligations proved, incl. `frontend_smt` + `taut_lean_replay`!) ---
     assert res.surface_a_all_green
-    assert res.surface_a_verdict == taut_kernel.CoverageVerdict.Covered
+    assert res.surface_a_verdict == taut_audit.CoverageVerdict.Covered
     assert res.surface_a_expected >= 2
     assert res.surface_a_accepted == res.surface_a_expected
     assert res.surface_a_failed == 0
     assert res.surface_a_unproved == 0
-    assert res.base_verdict == taut_kernel.ReceiptVerdict.ProvedClean
+    assert res.base_verdict == taut_audit.ReceiptVerdict.ProvedClean
     var has_lean = false
     var li = 0
     while li < len(res.surface_a_layers) {
@@ -118,9 +117,9 @@ pub fn sort_weak(inout a Arr2)
         assert ob.spec_cone_sha256.len() == 64
         assert ob.accepted && ob.lock_verified
         assert ob.checker_layer.is_proved_checker()
-        if ob.obligation_kind == taut_kernel.ObligationKind.Ensures { saw_ensures_bound = true }
-        if ob.obligation_kind == taut_kernel.ObligationKind.Theorem
-            && ob.checker_layer == taut_kernel.CheckerLayerKind.TautLeanReplay {
+        if ob.obligation_kind == taut_audit.ObligationKind.Ensures { saw_ensures_bound = true }
+        if ob.obligation_kind == taut_audit.ObligationKind.Theorem
+            && ob.checker_layer == taut_audit.CheckerLayerKind.TautLeanReplay {
             saw_theorem_bound = true
         }
         oi = d_inc(oi)
@@ -129,8 +128,8 @@ pub fn sort_weak(inout a Arr2)
 
     // --- Surface C MUST explicitly report `multiset_element_preservation` MISSING / CounterexampleFound! ---
     assert res.surface_c_adequacy_audited
-    assert res.surface_c_verdict == taut_kernel.SurfaceAdequacyVerdict.SpecIncomplete
-    assert res.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.SpecIncomplete
+    assert res.surface_c_verdict == taut_audit.SurfaceAdequacyVerdict.SpecIncomplete
+    assert res.overall_adequacy_verdict == taut_audit.SurfaceAdequacyVerdict.SpecIncomplete
     let tgt = match res.find_target("sort_weak") {
         Some(t) => t
         None => {
@@ -138,7 +137,7 @@ pub fn sort_weak(inout a Arr2)
             return
         }
     }
-    assert tgt.adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.SpecIncomplete
+    assert tgt.adequacy_verdict == taut_audit.SurfaceAdequacyVerdict.SpecIncomplete
     assert !tgt.tautology_exempt
     assert len(tgt.positive_witnesses) >= 1
     assert tgt.survived_mutants >= 2
@@ -152,7 +151,7 @@ pub fn sort_weak(inout a Arr2)
             return
         }
     }
-    assert req_ord.status == taut_kernel.RequirementStatus.ProvenBySpec
+    assert req_ord.status == taut_audit.RequirementStatus.ProvenBySpec
 
     let req_len = match tgt.find_requirement("length_preserved") {
         Some(r) => r
@@ -161,7 +160,7 @@ pub fn sort_weak(inout a Arr2)
             return
         }
     }
-    assert req_len.status == taut_kernel.RequirementStatus.ProvenBySpec
+    assert req_len.status == taut_audit.RequirementStatus.ProvenBySpec
 
     let req_ms = match tgt.find_requirement("element_multiset_preservation") {
         Some(r) => r
@@ -170,7 +169,7 @@ pub fn sort_weak(inout a Arr2)
             return
         }
     }
-    assert req_ms.status == taut_kernel.RequirementStatus.CounterexampleFound
+    assert req_ms.status == taut_audit.RequirementStatus.CounterexampleFound
     assert req_ms.status.is_gap()
     assert !req_ms.witness.is_empty()
     assert tgt.has_missing_property("element_multiset_preservation")
@@ -201,8 +200,8 @@ pub fn sort_weak(inout a Arr2)
     assert saw_zeros_bypass && saw_same_bypass && saw_elem_ow_mut
 
     // Receipt MUST pass independent cryptographic + semantic audit in `taut-kernel` (both standard & strict)!
-    assert res.audit_report.status() == taut_kernel.AuditStatus.Verified
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(res.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
+    assert res.audit_report.status() == taut_audit.AuditStatus.Verified
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(res.receipt_json, true).status() == taut_audit.AuditStatus.Verified
 
     // --- Scenario 1b: `--lock-specs` ONLY (without Surface C audit) MUST report `Unknown`, NEVER `Adequate`! ---
     let lock_only_opts = ThreeSurfaceOptions.default().with_lock(lf).with_adequacy(false)
@@ -218,8 +217,8 @@ pub fn sort_weak(inout a Arr2)
     assert res_lo.surface_b_spec_unchanged_since_lock
     assert !res_lo.surface_b_spec_adequacy_audited
     assert !res_lo.surface_c_adequacy_audited
-    assert res_lo.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.Unknown
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_lo.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
+    assert res_lo.overall_adequacy_verdict == taut_audit.SurfaceAdequacyVerdict.Unknown
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_lo.receipt_json, true).status() == taut_audit.AuditStatus.Verified
 
     // --- Scenario 1c: `List[Int]` sorting variant (`len(xs) == old(len(xs))`, no ordering/permutation) ---
     let list_weak_src = """
@@ -245,15 +244,15 @@ pub fn sort_list_weak(inout xs List[int])
         }
     }
     assert r_lw.surface_a_all_green && r_lw.surface_b_all_bound
-    assert r_lw.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.SpecIncomplete
+    assert r_lw.overall_adequacy_verdict == taut_audit.SurfaceAdequacyVerdict.SpecIncomplete
     match r_lw.find_target("sort_list_weak") {
         Some(lt) => match lt.find_requirement("element_multiset_preservation") {
-            Some(lr) => { assert lr.status == taut_kernel.RequirementStatus.CounterexampleFound && lt.has_missing_property("element_multiset_preservation") }
+            Some(lr) => { assert lr.status == taut_audit.RequirementStatus.CounterexampleFound && lt.has_missing_property("element_multiset_preservation") }
             None => { assert false }
         }
         None => { assert false }
     }
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(r_lw.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(r_lw.receipt_json, true).status() == taut_audit.AuditStatus.Verified
 
     io.println("THREE_SURFACE_SCENARIO_1:\n" ++ res.format_human("sort_weak.taut"))
 }
@@ -301,9 +300,9 @@ pub fn sort_strong(inout a Arr2)
 
     // Surface A: 100% GREEN (`frontend_smt` + `taut_lean_replay`)
     assert res.surface_a_all_green
-    assert res.surface_a_verdict == taut_kernel.CoverageVerdict.Covered
+    assert res.surface_a_verdict == taut_audit.CoverageVerdict.Covered
     assert res.surface_a_failed == 0 && res.surface_a_unproved == 0
-    assert res.base_verdict == taut_kernel.ReceiptVerdict.ProvedClean
+    assert res.base_verdict == taut_audit.ReceiptVerdict.ProvedClean
 
     // Surface B: 100% BOUND & lock verified
     assert res.surface_b_all_bound
@@ -312,8 +311,8 @@ pub fn sort_strong(inout a Arr2)
 
     // Surface C: `multiset_element_preservation` flips to `ProvenBySpec`, constant-fill bypasses KILLED, `Adequate`!
     assert res.surface_c_adequacy_audited
-    assert res.surface_c_verdict == taut_kernel.SurfaceAdequacyVerdict.Adequate
-    assert res.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.Adequate
+    assert res.surface_c_verdict == taut_audit.SurfaceAdequacyVerdict.Adequate
+    assert res.overall_adequacy_verdict == taut_audit.SurfaceAdequacyVerdict.Adequate
     let tgt = match res.find_target("sort_strong") {
         Some(t) => t
         None => {
@@ -321,7 +320,7 @@ pub fn sort_strong(inout a Arr2)
             return
         }
     }
-    assert tgt.adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.Adequate
+    assert tgt.adequacy_verdict == taut_audit.SurfaceAdequacyVerdict.Adequate
     assert tgt.survived_mutants == 0
     assert len(tgt.negative_witnesses) == 0
     assert len(tgt.positive_witnesses) >= 1
@@ -345,9 +344,9 @@ pub fn sort_strong(inout a Arr2)
             return
         }
     }
-    assert req_ord.status == taut_kernel.RequirementStatus.ProvenBySpec
-    assert req_len.status == taut_kernel.RequirementStatus.ProvenBySpec
-    assert req_ms.status == taut_kernel.RequirementStatus.ProvenBySpec
+    assert req_ord.status == taut_audit.RequirementStatus.ProvenBySpec
+    assert req_len.status == taut_audit.RequirementStatus.ProvenBySpec
+    assert req_ms.status == taut_audit.RequirementStatus.ProvenBySpec
     assert len(tgt.missing_properties) == 0
 
     // Confirm `all_zeros_fill`, `all_same_elem_fill`, and `elem_overwrite` were explicitly KILLED!
@@ -363,7 +362,7 @@ pub fn sort_strong(inout a Arr2)
         mi = d_inc(mi)
     }
     assert killed_zeros && killed_same && killed_elem_ow
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(res.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(res.receipt_json, true).status() == taut_audit.AuditStatus.Verified
 
     // Bonus honesty check: adding an extra unaudited requirement (`stable_order`) honestly reports `Unknown`!
     var reqs_plus = ExpectedRequirement.sorting_catalog()
@@ -379,18 +378,18 @@ pub fn sort_strong(inout a Arr2)
             return
         }
     }
-    assert res_st.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.Unknown
+    assert res_st.overall_adequacy_verdict == taut_audit.SurfaceAdequacyVerdict.Unknown
     match res_st.find_target("sort_strong") {
         Some(ts) => {
             assert len(ts.unknown_gaps) >= 1
             match ts.find_requirement("stable_order") {
-                Some(rs) => { assert rs.status == taut_kernel.RequirementStatus.Unknown }
+                Some(rs) => { assert rs.status == taut_audit.RequirementStatus.Unknown }
                 None => { assert false }
             }
         }
         None => { assert false }
     }
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_st.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_st.receipt_json, true).status() == taut_audit.AuditStatus.Verified
 
     io.println("THREE_SURFACE_SCENARIO_2:\n" ++ res.format_human("sort_strong.taut"))
 }
@@ -417,18 +416,18 @@ pub pure fn eq_refl(x int)
     }
     assert r_u.surface_a_all_green
     assert r_u.surface_b_all_bound
-    assert r_u.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.TautologyExempt
-    assert r_u.overall_adequacy_verdict != taut_kernel.SurfaceAdequacyVerdict.SpecIncomplete
+    assert r_u.overall_adequacy_verdict == taut_audit.SurfaceAdequacyVerdict.TautologyExempt
+    assert r_u.overall_adequacy_verdict != taut_audit.SurfaceAdequacyVerdict.SpecIncomplete
     match r_u.find_target("eq_refl") {
         Some(t) => {
             assert t.tautology_exempt && !t.tautology_reason.is_empty()
-            assert t.adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.TautologyExempt
+            assert t.adequacy_verdict == taut_audit.SurfaceAdequacyVerdict.TautologyExempt
             assert len(t.negative_witnesses) == 0
             assert len(t.positive_witnesses) >= 1
         }
         None => { assert false }
     }
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(r_u.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(r_u.receipt_json, true).status() == taut_audit.AuditStatus.Verified
 
     // 3b: Pure reflexive Boolean tautology (`eq_refl_bool`) -> `TautologyExempt`, NOT falsely rejected!
     let eq_refl_bool_src = """
@@ -448,8 +447,8 @@ pub pure fn eq_refl_bool(x int) bool
         }
     }
     assert r_b.surface_a_all_green && r_b.surface_b_all_bound
-    assert r_b.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.TautologyExempt
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(r_b.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
+    assert r_b.overall_adequacy_verdict == taut_audit.SurfaceAdequacyVerdict.TautologyExempt
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(r_b.receipt_json, true).status() == taut_audit.AuditStatus.Verified
 
     // 3c: Pure Unit-return function with no postcondition / no inout -> `NonApplicable` (honest, 0 false alarms!)
     let unit_noop_src = """
@@ -465,14 +464,14 @@ pub pure fn noop_unit() {
             return
         }
     }
-    assert r_n.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.NonApplicable
+    assert r_n.overall_adequacy_verdict == taut_audit.SurfaceAdequacyVerdict.NonApplicable
     match r_n.find_target("noop_unit") {
         Some(t) => {
             assert len(t.missing_properties) == 0 && len(t.negative_witnesses) == 0 && len(t.unknown_gaps) == 0
         }
         None => { assert false }
     }
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(r_n.receipt_json, false).status() == taut_kernel.AuditStatus.Verified
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(r_n.receipt_json, false).status() == taut_audit.AuditStatus.Verified
 
     io.println("THREE_SURFACE_SCENARIO_3:\n" ++ r_u.format_human("eq_refl.taut"))
 }
@@ -534,10 +533,10 @@ pub pure fn sort3_weak(xs List[int]) List[int]
 
     // Surface A: 100% GREEN (`COVERED`, 0 unproved, 0 failed, `zero_sorry=true`, `axioms=[]`, `TautLean`)
     assert res_w.surface_a_all_green
-    assert res_w.surface_a_verdict == taut_kernel.CoverageVerdict.Covered
+    assert res_w.surface_a_verdict == taut_audit.CoverageVerdict.Covered
     assert res_w.surface_a_failed == 0 && res_w.surface_a_unproved == 0
     assert res_w.surface_a_zero_sorry && len(res_w.surface_a_axioms) == 0
-    assert res_w.base_verdict == taut_kernel.ReceiptVerdict.ProvedClean
+    assert res_w.base_verdict == taut_audit.ReceiptVerdict.ProvedClean
 
     // Surface B: Explicit per-obligation bindings (`program_unit`, `fn_name`, `spec_text`, `spec_sha256`, `checker_layer`)
     assert res_w.surface_b_all_bound && res_w.surface_b_spec_unchanged_since_lock
@@ -551,11 +550,11 @@ pub pure fn sort3_weak(xs List[int]) List[int]
         assert ob.program_symbol == "sort3_weak" || ob.program_symbol == "is_sorted"
         assert ob.target_spec_sha256.len() == 64 && ob.spec_cone_sha256.len() == 64
         assert ob.accepted && ob.lock_verified && ob.checker_layer.is_proved_checker()
-        if ob.program_symbol == "sort3_weak" && ob.obligation_kind == taut_kernel.ObligationKind.Requires
+        if ob.program_symbol == "sort3_weak" && ob.obligation_kind == taut_audit.ObligationKind.Requires
             && ob.spec_text.contains("3") {
             saw_req_b = true
         }
-        if ob.program_symbol == "sort3_weak" && ob.obligation_kind == taut_kernel.ObligationKind.Ensures
+        if ob.program_symbol == "sort3_weak" && ob.obligation_kind == taut_audit.ObligationKind.Ensures
             && ob.spec_text.contains("is_sorted") {
             saw_ens_b = true
         }
@@ -565,7 +564,7 @@ pub pure fn sort3_weak(xs List[int]) List[int]
 
     // Surface C: Explicitly reports `"element_multiset_preservation"` in `missing_properties` WITH
     //            concrete `[3, 1, 2] -> [0, 0, 0]` allowed bypass counterexample!
-    assert res_w.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.SpecIncomplete
+    assert res_w.overall_adequacy_verdict == taut_audit.SurfaceAdequacyVerdict.SpecIncomplete
     let tw = match res_w.find_target("sort3_weak") {
         Some(t) => t
         None => {
@@ -575,19 +574,19 @@ pub pure fn sort3_weak(xs List[int]) List[int]
     }
     assert tw.has_missing_property("element_multiset_preservation")
     match tw.find_requirement("sorted_order") {
-        Some(r) => { assert r.status == taut_kernel.RequirementStatus.ProvenBySpec }
+        Some(r) => { assert r.status == taut_audit.RequirementStatus.ProvenBySpec }
         None => { assert false }
     }
     match tw.find_requirement("length_preserved") {
-        Some(r) => { assert r.status == taut_kernel.RequirementStatus.ProvenBySpec }
+        Some(r) => { assert r.status == taut_audit.RequirementStatus.ProvenBySpec }
         None => { assert false }
     }
     match tw.find_requirement("element_multiset_preservation") {
-        Some(r) => { assert r.status == taut_kernel.RequirementStatus.CounterexampleFound }
+        Some(r) => { assert r.status == taut_audit.RequirementStatus.CounterexampleFound }
         None => { assert false }
     }
     match tw.find_requirement("requires_non_vacuous") {
-        Some(r) => { assert r.status == taut_kernel.RequirementStatus.ProvenBySpec }
+        Some(r) => { assert r.status == taut_audit.RequirementStatus.ProvenBySpec }
         None => { assert false }
     }
     var saw_pos_312 = false
@@ -611,7 +610,7 @@ pub pure fn sort3_weak(xs List[int]) List[int]
         ni = d_inc(ni)
     }
     assert saw_cex_000
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_w.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_w.receipt_json, true).status() == taut_audit.AuditStatus.Verified
     io.println("THREE_SURFACE_SORT3_WEAK_JSON:\n" ++ res_w.receipt_json)
 
     // 5b: Contrast Test (`sort3_strong` adding `ensures multiset_eq(result, xs)` -> CLEARS `missing_properties`!)
@@ -671,20 +670,20 @@ pub pure fn sort3_strong(xs List[int]) List[int]
         }
     }
     assert res_s.surface_a_all_green && res_s.surface_b_all_bound
-    assert res_s.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.Adequate
+    assert res_s.overall_adequacy_verdict == taut_audit.SurfaceAdequacyVerdict.Adequate
     match res_s.find_target("sort3_strong") {
         Some(ts) => {
             assert len(ts.missing_properties) == 0
             assert !ts.has_missing_property("element_multiset_preservation")
             assert ts.survived_mutants == 0 && len(ts.negative_witnesses) == 0
             match ts.find_requirement("element_multiset_preservation") {
-                Some(r) => { assert r.status == taut_kernel.RequirementStatus.ProvenBySpec }
+                Some(r) => { assert r.status == taut_audit.RequirementStatus.ProvenBySpec }
                 None => { assert false }
             }
         }
         None => { assert false }
     }
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_s.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_s.receipt_json, true).status() == taut_audit.AuditStatus.Verified
 
     // 5c: `@verify.law` Reflexivity & Valid Unit-Return Control -> ZERO false alarms!
     let law_src = """
@@ -705,11 +704,11 @@ pub pure fn eq_refl_law(x int) bool
         }
     }
     assert res_law.surface_a_all_green && res_law.surface_b_all_bound
-    assert res_law.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.TautologyExempt
+    assert res_law.overall_adequacy_verdict == taut_audit.SurfaceAdequacyVerdict.TautologyExempt
     var saw_law_kind = false
     var loi = 0
     while loi < len(res_law.surface_b_obligations) {
-        if res_law.surface_b_obligations[loi].obligation_kind == taut_kernel.ObligationKind.Law {
+        if res_law.surface_b_obligations[loi].obligation_kind == taut_audit.ObligationKind.Law {
             saw_law_kind = true
         }
         loi = d_inc(loi)
@@ -721,7 +720,7 @@ pub pure fn eq_refl_law(x int) bool
         }
         None => { assert false }
     }
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_law.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_law.receipt_json, true).status() == taut_audit.AuditStatus.Verified
 
     // 5d: Vacuous `requires` Negative Control (`x > 10 && x < 5`) -> caught upfront at Surface A by
     //     D-90 Default-ON `E0415` AND flagged by Surface C `requires_non_vacuous` (`SpecIncomplete`)!
@@ -743,15 +742,15 @@ pub pure fn vacuous_fn(x int) int
         }
     }
     assert !res_vac.surface_a_all_green
-    assert res_vac.overall_adequacy_verdict == taut_kernel.SurfaceAdequacyVerdict.VerifierRejected
+    assert res_vac.overall_adequacy_verdict == taut_audit.SurfaceAdequacyVerdict.VerifierRejected
     match res_vac.find_target("vacuous_fn") {
         Some(tvt) => {
             assert tvt.has_missing_property("requires_non_vacuous")
         }
         None => { assert false }
     }
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_vac.receipt_json, false).status() == taut_kernel.AuditStatus.Verified
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_vac.receipt_json, true).status() != taut_kernel.AuditStatus.Verified
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_vac.receipt_json, false).status() == taut_audit.AuditStatus.Verified
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(res_vac.receipt_json, true).status() != taut_audit.AuditStatus.Verified
 
     // 5e: `--spec-receipt <out.json>` CLI convenience flag E2E round-trip!
     let tmp = match make_unique_temp_dir("tautc_spec_rec_cli") {
@@ -807,7 +806,7 @@ pub fn sort_weak(inout a Arr2)
             return
         }
     }
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(res.receipt_json, true).status() == taut_kernel.AuditStatus.Verified
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(res.receipt_json, true).status() == taut_audit.AuditStatus.Verified
     assert len(res.surface_b_obligations) >= 1
     let real_sha = res.surface_b_obligations[0].target_spec_sha256
     let fake_sha = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
@@ -819,25 +818,25 @@ pub fn sort_weak(inout a Arr2)
         "\"target_spec_sha256\":\"" ++ fake_sha ++ "\""
     )
     assert raw_bad_sha != res.receipt_json
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(raw_bad_sha, false).status() == taut_kernel.AuditStatus.Tampered
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(raw_bad_sha, false).status() == taut_audit.AuditStatus.Tampered
 
     // 4b. Re-sealed mutation of `target_spec_sha256` (attacker recomputes `surfaces_sha256` + `receipt_sha256`!) ->
     //     STILL FAILS CLOSED (`Tampered`) because `taut-kernel` cross-checks against `spec_surface`!
     let parsed_bad_sha = match json.JsonValue.parse(raw_bad_sha) {
-        Ok(v) => taut_kernel.ReceiptSealVerifier.seal_verification_receipt(v).stringify()
+        Ok(v) => taut_audit.ReceiptSealVerifier.seal_verification_receipt(v).stringify()
         Err(_) => {
             assert false
             ""
         }
     }
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(parsed_bad_sha, false).status() == taut_kernel.AuditStatus.Tampered
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(parsed_bad_sha, false).status() == taut_audit.AuditStatus.Tampered
 
     // 4c. Dropping `checker_layer` (setting `""` or `"unproved"` on accepted obligation), even re-sealed -> FAILS CLOSED!
     let orig_cl = res.surface_b_obligations[0].checker_layer.label()
     let drop_cl_raw = res.receipt_json.replace_all("\"checker_layer\":\"" ++ orig_cl ++ "\"", "\"checker_layer\":\"\"")
     assert drop_cl_raw != res.receipt_json
     let drop_cl_resealed = match json.JsonValue.parse(drop_cl_raw) {
-        Ok(v) => taut_kernel.ReceiptSealVerifier.seal_verification_receipt(v).stringify()
+        Ok(v) => taut_audit.ReceiptSealVerifier.seal_verification_receipt(v).stringify()
         Err(_) => {
             assert false
             ""
@@ -847,24 +846,24 @@ pub fn sort_weak(inout a Arr2)
 
     let unp_cl_raw = res.receipt_json.replace_all("\"checker_layer\":\"" ++ orig_cl ++ "\"", "\"checker_layer\":\"unproved\"")
     let unp_cl_resealed = match json.JsonValue.parse(unp_cl_raw) {
-        Ok(v) => taut_kernel.ReceiptSealVerifier.seal_verification_receipt(v).stringify()
+        Ok(v) => taut_audit.ReceiptSealVerifier.seal_verification_receipt(v).stringify()
         Err(_) => {
             assert false
             ""
         }
     }
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(unp_cl_resealed, false).status() == taut_kernel.AuditStatus.Tampered
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(unp_cl_resealed, false).status() == taut_audit.AuditStatus.Tampered
 
     // 4d. Forging `"Adequate"` over `SpecIncomplete` (even after re-sealing!) -> FAILS CLOSED (`Tampered`)!
     let forged_adeq_raw = res.receipt_json.replace_all("\"SpecIncomplete\"", "\"Adequate\"")
     let forged_adeq_resealed = match json.JsonValue.parse(forged_adeq_raw) {
-        Ok(v) => taut_kernel.ReceiptSealVerifier.seal_verification_receipt(v).stringify()
+        Ok(v) => taut_audit.ReceiptSealVerifier.seal_verification_receipt(v).stringify()
         Err(_) => {
             assert false
             ""
         }
     }
-    assert ThreeSurfaceReceiptEmitter.verify_receipt(forged_adeq_resealed, false).status() == taut_kernel.AuditStatus.Tampered
+    assert ThreeSurfaceReceiptEmitter.verify_receipt(forged_adeq_resealed, false).status() == taut_audit.AuditStatus.Tampered
 
     // 4e. CLI end-to-end round-trip (`--write-spec-lock` -> `--three-surface-receipt --lock-specs --receipt-out` -> `verify-receipt`)
     let tmp = match make_unique_temp_dir("tautc_3surf_cli") {
@@ -887,9 +886,9 @@ pub fn sort_weak(inout a Arr2)
     assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", rec_p]) == 0
     remove_temp_dir_best_effort(tmp)
 
-    // 4f. Proof-coverage gate: new `packages/taut-kernel/receipt_surfaces.taut` MUST have 100% coverage (`needs_proof == 0`)!
+    // 4f. Proof-coverage gate: new `packages/taut-audit/receipt_surfaces.taut` MUST have 100% coverage (`needs_proof == 0`)!
     let root = find_repo_root_for_3s_tests()
-    let ks_path = loader.PathUtil.join(root, "packages/taut-kernel/receipt_surfaces.taut")
+    let ks_path = loader.PathUtil.join(root, "packages/taut-audit/receipt_surfaces.taut")
     let cov = match ProofCoverageReporter.analyze_file(ks_path, CompileOptions.default()) {
         Ok(r) => r
         Err(e) => {

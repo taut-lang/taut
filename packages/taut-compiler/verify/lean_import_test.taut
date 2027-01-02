@@ -2,7 +2,7 @@
 // Layer-3 P5a Verifier Unit Tests: Offline Lean Library Reuse (`import lean.<Mod>`)
 // Positive controls + all 5 FTDD negative controls.
 
-import taut_kernel as tk
+import taut_audit as ta
 import std.crypto
 import std.testing
 import std.text
@@ -82,7 +82,7 @@ pure fn p5a_build_fixture_pkg(
     let exp_sha = crypto.crypto_sha256_hex(ndjson)
     let stub_content = "import std.proof\n@verify.opaque\npub ghost pure fn add_zero(n Int)\n    requires n >= 0\n    ensures (n + 0) == n\n{}\n"
     let stub_rel = "stubs/my_arith.taut"
-    let stubs_sha = tk.LeanStubEntry.compute_stubs_sha256([tk.LeanStubEntry { rel_path = stub_rel, content = stub_content }])
+    let stubs_sha = ta.LeanStubEntry.compute_stubs_sha256([ta.LeanStubEntry { rel_path = stub_rel, content = stub_content }])
     let type_sexp = "(forallE default n (const Nat []) (app (app (app (const Eq [1]) (const Nat [])) (bvar 0)) (bvar 0)))"
     let taut_sig = "pub ghost pure fn add_zero(n Int) requires n >= 0 ensures (n + 0) == n"
     let opq_sig = "pub ghost pure fn opaque_id(n Int) requires n >= 0 ensures secret_op(n) == n"
@@ -93,7 +93,7 @@ pure fn p5a_build_fixture_pkg(
     } else {
         []
     }
-    var thm = tk.LeanExportedThm {
+    var thm = ta.LeanExportedThm {
         lean_name = "MyArith.add_zero"
         taut_name = "add_zero"
         module_path = "my_arith"
@@ -105,7 +105,7 @@ pure fn p5a_build_fixture_pkg(
     }
     let decl_sha = thm.compute_decl_sha256()
     thm.decl_sha256 = decl_sha
-    var thm2 = tk.LeanExportedThm {
+    var thm2 = ta.LeanExportedThm {
         lean_name = "MyArith.opaque_id"
         taut_name = "opaque_id"
         module_path = "my_arith"
@@ -116,7 +116,7 @@ pure fn p5a_build_fixture_pkg(
         decl_sha256 = ""
     }
     thm2.decl_sha256 = thm2.compute_decl_sha256()
-    let mf_rec = tk.LeanPkgManifestV1 {
+    let mf_rec = ta.LeanPkgManifestV1 {
         schema_version = 1
         pkg_name = "my_arith"
         pkg_version = "0.1.0"

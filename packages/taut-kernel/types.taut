@@ -348,47 +348,11 @@ pub pure fn step_dec(i int) int
     i - 1
 }
 
-/// Validates a non-negative integer as a `TermId`.
-pub pure fn to_term_id(raw int) Option[TermId] {
-    if raw < 0 {
-        None
-    } else {
-        Some(TermId.from(raw))
-    }
-}
-
-/// Validates a non-negative integer as a `LevelId`.
-pub pure fn to_level_id(raw int) Option[LevelId] {
-    if raw < 0 {
-        None
-    } else {
-        Some(LevelId.from(raw))
-    }
-}
-
-/// Validates a non-negative integer as a `VarId`.
-pub pure fn to_var_id(raw int) Option[VarId] {
-    if raw < 0 {
-        None
-    } else {
-        Some(VarId.from(raw))
-    }
-}
-
-/// Validates a non-negative integer as a `ClassId`.
-pub pure fn to_class_id(raw int) Option[ClassId] {
-    if raw < 0 {
-        None
-    } else {
-        Some(ClassId.from(raw))
-    }
-}
-
-/// Validates a non-negative integer as a `RowIdx`.
-pub pure fn to_row_idx(raw int) Option[RowIdx] {
-    if raw < 0 {
-        None
-    } else {
-        Some(RowIdx.from(raw))
-    }
+/// Pinned predicate validating canonical 64-character lowercase SHA-256 hex digest length.
+@verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_receipt_sha256_len")
+pub pure fn receipt_sha256_len_valid(n int) bool
+    requires n >= 0
+    ensures result == (n == 64)
+{
+    n == 64
 }

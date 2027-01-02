@@ -7,7 +7,7 @@ import std.os.fs
 import std.text
 import taut_compiler.loader
 import taut_compiler.syntax as sx
-import taut_kernel as tk
+import taut_audit as ta
 import taut_verify_pure as tv
 
 pure fn cov_is_skip_subdir(name Text) bool {
@@ -117,6 +117,68 @@ pure fn cov_range_has_no_diags(rep tv.VerifyReport, lo int, hi int) bool {
     true
 }
 
+pure fn cov_finalize_entries_report(
+    target Text,
+    entries List[ProofCoverageEntry],
+    vacuous_msg Text
+) ProofCoverageReport
+    ensures result.total_fns >= 0
+{
+    var ac = 0
+    var eac = 0
+    var tc = 0
+    var ec = 0
+    var elex = 0
+    var elwk = 0
+    var nc = 0
+    var k = 0
+    while k < entries.len()
+        invariant k >= 0
+    {
+        let e = entries[k]
+        if e.is_transparent_pure { tc = d_inc(tc) }
+        match e.bucket {
+            ProofCoverageBucket.AutoProvedByKernel => { ac = d_inc(ac) }
+            ProofCoverageBucket.ExternalLeanProved => { ec = d_inc(ec) }
+            ProofCoverageBucket.NeedsProofOrSpec => { nc = d_inc(nc) }
+        }
+        match e.proof_strength {
+            ProofStrength.ExactAutoContract => { eac = d_inc(eac) }
+            ProofStrength.TransparentDef => {}
+            ProofStrength.ExternalLeanExact => { elex = d_inc(elex) }
+            ProofStrength.ExternalLeanWeakened => { elwk = d_inc(elwk) }
+            ProofStrength.Unproved => {}
+        }
+        k = d_inc(k)
+    }
+    let tot_raw = entries.len()
+    let tot = if tot_raw >= 0 { tot_raw } else { 0 }
+    let ok = tot > 0 && nc == 0 && d_add(ac, ec) == tot
+    let msg = if tot == 0 {
+        vacuous_msg
+    } else if nc > 0 {
+        "FAIL-CLOSED: " ++ text.from_int(nc) ++ "/" ++ text.from_int(tot)
+            ++ " function(s) in `NeedsProofOrSpec` rejected by `--require-full-coverage`"
+    } else {
+        "PASS: 100% full proof coverage (" ++ text.from_int(ac) ++ " AutoProvedByKernel + "
+            ++ text.from_int(ec) ++ " ExternalLeanProved, 0 NeedsProofOrSpec)"
+    }
+    ProofCoverageReport {
+        target = target
+        total_fns = tot
+        auto_proved = ac
+        exact_auto_contracts = eac
+        transparent_pure_defs = tc
+        external_lean = ec
+        external_lean_exact = elex
+        external_lean_weakened = elwk
+        needs_proof = nc
+        entries = entries
+        full_coverage_ok = ok
+        gate_detail = msg
+    }
+}
+
 impl ProofCoverageReporter {
     fn analyze_file_mode(path Text, opts CompileOptions, allow_siblings bool) Result[ProofCoverageReport, Text]
         ensures match result { Ok(_) => path.len() > 0, Err(_) => true }
@@ -127,6 +189,7 @@ impl ProofCoverageReporter {
             Some(cached_cov) => { return Ok(cached_cov) }
             None => {}
         }
+        let fdir = cov_target_dir(p_arg)
         let raw = CompilerPipeline.bundle_source_with_local_imports(p_arg)?
         let (src, parsed) = CompilerPipeline.expand_source_to_parsed_for_target(p_arg, raw, opts.target_override)?
         let base_vopts = CompilerPipeline.verify_options(opts)
@@ -144,15 +207,15 @@ impl ProofCoverageReporter {
             tv.PureVerifier.check_parsed_with_options(parsed, src, base_vopts)
         }
         var off = 0
-        let fdir = cov_target_dir(p_arg)
-        let comb_res = cov_build_single_file_comb(
-            p_arg, src, parsed, allow_siblings && rep.has_code(tv.DiagCode.E0201)
-        )
+        let init_sibs = allow_siblings && rep.has_code(tv.DiagCode.E0201)
+        let comb_res = cov_build_single_file_comb(p_arg, src, parsed, init_sibs)
         let comb = comb_res.comb_src
         let comb_off = comb_res.line_off
         let embed_lens = comb_res.embed_lens
         var pfn_arena = parsed.arena
         var pfn_decls = parsed.program.decls
+        var target_src = src
+        var target_parsed = parsed
         if !comb.is_empty() {
             match sx.Parser.parse_source(comb) {
                 Ok(cp) => {
@@ -166,6 +229,15 @@ impl ProofCoverageReporter {
                     off = comb_off
                     pfn_arena = cp.arena
                     pfn_decls = cp.program.decls
+                    if !comb_res.stripped_main.is_empty() {
+                        match sx.Parser.parse_source(comb_res.stripped_main) {
+                            Ok(mp) => {
+                                target_src = comb_res.stripped_main
+                                target_parsed = mp
+                            }
+                            Err(_) => {}
+                        }
+                    }
                 }
                 Err(_) => {}
             }
@@ -179,7 +251,63 @@ impl ProofCoverageReporter {
             pfn_arena, pfn_decls, rep, eps, vidx, root, fdir, 0, cov_collect_auto_loops(rep, 0), cov_collect_auto_recs(rep)
         )
         let efns = cov_collect_extern_fns(pfn_arena)
-        let res = ProofCoverageReporter.analyze_ctx(CovCtx { target = p_arg, src, arena = parsed.arena, rep, eps, vidx, auto_loops = cov_collect_auto_loops(rep, off), auto_recs = cov_collect_auto_recs(rep), proved_fns = pfns, extern_fns = efns, root, fdir, off }, parsed.program.decls)
+        var res = ProofCoverageReporter.analyze_ctx(
+            CovCtx {
+                target = p_arg, src = target_src, arena = target_parsed.arena, rep, eps, vidx
+                auto_loops = cov_collect_auto_loops(rep, off), auto_recs = cov_collect_auto_recs(rep)
+                proved_fns = pfns, extern_fns = efns, root, fdir, off
+            },
+            target_parsed.program.decls
+        )
+        if allow_siblings && !init_sibs && res.needs_proof > 0 {
+            let comb_res2 = cov_build_single_file_comb(p_arg, src, parsed, true)
+            let comb2 = comb_res2.comb_src
+            if !comb2.is_empty() && comb2 != comb {
+                match sx.Parser.parse_source(comb2) {
+                    Ok(cp2) => {
+                        let embed2 = comb_res2.embed_lens
+                        let rep2 = if embed2.len() == 0 && use_cache {
+                            VerifyFineCache.check_parsed_cached_and_profiled(
+                                p_arg, p_arg, comb2, comb2, cp2, [], [], cov_opts
+                            ).report
+                        } else {
+                            tv.PureVerifier.check_parsed_with_options(cp2, comb2, base_vopts.with_embed_lens(embed2))
+                        }
+                        var t_src2 = src
+                        var t_parsed2 = parsed
+                        if !comb_res2.stripped_main.is_empty() {
+                            match sx.Parser.parse_source(comb_res2.stripped_main) {
+                                Ok(mp2) => {
+                                    t_src2 = comb_res2.stripped_main
+                                    t_parsed2 = mp2
+                                }
+                                Err(_) => {}
+                            }
+                        }
+                        let off2 = comb_res2.line_off
+                        let eps2 = ReceiptPropertyBuilder.collect_property_endpoints(rep2, false, false, false)
+                        let vidx2 = CovVerifyIdx.build(rep2, eps2)
+                        let pfns2 = cov_collect_proved_fns_per_fn(
+                            cp2.arena, cp2.program.decls, rep2, eps2, vidx2, root, fdir, 0,
+                            cov_collect_auto_loops(rep2, 0), cov_collect_auto_recs(rep2)
+                        )
+                        let efns2 = cov_collect_extern_fns(cp2.arena)
+                        let res2 = ProofCoverageReporter.analyze_ctx(
+                            CovCtx {
+                                target = p_arg, src = t_src2, arena = t_parsed2.arena, rep = rep2, eps = eps2, vidx = vidx2
+                                auto_loops = cov_collect_auto_loops(rep2, off2), auto_recs = cov_collect_auto_recs(rep2)
+                                proved_fns = pfns2, extern_fns = efns2, root, fdir, off = off2
+                            },
+                            t_parsed2.program.decls
+                        )
+                        if d_add(res2.auto_proved, res2.external_lean) > d_add(res.auto_proved, res.external_lean) {
+                            res = res2
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+        }
         discard TautMetaCovCache.store_cov_report(p_arg, [p_arg], false, allow_siblings, opts, res)
         Ok(res)
     }
@@ -262,7 +390,7 @@ impl ProofCoverageReporter {
         a sx.AstArena,
         ds List[sx.DeclId],
         rep tv.VerifyReport,
-        eps List[tk.PropertyEndpoint],
+        eps List[ta.PropertyEndpoint],
         vidx CovVerifyIdx,
         root Text,
         fdir Text,
@@ -680,56 +808,11 @@ impl ProofCoverageReporter {
             }
             gi = d_inc(gi)
         }
-        var ac = 0
-        var eac = 0
-        var tc = 0
-        var ec = 0
-        var elex = 0
-        var elwk = 0
-        var nc = 0
-        var k = 0
-        while k < all_entries.len() {
-            let e = all_entries[k]
-            if e.is_transparent_pure { tc = d_inc(tc) }
-            match e.bucket {
-                ProofCoverageBucket.AutoProvedByKernel => { ac = d_inc(ac) }
-                ProofCoverageBucket.ExternalLeanProved => { ec = d_inc(ec) }
-                ProofCoverageBucket.NeedsProofOrSpec => { nc = d_inc(nc) }
-            }
-            match e.proof_strength {
-                ProofStrength.ExactAutoContract => { eac = d_inc(eac) }
-                ProofStrength.TransparentDef => {}
-                ProofStrength.ExternalLeanExact => { elex = d_inc(elex) }
-                ProofStrength.ExternalLeanWeakened => { elwk = d_inc(elwk) }
-                ProofStrength.Unproved => {}
-            }
-            k = d_inc(k)
-        }
-        let tot = all_entries.len()
-        let ok = tot > 0 && nc == 0 && d_add(ac, ec) == tot
-        let msg = if tot == 0 {
+        let final_rep = cov_finalize_entries_report(
+            dir_path,
+            all_entries,
             "FAIL-CLOSED: vacuous 0/0 package directory rejected by `--require-full-coverage`"
-        } else if nc > 0 {
-            "FAIL-CLOSED: " ++ text.from_int(nc) ++ "/" ++ text.from_int(tot)
-                ++ " function(s) in `NeedsProofOrSpec` rejected by `--require-full-coverage`"
-        } else {
-            "PASS: 100% full proof coverage (" ++ text.from_int(ac) ++ " AutoProvedByKernel + "
-                ++ text.from_int(ec) ++ " ExternalLeanProved, 0 NeedsProofOrSpec)"
-        }
-        let final_rep = ProofCoverageReport {
-            target = dir_path
-            total_fns = tot
-            auto_proved = ac
-            exact_auto_contracts = eac
-            transparent_pure_defs = tc
-            external_lean = ec
-            external_lean_exact = elex
-            external_lean_weakened = elwk
-            needs_proof = nc
-            entries = all_entries
-            full_coverage_ok = ok
-            gate_detail = msg
-        }
+        )
         discard TautMetaCovCache.store_cov_report(dir_path, files, true, true, opts, final_rep)
         Ok(final_rep)
     }

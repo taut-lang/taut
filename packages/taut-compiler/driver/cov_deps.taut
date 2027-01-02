@@ -90,9 +90,10 @@ pub record CovPkgDepImports {
 }
 
 pub record CovSingleFileComb {
-    pub comb_src   Text
-    pub line_off   int
-    pub embed_lens List[taut_verify_pure.EmbedLenEntry]
+    pub comb_src      Text
+    pub stripped_main Text
+    pub line_off      int
+    pub embed_lens    List[taut_verify_pure.EmbedLenEntry]
 }
 
 /// Loads the enclosing package `taut.toml` for `pdir` (bounded safely at repo `.git` root).
@@ -806,19 +807,23 @@ pub fn cov_build_single_file_comb(
             None => ""
         }
     }
-    let dep_res = cov_collect_pkg_dep_imports(
-        fdir, [path], [parsed], man_opt, repo_root
-    )
-    let dep_srcs = dep_res.dep_srcs
-    let per_file_quals = dep_res.per_file_quals
-    let embed_lens = dep_res.embed_lens
+    var sib_paths List[Text] = []
     var sib_srcs List[Text] = []
+    var sib_parsed List[syntax.ParseOutput] = []
     if need_siblings {
         let self_bn = loader.PathUtil.file_name(path)
         let tp = loader.PathUtil.join(fdir, "types.taut")
         if fs.is_file(tp) && self_bn != "types.taut" {
             match fs.read(tp) {
-                Ok(tsrc) => { sib_srcs.push(tsrc) }
+                Ok(tsrc) => {
+                    let (texp, tparsed) = match CompilerPipeline.expand_source_to_parsed(tp, tsrc) {
+                        Ok(v) => v
+                        Err(_) => (tsrc, syntax.Parser.parse_source_with_recovery(tsrc))
+                    }
+                    sib_paths.push(tp)
+                    sib_srcs.push(texp)
+                    sib_parsed.push(tparsed)
+                }
                 Err(_) => {}
             }
         }
@@ -828,16 +833,39 @@ pub fn cov_build_single_file_comb(
             let pnm = pkg_ents[pei]
             if pnm.ends_with(".taut") && !pnm.ends_with("_test.taut")
                 && pnm != self_bn && pnm != "types.taut" && pnm != "main.taut" {
-                match fs.read(loader.PathUtil.join(fdir, pnm)) {
-                    Ok(ss) => { sib_srcs.push(ss) }
+                let spath = loader.PathUtil.join(fdir, pnm)
+                match fs.read(spath) {
+                    Ok(ss) => {
+                        let (sexp, sparsed) = match CompilerPipeline.expand_source_to_parsed(spath, ss) {
+                            Ok(v) => v
+                            Err(_) => (ss, syntax.Parser.parse_source_with_recovery(ss))
+                        }
+                        sib_paths.push(spath)
+                        sib_srcs.push(sexp)
+                        sib_parsed.push(sparsed)
+                    }
                     Err(_) => {}
                 }
             }
             pei = d_inc(pei)
         }
     }
+    var all_paths List[Text] = [path]
+    var all_parsed List[syntax.ParseOutput] = [parsed]
+    var ai = 0
+    while ai < sib_paths.len() && ai < sib_parsed.len() {
+        all_paths.push(sib_paths[ai])
+        all_parsed.push(sib_parsed[ai])
+        ai = d_inc(ai)
+    }
+    let dep_res = cov_collect_pkg_dep_imports(
+        fdir, all_paths, all_parsed, man_opt, repo_root
+    )
+    let dep_srcs = dep_res.dep_srcs
+    let per_file_quals = dep_res.per_file_quals
+    let embed_lens = dep_res.embed_lens
     if dep_srcs.len() == 0 && sib_srcs.len() == 0 {
-        return CovSingleFileComb { comb_src = "", line_off = 0, embed_lens = embed_lens }
+        return CovSingleFileComb { comb_src = "", stripped_main = "", line_off = 0, embed_lens = embed_lens }
     }
     var imp_lines List[Text] = []
     let pb = text.TextBuilder.new()
@@ -848,9 +876,11 @@ pub fn cov_build_single_file_comb(
         di = d_inc(di)
     }
     var si = 0
-    while si < sib_srcs.len() {
-        let sp = syntax.Parser.parse_source_with_recovery(sib_srcs[si])
-        pb.push(cov_strip_imports_preserve_lines(sib_srcs[si], sp, imp_lines))
+    while si < sib_srcs.len() && si < sib_parsed.len() {
+        let s_no_imp = cov_strip_imports_preserve_lines(sib_srcs[si], sib_parsed[si], imp_lines)
+        let qidx = d_inc(si)
+        let squals = if qidx < per_file_quals.len() { per_file_quals[qidx] } else { [] }
+        pb.push(if squals.len() > 0 { cov_strip_quals(s_no_imp, squals) } else { s_no_imp })
         pb.push("\n\n\n\n\n\n")
         si = d_inc(si)
     }
@@ -864,7 +894,12 @@ pub fn cov_build_single_file_comb(
         ii = d_inc(ii)
     }
     let pref = hb.finish() ++ pb.finish()
-    CovSingleFileComb { comb_src = pref ++ stripped_main, line_off = pref.lines().len(), embed_lens = embed_lens }
+    CovSingleFileComb {
+        comb_src = pref ++ stripped_main
+        stripped_main = stripped_main
+        line_off = pref.lines().len()
+        embed_lens = embed_lens
+    }
 }
 
 /// Discovers all 0-parameter `@test` function names in a parsed program in source order.

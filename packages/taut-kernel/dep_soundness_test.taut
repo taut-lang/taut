@@ -1,30 +1,64 @@
 // packages/taut-kernel/dep_soundness_test.taut
-// FTDD Red->Green Soundness Regression Suite for `taut-kernel` (`K1`-`K6`, `K8`):
-//   - K1: `Sort u` / `Sort (IMax u v)` impredicative field bypass rejected
-//   - K2: Undeclared & duplicate universe parameters rejected across Ind/Def/Axiom
-//   - K3: Constructor return-head & recursive-field universe level mismatch rejected
-//   - K4: Intra-inductive duplicate constructors & recursor name collisions rejected
-//   - K5: Strict `no-sorry` & default-deny axiom policy on `DepKernel` and `DepBundleCodec`
-//   - K6: `is_theorem: true` requires type living strictly in `Prop` (`Sort 0`)
-//   - K8: Inductive occurring inside its own constructor return type indices rejected
+// FTDD Red->Green Pure Mathematical Soundness Regression Suite for `taut-kernel` (`K1`-`K6`, `K8`):
+// Zero JSON/crypto/FS dependencies — tests the dependent type kernel directly.
 
-import std.encoding.json
 import std.testing
 
-pure fn seal_dep_bundle(decls List[json.JsonValue]) Text {
-    let decls_j = json.JArr(decls)
-    let sha = ReceiptAuditor.compute_dep_bundle_sha256(decls_j)
-    json.JsonValue.object()
-    .set("format", json.JStr(DEP_KERNEL_CERT_FORMAT))
-    .set("decls", decls_j)
-    .set("bundle_sha256", json.JStr(sha))
-    .stringify()
+pure fn test_add_std_prelude(inout kernel DepKernel) Result[bool, KernelErr] {
+    let empty_lp List[Text] = []
+    let prop = kernel.terms.mk_prop()
+    let type0 = kernel.mk_type0()
+    let nat_c = kernel.terms.mk_c("Nat")
+    let nat_succ_ty = kernel.terms.mk_arrow(nat_c, nat_c)
+    match DepIndVerifier.add_inductive(
+        kernel,
+        DepIndInput.new("Nat", empty_lp, 0, type0, [DepCtorInput.new("Nat.zero", nat_c), DepCtorInput.new("Nat.succ", nat_succ_ty)])
+    ) { Err(e) => { return Err(e) } Ok(_) => {} }
+    let u_lv = kernel.levels.param("u")
+    let type_u = kernel.mk_type_u(u_lv)
+    let eq_c = kernel.terms.mk_const("Eq", [u_lv])
+    let b0 = kernel.terms.mk_bvar(0)
+    let b1 = kernel.terms.mk_bvar(1)
+    let eq_ty = kernel.terms.mk_pi("A", type_u, kernel.terms.mk_pi("a", b0, kernel.terms.mk_pi("b", b1, prop)))
+    let eq_refl_ty = kernel.terms.mk_pi("A", type_u, kernel.terms.mk_pi("a", b0, kernel.terms.mk_apps(eq_c, [b1, b0, b0])))
+    match DepIndVerifier.add_inductive(
+        kernel,
+        DepIndInput.new("Eq", ["u"], 2, eq_ty, [DepCtorInput.new("Eq.refl", eq_refl_ty)])
+    ) { Err(e) => { return Err(e) } Ok(_) => {} }
+    let no_ctors List[DepCtorInput] = []
+    match DepIndVerifier.add_inductive(kernel, DepIndInput.new("False", empty_lp, 0, prop, no_ctors)) {
+        Err(e) => { return Err(e) } Ok(_) => {}
+    }
+    let true_c = kernel.terms.mk_c("True")
+    match DepIndVerifier.add_inductive(kernel, DepIndInput.new("True", empty_lp, 0, prop, [DepCtorInput.new("True.intro", true_c)])) {
+        Err(e) => { return Err(e) } Ok(_) => {}
+    }
+    let and_c = kernel.terms.mk_c("And")
+    let and_ty = kernel.terms.mk_pi("P", prop, kernel.terms.mk_pi("Q", prop, prop))
+    let b2 = kernel.terms.mk_bvar(2)
+    let b3 = kernel.terms.mk_bvar(3)
+    let and_intro_ty = kernel.terms.mk_pi(
+        "P", prop,
+        kernel.terms.mk_pi("Q", prop, kernel.terms.mk_pi("left", b1, kernel.terms.mk_pi("right", b1, kernel.terms.mk_apps(and_c, [b3, b2]))))
+    )
+    match DepIndVerifier.add_inductive(kernel, DepIndInput.new("And", empty_lp, 2, and_ty, [DepCtorInput.new("And.intro", and_intro_ty)])) {
+        Err(e) => { return Err(e) } Ok(_) => {}
+    }
+    let or_c = kernel.terms.mk_c("Or")
+    let or_ty = kernel.terms.mk_pi("P", prop, kernel.terms.mk_pi("Q", prop, prop))
+    let or_ret = kernel.terms.mk_apps(or_c, [b2, b1])
+    let or_inl_ty = kernel.terms.mk_pi("P", prop, kernel.terms.mk_pi("Q", prop, kernel.terms.mk_pi("h", b1, or_ret)))
+    let or_inr_ty = kernel.terms.mk_pi("P", prop, kernel.terms.mk_pi("Q", prop, kernel.terms.mk_pi("h", b0, or_ret)))
+    match DepIndVerifier.add_inductive(
+        kernel,
+        DepIndInput.new("Or", empty_lp, 2, or_ty, [DepCtorInput.new("Or.inl", or_inl_ty), DepCtorInput.new("Or.inr", or_inr_ty)])
+    ) { Err(e) => { return Err(e) } Ok(_) => Ok(true) }
 }
 
 @test
 fn test_k1_sort_u_impredicative_field_bypass_rejected() {
     var dk = DepKernel.new()
-    match DepIndVerifier.add_std_prelude(dk) {
+    match test_add_std_prelude(dk) {
         Ok(_) => {}
         Err(e) => testing.assert_true(false, "prelude failed: " ++ e.format())
     }
@@ -101,7 +135,7 @@ fn test_k1_sort_u_impredicative_field_bypass_rejected() {
 @test
 fn test_k2_undeclared_and_duplicate_universe_params_rejected() {
     var dk = DepKernel.new()
-    match DepIndVerifier.add_std_prelude(dk) {
+    match test_add_std_prelude(dk) {
         Ok(_) => {}
         Err(e) => testing.assert_true(false, "prelude failed: " ++ e.format())
     }
@@ -293,139 +327,7 @@ fn test_k5_strict_no_sorry_and_axiom_policy_rejected() {
         Err(_) => {}
     }
 
-    // K5b: Signed `taut-dep-kernel-cert-v1` bundle containing `Axiom sorryAx : ∀ P : Prop, P`
-    let sorry_decl_j = json.JsonValue.object().set(
-        "Axiom",
-        json.JsonValue.object()
-        .set("name", json.JStr("sorryAx"))
-        .set("level_params", json.JArr([]))
-        .set(
-            "ty",
-            json.JsonValue.object()
-            .set("Pi", json.JArr([json.JStr("P"), json.JsonValue.object().set("Sort", json.JStr("Zero")), json.JsonValue.object().set("BVar", json.JInt(0))]))
-        )
-    )
-    let aud = ReceiptAuditor.new()
-    let rep_sorry = aud.audit_json(seal_dep_bundle([sorry_decl_j]))
-    testing.assert_true(!rep_sorry.result.is_verified(), "K5b: signed sorryAx bundle MUST be rejected by default")
-
-    // K5c: Signed bundle with unapproved custom `Axiom custom_ax : True` MUST be rejected in default strict mode!
-    let true_ind_j = json.JsonValue.object().set(
-        "Inductive",
-        json.JsonValue.object()
-        .set("name", json.JStr("True"))
-        .set("level_params", json.JArr([]))
-        .set("num_params", json.JInt(0))
-        .set("ty", json.JsonValue.object().set("Sort", json.JStr("Zero")))
-        .set(
-            "ctors",
-            json.JArr([
-                    json.JsonValue.object()
-                    .set("name", json.JStr("True.intro"))
-                    .set("ty", json.JsonValue.object().set("Const", json.JArr([json.JStr("True"), json.JArr([])]))),
-            ])
-        )
-    )
-    let custom_ax_j = json.JsonValue.object().set(
-        "Axiom",
-        json.JsonValue.object()
-        .set("name", json.JStr("custom_ax"))
-        .set("level_params", json.JArr([]))
-        .set("ty", json.JsonValue.object().set("Const", json.JArr([json.JStr("True"), json.JArr([])])))
-    )
-    let rep_custom = aud.audit_json(seal_dep_bundle([true_ind_j, custom_ax_j]))
-    testing.assert_true(!rep_custom.result.is_verified(), "K5c: unapproved custom_ax MUST be rejected in default strict mode")
-    match rep_custom.result.error {
-        Some(e) => testing.assert_true(e.code == ForbiddenAxiom, "K5c: expected ForbiddenAxiom, got " ++ e.format())
-        None => testing.assert_true(false, "K5c: expected error")
-    }
-
-    // K5d: Even when explicitly passing `["sorryAx"]` to allowlist, strict no-sorry STILL rejects `sorryAx`!
-    let rep_sorry_allow = aud.audit_json_with_axioms(seal_dep_bundle([sorry_decl_j]), false, ["sorryAx"])
-    testing.assert_true(!rep_sorry_allow.result.is_verified(), "K5d: sorryAx cannot be allowlisted in strict no-sorry mode")
-    match rep_sorry_allow.result.error {
-        Some(e) => testing.assert_true(e.code == ForbiddenAxiom, "K5d: expected ForbiddenAxiom, got " ++ e.format())
-        None => testing.assert_true(false, "K5d: expected error")
-    }
-
-    // K5e (Positive control): Explicitly allowlisting `["custom_ax"]` accepts well-typed `Axiom custom_ax : True`,
-    // while still rejecting a second unlisted axiom AND rejecting an ill-typed allowlisted axiom!
-    let rep_custom_ok = aud.audit_json_with_axioms(seal_dep_bundle([true_ind_j, custom_ax_j]), false, ["custom_ax"])
-    testing.assert_true(rep_custom_ok.result.is_verified(), "K5e: explicitly allowlisted custom_ax must pass: " ++ rep_custom_ok.result.err_message())
-    let other_ax_j = json.JsonValue.object().set(
-        "Axiom",
-        json.JsonValue.object()
-        .set("name", json.JStr("other_ax"))
-        .set("level_params", json.JArr([]))
-        .set("ty", json.JsonValue.object().set("Const", json.JArr([json.JStr("True"), json.JArr([])])))
-    )
-    let rep_other = aud.audit_json_with_axioms(seal_dep_bundle([true_ind_j, other_ax_j]), false, ["custom_ax"])
-    testing.assert_true(!rep_other.result.is_verified(), "K5e: unlisted other_ax must still be rejected")
-    let ill_ax_j = json.JsonValue.object().set(
-        "Axiom",
-        json.JsonValue.object()
-        .set("name", json.JStr("custom_ax"))
-        .set("level_params", json.JArr([]))
-        .set("ty", json.JsonValue.object().set("Const", json.JArr([json.JStr("True.intro"), json.JArr([])])))
-    )
-    let rep_ill = aud.audit_json_with_axioms(seal_dep_bundle([true_ind_j, ill_ax_j]), false, ["custom_ax"])
-    testing.assert_true(!rep_ill.result.is_verified(), "K5e: ill-typed allowlisted axiom must still be rejected")
-}
-
-@test
-fn test_cic_fragment_v1_envelope_and_k1_to_k8_json_probes() {
-    let aud = ReceiptAuditor.new()
-    let true_ind_j = json.JsonValue.object().set(
-        "Inductive",
-        json.JsonValue.object()
-        .set("name", json.JStr("True"))
-        .set("level_params", json.JArr([]))
-        .set("num_params", json.JInt(0))
-        .set("ty", json.JsonValue.object().set("Sort", json.JStr("Zero")))
-        .set(
-            "ctors",
-            json.JArr([
-                    json.JsonValue.object()
-                    .set("name", json.JStr("True.intro"))
-                    .set("ty", json.JsonValue.object().set("Const", json.JArr([json.JStr("True"), json.JArr([])]))),
-            ])
-        )
-    )
-    let decls_ok = json.JArr([true_ind_j])
-    let sha_ok = ReceiptAuditor.compute_dep_bundle_sha256_for_format(CIC_FRAGMENT_FORMAT, decls_ok)
-
-    // 1. Valid `taut-cic-fragment-v1` with `schema_version: 1` passes!
-    let frag_ok = json.JsonValue.object()
-    .set("format", json.JStr(CIC_FRAGMENT_FORMAT))
-    .set("schema_version", json.JInt(1))
-    .set("decls", decls_ok)
-    .set("bundle_sha256", json.JStr(sha_ok))
-    .stringify()
-    let rep_ok = aud.audit_json(frag_ok)
-    testing.assert_true(rep_ok.result.is_verified(), "valid taut-cic-fragment-v1 must pass: " ++ rep_ok.result.err_message())
-    testing.assert_eq_text(rep_ok.format, CIC_FRAGMENT_FORMAT, "format preserved as taut-cic-fragment-v1")
-
-    // 2. Wrong `schema_version: 2` or missing `schema_version` fails closed!
-    let frag_bad_ver = json.JsonValue.object()
-    .set("format", json.JStr(CIC_FRAGMENT_FORMAT))
-    .set("schema_version", json.JInt(2))
-    .set("decls", decls_ok)
-    .set("bundle_sha256", json.JStr(sha_ok))
-    .stringify()
-    testing.assert_true(!aud.audit_json(frag_bad_ver).result.is_verified(), "schema_version=2 must fail closed")
-
-    let frag_no_ver = json.JsonValue.object()
-    .set("format", json.JStr(CIC_FRAGMENT_FORMAT))
-    .set("decls", decls_ok)
-    .set("bundle_sha256", json.JStr(sha_ok))
-    .stringify()
-    testing.assert_true(!aud.audit_json(frag_no_ver).result.is_verified(), "missing schema_version must fail closed")
-
-    // 3. Tampered digest on `taut-cic-fragment-v1` returns Tampered!
-    let frag_tamp = frag_ok.replace_all("True.intro", "True.hack")
-    testing.assert_true(aud.audit_json(frag_tamp).result.is_tampered(), "tampered taut-cic-fragment-v1 must be Tampered")
-
-    // 4. `DepAxiomPolicy` & `dep_axiom_policy_permits` direct invariant checks
+    // `DepAxiomPolicy` & `dep_axiom_policy_permits` direct invariant checks
     testing.assert_true(!dep_axiom_policy_permits(true, true, true), "strict no-sorry rejects forbidden axiom even if allowlisted")
     testing.assert_true(!dep_axiom_policy_permits(true, false, false), "unlisted axiom rejected")
     testing.assert_true(dep_axiom_policy_permits(true, false, true), "allowlisted non-sorry axiom permitted")
@@ -440,7 +342,7 @@ fn test_cic_fragment_v1_envelope_and_k1_to_k8_json_probes() {
 @test
 fn test_k6_non_prop_theorem_rejected() {
     var dk = DepKernel.new()
-    match DepIndVerifier.add_std_prelude(dk) {
+    match test_add_std_prelude(dk) {
         Ok(_) => {}
         Err(e) => testing.assert_true(false, "prelude failed: " ++ e.format())
     }
@@ -503,7 +405,7 @@ fn test_k6_non_prop_theorem_rejected() {
 @test
 fn test_k8_inductive_in_ctor_return_index_rejected() {
     var dk = DepKernel.new()
-    match DepIndVerifier.add_std_prelude(dk) {
+    match test_add_std_prelude(dk) {
         Ok(_) => {}
         Err(e) => testing.assert_true(false, "prelude failed: " ++ e.format())
     }

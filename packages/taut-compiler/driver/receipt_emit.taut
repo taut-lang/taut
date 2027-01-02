@@ -12,7 +12,7 @@ import std.crypto
 import std.encoding.json
 import std.text
 import taut_compiler.syntax
-import taut_kernel
+import taut_audit
 import taut_verify_pure
 
 const RECEIPT_MAX_DEPTH int = 256
@@ -25,18 +25,18 @@ pure fn receipt_clamp_nonneg(v int) int
 
 pub record DriverReceiptResult {
     pub receipt_json             Text
-    pub verdict                  taut_kernel.ReceiptVerdict
-    pub safety_lowering_endpoint Option[taut_kernel.ProofEndpoint]
-    pub safety_lowering_verdict  taut_kernel.CoverageVerdict
-    pub functional_spec_endpoint Option[taut_kernel.ProofEndpoint]
-    pub functional_spec_verdict  taut_kernel.CoverageVerdict
+    pub verdict                  taut_audit.ReceiptVerdict
+    pub safety_lowering_endpoint Option[taut_audit.ProofEndpoint]
+    pub safety_lowering_verdict  taut_audit.CoverageVerdict
+    pub functional_spec_endpoint Option[taut_audit.ProofEndpoint]
+    pub functional_spec_verdict  taut_audit.CoverageVerdict
     pub expected_obligations     int
     pub verified_obligations     int
     pub failed_obligations       int
     pub unspec_pub_fns           List[Text]
-    pub property_endpoints       List[taut_kernel.PropertyEndpoint]
+    pub property_endpoints       List[taut_audit.PropertyEndpoint]
     pub strict_gate_passed       bool
-    pub audit_report             taut_kernel.AuditReport
+    pub audit_report             taut_audit.AuditReport
 }
 
 record ReceiptSymInfo {
@@ -646,40 +646,40 @@ impl ReceiptEmitter {
         let verified_obl = receipt_clamp_nonneg(if verified_raw > expected_obl { expected_obl } else { verified_raw })
         unspec_pub_fns = cov_stamp.filter_unspec_pub_fns(unspec_pub_fns)
 
-        let front_layer = taut_kernel.CanonicalLayer.FrontendSmt
+        let front_layer = taut_audit.CanonicalLayer.FrontendSmt
         let front_layer_name = ReceiptEmitter.canonical_layer_label(front_layer)
         let front_ep = if mir_verified && !skip_verify {
-            taut_kernel.ProofEndpoint.Mir
+            taut_audit.ProofEndpoint.Mir
         } else {
-            taut_kernel.ProofEndpoint.Hir
+            taut_audit.ProofEndpoint.Hir
         }
         let front_verdict = if raw_failed > 0 {
-            taut_kernel.CoverageVerdict.Failed
+            taut_audit.CoverageVerdict.Failed
         } else {
-            taut_kernel.classify_coverage_verdict(expected_obl, verified_obl, 0)
+            taut_audit.classify_coverage_verdict(expected_obl, verified_obl, 0)
         }
 
         let approved_lean_ax = Layer3ReceiptHelper.approved_lean_axioms(eff_axioms, rep)
-        let front_rec = taut_kernel.LayerCoverageRecord {
+        let front_rec = taut_audit.LayerCoverageRecord {
             layer = front_layer_name, endpoint = front_ep
-            expected_obligations = taut_kernel.ObligationCount.from(expected_obl)
-            generated_obligations = taut_kernel.ObligationCount.from(generated_obl)
-            verified_obligations = taut_kernel.ObligationCount.from(verified_obl)
-            budget_exhausted = taut_kernel.ObligationCount.from(0)
-            failed_obligations = taut_kernel.ObligationCount.from(raw_failed)
-            skipped_count = taut_kernel.SkippedCount.from(0)
+            expected_obligations = taut_audit.ObligationCount.from(expected_obl)
+            generated_obligations = taut_audit.ObligationCount.from(generated_obl)
+            verified_obligations = taut_audit.ObligationCount.from(verified_obl)
+            budget_exhausted = taut_audit.ObligationCount.from(0)
+            failed_obligations = taut_audit.ObligationCount.from(raw_failed)
+            skipped_count = taut_audit.SkippedCount.from(0)
             unspec_pub_fns = unspec_pub_fns
             verdict = front_verdict
             axiom_policy_status = if eff_axioms.len() > 0
-                && approved_lean_ax.len() != eff_axioms.len() { taut_kernel.AxiomPolicyStatus.DisallowedAxiom } else { taut_kernel.AxiomPolicyStatus.Compliant }
+                && approved_lean_ax.len() != eff_axioms.len() { taut_audit.AxiomPolicyStatus.DisallowedAxiom } else { taut_audit.AxiomPolicyStatus.Compliant }
             transitive_axioms = eff_axioms
             approved_axiom_policy = approved_lean_ax
-            lean_replayed_roots = taut_kernel.ObligationCount.from(0)
-            lean_total_roots = taut_kernel.ObligationCount.from(0)
+            lean_replayed_roots = taut_audit.ObligationCount.from(0)
+            lean_total_roots = taut_audit.ObligationCount.from(0)
             lean_axiom_compliance = None
         }
         let receipt_failed = (!skip_verify && (!rep.ok || raw_failed > 0)) || has_sorry
-        let ep_summary = taut_kernel.ReceiptCoverageAuditor.summarize_endpoints(
+        let ep_summary = taut_audit.ReceiptCoverageAuditor.summarize_endpoints(
             [front_rec],
             receipt_failed,
             unspec_pub_fns
@@ -692,10 +692,10 @@ impl ReceiptEmitter {
         if has_sorry {
             taint_reasons.push("sorry_unfinished_goal")
         }
-        if !receipt_failed && front_verdict.tag() == taut_kernel.CoverageVerdict.NoObligations.tag() {
+        if !receipt_failed && front_verdict.tag() == taut_audit.CoverageVerdict.NoObligations.tag() {
             taint_reasons.push("no_obligations")
         }
-        if !receipt_failed && front_verdict.tag() == taut_kernel.CoverageVerdict.Uncovered.tag() {
+        if !receipt_failed && front_verdict.tag() == taut_audit.CoverageVerdict.Uncovered.tag() {
             taint_reasons.push("incomplete_obligations")
         }
         if !receipt_failed && strict_coverage && unspec_pub_fns.len() > 0 {
@@ -707,15 +707,15 @@ impl ReceiptEmitter {
         }
 
         let verdict = if receipt_failed {
-            taut_kernel.ReceiptVerdict.Failed
+            taut_audit.ReceiptVerdict.Failed
         } else if taint_reasons.len() > 0 {
-            taut_kernel.ReceiptVerdict.Tainted
+            taut_audit.ReceiptVerdict.Tainted
         } else if eff_axioms.len() > 0 {
-            taut_kernel.ReceiptVerdict.ProvedWithAxioms
+            taut_audit.ReceiptVerdict.ProvedWithAxioms
         } else if assumptions.len() > 0 {
-            taut_kernel.ReceiptVerdict.ProvedWithAssumptions
+            taut_audit.ReceiptVerdict.ProvedWithAssumptions
         } else {
-            taut_kernel.ReceiptVerdict.ProvedClean
+            taut_audit.ReceiptVerdict.ProvedClean
         }
 
         // Build canonical `layer_coverage` JSON entry matching `taut-kernel` schema
@@ -782,7 +782,7 @@ impl ReceiptEmitter {
 
         var raw_doc = json.JsonValue.object()
         .set("schema_version", json.JInt(1))
-        .set("format", json.JStr(taut_kernel.VERIFICATION_RECEIPT_FORMAT))
+        .set("format", json.JStr(taut_audit.VERIFICATION_RECEIPT_FORMAT))
         .set("compiler_version", json.JStr("0.7.0"))
         .set("target", json.JStr(target))
         .set("verdict", json.JStr(ReceiptEmitter.receipt_verdict_label(verdict)))
@@ -805,9 +805,9 @@ impl ReceiptEmitter {
         }
         raw_doc = DepCertCliHelper.apply_p1_receipt_fields(cov_stamp.apply_to_doc(raw_doc), rep, skip_verify, has_sorry)
 
-        let sealed = taut_kernel.ReceiptSealVerifier.seal_verification_receipt(raw_doc)
+        let sealed = taut_audit.ReceiptSealVerifier.seal_verification_receipt(raw_doc)
         let sealed_json = sealed.stringify()
-        let auditor = taut_kernel.ReceiptAuditor.new()
+        let auditor = taut_audit.ReceiptAuditor.new()
         let audit_rep = if strict_coverage {
             auditor.audit_json_strict(sealed_json)
         } else {
@@ -819,7 +819,7 @@ impl ReceiptEmitter {
             && ep_summary.is_safety_lowering_covered()
             && unspec_pub_fns.len() == 0
             && (!cov_stamp.active || cov_stamp.full_coverage_certified)
-            && auditor.audit_json_strict(sealed_json).status() == taut_kernel.AuditStatus.Verified
+            && auditor.audit_json_strict(sealed_json).status() == taut_audit.AuditStatus.Verified
 
         DriverReceiptResult {
             receipt_json = sealed_json

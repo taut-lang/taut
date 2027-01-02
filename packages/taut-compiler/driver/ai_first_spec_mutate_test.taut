@@ -585,7 +585,7 @@ impl Vault {
         "packages/taut-compiler/driver/cli.taut",
         "packages/taut-kernel/farkas.taut",
         "packages/taut-kernel/euf.taut",
-        "packages/taut-kernel/receipt.taut",
+        "packages/taut-audit/receipt.taut",
     ]
     var tot_src_b = 0
     var tot_sig_b = 0

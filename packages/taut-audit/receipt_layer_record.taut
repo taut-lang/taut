@@ -1,0 +1,512 @@
+// packages/taut-audit/receipt_layer_record.taut
+// Per-Layer Coverage Record (`LayerCoverageRecord`) & JSON Parser/Validator.
+
+import std.encoding.json
+import std.text
+import taut_kernel as tk
+
+// =========================================================================
+// 5. `LayerCoverageRecord` & `EndpointCoverageSummary`
+// =========================================================================
+
+/// Pure-Taut mirror of `taut-receipt-v1` `LayerCoverageEntry` enforcing non-vacuity,
+/// mandatory nominal counts, canonical layer/endpoint bounds, axiom policy compliance,
+/// and strict separation of `safety_lowering_endpoint` vs `functional_spec_endpoint`.
+pub record LayerCoverageRecord {
+    pub layer                 Text
+    pub endpoint              ProofEndpoint
+    pub expected_obligations  ObligationCount
+    pub generated_obligations ObligationCount
+    pub verified_obligations  ObligationCount
+    pub budget_exhausted      ObligationCount
+    pub failed_obligations    ObligationCount
+    pub skipped_count         SkippedCount
+    pub unspec_pub_fns        List[Text]
+    pub verdict               CoverageVerdict
+    pub axiom_policy_status   AxiomPolicyStatus
+    pub transitive_axioms     List[Text]
+    pub approved_axiom_policy List[Text]
+    pub lean_replayed_roots   ObligationCount
+    pub lean_total_roots      ObligationCount
+    pub lean_axiom_compliance Option[AxiomPolicyStatus]
+}
+
+impl LayerCoverageRecord {
+    @deny(wildcard_match)
+    pub pure fn from_json(obj json.JsonValue) Result[LayerCoverageRecord, tk.KernelErr]
+        ensures match result {
+        Ok(rec) => rec.expected_obligations.raw() >= 0 && rec.generated_obligations.raw() >= 0
+            && rec.verified_obligations.raw() >= 0
+        Err(_) => true
+    }
+    {
+        if !json_is_object(obj) {
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "layer_coverage entry must be a JSON object"))
+        }
+        let layer = obj.get_str("layer") ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "layer_coverage entry missing `layer`"))
+        if layer.len() == 0 {
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "layer_coverage entry has empty `layer`"))
+        }
+        let canon = CanonicalLayer.parse(layer) ?? return Err(
+            tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "unknown or non-canonical layer `" ++ layer ++ "`")
+        )
+        match obj.get("role") {
+            None => {}
+            Some(rv) => {
+                let rs = rv.as_str() ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`role` must be a string"))
+                let parsed_role = LayerRole.parse(rs) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "invalid layer `role` `" ++ rs ++ "`"))
+                if parsed_role != canon.role() {
+                    return Err(tk.KernelErr.new(tk.KernelErrCode.DigestMismatch, "layer `" ++ layer ++ "` `role` contradicts canonical role"))
+                }
+            }
+        }
+        let ep_str = obj.get_str("endpoint") ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "layer_coverage entry missing `endpoint`"))
+        let endpoint = ProofEndpoint.parse(ep_str) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "invalid endpoint `" ++ ep_str ++ "`"))
+        let v_str = obj.get_str("verdict") ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "layer_coverage entry missing `verdict`"))
+        let verdict = CoverageVerdict.parse(v_str) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "invalid verdict `" ++ v_str ++ "`"))
+
+        // Mandatory obligation counts (NEVER default to 0 when omitted!)
+        let expected_obligations = get_req_obligation_count(obj, "expected_obligations")?
+        let generated_obligations = get_req_obligation_count(obj, "generated_obligations")?
+        let verified_obligations = get_req_obligation_count(obj, "verified_obligations")?
+        let budget_exhausted = get_opt_obligation_count(obj, "budget_exhausted")?
+        let failed_obligations = get_opt_obligation_count(obj, "failed_obligations")?
+
+        let skipped_count = match obj.get("skipped") {
+            None => SkippedCount.from(0)
+            Some(sv) => {
+                let a = json_as_array_strict(sv) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`skipped` is not an array"))
+                var si = 0
+                while si < a.len() {
+                    if !json_is_object(a[si]) {
+                        return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`skipped` entry must be a JSON object"))
+                    }
+                    discard get_req_nonblank_str(a[si], "fn_name", "`skipped` entry")?
+                    discard get_req_nonblank_str(a[si], "property", "`skipped` entry")?
+                    discard get_req_nonblank_str(a[si], "reason", "`skipped` entry")?
+                    si = tk.step_inc(si)
+                }
+                SkippedCount.try_from(a.len()) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "negative `skipped` length"))
+            }
+        }
+        let unspec_pub_fns = match obj.get("unspec_pub_fns") {
+            None => []
+            Some(uv) => parse_nonblank_text_list(uv, "unspec_pub_fns", true)?
+        }
+        let axiom_policy_status = match obj.get("axiom_policy_status") {
+            None => AxiomPolicyStatus.Unchecked
+            Some(av) => {
+                let s = av.as_str() ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`axiom_policy_status` must be a string"))
+                AxiomPolicyStatus.parse(s) ?? return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "invalid `axiom_policy_status` `" ++ s ++ "`"))
+            }
+        }
+        let transitive_axioms = match obj.get("transitive_axioms") {
+            None => []
+            Some(tv) => parse_nonblank_text_list(tv, "transitive_axioms", true)?
+        }
+        let approved_axiom_policy = match obj.get("approved_axiom_policy") {
+            None => []
+            Some(pv) => parse_nonblank_text_list(pv, "approved_axiom_policy", true)?
+        }
+
+        var lean_replayed_roots = ObligationCount.from(0)
+        var lean_total_roots = ObligationCount.from(0)
+        var lean_axiom_compliance Option[AxiomPolicyStatus] = None
+        match obj.get("lean_metrics") {
+            None => {}
+            Some(lm) => {
+                match lm {
+                    json.JNull => {}
+                    json.JObj(_) => {
+                        discard get_req_obligation_count(lm, "source_tactic_auto_proved")?
+                        discard get_req_obligation_count(lm, "source_tactic_open_goals")?
+                        lean_replayed_roots = get_req_obligation_count(lm, "proof_term_replayed_roots")?
+                        lean_total_roots = get_req_obligation_count(lm, "proof_term_total_roots")?
+                        let cs = lm.get_str("axiom_policy_compliance") ?? return Err(
+                            tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`lean_metrics` missing string `axiom_policy_compliance`")
+                        )
+                        let parsed = AxiomPolicyStatus.parse(cs) ?? return Err(
+                            tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "invalid `lean_metrics.axiom_policy_compliance`")
+                        )
+                        lean_axiom_compliance = Some(parsed)
+                    }
+                    json.JBool(_) | json.JInt(_) | json.JFloat(_) | json.JStr(_) | json.JArr(_) => {
+                        return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "`lean_metrics` must be a JSON object or null"))
+                    }
+                }
+            }
+        }
+
+        if layer.len() > 0 {
+            return Ok(LayerCoverageRecord {
+                    layer,
+                    endpoint,
+                    expected_obligations,
+                    generated_obligations,
+                    verified_obligations,
+                    budget_exhausted,
+                    failed_obligations,
+                    skipped_count,
+                    unspec_pub_fns,
+                    verdict,
+                    axiom_policy_status,
+                    transitive_axioms,
+                    approved_axiom_policy,
+                    lean_replayed_roots,
+                    lean_total_roots,
+                    lean_axiom_compliance,
+            })
+        }
+        Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "layer_coverage entry has empty `layer`"))
+    }
+
+    pub pure fn role(self) LayerRole
+        ensures self.layer.len() == 0 => result.tag() == LayerRole.Unknown.tag()
+    {
+        if self.layer.len() == 0 {
+            return LayerRole.Unknown
+        }
+        LayerRole.from_layer_name(self.layer)
+    }
+
+    @deny(wildcard_match)
+    pub pure fn is_functional_spec_layer(self) bool
+        ensures self.layer.len() == 0 => !result
+    {
+        if self.layer.len() == 0 {
+            return false
+        }
+        match self.role() {
+            LayerRole.FunctionalSpec => true
+            LayerRole.LoweringTv | LayerRole.ExportOnly | LayerRole.Unknown => false
+        }
+    }
+
+    /// True if `axiom_policy_status == DisallowedAxiom` or any transitive axiom is NOT
+    /// explicitly listed in `approved_axiom_policy` (NEVER silently broadens an empty policy).
+    @deny(wildcard_match)
+    pub pure fn has_disallowed_axiom(self) bool
+        ensures self.axiom_policy_status.tag() == AxiomPolicyStatus.DisallowedAxiom.tag() => result
+    {
+        if self.axiom_policy_status.tag() == AxiomPolicyStatus.DisallowedAxiom.tag() {
+            true
+        } else {
+            var i = 0
+            var bad = false
+            while i < self.transitive_axioms.len()
+                invariant self.axiom_policy_status.tag() != AxiomPolicyStatus.DisallowedAxiom.tag()
+            {
+                let ax = self.transitive_axioms[i]
+                if !audit_text_list_contains(self.approved_axiom_policy, ax) {
+                    bad = true
+                    break
+                }
+                i = tk.step_inc(i)
+            }
+            bad
+        }
+    }
+
+    /// True when a replay layer omits required `lean_metrics`, or when present `lean_metrics`
+    /// show incomplete/invalid proof-term root replay. Export-only layers (`lean4_export`)
+    /// only export obligations and do not replay proof roots.
+    @deny(wildcard_match)
+    pub pure fn has_incomplete_lean_replay(self) bool
+        ensures (self.layer.len() == 0
+            && self.lean_replayed_roots.raw() == self.lean_total_roots.raw()
+            && self.verified_obligations.raw() == 0) => !result
+    {
+        if self.layer.len() == 0
+            && self.lean_replayed_roots.raw() == self.lean_total_roots.raw()
+            && self.verified_obligations.raw() == 0
+        {
+            return false
+        }
+        if self.layer == "lean4_export" {
+            return false
+        }
+        match self.role() {
+            LayerRole.ExportOnly => false
+            LayerRole.FunctionalSpec | LayerRole.LoweringTv | LayerRole.Unknown => {
+                match self.lean_axiom_compliance {
+                    None => {
+                        let is_lean_replay = self.layer.match("lean4_replay" | "taut_lean_replay")
+                        is_lean_replay
+                            && (self.verified_obligations.raw() > 0 || self.verdict == CoverageVerdict.Covered)
+                    }
+                    Some(_) => {
+                        if self.lean_replayed_roots.raw() > self.lean_total_roots.raw() {
+                            true
+                        } else if self.lean_total_roots.raw() > 0
+                            && self.lean_replayed_roots.raw() < self.lean_total_roots.raw() {
+                            true
+                        } else {
+                            self.lean_total_roots.raw() == 0 && self.verified_obligations.raw() > 0
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Deterministic fail-closed verdict delegating non-failed / non-budget cases to
+    /// `classify_coverage_verdict`, proving `0/0`, `skipped > 0`, and incomplete replay
+    /// NEVER yield `Covered`.
+    @deny(wildcard_match)
+    pub pure fn expected_verdict(self) CoverageVerdict
+        ensures self.failed_obligations.raw() > 0 => result.tag() == CoverageVerdict.Failed.tag()
+        ensures (self.failed_obligations.raw() == 0 && self.budget_exhausted.raw() > 0) => result.tag() == CoverageVerdict.BudgetExhausted.tag()
+        ensures (self.failed_obligations.raw() == 0 && self.budget_exhausted.raw() == 0 && self.skipped_count.raw() > 0) => result.tag() == CoverageVerdict.Uncovered.tag()
+        ensures self.expected_obligations.raw() == 0 => result.tag() != CoverageVerdict.Covered.tag()
+        ensures self.skipped_count.raw() > 0 => result.tag() != CoverageVerdict.Covered.tag()
+        ensures (self.failed_obligations.raw() > 0 || self.budget_exhausted.raw() > 0) => result.tag() != CoverageVerdict.Covered.tag()
+    {
+        if self.failed_obligations.raw() > 0 {
+            return CoverageVerdict.Failed
+        }
+        if self.budget_exhausted.raw() > 0 {
+            return CoverageVerdict.BudgetExhausted
+        }
+        if self.skipped_count.raw() > 0 {
+            return CoverageVerdict.Uncovered
+        }
+        if self.has_incomplete_lean_replay() {
+            return CoverageVerdict.Uncovered
+        }
+        if self.expected_obligations.raw() == 0 {
+            return CoverageVerdict.NoObligations
+        }
+        let exp = self.expected_obligations.raw()
+        let gen = self.generated_obligations.raw()
+        let skip = self.skipped_count.raw()
+        let proved = match self.role() {
+            LayerRole.ExportOnly => gen
+            LayerRole.FunctionalSpec | LayerRole.LoweringTv => if gen == 0 { 0 } else { self.verified_obligations.raw() }
+            LayerRole.Unknown => 0
+        }
+        classify_coverage_verdict(exp, proved, skip)
+    }
+
+    /// Verifies canonical layer identity, endpoint ceiling, obligation counts, verdict,
+    /// axiom policy compliance, and Lean replay metrics fail-closed.
+    @deny(wildcard_match)
+    pub pure fn check_integrity(self) tk.CheckResult
+        ensures result.checks >= 0
+    {
+        let canon = CanonicalLayer.parse(self.layer) ?? return tk.CheckResult.rejected(
+            tk.KernelErrCode.InvalidFormat,
+            "unknown or non-canonical layer `" ++ self.layer ++ "`"
+        )
+        if !canon.allows_endpoint(self.endpoint) {
+            return tk.CheckResult.tampered(
+                "layer `" ++ self.layer ++ "` cannot claim endpoint `" ++ self.endpoint.label() ++ "`"
+            )
+        }
+        if text_list_has_blank_or_dup(self.unspec_pub_fns) {
+            return tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, "layer `" ++ self.layer ++ "` has invalid or duplicate `unspec_pub_fns`")
+        }
+        if self.verified_obligations.raw() > self.generated_obligations.raw() {
+            return tk.CheckResult.tampered(
+                "layer `" ++ self.layer ++ "` verified_obligations exceeds generated_obligations"
+            )
+        }
+        let exp = self.expected_verdict()
+        if self.verdict != exp {
+            return tk.CheckResult.tampered(
+                "layer `" ++ self.layer ++ "` verdict `" ++ self.verdict.label()
+                    ++ "` contradicts expected `" ++ exp.label() ++ "`"
+            )
+        }
+        match self.axiom_policy_status {
+            AxiomPolicyStatus.Compliant => {
+                if self.has_disallowed_axiom() {
+                    return tk.CheckResult.tampered(
+                        "layer `" ++ self.layer ++ "` COMPLIANT status contradicts disallowed axiom"
+                    )
+                }
+            }
+            AxiomPolicyStatus.DisallowedAxiom | AxiomPolicyStatus.Unchecked => {}
+        }
+        if self.lean_replayed_roots.raw() > self.lean_total_roots.raw() {
+            return tk.CheckResult.tampered(
+                "layer `" ++ self.layer ++ "` proof_term_replayed_roots exceeds total_roots"
+            )
+        }
+        match self.lean_axiom_compliance {
+            Some(lm_status) => {
+                if lm_status != self.axiom_policy_status {
+                    return tk.CheckResult.tampered(
+                        "layer `" ++ self.layer ++ "` lean_metrics axiom_policy_compliance mismatch"
+                    )
+                }
+            }
+            None => {}
+        }
+        tk.CheckResult.verified(1)
+    }
+
+    @deny(wildcard_match)
+    pub pure fn proves_safety_or_lowering(self) bool
+        ensures self.skipped_count.raw() > 0 => !result
+        ensures self.failed_obligations.raw() > 0 => !result
+        ensures self.budget_exhausted.raw() > 0 => !result
+        ensures self.verified_obligations.raw() == 0 => !result
+        ensures self.verified_obligations.raw() < self.generated_obligations.raw() => !result
+    {
+        if self.skipped_count.raw() > 0
+            || self.failed_obligations.raw() > 0
+            || self.budget_exhausted.raw() > 0
+            || self.verified_obligations.raw() == 0
+            || self.verified_obligations.raw() < self.generated_obligations.raw()
+        {
+            return false
+        }
+        if !self.check_integrity().is_verified()
+            || self.has_disallowed_axiom()
+            || self.has_incomplete_lean_replay()
+        {
+            return false
+        }
+        let exp_v = self.expected_verdict()
+        if self.verdict != exp_v {
+            return false
+        }
+        match self.role() {
+            LayerRole.ExportOnly | LayerRole.Unknown => false
+            LayerRole.LoweringTv => {
+                match exp_v {
+                    CoverageVerdict.Covered => true
+                    CoverageVerdict.NoObligations
+                        | CoverageVerdict.Uncovered
+                        | CoverageVerdict.BudgetExhausted
+                        | CoverageVerdict.Failed => false
+                }
+            }
+            LayerRole.FunctionalSpec => {
+                match exp_v {
+                    CoverageVerdict.Covered => true
+                    CoverageVerdict.NoObligations => self.layer == "frontend_smt"
+                    CoverageVerdict.Uncovered
+                        | CoverageVerdict.BudgetExhausted
+                        | CoverageVerdict.Failed => false
+                }
+            }
+        }
+    }
+
+    @deny(wildcard_match)
+    pub pure fn proves_functional_spec(self) bool
+        ensures self.expected_obligations.raw() == 0 => !result
+        ensures self.skipped_count.raw() > 0 => !result
+        ensures self.failed_obligations.raw() > 0 => !result
+        ensures self.budget_exhausted.raw() > 0 => !result
+        ensures self.verified_obligations.raw() < self.expected_obligations.raw() => !result
+        ensures self.verified_obligations.raw() > self.generated_obligations.raw() => !result
+        ensures self.unspec_pub_fns.len() > 0 => !result
+    {
+        let role_ok = match self.role() {
+            LayerRole.FunctionalSpec => true
+            LayerRole.LoweringTv | LayerRole.ExportOnly | LayerRole.Unknown => false
+        }
+        if !role_ok
+            || self.unspec_pub_fns.len() > 0
+            || self.expected_obligations.raw() == 0
+            || self.verified_obligations.raw() < self.expected_obligations.raw()
+            || self.verified_obligations.raw() > self.generated_obligations.raw()
+            || self.skipped_count.raw() > 0
+            || self.failed_obligations.raw() > 0
+            || self.budget_exhausted.raw() > 0
+        {
+            return false
+        }
+        if !self.check_integrity().is_verified()
+            || self.has_disallowed_axiom()
+            || self.has_incomplete_lean_replay()
+        {
+            return false
+        }
+        let exp_v = self.expected_verdict()
+        if self.verdict != exp_v {
+            return false
+        }
+        match exp_v {
+            CoverageVerdict.Covered => true
+            CoverageVerdict.NoObligations
+                | CoverageVerdict.Uncovered
+                | CoverageVerdict.BudgetExhausted
+                | CoverageVerdict.Failed => false
+        }
+    }
+
+    /// Unified single-source safety/lowering endpoint (delegates to `summarize_endpoints`).
+    pub pure fn compute_safety_lowering_endpoint(
+        entries List[LayerCoverageRecord],
+        receipt_failed bool
+    ) Option[ProofEndpoint]
+        ensures match result {
+        Some(_) => !receipt_failed
+        None => true
+    }
+    {
+        if receipt_failed {
+            return None
+        }
+        match ReceiptCoverageAuditor.summarize_endpoints(entries, false, []).safety_lowering_endpoint() {
+            Some(ep) => Some(ep)
+            None => None
+        }
+    }
+
+    /// Unified single-source functional-spec endpoint (delegates to `summarize_endpoints`).
+    pub pure fn compute_functional_spec_endpoint(
+        entries List[LayerCoverageRecord],
+        receipt_failed bool,
+        top_unspec_count int
+    ) Option[ProofEndpoint]
+        requires top_unspec_count >= 0
+        ensures match result {
+        Some(_) => !receipt_failed && top_unspec_count == 0
+        None => true
+    }
+    {
+        if receipt_failed || top_unspec_count > 0 {
+            return None
+        }
+        match ReceiptCoverageAuditor.summarize_endpoints(entries, false, []).functional_spec_endpoint() {
+            Some(ep) => Some(ep)
+            None => None
+        }
+    }
+
+    /// Formally verified functional-specification endpoint verdict across all layers,
+    /// guaranteed identical to `ReceiptCoverageAuditor.summarize_endpoints`.
+    @deny(wildcard_match)
+    pub pure fn compute_functional_spec_verdict(
+        entries List[LayerCoverageRecord],
+        receipt_failed bool,
+        top_unspec_count int
+    ) CoverageVerdict
+        requires top_unspec_count >= 0
+        ensures receipt_failed => result.tag() == CoverageVerdict.Failed.tag()
+        ensures (!receipt_failed && entries.len() == 0) => result.tag() == CoverageVerdict.NoObligations.tag()
+        ensures top_unspec_count > 0 => result.tag() != CoverageVerdict.Covered.tag()
+    {
+        if receipt_failed {
+            return CoverageVerdict.Failed
+        }
+        if entries.len() == 0 {
+            return CoverageVerdict.NoObligations
+        }
+        let s = ReceiptCoverageAuditor.summarize_endpoints(entries, false, [])
+        if top_unspec_count == 0 {
+            return s.functional_spec_verdict
+        }
+        match s.functional_spec_verdict {
+            CoverageVerdict.Covered => CoverageVerdict.Uncovered
+            CoverageVerdict.NoObligations => CoverageVerdict.NoObligations
+            CoverageVerdict.Uncovered => CoverageVerdict.Uncovered
+            CoverageVerdict.BudgetExhausted => CoverageVerdict.BudgetExhausted
+            CoverageVerdict.Failed => CoverageVerdict.Failed
+        }
+    }
+}

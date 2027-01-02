@@ -2,7 +2,7 @@
 // End-to-End Driver Tests for Layer-3 Proofs P4 (Common CIC Fragment & Native Replay Parity)
 // and P5a (Offline Lean Library Reuse `[lean_deps]` + `taut.lock` + `import lean.<Mod>`).
 
-import taut_kernel as tk
+import taut_audit as ta
 import std.crypto
 import std.os.fs
 import std.testing
@@ -86,7 +86,7 @@ fn p5a_driver_write_lean_pkg(
     let exp_sha = crypto.crypto_sha256_hex(ndjson)
     let stub_rel = "stubs/my_arith.taut"
     let stub_content = "import std.proof\n@verify.opaque\npub ghost pure fn add_zero(n Int)\n    requires n >= 0\n    ensures (n + 0) == n\n{}\n"
-    let stubs_sha = tk.LeanStubEntry.compute_stubs_sha256([tk.LeanStubEntry { rel_path = stub_rel, content = stub_content }])
+    let stubs_sha = ta.LeanStubEntry.compute_stubs_sha256([ta.LeanStubEntry { rel_path = stub_rel, content = stub_content }])
     let type_sexp = "(forallE default n (const Nat []) (app (app (app (const Eq [1]) (const Nat [])) (bvar 0)) (bvar 0)))"
     let decl_axs List[Text] = if inject_sorry {
         ["sorryAx"]
@@ -95,7 +95,7 @@ fn p5a_driver_write_lean_pkg(
     } else {
         []
     }
-    var thm1 = tk.LeanExportedThm {
+    var thm1 = ta.LeanExportedThm {
         lean_name = "MyArith.add_zero"
         taut_name = "add_zero"
         module_path = "my_arith"
@@ -106,7 +106,7 @@ fn p5a_driver_write_lean_pkg(
         decl_sha256 = ""
     }
     thm1.decl_sha256 = thm1.compute_decl_sha256()
-    var thm2 = tk.LeanExportedThm {
+    var thm2 = ta.LeanExportedThm {
         lean_name = "MyArith.opaque_id"
         taut_name = "opaque_id"
         module_path = "my_arith"
@@ -118,7 +118,7 @@ fn p5a_driver_write_lean_pkg(
     }
     thm2.decl_sha256 = thm2.compute_decl_sha256()
 
-    let mf_rec = tk.LeanPkgManifestV1 {
+    let mf_rec = ta.LeanPkgManifestV1 {
         schema_version = 1
         pkg_name = "my_arith"
         pkg_version = "0.1.0"
@@ -212,7 +212,7 @@ pub fn test_p4_p1_p2_p3_offline_replay_and_verify_proofs_parity() {
         Ok((sum, rec)) => {
             testing.assert_true(sum.ok, "P1/P2/P3 combined must verify cleanly: " ++ sum.format_human())
             testing.assert_true(rec.receipt_json.contains("\"axioms\":[]"), "clean P1/P2/P3 receipt must have axioms:[]")
-            let aud = tk.ReceiptAuditor.new().audit_json(rec.receipt_json)
+            let aud = ta.ReceiptAuditor.new().audit_json(rec.receipt_json)
             testing.assert_true(aud.result.is_verified(), "taut-kernel must audit P1/P2/P3 receipt offline: " ++ aud.result.err_message())
         }
     }
@@ -343,10 +343,10 @@ pub fn main() int { 0 }
             testing.assert_true(rec.receipt_json.contains("MyArith.add_zero"), "receipt must name MyArith.add_zero")
             testing.assert_true(rec.receipt_json.contains(bsha), "receipt must bind pinned bundle_sha256")
             // Offline zero-Lean `taut-kernel` strict verification of emitted receipt!
-            let aud = tk.ReceiptAuditor.new().audit_json(rec.receipt_json)
+            let aud = ta.ReceiptAuditor.new().audit_json(rec.receipt_json)
             testing.assert_true(aud.result.is_verified(), "taut-kernel must verify P5a receipt offline: " ++ aud.result.err_message())
             // Tampering receipt `lean_pkg_bindings` MUST be caught as Tampered!
-            let aud_tamp = tk.ReceiptAuditor.new().audit_json(rec.receipt_json.replace_all("MyArith.opaque_id", "MyArith.forged"))
+            let aud_tamp = ta.ReceiptAuditor.new().audit_json(rec.receipt_json.replace_all("MyArith.opaque_id", "MyArith.forged"))
             testing.assert_true(aud_tamp.result.is_tampered(), "tampered receipt lean_pkg_bindings must be Tampered")
         }
     }

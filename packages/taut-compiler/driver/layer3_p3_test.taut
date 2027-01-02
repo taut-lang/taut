@@ -7,7 +7,7 @@
 import std.encoding.json
 import std.os.fs
 import std.testing
-import taut_kernel as tk
+import taut_audit as ta
 import taut_verify_pure as tv
 
 fn p3_lsp_query_goals(uri Text, src Text, line0 int, char0 int) Text {
@@ -76,7 +76,7 @@ fn test_p3_d1_universes_strict_positivity_and_indexed_inductive_families() {
     testing.assert_true(rep.p3.inductives[0].verified_ok && rep.p3.inductives[1].verified_ok && rep.p3.inductives[2].verified_ok, "all 3 inductives must replay cleanly in DepKernel")
     testing.assert_eq(rep.p3.all_axioms().len(), 0, "clean inductives must have 0 axioms")
     testing.assert_true(
-        tk.DepP3KernelExecutor.verify_bundle_json(rep.p3.bundle_json).status() == tk.AuditStatus.Verified,
+        ta.DepP3KernelExecutor.verify_bundle_json(rep.p3.bundle_json).status() == ta.AuditStatus.Verified,
         "sealed P3 inductive bundle must replay offline"
     )
 
@@ -152,7 +152,7 @@ fn test_p3_d2_unbounded_nat_truncated_sub_and_d08_machine_int_bridge() {
     testing.assert_true(r_nat.ok, "unbounded Nat truncated subtraction theorems must pass: " ++ e0)
     testing.assert_eq(r_nat.p3.nat_certs.len(), 3, "all 3 Nat theorems must have kernel certs")
     testing.assert_true(
-        tk.DepP3KernelExecutor.verify_bundle_json(r_nat.p3.bundle_json).status() == tk.AuditStatus.Verified,
+        ta.DepP3KernelExecutor.verify_bundle_json(r_nat.p3.bundle_json).status() == ta.AuditStatus.Verified,
         "Nat truncated subtraction bundle must replay offline"
     )
 
@@ -254,25 +254,25 @@ fn test_p3_d3_fin_n_and_replayable_omitted_match_branches_and_tamper_controls() 
         "all 3 omitted-match impossibility witnesses must replay offline"
     )
     testing.assert_true(
-        tk.DepP3KernelExecutor.verify_bundle_json(rep.p3.bundle_json).status() == tk.AuditStatus.Verified,
+        ta.DepP3KernelExecutor.verify_bundle_json(rep.p3.bundle_json).status() == ta.AuditStatus.Verified,
         "sealed omitted-match bundle must replay offline cleanly"
     )
 
     // 2. Tamper control: removing `Fin.elim0` or `Nat.zero_ne_succ` from sealed bundle MUST fail offline replay!
-    match tk.DepBundleCodec.remove_decl_and_reseal(rep.p3.bundle_json, "Fin.elim0") {
+    match ta.DepBundleCodec.remove_decl_and_reseal(rep.p3.bundle_json, "Fin.elim0") {
         Err(_) => { assert false }
         Ok(tampered1) => {
             testing.assert_true(
-                tk.DepP3KernelExecutor.verify_bundle_json(tampered1).status() != tk.AuditStatus.Verified,
+                ta.DepP3KernelExecutor.verify_bundle_json(tampered1).status() != ta.AuditStatus.Verified,
                 "tampered bundle missing Fin.elim0 must be rejected offline"
             )
         }
     }
-    match tk.DepBundleCodec.remove_decl_and_reseal(rep.p3.bundle_json, "Nat.zero_ne_succ") {
+    match ta.DepBundleCodec.remove_decl_and_reseal(rep.p3.bundle_json, "Nat.zero_ne_succ") {
         Err(_) => { assert false }
         Ok(tampered2) => {
             testing.assert_true(
-                tk.DepP3KernelExecutor.verify_bundle_json(tampered2).status() != tk.AuditStatus.Verified,
+                ta.DepP3KernelExecutor.verify_bundle_json(tampered2).status() != ta.AuditStatus.Verified,
                 "tampered bundle missing Nat.zero_ne_succ must be rejected offline"
             )
         }
@@ -337,10 +337,10 @@ fn test_p3_d4_well_founded_recursion_and_explicit_axiom_receipts() {
 
     // Clean receipt: `PROVED_CLEAN` with `axioms: []`, strict audit == `Verified`!
     let clean_rec = ReceiptEmitter.emit_source_receipt("wf_clean.taut", wf_ok, r_wf, false, true, false)
-    testing.assert_true(clean_rec.verdict == tk.ReceiptVerdict.ProvedClean, "clean P3 module must emit PROVED_CLEAN receipt")
+    testing.assert_true(clean_rec.verdict == ta.ReceiptVerdict.ProvedClean, "clean P3 module must emit PROVED_CLEAN receipt")
     testing.assert_true(clean_rec.receipt_json.contains("\"axioms\":[]"), "PROVED_CLEAN receipt must have axioms: []")
-    let aud = tk.ReceiptAuditor.new()
-    testing.assert_true(aud.audit_json_strict(clean_rec.receipt_json).status() == tk.AuditStatus.Verified, "clean P3 receipt must pass strict audit")
+    let aud = ta.ReceiptAuditor.new()
+    testing.assert_true(aud.audit_json_strict(clean_rec.receipt_json).status() == ta.AuditStatus.Verified, "clean P3 receipt must pass strict audit")
 
     // 2. Negative: unguarded `countdown(n - 1)` on `Nat` (when `n == 0`, `0 - 1 == 0`) -> MUST REJECT (`E0751`)!
     let wf_unguarded = "import std.proof\n"
@@ -389,27 +389,27 @@ fn test_p3_d4_well_founded_recursion_and_explicit_axiom_receipts() {
     testing.assert_true(saw_trans, "lemma_b must record transitive axiom dependency on prop_ext")
 
     let ax_rec = ReceiptEmitter.emit_source_receipt("ax_mod.taut", ax_src, r_ax, false, false, false)
-    testing.assert_true(ax_rec.verdict == tk.ReceiptVerdict.ProvedWithAxioms, "module with @proof.axiom must emit PROVED_WITH_AXIOMS")
+    testing.assert_true(ax_rec.verdict == ta.ReceiptVerdict.ProvedWithAxioms, "module with @proof.axiom must emit PROVED_WITH_AXIOMS")
     testing.assert_true(ax_rec.receipt_json.contains("\"axioms\":[\"prop_ext\"]"), "receipt must list prop_ext in top-level axioms")
-    testing.assert_true(aud.audit_json(ax_rec.receipt_json).status() == tk.AuditStatus.Verified, "honest PROVED_WITH_AXIOMS receipt passes structural audit")
-    testing.assert_true(aud.audit_json_strict(ax_rec.receipt_json).status() == tk.AuditStatus.Rejected, "strict audit must reject unapproved prop_ext axiom")
+    testing.assert_true(aud.audit_json(ax_rec.receipt_json).status() == ta.AuditStatus.Verified, "honest PROVED_WITH_AXIOMS receipt passes structural audit")
+    testing.assert_true(aud.audit_json_strict(ax_rec.receipt_json).status() == ta.AuditStatus.Rejected, "strict audit must reject unapproved prop_ext axiom")
 
     // Tamper control: forging PROVED_CLEAN while axioms is non-empty (even re-sealed!) -> Tampered!
     match json.JsonValue.parse(ax_rec.receipt_json) {
         Err(_) => { assert false }
         Ok(doc) => {
-            let forged = tk.ReceiptSealVerifier.seal_verification_receipt(
+            let forged = ta.ReceiptSealVerifier.seal_verification_receipt(
                 doc.set("verdict", json.JStr("PROVED_CLEAN"))
             )
             testing.assert_true(
-                aud.audit_json_strict(forged.stringify()).status() == tk.AuditStatus.Tampered,
+                aud.audit_json_strict(forged.stringify()).status() == ta.AuditStatus.Tampered,
                 "forged PROVED_CLEAN receipt with non-empty axioms must be Tampered"
             )
-            let stripped = tk.ReceiptSealVerifier.seal_verification_receipt(
+            let stripped = ta.ReceiptSealVerifier.seal_verification_receipt(
                 doc.set("axioms", json.JArr([]))
             )
             testing.assert_true(
-                aud.audit_json_strict(stripped.stringify()).status() == tk.AuditStatus.Tampered,
+                aud.audit_json_strict(stripped.stringify()).status() == ta.AuditStatus.Tampered,
                 "receipt stripping prop_ext from top-level axioms must be Tampered"
             )
         }
@@ -544,7 +544,7 @@ fn test_p3_d6_adversarial_omitted_match_nat_bridge_and_p1_p3_sealed_cert_export(
     testing.assert_true(r_ok.ok, "adv_ok P3 cases must pass: " ++ ok_e0)
     testing.assert_eq(r_ok.p3.omitted_witnesses.len(), 2, "expected 2 omitted witnesses (Fin[0-1] and else n==0)")
     testing.assert_true(
-        tk.DepP3KernelExecutor.verify_bundle_json(r_ok.p3.bundle_json).status() == tk.AuditStatus.Verified,
+        ta.DepP3KernelExecutor.verify_bundle_json(r_ok.p3.bundle_json).status() == ta.AuditStatus.Verified,
         "adv_ok P3 bundle must replay offline"
     )
 
@@ -590,10 +590,10 @@ fn test_p3_d6_adversarial_omitted_match_nat_bridge_and_p1_p3_sealed_cert_export(
     let ce0 = if r_combo.diagnostics.len() > 0 { r_combo.diagnostics[0].format() } else { "none" }
     testing.assert_true(r_combo.ok && r_combo.dep_kernel_certs >= 2, "P1+P3 combo must verify: " ++ ce0)
     let combo_rec = ReceiptEmitter.emit_source_receipt("combo_p1p3.taut", p1_p3_src, r_combo, false, true, false)
-    testing.assert_true(combo_rec.verdict == tk.ReceiptVerdict.ProvedClean, "P1+P3 combo receipt must be ProvedClean")
+    testing.assert_true(combo_rec.verdict == ta.ReceiptVerdict.ProvedClean, "P1+P3 combo receipt must be ProvedClean")
     testing.assert_true(combo_rec.receipt_json.contains("__p3_dep_kernel__"), "P1+P3 combo receipt must bind __p3_dep_kernel__")
     testing.assert_true(
-        tk.ReceiptAuditor.new().audit_json_strict(combo_rec.receipt_json).status() == tk.AuditStatus.Verified,
+        ta.ReceiptAuditor.new().audit_json_strict(combo_rec.receipt_json).status() == ta.AuditStatus.Verified,
         "P1+P3 combo sealed receipt must pass strict ReceiptAuditor"
     )
 
@@ -612,7 +612,7 @@ fn test_p3_d6_adversarial_omitted_match_nat_bridge_and_p1_p3_sealed_cert_export(
                 Ok(cert_json) => {
                     testing.assert_true(cert_json.contains("taut-dep-kernel-cert-v1"), "exported P3 cert schema mismatch")
                     testing.assert_true(
-                        tk.DepP3KernelExecutor.verify_bundle_json(cert_json).status() == tk.AuditStatus.Verified,
+                        ta.DepP3KernelExecutor.verify_bundle_json(cert_json).status() == ta.AuditStatus.Verified,
                         "exported P3 cert MUST verify offline in DepP3KernelExecutor"
                     )
                 }

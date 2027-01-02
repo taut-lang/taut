@@ -10,6 +10,7 @@
 
 import std.testing
 import std.text
+import taut_kernel as tk
 
 @test
 fn test_funnel_1_stmt_delete_and_elem_overwrite_generated_and_protect_specs() {
@@ -58,7 +59,7 @@ pub fn sort_list_weak(inout a List[Int])
         if m.op == MutationOpKind.StmtDelete && m.original == "a[0] = a[1]" {
             saw_stmt_del = true
         }
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
     testing.assert_true(saw_elem_ow_idx, "expected ElementOverwrite `a[0] = 0`")
     testing.assert_true(saw_elem_ow_set, "expected ElementOverwrite `a.set(1, 0)`")
@@ -82,7 +83,7 @@ fn test_funnel_2_weak_sort_caught_as_weak_spec_vs_strong_sort_as_strong() {
         zero_ow_outs.push(ConcreteBoundaryBank.zero_overwrite_ints(inp))
         stmt_del_outs.push(inp)
         equiv_outs.push(sorted)
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
 
     // 1. Weak sort (`is_sorted && len_preserved`, NO `multiset_eq`):
@@ -214,7 +215,7 @@ pub pure fn sibling_b(y Int) Int
     var mi = 0
     while mi < scoped_muts.len() {
         testing.assert_true(scoped_muts[mi].fn_name == "target_fn", "all mutants strictly scoped to target_fn")
-        mi = step_inc(mi)
+        mi = tk.step_inc(mi)
     }
 
     // Stage 4: cache hit (`0` re-evals) + 1-char invalidation on ALL 4 key components + tamper rejection!

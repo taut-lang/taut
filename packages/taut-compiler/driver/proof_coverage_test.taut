@@ -7,8 +7,7 @@ import std.os.io
 import std.os.process
 import std.text
 import taut_compiler.loader
-import taut_kernel
-
+import taut_audit
 fn cov_test_repo_root() Text {
     var cur = env.Env.cwd()
     var step = 0
@@ -398,7 +397,7 @@ pub pure fn bad_opt_ensures_neg(x int) Option[int]
 
 @test
 fn test_endgame80_default_on_full_coverage_and_receipt_stamping() {
-    let aud = taut_kernel.ReceiptAuditor.new()
+    let aud = taut_audit.ReceiptAuditor.new()
     let tmp = match make_unique_temp_dir("tautc_endgame80") {
         Ok(d) => d
         Err(_) => {
@@ -480,8 +479,8 @@ pub fn main() int {
     assert pos_chk_json.contains("\"coverage_mode\":\"FullCertified\"")
     assert pos_chk_json.contains("\"full_coverage_certified\":true")
     assert pos_chk_json.contains("\"coverage_needs_proof\":0")
-    assert aud.audit_json(pos_chk_json).status() == taut_kernel.AuditStatus.Verified
-    assert aud.audit_json_strict(pos_chk_json).status() == taut_kernel.AuditStatus.Verified
+    assert aud.audit_json(pos_chk_json).status() == taut_audit.AuditStatus.Verified
+    assert aud.audit_json_strict(pos_chk_json).status() == taut_audit.AuditStatus.Verified
     assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", pos_chk_rec]) == 0
 
     // Default-ON `build` with ZERO extra flags -> native binary executes + FullCertified receipt!
@@ -497,7 +496,7 @@ pub fn main() int {
         assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", pos_bld_rec]) == 0
         // Tampering stamped coverage_mode breaks cryptographic SHA-256 seal (`Tampered`)
         let tamp_pos = pos_bld_json.replace_all("\"FullCertified\"", "\"Unproved\"")
-        assert aud.audit_json(tamp_pos).status() == taut_kernel.AuditStatus.Tampered
+        assert aud.audit_json(tamp_pos).status() == taut_audit.AuditStatus.Tampered
     }
 
     // =========================================================================
@@ -580,13 +579,13 @@ pub fn main() int {
     assert part_chk_json.contains("\"coverage_needs_proof\":2")
     assert part_chk_json.contains("\"partial_coverage\"")
     // Passes standard receipt audit, ALWAYS REJECTED by strict full-coverage receipt audit!
-    assert aud.audit_json(part_chk_json).status() == taut_kernel.AuditStatus.Verified
-    assert aud.audit_json_strict(part_chk_json).status() == taut_kernel.AuditStatus.Rejected
+    assert aud.audit_json(part_chk_json).status() == taut_audit.AuditStatus.Verified
+    assert aud.audit_json_strict(part_chk_json).status() == taut_audit.AuditStatus.Rejected
     assert TautcDriver.run_argv(["verify-receipt", part_chk_rec]) == 0
     assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", part_chk_rec]) == 1
     // Attempting to forge `FullCertified` on a `PartialCoverage` receipt -> `Tampered`!
     assert aud.audit_json(part_chk_json.replace_all("\"PartialCoverage\"", "\"FullCertified\"")).status()
-        == taut_kernel.AuditStatus.Tampered
+        == taut_audit.AuditStatus.Tampered
 
     if kova == "kova" || fs.is_file(kova) {
         assert TautcDriver.run_argv(["build", neg_file, "--allow-partial-coverage", "-o", part_bin, "--receipt-out", part_bld_rec]) == 0
@@ -620,8 +619,8 @@ pub fn main() int {
     assert unp_chk_json.contains("\"coverage_mode\":\"Unproved\"")
     assert unp_chk_json.contains("\"full_coverage_certified\":false")
     assert unp_chk_json.contains("\"unproved_opt_out\"")
-    assert aud.audit_json(unp_chk_json).status() == taut_kernel.AuditStatus.Verified
-    assert aud.audit_json_strict(unp_chk_json).status() == taut_kernel.AuditStatus.Rejected
+    assert aud.audit_json(unp_chk_json).status() == taut_audit.AuditStatus.Verified
+    assert aud.audit_json_strict(unp_chk_json).status() == taut_audit.AuditStatus.Rejected
     assert TautcDriver.run_argv(["verify-receipt", unp_chk_rec]) == 0
     assert TautcDriver.run_argv(["verify-receipt", "--strict-coverage", unp_chk_rec]) == 1
 
@@ -685,7 +684,6 @@ fn test_taut_kernel_all_19_modules_100pct_default_on_coverage() {
     let kernel_files = [
         "packages/taut-kernel/bv_bounds.taut",
         "packages/taut-kernel/dep_check.taut",
-        "packages/taut-kernel/dep_codec.taut",
         "packages/taut-kernel/dep_guard.taut",
         "packages/taut-kernel/dep_inductive.taut",
         "packages/taut-kernel/dep_kernel.taut",
@@ -693,15 +691,19 @@ fn test_taut_kernel_all_19_modules_100pct_default_on_coverage() {
         "packages/taut-kernel/euf.taut",
         "packages/taut-kernel/farkas.taut",
         "packages/taut-kernel/main.taut",
-        "packages/taut-kernel/receipt.taut",
-        "packages/taut-kernel/receipt_canon.taut",
-        "packages/taut-kernel/receipt_coverage.taut",
-        "packages/taut-kernel/receipt_seal.taut",
-        "packages/taut-kernel/receipt_types.taut",
-        "packages/taut-kernel/spec_mutate.taut",
-        "packages/taut-kernel/spec_mutate_score.taut",
-        "packages/taut-kernel/trust_report.taut",
         "packages/taut-kernel/types.taut",
+        "packages/taut-audit/dep_codec.taut",
+        "packages/taut-audit/main.taut",
+        "packages/taut-audit/receipt.taut",
+        "packages/taut-audit/receipt_canon.taut",
+        "packages/taut-audit/receipt_canon_serde.taut",
+        "packages/taut-audit/receipt_coverage.taut",
+        "packages/taut-audit/receipt_layer_record.taut",
+        "packages/taut-audit/receipt_seal.taut",
+        "packages/taut-audit/receipt_types.taut",
+        "packages/taut-audit/spec_mutate.taut",
+        "packages/taut-audit/spec_mutate_score.taut",
+        "packages/taut-audit/trust_report.taut",
     ]
     var tot_fns = 0
     var tot_auto = 0

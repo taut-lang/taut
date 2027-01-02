@@ -11,6 +11,7 @@
 //     invalid proof rejection!
 
 import taut_kernel
+import taut_audit
 import std.encoding.json
 import std.math.bigint as bi
 import std.os.env
@@ -682,10 +683,10 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
     .set("sha256", json.JStr(dummy_sha))
     .set("obligation_id", json.JStr("obl_0"))
     .set("proposition_sha256", json.JStr(dummy_sha))
-    let integ_only_cert = taut_kernel.ReceiptAuditor.build_signed_cert(
+    let integ_only_cert = taut_audit.ReceiptAuditor.build_signed_cert(
         0, "taut_obl_bounded_add_ensures_0", "L0Fast", json.JArr([integ_only_step])
     )
-    let integ_only_bundle = taut_kernel.ReceiptAuditor.build_kernel_bundle_json([integ_only_cert])
+    let integ_only_bundle = taut_audit.ReceiptAuditor.build_kernel_bundle_json([integ_only_cert])
     match verify_kernel_certs_semantic_binding(
         integ_only_bundle,
         ["obl_0"],
@@ -698,7 +699,7 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
         Ok(_) => { assert false }
         Err(e) => { assert e.contains("smt_cert_integrity") }
     }
-    let surplus_bundle = taut_kernel.ReceiptAuditor.build_kernel_bundle_json([integ_only_cert, integ_only_cert])
+    let surplus_bundle = taut_audit.ReceiptAuditor.build_kernel_bundle_json([integ_only_cert, integ_only_cert])
     assert verify_kernel_certs_semantic_binding(
         surplus_bundle, ["obl_0"], ["taut_obl_bounded_add_ensures_0"], ["obl_0.lean"], [dummy_sha], [dummy_sha], [sample_toks]
     ).is_err()
@@ -710,11 +711,11 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
                 json.JsonValue.object().set("terms", json.JArr([json.JArr([json.JStr("z"), json.JInt(-1)])])).set("rhs", json.JInt(-6)),
     ]))
     .set("multipliers", json.JArr([json.JInt(1), json.JInt(1)]))
-    let swapped_cert = taut_kernel.ReceiptAuditor.build_signed_cert(
+    let swapped_cert = taut_audit.ReceiptAuditor.build_signed_cert(
         0, "taut_obl_bounded_add_ensures_0", "L0Fast", json.JArr([swapped_farkas, integ_only_step])
     )
-    let swapped_bundle = taut_kernel.ReceiptAuditor.build_kernel_bundle_json([swapped_cert])
-    assert taut_kernel.ReceiptAuditor.new().audit_json_strict(swapped_bundle).result.is_verified()
+    let swapped_bundle = taut_audit.ReceiptAuditor.build_kernel_bundle_json([swapped_cert])
+    assert taut_audit.ReceiptAuditor.new().audit_json_strict(swapped_bundle).result.is_verified()
     match verify_kernel_certs_semantic_binding(
         swapped_bundle, ["obl_0"], ["taut_obl_bounded_add_ensures_0"], ["obl_0.lean"], [dummy_sha], [dummy_sha], [sample_toks]
     ) {
@@ -803,7 +804,7 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
     let vac_src_sha = CompilerPipeline.sha256_hex_bytes(vac_src.to_bytes())
     let vac_spec = "-- empty spec\n"
     let vac_spec_sha = CompilerPipeline.sha256_hex_bytes(vac_spec.to_bytes())
-    let vac_kc = taut_kernel.ReceiptAuditor.build_kernel_bundle_json([])
+    let vac_kc = taut_audit.ReceiptAuditor.build_kernel_bundle_json([])
     let vac_kc_sha = CompilerPipeline.sha256_hex_bytes(vac_kc.to_bytes())
     let vac_rec = ReceiptEmitter.emit_source_receipt(
         vac_dir ++ "/vac.taut",
@@ -874,7 +875,7 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
             ""
         }
     }
-    let sr_kc = taut_kernel.ReceiptAuditor.build_kernel_bundle_json([swapped_cert])
+    let sr_kc = taut_audit.ReceiptAuditor.build_kernel_bundle_json([swapped_cert])
     let sr_kc_sha = CompilerPipeline.sha256_hex_bytes(sr_kc.to_bytes())
     let sr_rec_sha = CompilerPipeline.sha256_hex_bytes(sr_rec.to_bytes())
     let sr_src_sha = CompilerPipeline.sha256_hex_bytes(sr_src.to_bytes())
@@ -960,8 +961,8 @@ fn test_wave_t5_gate_c3_export_lean4_and_verify_proofs_3_solvers_fail_closed() {
     .set("sha256", json.JStr(inv_sha))
     .set("obligation_id", json.JStr("obl_0"))
     .set("proposition_sha256", json.JStr(inv_prop_sha))
-    let inv_kc = taut_kernel.ReceiptAuditor.build_kernel_bundle_json([
-            taut_kernel.ReceiptAuditor.build_signed_cert(
+    let inv_kc = taut_audit.ReceiptAuditor.build_kernel_bundle_json([
+            taut_audit.ReceiptAuditor.build_signed_cert(
                 0,
                 "taut_obl_f_inv_ensures_0",
                 "L0Fast",
@@ -1200,7 +1201,7 @@ pub fn reserve(inout s Stock, qty Positive[int])
             ""
         }
     }
-    assert taut_kernel.ReceiptAuditor.new().audit_json_strict(rec_txt).status() == taut_kernel.AuditStatus.Verified
+    assert taut_audit.ReceiptAuditor.new().audit_json_strict(rec_txt).status() == taut_audit.AuditStatus.Verified
 
     // 3. Negative Control (a): Reversed subtraction `s.available = qty - s.available` -> E0414 + export refused!
     let rev_src = """
@@ -1263,13 +1264,13 @@ pub fn reserve(inout s Stock, qty Positive[int])
         true,
         false
     )
-    assert r_unspec.safety_lowering_endpoint == Some(taut_kernel.ProofEndpoint.Hir)
+    assert r_unspec.safety_lowering_endpoint == Some(taut_audit.ProofEndpoint.Hir)
     assert r_unspec.functional_spec_endpoint.is_none()
-    assert r_unspec.functional_spec_verdict == taut_kernel.CoverageVerdict.Uncovered
+    assert r_unspec.functional_spec_verdict == taut_audit.CoverageVerdict.Uncovered
     assert r_unspec.unspec_pub_fns.len() == 1 && r_unspec.unspec_pub_fns[0] == "unspec_reset"
     assert !r_unspec.strict_gate_passed
-    assert taut_kernel.ReceiptAuditor.new().audit_json_strict(r_unspec.receipt_json).status()
-        == taut_kernel.AuditStatus.Rejected
+    assert taut_audit.ReceiptAuditor.new().audit_json_strict(r_unspec.receipt_json).status()
+        == taut_audit.AuditStatus.Rejected
 
     discard process.Process.spawn_capture("rm", ["-rf", base_dir])
 }

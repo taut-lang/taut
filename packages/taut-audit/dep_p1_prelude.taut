@@ -4,32 +4,33 @@
 // (`DepEqRewriter`: `Eq.refl` + `Eq.symm` + `Eq.trans` + `Eq.congrArg`).
 
 import std.encoding.json
+import taut_kernel as tk
 
 pub record DepP1Prelude {}
 
 impl DepP1Prelude {
     pure fn reg_ind(
-        inout kernel DepKernel,
+        inout kernel tk.DepKernel,
         inout decls List[json.JsonValue],
         inout ind_names List[Text],
-        ind DepIndInput
-    ) Result[bool, KernelErr]
+        ind tk.DepIndInput
+    ) Result[bool, tk.KernelErr]
         ensures match result {
         Ok(_) => decls.len() >= 1 && ind_names.len() >= 1
         Err(_) => true
     }
     {
-        discard DepIndVerifier.add_inductive(kernel, ind)?
+        discard tk.DepIndVerifier.add_inductive(kernel, ind)?
         decls.push(DepBundleCodec.encode_inductive(kernel.levels, kernel.terms, ind))
         ind_names.push(ind.name)
         Ok(true)
     }
 
     pure fn reg_def(
-        inout kernel DepKernel,
+        inout kernel tk.DepKernel,
         inout decls List[json.JsonValue],
-        def DepDefInput
-    ) Result[bool, KernelErr]
+        def tk.DepDefInput
+    ) Result[bool, tk.KernelErr]
         ensures match result {
         Ok(_) => decls.len() >= 1
         Err(_) => true
@@ -43,7 +44,7 @@ impl DepP1Prelude {
     /// Initializes the zero-axiom Layer-3 P1 kernel prelude (`Nat`, `Eq`, `Int`, `Bool`,
     /// `Eq.symm`, `Eq.trans`, `Eq.congrArg`) and mirrors every declaration into `decls`.
     pub pure fn init(
-        inout kernel DepKernel,
+        inout kernel tk.DepKernel,
         inout decls List[json.JsonValue],
         inout ind_names List[Text]
     ) Result[bool, Text]
@@ -63,12 +64,12 @@ impl DepP1Prelude {
             kernel,
             decls,
             ind_names,
-            DepIndInput.new(
+            tk.DepIndInput.new(
                 "Nat",
                 empty_lp,
                 0,
                 type0,
-                [DepCtorInput.new("Nat.zero", nat_c), DepCtorInput.new("Nat.succ", nat_succ_ty)]
+                [tk.DepCtorInput.new("Nat.zero", nat_c), tk.DepCtorInput.new("Nat.succ", nat_succ_ty)]
             )
         ) {
             Err(e) => { return Err("prelude Nat failed: " ++ e.detail) }
@@ -91,7 +92,7 @@ impl DepP1Prelude {
             kernel,
             decls,
             ind_names,
-            DepIndInput.new("Eq", ["u"], 2, eq_ty, [DepCtorInput.new("Eq.refl", eq_refl_ty)])
+            tk.DepIndInput.new("Eq", ["u"], 2, eq_ty, [tk.DepCtorInput.new("Eq.refl", eq_refl_ty)])
         ) {
             Err(e) => { return Err("prelude Eq failed: " ++ e.detail) }
             Ok(_) => {}
@@ -104,12 +105,12 @@ impl DepP1Prelude {
             kernel,
             decls,
             ind_names,
-            DepIndInput.new(
+            tk.DepIndInput.new(
                 "Int",
                 empty_lp,
                 0,
                 type0,
-                [DepCtorInput.new("Int.ofNat", nat_to_int), DepCtorInput.new("Int.negSucc", nat_to_int)]
+                [tk.DepCtorInput.new("Int.ofNat", nat_to_int), tk.DepCtorInput.new("Int.negSucc", nat_to_int)]
             )
         ) {
             Err(e) => { return Err("prelude Int failed: " ++ e.detail) }
@@ -122,12 +123,12 @@ impl DepP1Prelude {
             kernel,
             decls,
             ind_names,
-            DepIndInput.new(
+            tk.DepIndInput.new(
                 "Bool",
                 empty_lp,
                 0,
                 type0,
-                [DepCtorInput.new("Bool.false", bool_c), DepCtorInput.new("Bool.true", bool_c)]
+                [tk.DepCtorInput.new("Bool.false", bool_c), tk.DepCtorInput.new("Bool.true", bool_c)]
             )
         ) {
             Err(e) => { return Err("prelude Bool failed: " ++ e.detail) }
@@ -167,7 +168,7 @@ impl DepP1Prelude {
         symm_val = DepP3Prelude.mk_lam_fv(kernel, fv_b, "b", t_A, symm_val)
         symm_val = DepP3Prelude.mk_lam_fv(kernel, fv_a, "a", t_A, symm_val)
         symm_val = DepP3Prelude.mk_lam_fv(kernel, fv_A, "A", type0, symm_val)
-        match DepP1Prelude.reg_def(kernel, decls, DepDefInput.new("Eq.symm", empty_lp, symm_ty, symm_val, true)) {
+        match DepP1Prelude.reg_def(kernel, decls, tk.DepDefInput.new("Eq.symm", empty_lp, symm_ty, symm_val, true)) {
             Err(e) => { return Err("prelude Eq.symm failed: " ++ e.detail) }
             Ok(_) => {}
         }
@@ -202,7 +203,7 @@ impl DepP1Prelude {
         trans_val = DepP3Prelude.mk_lam_fv(kernel, fv_b, "b", t_A, trans_val)
         trans_val = DepP3Prelude.mk_lam_fv(kernel, fv_a, "a", t_A, trans_val)
         trans_val = DepP3Prelude.mk_lam_fv(kernel, fv_A, "A", type0, trans_val)
-        match DepP1Prelude.reg_def(kernel, decls, DepDefInput.new("Eq.trans", empty_lp, trans_ty, trans_val, true)) {
+        match DepP1Prelude.reg_def(kernel, decls, tk.DepDefInput.new("Eq.trans", empty_lp, trans_ty, trans_val, true)) {
             Err(e) => { return Err("prelude Eq.trans failed: " ++ e.detail) }
             Ok(_) => {}
         }
@@ -239,7 +240,7 @@ impl DepP1Prelude {
         cong_val = DepP3Prelude.mk_lam_fv(kernel, fv_f, "f", f_ty, cong_val)
         cong_val = DepP3Prelude.mk_lam_fv(kernel, fv_B, "B", type0, cong_val)
         cong_val = DepP3Prelude.mk_lam_fv(kernel, fv_A, "A", type0, cong_val)
-        match DepP1Prelude.reg_def(kernel, decls, DepDefInput.new("Eq.congrArg", empty_lp, cong_ty, cong_val, true)) {
+        match DepP1Prelude.reg_def(kernel, decls, tk.DepDefInput.new("Eq.congrArg", empty_lp, cong_ty, cong_val, true)) {
             Err(e) => { return Err("prelude Eq.congrArg failed: " ++ e.detail) }
             Ok(_) => {}
         }
@@ -256,11 +257,11 @@ pub record DepEqRewriter {}
 impl DepEqRewriter {
     /// Extracts `(lhs_term, rhs_term, eq_ty_term)` from a term whose WHNF type is `Eq.{0} A l r`.
     pub pure fn extract_eq_endpoints(
-        inout kernel DepKernel,
-        ctx LocalCtx,
-        ev TermId,
+        inout kernel tk.DepKernel,
+        ctx tk.LocalCtx,
+        ev tk.TermId,
         fuel int
-    ) Option[(TermId, TermId, TermId)]
+    ) Option[(tk.TermId, tk.TermId, tk.TermId)]
         requires fuel >= 0
     {
         let ety = match kernel.infer_type(ctx, ev, fuel) {
@@ -286,17 +287,17 @@ impl DepEqRewriter {
     /// Tries to rewrite `cur` into a new term using a single equality evidence `ev : Eq A src dst`
     /// either directly (`is_def_eq(cur, src)`) OR inside a WHNF application argument via `Eq.congrArg`!
     pub pure fn try_apply_eq_step(
-        inout kernel DepKernel,
-        ctx LocalCtx,
-        cur TermId,
-        eq_ty_t TermId,
-        ev TermId,
-        src_t TermId,
-        dst_t TermId,
-        ev_ty_t TermId,
+        inout kernel tk.DepKernel,
+        ctx tk.LocalCtx,
+        cur tk.TermId,
+        eq_ty_t tk.TermId,
+        ev tk.TermId,
+        src_t tk.TermId,
+        dst_t tk.TermId,
+        ev_ty_t tk.TermId,
         fuel int,
         depth int
-    ) Option[(TermId, TermId)]
+    ) Option[(tk.TermId, tk.TermId)]
         requires fuel >= 0
         ensures match result {
         Some(_) => depth <= 6
@@ -323,14 +324,14 @@ impl DepEqRewriter {
             invariant ai >= 0 && ai <= args.len()
         {
             let sub_res = DepEqRewriter.try_apply_eq_step(
-                kernel, ctx, args[ai], ev_ty_t, ev, src_t, dst_t, ev_ty_t, fuel, step_inc(depth)
+                kernel, ctx, args[ai], ev_ty_t, ev, src_t, dst_t, ev_ty_t, fuel, tk.step_inc(depth)
             )
             match sub_res {
                 Some((new_arg, sub_pf)) => {
                     let z_fv = kernel.fresh_fvar()
                     let z_t = kernel.terms.mk_fvar(z_fv)
-                    var lam_args List[TermId] = []
-                    var next_args List[TermId] = []
+                    var lam_args List[tk.TermId] = []
+                    var next_args List[tk.TermId] = []
                     var k = 0
                     while k < args.len()
                         invariant k >= 0 && k <= args.len()
@@ -342,7 +343,7 @@ impl DepEqRewriter {
                             lam_args.push(args[k])
                             next_args.push(args[k])
                         }
-                        k = step_inc(k)
+                        k = tk.step_inc(k)
                     }
                     let lam_body = kernel.terms.mk_apps(hd, lam_args)
                     let ctx_lam = DepP3Prelude.mk_lam_fv(kernel, z_fv, "z", ev_ty_t, lam_body)
@@ -364,7 +365,7 @@ impl DepEqRewriter {
                 }
                 None => {}
             }
-            ai = step_inc(ai)
+            ai = tk.step_inc(ai)
         }
         None
     }
@@ -373,14 +374,14 @@ impl DepEqRewriter {
     /// `Eq.refl` + the exact user-provided `evidence` terms (recursive IH / lemma calls in the arm).
     /// NEVER performs global lemma search: missing a required lemma call fails closed!
     pub pure fn prove_arm_from_evidence(
-        inout kernel DepKernel,
-        ctx LocalCtx,
-        eq_ty_t TermId,
-        goal_lhs TermId,
-        goal_rhs TermId,
-        evidence List[TermId],
+        inout kernel tk.DepKernel,
+        ctx tk.LocalCtx,
+        eq_ty_t tk.TermId,
+        goal_lhs tk.TermId,
+        goal_rhs tk.TermId,
+        evidence List[tk.TermId],
         fuel int
-    ) Result[TermId, Text]
+    ) Result[tk.TermId, Text]
         requires fuel >= 0
         ensures match result {
         Ok(_) => fuel >= 0
@@ -397,7 +398,7 @@ impl DepEqRewriter {
         var acc_pf = kernel.terms.mk_apps(eq_refl0, [eq_ty_t, goal_lhs])
         var used = List.filled(evidence.len(), false)
 
-        let max_steps = step_inc(evidence.len())
+        let max_steps = tk.step_inc(evidence.len())
         var step = 0
         while step <= max_steps
             invariant step >= 0
@@ -445,12 +446,12 @@ impl DepEqRewriter {
                         None => {}
                     }
                 }
-                ei = step_inc(ei)
+                ei = tk.step_inc(ei)
             }
             if !advanced {
                 break
             }
-            step = step_inc(step)
+            step = tk.step_inc(step)
         }
         match kernel.is_def_eq(ctx, cur, goal_rhs, fuel) {
             Ok(true) => Ok(acc_pf)

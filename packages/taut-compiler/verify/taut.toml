@@ -7,3 +7,4 @@ description = "Formally verified 100% Pure-Taut semantic verifier, type/refineme
 [dependencies]
 taut_compiler = { path = ".." }
 taut_kernel = { path = "../../taut-kernel" }
+taut_audit = { path = "../../taut-audit" }

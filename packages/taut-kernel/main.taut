@@ -1,271 +1,75 @@
 // packages/taut-kernel/main.taut
-// Standalone Pure-Taut Proof Kernel CLI (`taut-kernel`):
-//   taut-kernel verify <bundle.json> [--json]
-//   taut-kernel --self-test
-//   taut-kernel --help
-// Zero external dependencies, zero Z3, fail-closed SHA-256 + mathematical replay.
+// Minimal Pure-Taut Mathematical Proof-Checking TCB CLI (`taut-kernel`):
+//   taut-kernel --self-test | --help
+// Zero external dependencies, zero JSON, zero crypto, zero FS, zero Z3.
+// Non-TCB receipt/bundle/Lean-pkg/spec-mutate/trust-report CLI lives in `packages/taut-audit/`.
 
-import std.encoding.json
 import std.math.bigint as bi
 import std.os.args
-import std.os.fs
 import std.os.io
 import std.text
 
 pub record KernelCli {
-    pub auditor ReceiptAuditor
+    pub farkas FarkasChecker
+    pub euf    EufChecker
+    pub bv     BvBoundsChecker
 }
 
 impl KernelCli {
     pub pure fn new() KernelCli {
-        KernelCli { auditor = ReceiptAuditor.new() }
+        KernelCli { farkas = FarkasChecker.new(), euf = EufChecker.new(), bv = BvBoundsChecker.new() }
     }
 
     pub pure fn usage() Text {
-        "taut-kernel — Formally Verified Pure-Taut Proof Kernel & Formal Engines (Zero-Z3, Zero-Dep)\n"
-            ++ "USAGE:\n"
-            ++ "  taut-kernel verify <path-to-bundle.json> [--json] [--strict] [--allow-axiom <name[,name...]>]\n"
-            ++ "  taut-kernel verify-fragment <file-or-dir> [--verbose] [--json] [--allow-axiom <name[,name...]>]\n"
-            ++ "  taut-kernel verify-lean-pkg <pkg-dir> [--strict] [--json]\n"
-            ++ "  taut-kernel trust-report <input.json> [--json]\n"
-            ++ "  taut-kernel spec-mutate-gen <source.taut> [--file <name>] [--max-per-fn <N>]\n"
-            ++ "  taut-kernel spec-mutate-score <outcomes.json> [--json]\n"
-            ++ "  taut-kernel --self-test\n"
-            ++ "  taut-kernel --help\n"
+        "taut-kernel — Minimal Pure-Taut Mathematical Proof-Checking TCB (Zero-Z3, Zero-JSON, Zero-FS)\n"
+            ++ "USAGE: taut-kernel --self-test | --help\n"
+            ++ "NOTE: Receipt, bundle, Lean-pkg, spec-mutate, and trust-report auditing live in `packages/taut-audit/`.\n"
     }
 
-    pure fn parse_allow_axiom_list(raw Text) List[Text] {
-        var out List[Text] = []
-        if raw.len() == 0 {
-            return out
-        }
-        let parts = raw.split(",")
-        let n = parts.len()
-        var i = 0
-        while i < n {
-            let item = parts[i].trim()
-            if item.len() > 0 {
-                out.push(item)
-            }
-            i = step_inc(i)
-        }
-        out
-    }
-
-    /// Runs built-in positive + adversarial verification checks across all 4 kernel engines
-    /// (also wiring every `@verify.lean` pure kernel predicate onto the live execution path).
+    /// Runs positive & adversarial checks across all 4 mathematical engines and live `@verify.lean` pins.
     pub pure fn run_self_test(self) Result[int, KernelErr]
-        ensures match result {
-        Ok(n) => n == 6
-        Err(_) => true
-    }
+        ensures match result { Ok(n) => n == 4, Err(_) => true }
     {
-        var passed = 0
-
-        // 1. Farkas positive & adversarial negative checks + pinned predicates
-        if !kernel_i64_add_safe(100, 200) || !kernel_i64_sub_safe(200, 100) {
-            return Err(KernelErr.new(ArithmeticOverflow, "self-test i64 add/sub pin failed"))
+        if !kernel_i64_add_safe(100, 200) || !kernel_i64_sub_safe(200, 100) || !receipt_sha256_len_valid(64)
+            || !farkas_1var_2row_valid(1, 5, -1, -6, 1, 1)
+        {
+            return Err(KernelErr.new(ArithmeticOverflow, "self-test arithmetic/farkas/digest pins failed"))
         }
-        if !farkas_1var_2row_valid(1, 5, -1, -6, 1, 1) {
-            return Err(KernelErr.new(KernelErrCode.InvalidInput, "self-test farkas 1var pin failed"))
+        let r0 = FarkasRow.new([FarkasTerm.named("x", 1)], 5)
+        let r1 = FarkasRow.new([FarkasTerm.named("x", -1)], -6)
+        if !self.farkas.verify(FarkasCert.new([r0, r1], [1, 1])).is_verified()
+            || self.farkas.verify(FarkasCert.new([r0, r1], [-1, 1])).is_verified()
+        {
+            return Err(KernelErr.new(NegativeWeight, "self-test Farkas check failed"))
         }
-        let f_pos = FarkasCert.new(
-            [
-                FarkasRow.new([FarkasTerm.named("x", 1)], 5),
-                FarkasRow.new([FarkasTerm.named("x", -1)], -6),
-            ],
-            [1, 1]
-        )
-        if !self.auditor.farkas.verify(f_pos).is_verified() {
-            return Err(KernelErr.new(KernelErrCode.InvalidInput, "self-test positive Farkas failed"))
+        let euf_ok = EufCert.new([EufEq.new("a", "b"), EufEq.new("f(a)", "c")], EufEq.new("f(b)", "c"))
+        if !self.euf.verify(euf_ok).is_verified()
+            || self.euf.verify(EufCert.new([EufEq.new("a", "b")], EufEq.new("f(a)", "g(b)"))).is_verified()
+        {
+            return Err(KernelErr.new(DiseqNotContradicted, "self-test EUF check failed"))
         }
-        let f_neg = FarkasCert.new(
-            [
-                FarkasRow.new([FarkasTerm.named("x", 1)], 5),
-                FarkasRow.new([FarkasTerm.named("x", -1)], -6),
-            ],
-            [-1, 1]
-        )
-        if self.auditor.farkas.verify(f_neg).is_verified() {
-            return Err(KernelErr.new(NegativeWeight, "self-test adversarial negative Farkas weight accepted"))
-        }
-        passed += 1
-
-        // 2. EUF congruence closure positive & negative checks
-        let euf_ok = EufCert.new(
-            [EufEq.new("a", "b"), EufEq.new("f(a)", "c")],
-            EufEq.new("f(b)", "c")
-        )
-        if !self.auditor.euf.verify(euf_ok).is_verified() {
-            return Err(KernelErr.new(DiseqNotContradicted, "self-test positive EUF failed"))
-        }
-        let euf_bad = EufCert.new(
-            [EufEq.new("a", "b")],
-            EufEq.new("f(a)", "g(b)")
-        )
-        if self.auditor.euf.verify(euf_bad).is_verified() {
-            return Err(KernelErr.new(DiseqNotContradicted, "self-test adversarial EUF accepted"))
-        }
-        passed += 1
-
-        // 3. Exact BV bounds positive & wraparound negative checks
         let bv_ok = BvBoundsCert.from_ints(8, false, Add, 0, 100, 0, 150, true)
         .with_forbid(bi.BigInt.from(251), bi.BigInt.from(255))
-        if !self.auditor.bv.verify(bv_ok).is_verified() {
-            return Err(KernelErr.new(BitvectorWrap, "self-test positive BV failed"))
+        if !self.bv.verify(bv_ok).is_verified()
+            || self.bv.verify(BvBoundsCert.from_ints(8, false, Add, 100, 200, 100, 200, true)).is_verified()
+        {
+            return Err(KernelErr.new(BitvectorWrap, "self-test BV bounds check failed"))
         }
-        let bv_wrap = BvBoundsCert.from_ints(8, false, Add, 100, 200, 100, 200, true)
-        if self.auditor.bv.verify(bv_wrap).is_verified() {
-            return Err(KernelErr.new(BitvectorWrap, "self-test adversarial BV wrap accepted"))
+        if dep_shift_bvar_index(2, 1, 3) != 5 || !dep_level_nat_leq(0, 1) || dep_level_imax_nat(2, 0) != 0
+            || dep_prop_large_elim_allowed(true, 2, 0)
+        {
+            return Err(KernelErr.new(PropLargeElim, "self-test dependent kernel pins failed"))
         }
-        passed += 1
-
-        // 4. De Bruijn dependent type kernel positive & adversarial checks
         var dk = DepKernel.new()
-        match DepIndVerifier.add_std_prelude(dk) {
-            Err(e) => { return Err(e) }
-            Ok(_) => {}
-        }
-        // Check pinned De Bruijn & universe helpers on live path
-        if dep_shift_bvar_index(2, 1, 3) != 5 || !dep_level_nat_leq(0, 1) || dep_level_imax_nat(2, 0) != 0 {
-            return Err(KernelErr.new(KernelErrCode.InvalidInput, "self-test dep pins failed"))
-        }
-        if dep_prop_large_elim_allowed(true, 2, 0) {
-            return Err(KernelErr.new(PropLargeElim, "self-test Prop large elim pin failed"))
-        }
-        // Reject large elimination from `Or.rec.{1}`!
-        let one_lv = dk.levels.one()
-        let or_rec = dk.terms.mk_rec("Or.rec", [one_lv])
-        let true_a = dk.terms.mk_c("True")
-        let true_b = dk.terms.mk_c("True")
-        let bad_or = dk.terms.mk_apps(or_rec, [true_a, true_b])
-        let fuel = if dk.max_fuel > 0 { dk.max_fuel } else { DEP_DEFAULT_FUEL }
-        match dk.infer_type(LocalCtx.new(), bad_or, fuel) {
-            Ok(_) => { return Err(KernelErr.new(PropLargeElim, "self-test forged Or.rec large elim accepted")) }
-            Err(_) => {}
-        }
-        // DEF-160: Reject large elimination from a 1-ctor `Prop` inductive whose non-Prop field
-        // only appears under a non-injective function `f x` in the return index!
-        let nat_t = dk.terms.mk_ind("Nat", [])
-        let f_ty = dk.terms.mk_pi("x", nat_t, nat_t)
-        match dk.add_axiom("def160_f", [], f_ty) {
-            Err(e) => { return Err(e) }
-            Ok(_) => {}
-        }
-        let prop_t = dk.terms.mk_sort(LevelId.from(0))
-        let bad_ind_ty = dk.terms.mk_pi("n", nat_t, prop_t)
-        let f_c = dk.terms.mk_c("def160_f")
-        let bv0 = dk.terms.mk_bvar(0)
-        let f_x = dk.terms.mk_app(f_c, bv0)
-        let bad_head = dk.terms.mk_ind("Def160Bad", [])
-        let bad_ret = dk.terms.mk_app(bad_head, f_x)
-        let bad_ctor_ty = dk.terms.mk_pi("x", nat_t, bad_ret)
-        match DepIndVerifier.add_inductive(
-            dk,
-            DepIndInput {
-                name = "Def160Bad",
-                level_params = [],
-                num_params = 0,
-                ty = bad_ind_ty,
-                ctors = [DepCtorInput { name = "Def160Bad.mk", ty = bad_ctor_ty }],
-            }
-        ) {
-            Err(e) => { return Err(e) }
-            Ok(_) => {}
-        }
-        let bad_rec = dk.terms.mk_rec("Def160Bad.rec", [one_lv])
-        match dk.infer_type(LocalCtx.new(), bad_rec, fuel) {
-            Ok(_) => { return Err(KernelErr.new(PropLargeElim, "self-test DEF-160 non-injective Prop large elim accepted")) }
-            Err(_) => {}
-        }
-        passed += 1
-
-        // 5. Canonical signed receipt audit + tamper rejection
-        let step_f = json.JsonValue.object()
-        .set(
-            "FarkasUnsat",
-            json.JsonValue.object()
-            .set(
-                "constraints",
-                json.JArr([
-                        json.JsonValue.object()
-                        .set("coeffs", json.JArr([json.JArr([json.JStr("x"), json.JInt(1)])]))
-                        .set("rhs", json.JInt(5)),
-                        json.JsonValue.object()
-                        .set("coeffs", json.JArr([json.JArr([json.JStr("x"), json.JInt(-1)])]))
-                        .set("rhs", json.JInt(-6)),
-                ])
-            )
-            .set("multipliers", json.JArr([json.JInt(1), json.JInt(1)]))
-        )
-        let cert = ReceiptAuditor.build_signed_cert(0, "x <= 5 && x >= 6 => false", "L0Fast", json.JArr([step_f]))
-        let bundle = ReceiptAuditor.build_kernel_bundle_json([cert])
-        let rep = self.auditor.audit_json(bundle)
-        if !rep.result.is_verified() || rep.verified != 1 {
-            return Err(KernelErr.new(DigestMismatch, "self-test signed receipt failed: " ++ rep.result.err_message()))
-        }
-        let tampered = bundle.replace_all("x <= 5", "x <= 9")
-        let rep_bad = self.auditor.audit_json(tampered)
-        if !rep_bad.result.is_tampered() {
-            return Err(KernelErr.new(DigestMismatch, "self-test tampered receipt was not rejected"))
-        }
-        passed += 1
-
-        // 6. Pure-Taut 3D Trust-Cone Aggregator & S1 Spec-Mutator self-check
-        let sample_src = "pub pure fn bump(x Int) Int\n    requires x >= 0 && x < 100\n    ensures result == x + 1\n{\n    if x < 10 {\n        return x + 1\n    }\n    x + 1\n}\n"
-        let muts = SpecMutator.new().generate("self_test.taut", sample_src)
-        if muts.len() < 4 {
-            return Err(KernelErr.new(KernelErrCode.InvalidInput, "self-test spec-mutator generated too few mutants"))
-        }
-        let scored = SpecMutateScorer.new().score(
-            "self_test.taut",
-            [
-                MutantOutcome {
-                    id = MutantId.from(1),
-                    file = "self_test.taut",
-                    fn_name = "bump",
-                    line = LineNo.from(5),
-                    op = MutationOpKind.ArithOpFlip,
-                    original = "+",
-                    mutated = "-",
-                    verdict = MutantVerdict.Killed,
-                    detail = "V1004",
-                },
-            ]
-        )
-        if scored.score_pct.raw() != 1000 || scored.has_weak_specs() {
-            return Err(KernelErr.new(KernelErrCode.InvalidInput, "self-test spec-mutate scorer failed"))
-        }
-        let tr_json = json.JsonValue.object()
-        .set("target", json.JStr("self_test.taut"))
-        .set("verified_ok", json.JBool(true))
-        .set("loc", json.JInt(100))
-        .set("bounds_eliminated", json.JInt(4))
-        .set("bounds_residual", json.JInt(0))
-        .set("total_fns", json.JInt(2))
-        .set("proved_fns", json.JInt(2))
-        .set("l0_fast_count", json.JInt(10))
-        .set("l1_smt_count", json.JInt(0))
-        .set("kernel_rechecked", json.JInt(10))
-        .set("lean4_pinned_count", json.JInt(1))
-        .stringify()
-        match TrustReportAggregator.new().aggregate_json(tr_json) {
-            Err(e) => { return Err(e) }
-            Ok(tr) => {
-                if tr.grade != TrustHealthGrade.Gold || tr.l0_fast_pct.raw() != 1000 {
-                    return Err(KernelErr.new(KernelErrCode.InvalidInput, "self-test trust-report failed"))
-                }
-            }
-        }
-        passed += 1
-
-        Ok(passed)
+        let s0 = dk.mk_type0()
+        match dk.infer_type(LocalCtx.new(), s0, DEP_DEFAULT_FUEL) { Err(e) => { return Err(e) } Ok(_) => {} }
+        Ok(4)
     }
 
     pub fn run(self, argv List[Text]) int
         ensures result >= 0 && result <= 2
     {
-        let parsed = args.parse_args(argv, ["file", "max-per-fn", "allow-axiom"])
+        let parsed = args.parse_args(argv, [])
         if parsed.has_flag("help") || parsed.has_flag("h") {
             io.println(KernelCli.usage())
             return 0
@@ -273,7 +77,7 @@ impl KernelCli {
         if parsed.has_flag("self-test") {
             match self.run_self_test() {
                 Ok(n) => {
-                    io.println("taut-kernel self-test OK (" ++ text.from_int(n) ++ "/6 subsystems verified, zero-Z3)")
+                    io.println("taut-kernel self-test OK (" ++ text.from_int(n) ++ "/4 math engines verified, zero-Z3)")
                     return 0
                 }
                 Err(e) => {
@@ -282,162 +86,12 @@ impl KernelCli {
                 }
             }
         }
-        let pos = parsed.positionals()
-        if pos.len() < 2 {
-            io.eprintln("error: expected `<verify|verify-fragment|verify-lean-pkg|trust-report|spec-mutate-gen|spec-mutate-score> <path>` or `--self-test`")
-            io.eprintln(KernelCli.usage())
-            return 2
-        }
-        let subcmd = pos[0]
-        let path = pos[1]
-        if subcmd == "verify-fragment" {
-            let allow_raw = parsed.get_opt_or("allow-axiom", "")
-            let allow_axioms = KernelCli.parse_allow_axiom_list(allow_raw)
-            let opts = FragCheckOptions {
-                strict_no_sorry = true,
-                allow_axioms,
-            }
-            let checker = FragV1Checker.new(opts)
-            match checker.check_path(path) {
-                Err(e) => {
-                    io.eprintln("error: " ++ e.format())
-                    return 2
-                }
-                Ok(batch) => {
-                    if parsed.has_flag("json") {
-                        io.println(batch.to_json())
-                    } else {
-                        io.print(batch.render_human(parsed.has_flag("verbose")))
-                    }
-                    if batch.is_dir {
-                        return if batch.all_parity_ok() { 0 } else { 1 }
-                    }
-                    if batch.results.len() == 1 && batch.results[0].accepted {
-                        return 0
-                    }
-                    if batch.results.len() == 1 && batch.results[0].error_kind == "FragTamperedHash" {
-                        return 2
-                    }
-                    return 1
-                }
-            }
-        }
-        if subcmd == "verify-lean-pkg" {
-            let res = LeanPkgAuditor.verify_dir(path, parsed.has_flag("strict"))
-            if parsed.has_flag("json") {
-                io.println(res.to_json())
-            } else if res.ok {
-                io.println(
-                    "VERIFIED [taut-lean-pkg-v1] " ++ res.pkg_name ++ "@" ++ res.pkg_version
-                        ++ " (" ++ text.from_int(res.theorems.len()) ++ " theorem(s), bundle_sha256="
-                        ++ res.bundle_sha256 ++ ", dep_replayed="
-                        ++ (if res.dep_replayed { "true" } else { "false" }) ++ ")"
-                )
-            } else {
-                io.eprintln("FAILED [taut-lean-pkg-v1] " ++ res.error)
-            }
-            return if res.ok { 0 } else if res.tampered { 2 } else { 1 }
-        }
-        if subcmd == "trust-report" {
-            let raw = match fs.read(path) {
-                Err(e) => {
-                    io.eprintln("error: failed to read `" ++ path ++ "`: " ++ e.message())
-                    return 2
-                }
-                Ok(data) => data
-            }
-            match TrustReportAggregator.new().aggregate_json(raw) {
-                Err(e) => {
-                    io.eprintln("error: " ++ e.format())
-                    return 2
-                }
-                Ok(receipt) => {
-                    if parsed.has_flag("json") {
-                        io.println(receipt.to_json())
-                    } else {
-                        io.print(receipt.render_table())
-                    }
-                    return 0
-                }
-            }
-        }
-        if subcmd == "spec-mutate-gen" {
-            let src = match fs.read(path) {
-                Err(e) => {
-                    io.eprintln("error: failed to read `" ++ path ++ "`: " ++ e.message())
-                    return 2
-                }
-                Ok(data) => data
-            }
-            let display_file = parsed.get_opt_or("file", path)
-            let cap_raw = match parsed.get_int_opt("max-per-fn", 16) {
-                Ok(n) => if n >= 1 && n <= 64 { n } else { 16 }
-                Err(_) => 16
-            }
-            let mutator = SpecMutator.with_cap(cap_raw)
-            io.println(mutator.generate_json(display_file, src))
-            return 0
-        }
-        if subcmd == "spec-mutate-score" {
-            let raw = match fs.read(path) {
-                Err(e) => {
-                    io.eprintln("error: failed to read `" ++ path ++ "`: " ++ e.message())
-                    return 2
-                }
-                Ok(data) => data
-            }
-            match SpecMutateScorer.new().score_json(raw) {
-                Err(e) => {
-                    io.eprintln("error: " ++ e.format())
-                    return 2
-                }
-                Ok(report) => {
-                    if parsed.has_flag("json") {
-                        io.println(report.to_json())
-                    } else {
-                        io.print(report.render_table())
-                    }
-                    return 0
-                }
-            }
-        }
-        if subcmd != "verify" {
-            io.eprintln("error: unknown subcommand `" ++ subcmd ++ "`")
-            io.eprintln(KernelCli.usage())
-            return 2
-        }
-        let raw = match fs.read(path) {
-            Err(e) => {
-                io.eprintln("error: failed to read `" ++ path ++ "`: " ++ e.message())
-                return 2
-            }
-            Ok(data) => data
-        }
-        let allow_raw = parsed.get_opt_or("allow-axiom", "")
-        let allow_axioms = KernelCli.parse_allow_axiom_list(allow_raw)
-        let report = self.auditor.audit_json_with_axioms(raw, parsed.has_flag("strict"), allow_axioms)
-        if parsed.has_flag("json") {
-            io.println(report.to_json())
-        } else if report.result.is_verified() {
-            io.println(
-                "VERIFIED [" ++ report.format ++ "] "
-                    ++ text.from_int(report.verified) ++ "/" ++ text.from_int(report.total)
-                    ++ " certificate(s) checked (zero-Z3 Pure-Taut kernel)"
-            )
-        } else {
-            io.eprintln("FAILED [" ++ report.format ++ "] " ++ report.result.err_message())
-        }
-        if report.result.is_verified() {
-            0
-        } else if report.result.is_tampered() {
-            2
-        } else {
-            1
-        }
+        io.eprintln("error: expected `--self-test` or `--help` (audit CLI lives in `packages/taut-audit/`)")
+        io.eprintln(KernelCli.usage())
+        2
     }
 }
 
 pub fn main() int {
-    let cli = KernelCli.new()
-    cli.run(args.program_args())
+    KernelCli.new().run(args.program_args())
 }

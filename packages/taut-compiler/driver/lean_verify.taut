@@ -18,7 +18,7 @@
 //        - `--solver lean4`: official `lean` on audited bytes of `TautSpecDefs.lean` AND
 //          every obligation file + exact per-theorem `#print axioms` verification!
 
-import taut_kernel
+import taut_audit
 import std.crypto
 import std.encoding.json
 import std.os.env
@@ -821,7 +821,7 @@ impl CompilerPipeline {
         // 5. Dispatch to the selected solver backend using ONLY the exact audited in-memory bytes!
         match solver {
             SolverKernel => {
-                let auditor = taut_kernel.ReceiptAuditor.new()
+                let auditor = taut_audit.ReceiptAuditor.new()
                 let aud_rec = auditor.audit_json_strict(receipt_src)
                 if !aud_rec.result.is_verified() {
                     let emsg = match aud_rec.result.error {

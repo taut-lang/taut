@@ -9,10 +9,11 @@
 import std.encoding.json
 import std.testing
 import std.text
+import taut_kernel as tk
 
 @test
 fn test_p3_kernel_prelude_nat_sub_fin_elim0_acc_wf_offline_replay() {
-    var k = DepKernel.new()
+    var k = tk.DepKernel.new()
     var decls List[json.JsonValue] = []
     match DepP3Prelude.init(k, decls) {
         Ok(_) => {}
@@ -37,7 +38,7 @@ fn test_p3_kernel_prelude_nat_sub_fin_elim0_acc_wf_offline_replay() {
     let sub_0_1 = k.terms.mk_apps(sub_c, [nat_z, one])
     let thm_0_1_ty = k.terms.mk_apps(eq0, [nat_c, sub_0_1, nat_z])
     let thm_0_1_val = k.terms.mk_apps(refl0, [nat_c, nat_z])
-    match DepP3Prelude.reg_def(k, decls, DepDefInput.new("thm_nat_sub_0_1", no_lp, thm_0_1_ty, thm_0_1_val, true)) {
+    match DepP3Prelude.reg_def(k, decls, tk.DepDefInput.new("thm_nat_sub_0_1", no_lp, thm_0_1_ty, thm_0_1_val, true)) {
         Ok(_) => {}
         Err(e) => { testing.assert_true(false, "thm_nat_sub_0_1 failed: " ++ e.format()) }
     }
@@ -57,14 +58,14 @@ fn test_p3_kernel_prelude_nat_sub_fin_elim0_acc_wf_offline_replay() {
     let refl_mn = k.terms.mk_apps(refl0, [nat_c, sub_m_n])
     let thm_ss_v1 = DepP3Prelude.mk_lam_fv(k, fv_n, "n", nat_c, refl_mn)
     let thm_ss_val = DepP3Prelude.mk_lam_fv(k, fv_m, "m", nat_c, thm_ss_v1)
-    match DepP3Prelude.reg_def(k, decls, DepDefInput.new("thm_nat_sub_succ_succ", no_lp, thm_ss_ty, thm_ss_val, true)) {
+    match DepP3Prelude.reg_def(k, decls, tk.DepDefInput.new("thm_nat_sub_succ_succ", no_lp, thm_ss_ty, thm_ss_val, true)) {
         Ok(_) => {}
         Err(e) => { testing.assert_true(false, "thm_nat_sub_succ_succ failed: " ++ e.format()) }
     }
 
     // Negative control: `0 - 1 == 1` MUST be rejected by `DepKernel`!
     let bad_0_1_ty = k.terms.mk_apps(eq0, [nat_c, sub_0_1, one])
-    assert k.add_def(DepDefInput.new("bad_nat_sub_0_1", no_lp, bad_0_1_ty, thm_0_1_val, true)).is_err()
+    assert k.add_def(tk.DepDefInput.new("bad_nat_sub_0_1", no_lp, bad_0_1_ty, thm_0_1_val, true)).is_err()
 
     // 3. `Fin[0]` elimination into `Nat` (`Fin.elim0.{1} Nat f`) — 0 axioms!
     let fin_c = k.terms.mk_c("Fin")
@@ -75,7 +76,7 @@ fn test_p3_kernel_prelude_nat_sub_fin_elim0_acc_wf_offline_replay() {
     let fin0_nat_ty = DepP3Prelude.mk_pi_fv(k, fv_f, "f", fin0, nat_c)
     let elim0_app = k.terms.mk_apps(elim0_1, [nat_c, tf])
     let fin0_nat_val = DepP3Prelude.mk_lam_fv(k, fv_f, "f", fin0, elim0_app)
-    match DepP3Prelude.reg_def(k, decls, DepDefInput.new("fin0_to_nat", no_lp, fin0_nat_ty, fin0_nat_val, false)) {
+    match DepP3Prelude.reg_def(k, decls, tk.DepDefInput.new("fin0_to_nat", no_lp, fin0_nat_ty, fin0_nat_val, false)) {
         Ok(_) => {}
         Err(e) => { testing.assert_true(false, "fin0_to_nat failed: " ++ e.format()) }
     }
@@ -103,12 +104,12 @@ fn test_p3_kernel_prelude_nat_sub_fin_elim0_acc_wf_offline_replay() {
     vcons_ty = DepP3Prelude.mk_pi_fv(k, fv_hd, "head", tT, vcons_ty)
     vcons_ty = DepP3Prelude.mk_pi_fv(k, fv_T, "T", type_u, vcons_ty)
     match DepP3Prelude.reg_ind(
-        k, decls, DepIndInput.new(
+        k, decls, tk.DepIndInput.new(
             "Vec",
             ["u"],
             1,
             vec_ty,
-            [DepCtorInput.new("Vec.VNil", vnil_ty), DepCtorInput.new("Vec.VCons", vcons_ty)]
+            [tk.DepCtorInput.new("Vec.VNil", vnil_ty), tk.DepCtorInput.new("Vec.VCons", vcons_ty)]
         )
     ) {
         Ok(_) => {}
@@ -157,7 +158,7 @@ fn test_p3_kernel_prelude_nat_sub_fin_elim0_acc_wf_offline_replay() {
     head_val = DepP3Prelude.mk_lam_fv(k, fv_v, "v", vec_T_sn, head_val)
     head_val = DepP3Prelude.mk_lam_fv(k, fv_n, "n", nat_c, head_val)
     head_val = DepP3Prelude.mk_lam_fv(k, fv_T, "T", type_u, head_val)
-    match DepP3Prelude.reg_def(k, decls, DepDefInput.new("vec_head", ["u"], head_ty, head_val, false)) {
+    match DepP3Prelude.reg_def(k, decls, tk.DepDefInput.new("vec_head", ["u"], head_ty, head_val, false)) {
         Ok(_) => {}
         Err(e) => { testing.assert_true(false, "vec_head failed: " ++ e.format()) }
     }
@@ -177,7 +178,7 @@ fn test_p3_kernel_prelude_nat_sub_fin_elim0_acc_wf_offline_replay() {
     let wf_cd_ty = k.terms.mk_arrow(nat_c, nat_c)
     let wf_app = k.terms.mk_apps(wf_rec1, [wf_mot, wf_step, tn])
     let wf_cd_val = DepP3Prelude.mk_lam_fv(k, fv_n, "n", nat_c, wf_app)
-    match DepP3Prelude.reg_def(k, decls, DepDefInput.new("wf_zero_fn", no_lp, wf_cd_ty, wf_cd_val, false)) {
+    match DepP3Prelude.reg_def(k, decls, tk.DepDefInput.new("wf_zero_fn", no_lp, wf_cd_ty, wf_cd_val, false)) {
         Ok(_) => {}
         Err(e) => { testing.assert_true(false, "wf_zero_fn failed: " ++ e.format()) }
     }
@@ -227,7 +228,7 @@ fn test_p3_universe_cycle_detector_and_axiom_receipt_auditor() {
     g_self.add_lt("u", "u")
     match g_self.check_acyclic() {
         Ok(_) => { assert false }
-        Err(e) => { assert e.code == UniverseMismatch }
+        Err(e) => { assert e.code == tk.KernelErrCode.UniverseMismatch }
     }
 
     var g_cyc = DepUniverseGraph.new()
@@ -235,7 +236,7 @@ fn test_p3_universe_cycle_detector_and_axiom_receipt_auditor() {
     g_cyc.add_lt("v", "u")
     match g_cyc.check_acyclic() {
         Ok(_) => { assert false }
-        Err(e) => { assert e.code == UniverseMismatch }
+        Err(e) => { assert e.code == tk.KernelErrCode.UniverseMismatch }
     }
 
     let aud = ReceiptAuditor.new()
@@ -546,7 +547,7 @@ fn test_p3_kernel_executor_plan_positive_and_negative_controls() {
 
 @test
 fn test_p3_universe_level_algebra_tightened_positive_and_negative() {
-    var lv = LevelArena.new()
+    var lv = tk.LevelArena.new()
     let z = lv.zero()
     let one = lv.one()
     let two = lv.succ(one)

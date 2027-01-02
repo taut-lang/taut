@@ -48,6 +48,7 @@ exclude packages/taut-python/tests
 # Layer 0: Frozen Core Stdlib (`std/`) — zero dependencies on `packages/*`
 # ===========================================================================
 forbid std -> taut_kernel           # frozen stdlib must never depend on packages/taut-kernel
+forbid std -> taut_audit            # frozen stdlib must never depend on packages/taut-audit
 forbid std -> taut_rt               # frozen stdlib must never depend on packages/taut-rt
 forbid std -> taut_rt_core          # frozen stdlib must never depend on packages/taut-rt-core
 forbid std -> taut_compiler         # frozen stdlib must never depend on packages/taut-compiler
@@ -85,8 +86,9 @@ forbid std.ffi -> std.os            # Tier-0 std.ffi must remain zero-OS
 forbid std.ffi -> std.net           # Tier-0 std.ffi must remain zero-network
 
 # ===========================================================================
-# Layer 0: Zero-Dep Proof Kernel TCB (`packages/taut-kernel`)
+# Layer 0: Zero-Dep Pure Mathematical Proof Kernel TCB (`packages/taut-kernel`)
 # ===========================================================================
+forbid packages.taut-kernel -> taut_audit            # TCB proof kernel must NEVER depend on non-TCB taut-audit (H16)
 forbid packages.taut-kernel -> taut_compiler         # TCB proof kernel must remain zero-internal-dep
 forbid packages.taut-kernel -> taut_comptime_pure    # TCB proof kernel must not depend on comptime
 forbid packages.taut-kernel -> taut_verify_pure      # TCB proof kernel must not depend on verifier
@@ -102,8 +104,32 @@ forbid packages.taut-kernel -> taut_ai               # TCB proof kernel must not
 forbid packages.taut-kernel -> taut_db               # TCB proof kernel must not depend on Tier-2 packages
 forbid packages.taut-kernel -> taut_web              # TCB proof kernel must not depend on Tier-2 packages
 forbid packages.taut-kernel -> taut_ui               # TCB proof kernel must not depend on Tier-2 packages
+forbid packages.taut-kernel -> std.encoding.json     # TCB math kernel must stay zero-JSON (receipts/codecs live in taut-audit)
+forbid packages.taut-kernel -> std.crypto            # TCB math kernel must stay zero-crypto (sealing lives in taut-audit)
+forbid packages.taut-kernel -> std.os.fs             # TCB math kernel must stay zero-FS (file scanning lives in taut-audit)
 forbid packages.taut-kernel -> std.os.process        # TCB proof kernel must never spawn host subprocesses (H16)
 forbid packages.taut-kernel -> std.net               # TCB proof kernel must never perform network I/O (H16)
+
+# ===========================================================================
+# Layer 1: Non-TCB Proof Receipt, Codec, Lean-Pkg & Spec-Mutate Auditor (`packages/taut-audit`)
+# ===========================================================================
+forbid packages.taut-audit -> taut_compiler          # non-TCB auditor must stay below compiler
+forbid packages.taut-audit -> taut_comptime_pure     # non-TCB auditor must not depend on comptime
+forbid packages.taut-audit -> taut_verify_pure       # non-TCB auditor must not depend on verifier
+forbid packages.taut-audit -> taut_modelcheck_pure   # non-TCB auditor must not depend on modelcheck
+forbid packages.taut-audit -> taut_playground_pure   # non-TCB auditor must not depend on playground
+forbid packages.taut-audit -> taut_compiler_driver   # non-TCB auditor must not depend on driver
+forbid packages.taut-audit -> taut_rt                # non-TCB auditor must not depend on runtime
+forbid packages.taut-audit -> taut_rt_core           # non-TCB auditor must not depend on runtime microkernel
+forbid packages.taut-audit -> taut_pkg               # non-TCB auditor must not depend on taut-pkg
+forbid packages.taut-audit -> taut_gpu               # non-TCB auditor must not depend on Tier-2 packages
+forbid packages.taut-audit -> taut_nn                # non-TCB auditor must not depend on Tier-2 packages
+forbid packages.taut-audit -> taut_ai                # non-TCB auditor must not depend on Tier-2 packages
+forbid packages.taut-audit -> taut_db                # non-TCB auditor must not depend on Tier-2 packages
+forbid packages.taut-audit -> taut_web               # non-TCB auditor must not depend on Tier-2 packages
+forbid packages.taut-audit -> taut_ui                # non-TCB auditor must not depend on Tier-2 packages
+forbid packages.taut-audit -> std.os.process         # non-TCB auditor must never spawn host subprocesses (H16)
+forbid packages.taut-audit -> std.net                # non-TCB auditor must never perform network I/O (H16)
 
 # ===========================================================================
 # Layer 0-1: Pure-Taut Verified Runtime (`taut-rt-core` -> `taut-rt`)
@@ -114,6 +140,7 @@ forbid packages.taut-rt-core -> taut_rt_sync_abi     # microkernel leaf must sta
 forbid packages.taut-rt-core -> taut_rt_alloc        # microkernel leaf must stay below PAL alloc
 forbid packages.taut-rt-core -> taut_rt_zero_c       # microkernel leaf must stay below PAL zero_c
 forbid packages.taut-rt-core -> taut_kernel          # runtime microkernel must not depend on proof kernel
+forbid packages.taut-rt-core -> taut_audit           # runtime microkernel must not depend on proof auditor
 forbid packages.taut-rt-core -> taut_compiler        # runtime microkernel must not depend on compiler
 forbid packages.taut-rt-core -> taut_verify_pure     # runtime microkernel must not depend on verifier
 forbid packages.taut-rt-core -> taut_comptime_pure   # runtime microkernel must not depend on comptime
@@ -124,6 +151,7 @@ forbid packages.taut-rt-core -> std.os               # verified zero-heap microk
 forbid packages.taut-rt-core -> std.net              # verified zero-heap microkernel must stay zero-std.net
 
 forbid packages.taut-rt -> taut_kernel               # runtime PAL must not depend on proof kernel
+forbid packages.taut-rt -> taut_audit                # runtime PAL must not depend on proof auditor
 forbid packages.taut-rt -> taut_compiler             # runtime PAL must not depend on compiler
 forbid packages.taut-rt -> taut_verify_pure          # runtime PAL must not depend on verifier
 forbid packages.taut-rt -> taut_comptime_pure        # runtime PAL must not depend on comptime
@@ -158,6 +186,7 @@ forbid packages.taut-compiler.syntax -> taut_compiler.playground  # syntax leaf 
 forbid packages.taut-compiler.syntax -> taut_compiler_driver      # syntax leaf must not depend on driver
 forbid packages.taut-compiler.syntax -> taut_compiler.driver      # syntax leaf must not depend on driver
 forbid packages.taut-compiler.syntax -> taut_kernel               # syntax leaf must not depend on proof kernel
+forbid packages.taut-compiler.syntax -> taut_audit                # syntax leaf must not depend on proof auditor
 forbid packages.taut-compiler.syntax -> taut_pkg                  # syntax leaf must not depend on taut-pkg
 forbid packages.taut-compiler.syntax -> std.os                    # pure syntax frontend must stay zero-OS
 forbid packages.taut-compiler.syntax -> std.net                   # pure syntax frontend must stay zero-network
@@ -171,6 +200,7 @@ forbid syntax -> taut_modelcheck_pure                             # syntax leaf 
 forbid syntax -> taut_playground_pure                             # syntax leaf must not depend on playground
 forbid syntax -> taut_compiler_driver                             # syntax leaf must not depend on driver
 forbid syntax -> taut_kernel                                      # syntax leaf must not depend on proof kernel
+forbid syntax -> taut_audit                                       # syntax leaf must not depend on proof auditor
 forbid syntax -> std.os                                           # pure syntax frontend must stay zero-OS
 forbid syntax -> std.net                                          # pure syntax frontend must stay zero-network
 
@@ -181,6 +211,7 @@ forbid packages.taut-compiler.driver.spec -> taut_verify_pure     # formal drive
 forbid packages.taut-compiler.driver.spec -> taut_modelcheck_pure # formal driver spec leaf must stay zero-internal-dep
 forbid packages.taut-compiler.driver.spec -> taut_playground_pure # formal driver spec leaf must stay zero-internal-dep
 forbid packages.taut-compiler.driver.spec -> taut_kernel          # formal driver spec leaf must stay zero-internal-dep
+forbid packages.taut-compiler.driver.spec -> taut_audit           # formal driver spec leaf must stay zero-internal-dep
 forbid packages.taut-compiler.driver.spec -> std.os               # formal driver spec leaf must stay zero-OS
 forbid packages.taut-compiler.driver.spec -> std.net              # formal driver spec leaf must stay zero-network
 
@@ -194,6 +225,7 @@ forbid packages.taut-compiler.comptime -> taut_modelcheck_pure     # comptime mu
 forbid packages.taut-compiler.comptime -> taut_playground_pure     # comptime must stay below playground
 forbid packages.taut-compiler.comptime -> taut_compiler_driver     # comptime must stay below driver
 forbid packages.taut-compiler.comptime -> taut_kernel              # comptime must not depend on proof kernel
+forbid packages.taut-compiler.comptime -> taut_audit               # comptime must not depend on proof auditor
 forbid packages.taut-compiler.comptime -> std.os                   # pure comptime evaluator must stay zero-OS
 forbid packages.taut-compiler.comptime -> std.net                  # pure comptime evaluator must stay zero-network
 
@@ -213,6 +245,7 @@ forbid packages.taut-compiler.loader -> taut_modelcheck_pure       # loader must
 forbid packages.taut-compiler.loader -> taut_playground_pure       # loader must stay below playground
 forbid packages.taut-compiler.loader -> taut_compiler_driver       # loader must stay below driver
 forbid packages.taut-compiler.loader -> taut_kernel                # loader must not depend on proof kernel
+forbid packages.taut-compiler.loader -> taut_audit                 # loader must not depend on proof auditor
 forbid packages.taut-compiler.loader -> std.os.process             # loader must not spawn subprocesses
 forbid packages.taut-compiler.loader -> std.net                    # loader must not perform network I/O
 
@@ -232,6 +265,7 @@ forbid packages.taut-compiler.mir -> taut_modelcheck_pure          # mir must no
 forbid packages.taut-compiler.mir -> taut_playground_pure          # mir must stay below playground
 forbid packages.taut-compiler.mir -> taut_compiler_driver          # mir must stay below driver
 forbid packages.taut-compiler.mir -> taut_kernel                   # mir must not depend on proof kernel
+forbid packages.taut-compiler.mir -> taut_audit                    # mir must not depend on proof auditor
 forbid packages.taut-compiler.mir -> std.os.process                # mir must not spawn subprocesses
 forbid packages.taut-compiler.mir -> std.net                       # mir must not perform network I/O
 

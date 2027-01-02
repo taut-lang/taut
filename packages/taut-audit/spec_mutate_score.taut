@@ -5,6 +5,7 @@
 
 import std.encoding.json
 import std.text
+import taut_kernel as tk
 
 // =========================================================================
 // 5. Mutation Score Evaluator & Anti-Vacuity Report (`SpecMutateScorer`)
@@ -61,18 +62,18 @@ pure fn find_fn_idx(names List[Text], target Text) int {
         if names[i] == target {
             return i
         }
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
     -1
 }
 
-pure fn json_req_str(obj json.JsonValue, key Text, ctx Text) Result[Text, KernelErr] {
+pure fn json_req_str(obj json.JsonValue, key Text, ctx Text) Result[Text, tk.KernelErr] {
     match obj.get(key) {
         Some(v) => match v {
             json.JStr(s) => Ok(s)
-            _ => Err(KernelErr.new(InvalidFormat, ctx ++ " `" ++ key ++ "` must be a string"))
+            _ => Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, ctx ++ " `" ++ key ++ "` must be a string"))
         }
-        None => Err(KernelErr.new(InvalidFormat, ctx ++ " missing `" ++ key ++ "`"))
+        None => Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, ctx ++ " missing `" ++ key ++ "`"))
     }
 }
 
@@ -134,37 +135,37 @@ impl SpecMutateScorer {
             }
             match o.verdict {
                 Killed => {
-                    total_killed = step_inc(total_killed)
+                    total_killed = tk.step_inc(total_killed)
                     if idx >= 0 && idx < fn_killed.len() {
-                        fn_killed[idx] = step_inc(fn_killed[idx])
+                        fn_killed[idx] = tk.step_inc(fn_killed[idx])
                     }
                 }
                 Survived => {
-                    total_survived = step_inc(total_survived)
+                    total_survived = tk.step_inc(total_survived)
                     if idx >= 0 && idx < fn_survived.len() {
-                        fn_survived[idx] = step_inc(fn_survived[idx])
+                        fn_survived[idx] = tk.step_inc(fn_survived[idx])
                     }
                 }
                 SkippedParseErr => {
-                    total_skipped = step_inc(total_skipped)
+                    total_skipped = tk.step_inc(total_skipped)
                     if idx >= 0 && idx < fn_skipped.len() {
-                        fn_skipped[idx] = step_inc(fn_skipped[idx])
+                        fn_skipped[idx] = tk.step_inc(fn_skipped[idx])
                     }
                 }
                 Equivalent => {
-                    total_equiv = step_inc(total_equiv)
+                    total_equiv = tk.step_inc(total_equiv)
                     if idx >= 0 && idx < fn_equiv.len() {
-                        fn_equiv[idx] = step_inc(fn_equiv[idx])
+                        fn_equiv[idx] = tk.step_inc(fn_equiv[idx])
                     }
                 }
                 UnknownFailClosed => {
-                    total_unknown = step_inc(total_unknown)
+                    total_unknown = tk.step_inc(total_unknown)
                     if idx >= 0 && idx < fn_unknown.len() {
-                        fn_unknown[idx] = step_inc(fn_unknown[idx])
+                        fn_unknown[idx] = tk.step_inc(fn_unknown[idx])
                     }
                 }
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
 
         var fn_summaries List[FnMutateSummary] = []
@@ -202,7 +203,7 @@ impl SpecMutateScorer {
                     strength,
                     spec_strength = sstrength,
             })
-            k = step_inc(k)
+            k = tk.step_inc(k)
         }
 
         let active_total = sum2_capped(total_killed, total_survived)
@@ -229,18 +230,18 @@ impl SpecMutateScorer {
         }
     }
 
-    pub pure fn score_json(self, raw_json Text) Result[SpecMutateReport, KernelErr]
+    pub pure fn score_json(self, raw_json Text) Result[SpecMutateReport, tk.KernelErr]
         ensures match result {
         Ok(rep) => rep.total_mutants >= 0 && raw_json.len() > 0
         Err(_) => true
     }
     {
         if raw_json.len() == 0 {
-            return Err(KernelErr.new(InvalidFormat, "spec-mutate outcomes JSON is empty"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "spec-mutate outcomes JSON is empty"))
         }
         let root = match json.JsonValue.parse(raw_json) {
             Err(e) => {
-                return Err(KernelErr.new(InvalidFormat, "spec-mutate outcomes JSON parse error: " ++ e.message))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "spec-mutate outcomes JSON parse error: " ++ e.message))
             }
             Ok(v) => v
         }
@@ -248,13 +249,13 @@ impl SpecMutateScorer {
         let arr_val = match root.get("outcomes") {
             Some(v) => v
             None => {
-                return Err(KernelErr.new(InvalidFormat, "spec-mutate JSON missing `outcomes` array"))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "spec-mutate JSON missing `outcomes` array"))
             }
         }
         let arr = match json_as_array(arr_val) {
             Some(a) => a
             None => {
-                return Err(KernelErr.new(InvalidFormat, "spec-mutate `outcomes` is not an array"))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "spec-mutate `outcomes` is not an array"))
             }
         }
         var outcomes List[MutantOutcome] = []
@@ -271,14 +272,14 @@ impl SpecMutateScorer {
             let op = match MutationOpKind.parse(op_raw) {
                 Some(k) => k
                 None => {
-                    return Err(KernelErr.new(InvalidFormat, "unknown spec-mutate `op`: `" ++ op_raw ++ "`"))
+                    return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "unknown spec-mutate `op`: `" ++ op_raw ++ "`"))
                 }
             }
             let verdict_raw = json_req_str(obj, "verdict", "spec-mutate outcome")?
             let verdict = match MutantVerdict.parse(verdict_raw) {
                 Some(vd) => vd
                 None => {
-                    return Err(KernelErr.new(InvalidFormat, "unknown spec-mutate `verdict`: `" ++ verdict_raw ++ "`"))
+                    return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "unknown spec-mutate `verdict`: `" ++ verdict_raw ++ "`"))
                 }
             }
             outcomes.push(MutantOutcome {
@@ -292,12 +293,12 @@ impl SpecMutateScorer {
                     verdict,
                     detail = json_str_or(obj, "detail", ""),
             })
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         if raw_json.len() > 0 {
             Ok(self.score(target, outcomes))
         } else {
-            Err(KernelErr.new(InvalidFormat, "spec-mutate outcomes JSON is empty"))
+            Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "spec-mutate outcomes JSON is empty"))
         }
     }
 }
@@ -320,7 +321,7 @@ impl SpecMutateReport {
                 weak = true
                 break
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         weak
     }
@@ -328,7 +329,7 @@ impl SpecMutateReport {
     /// Fail-closed `--require-strong-specs` gate: accepts ONLY when at least one function
     /// was audited and EVERY audited function achieved `SpecMutateStrength.Strong` (rejects both
     /// `WeakSpec` and `Partial`).
-    pub pure fn require_strong_specs(self) Result[bool, KernelErr]
+    pub pure fn require_strong_specs(self) Result[bool, tk.KernelErr]
         ensures match result {
         Ok(_) => self.functions.len() > 0 && self.survived == 0
             && self.unknown == 0 && self.skipped == 0
@@ -336,14 +337,14 @@ impl SpecMutateReport {
     }
     {
         if self.functions.len() == 0 {
-            return Err(KernelErr.new(InvalidInput, "require-strong-specs failed: no audited functions"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidInput, "require-strong-specs failed: no audited functions"))
         }
         if self.survived > 0 || self.unknown > 0 || self.skipped > 0
             || self.spec_strength.tag() != SpecMutateStrength.Strong.tag()
         {
             return Err(
-                KernelErr.new(
-                    InvalidInput,
+                tk.KernelErr.new(
+                    tk.KernelErrCode.InvalidInput,
                     "require-strong-specs failed: overall spec strength is `" ++ self.spec_strength.label() ++ "`"
                 )
             )
@@ -355,14 +356,14 @@ impl SpecMutateReport {
             let f = self.functions[i]
             if f.spec_strength.tag() != SpecMutateStrength.Strong.tag() {
                 return Err(
-                    KernelErr.new(
-                        InvalidInput,
+                    tk.KernelErr.new(
+                        tk.KernelErrCode.InvalidInput,
                         "require-strong-specs failed: `" ++ f.fn_name ++ "` has strength `"
                             ++ f.spec_strength.label() ++ "`"
                     )
                 )
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         Ok(true)
     }
@@ -395,8 +396,11 @@ impl SpecMutateReport {
             tb.push("  (no `ensures`-bearing functions mutated)\n")
             return tb.finish()
         }
+        let n_fns = self.functions.len()
         var i = 0
-        while i < self.functions.len() {
+        while i < n_fns
+            invariant 0 <= i && i <= n_fns
+        {
             let f = self.functions[i]
             let factive = sum2_capped(f.killed, f.survived)
             tb.push("  [")
@@ -424,12 +428,15 @@ impl SpecMutateReport {
                 tb.push(" — weak/under-specified `ensures` contract!")
             }
             tb.push("\n")
-            i = step_inc(i)
+            i += 1
         }
         if self.survived > 0 {
             tb.push("Survived Mutants (unconstrained by `ensures`):\n")
+            let n_out = self.outcomes.len()
             var j = 0
-            while j < self.outcomes.len() {
+            while j < n_out
+                invariant 0 <= j && j <= n_out
+            {
                 let o = self.outcomes[j]
                 if o.verdict == MutantVerdict.Survived {
                     tb.push("  [SURVIVED] ")
@@ -444,7 +451,7 @@ impl SpecMutateReport {
                     tb.push(o.mutated)
                     tb.push("`\n")
                 }
-                j = step_inc(j)
+                j += 1
             }
         }
         tb.finish()
@@ -452,8 +459,11 @@ impl SpecMutateReport {
 
     pub pure fn to_json(self) Text {
         var f_arr List[json.JsonValue] = []
+        let nf = self.functions.len()
         var i = 0
-        while i < self.functions.len() {
+        while i < nf
+            invariant 0 <= i && i <= nf
+        {
             let f = self.functions[i]
             f_arr.push(
                 json.JsonValue.object()
@@ -468,11 +478,14 @@ impl SpecMutateReport {
                 .set("strength", json.JStr(f.strength.slug()))
                 .set("spec_strength", json.JStr(f.spec_strength.slug()))
             )
-            i = step_inc(i)
+            i += 1
         }
         var o_arr List[json.JsonValue] = []
+        let no = self.outcomes.len()
         var j = 0
-        while j < self.outcomes.len() {
+        while j < no
+            invariant 0 <= j && j <= no
+        {
             let o = self.outcomes[j]
             o_arr.push(
                 json.JsonValue.object()
@@ -486,7 +499,7 @@ impl SpecMutateReport {
                 .set("verdict", json.JStr(o.verdict.slug()))
                 .set("detail", json.JStr(o.detail))
             )
-            j = step_inc(j)
+            j += 1
         }
         json.JsonValue.object()
         .set("format", json.JStr(SPEC_MUTATE_FORMAT))
@@ -504,6 +517,27 @@ impl SpecMutateReport {
         .set("has_weak_specs", json.JBool(self.has_weak_specs()))
         .set("functions", json.JArr(f_arr))
         .set("outcomes", json.JArr(o_arr))
+        .stringify()
+    }
+}
+
+impl SpecMutator {
+    pub pure fn generate_json(self, file Text, src Text) Text {
+        let mutants = self.generate(file, src)
+        var items List[json.JsonValue] = []
+        let n = mutants.len()
+        var i = 0
+        while i < n
+            invariant 0 <= i && i <= n
+        {
+            items.push(mutants[i].to_json_value())
+            i += 1
+        }
+        json.JsonValue.object()
+        .set("format", json.JStr("taut-spec-mutants-v1"))
+        .set("file", json.JStr(file))
+        .set("count", json.JInt(mutants.len()))
+        .set("mutants", json.JArr(items))
         .stringify()
     }
 }

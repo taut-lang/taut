@@ -199,7 +199,7 @@ impl RepoGates {
         }
     }
 
-    /// H16: Explicit TCB manifest, threat model, and zero-escape Pure-Taut kernel boundaries.
+    /// H16: Explicit TCB manifest, threat model, <= 6,500 LOC TCB ceiling, and zero-escape Pure-Taut kernel boundaries.
     pub fn check_h16_tcb_boundary(inout walker RepoWalker, inout errors List[Text]) {
         let tm_path = walker.join_root("docs/THREAT_MODEL.md")
         if !fs.is_file(tm_path) {
@@ -216,13 +216,17 @@ impl RepoGates {
         }
         let tcb_files = [
             "packages/taut-kernel/main.taut",
+            "packages/taut-kernel/types.taut",
             "packages/taut-kernel/farkas.taut",
             "packages/taut-kernel/euf.taut",
             "packages/taut-kernel/bv_bounds.taut",
+            "packages/taut-kernel/dep_level.taut",
             "packages/taut-kernel/dep_kernel.taut",
+            "packages/taut-kernel/dep_guard.taut",
+            "packages/taut-kernel/dep_inductive.taut",
             "packages/taut-kernel/dep_check.taut",
-            "packages/taut-kernel/receipt.taut",
-            "packages/taut-kernel/receipt_seal.taut",
+            "packages/taut-audit/receipt.taut",
+            "packages/taut-audit/receipt_seal.taut",
             "scripts/audit_proof_kernel_independent.py"
         ]
         var i = 0
@@ -235,40 +239,99 @@ impl RepoGates {
             }
             i += 1
         }
-        let pure_kernels = [
+        let pure_math_kernels = [
+            "packages/taut-kernel/types.taut",
             "packages/taut-kernel/farkas.taut",
             "packages/taut-kernel/euf.taut",
             "packages/taut-kernel/bv_bounds.taut",
+            "packages/taut-kernel/dep_level.taut",
             "packages/taut-kernel/dep_kernel.taut",
-            "packages/taut-kernel/dep_check.taut",
-            "packages/taut-kernel/receipt_seal.taut"
+            "packages/taut-kernel/dep_guard.taut",
+            "packages/taut-kernel/dep_inductive.taut",
+            "packages/taut-kernel/dep_check.taut"
         ]
         var k = 0
-        while k < pure_kernels.len()
-            invariant 0 <= k && k <= pure_kernels.len()
+        while k < pure_math_kernels.len()
+            invariant 0 <= k && k <= pure_math_kernels.len()
         {
-            let rel = pure_kernels[k]
+            let rel = pure_math_kernels[k]
             let abs_p = walker.join_root(rel)
             if fs.is_file(abs_p) {
                 match walker.read_no_comments(abs_p, rel, "H16:tcb-boundary", errors) {
                     Some(txt) => {
                         if txt.contains("import std.os.process") {
-                            errors.push(
-                                "[H16:tcb-boundary] pure TCB kernel `" ++ rel
-                                    ++ "` must not reference `import std.os.process`"
-                            )
+                            errors.push("[H16:tcb-boundary] pure TCB kernel `" ++ rel ++ "` must not reference `import std.os.process`")
                         }
                         if txt.contains("import std.net") {
-                            errors.push(
-                                "[H16:tcb-boundary] pure TCB kernel `" ++ rel
-                                    ++ "` must not reference `import std.net`"
-                            )
+                            errors.push("[H16:tcb-boundary] pure TCB kernel `" ++ rel ++ "` must not reference `import std.net`")
+                        }
+                        if txt.contains("import std.os.fs") {
+                            errors.push("[H16:tcb-boundary] pure TCB kernel `" ++ rel ++ "` must not reference `import std.os.fs`")
+                        }
+                        if txt.contains("import std.encoding.json") {
+                            errors.push("[H16:tcb-boundary] pure TCB kernel `" ++ rel ++ "` must not reference `import std.encoding.json`")
+                        }
+                        if txt.contains("import std.crypto") {
+                            errors.push("[H16:tcb-boundary] pure TCB kernel `" ++ rel ++ "` must not reference `import std.crypto`")
+                        }
+                        if txt.contains("import taut_audit") {
+                            errors.push("[H16:tcb-boundary] pure TCB kernel `" ++ rel ++ "` must not depend on non-TCB `taut_audit`")
                         }
                     }
                     None => {}
                 }
             }
             k += 1
+        }
+        let seal_rel = "packages/taut-audit/receipt_seal.taut"
+        let seal_abs = walker.join_root(seal_rel)
+        if fs.is_file(seal_abs) {
+            match walker.read_no_comments(seal_abs, seal_rel, "H16:tcb-boundary", errors) {
+                Some(txt) => {
+                    if txt.contains("import std.os.process") {
+                        errors.push("[H16:tcb-boundary] receipt seal verifier `" ++ seal_rel ++ "` must not reference `import std.os.process`")
+                    }
+                    if txt.contains("import std.net") {
+                        errors.push("[H16:tcb-boundary] receipt seal verifier `" ++ seal_rel ++ "` must not reference `import std.net`")
+                    }
+                }
+                None => {}
+            }
+        }
+        // S1 TCB Shrink Ceiling: total production LOC under `packages/taut-kernel/` MUST stay <= 6,500 LOC.
+        let k_files = walker.iter_dir_taut_files("packages/taut-kernel")
+        var tcb_prod_loc = 0
+        var ki = 0
+        while ki < k_files.len()
+            invariant 0 <= ki && ki <= k_files.len()
+        {
+            let kf = k_files[ki]
+            let fname = path.Path.file_name(kf.rel_path)
+            if !fname.ends_with("_test.taut") {
+                match walker.read_raw(kf.abs_path, kf.rel_path, "H16:tcb-boundary", errors) {
+                    Some(ksrc) => {
+                        let klen = ksrc.len()
+                        let n_lines = if klen == 0 {
+                            0
+                        } else {
+                            let nl = ksrc.count_byte(10)
+                            if ksrc.byte_at(klen - 1) == 10 { nl } else { nl + 1 }
+                        }
+                        if tcb_prod_loc < 100000000 {
+                            tcb_prod_loc += n_lines
+                        }
+                    }
+                    None => {}
+                }
+            }
+            ki += 1
+        }
+        if tcb_prod_loc > 6500 {
+            errors.push(
+                "[H16:tcb-boundary] `packages/taut-kernel/` production TCB is "
+                    ++ tcb_prod_loc.to_text()
+                    ++ " LOC (> 6500 LOC S1 ceiling); move non-TCB auditing/tooling to `packages/taut-audit/`"
+            )
         }
     }
 

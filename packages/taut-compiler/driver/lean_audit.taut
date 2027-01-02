@@ -6,7 +6,7 @@
 //   - Real mathematical `taut-kernel` certificate binding verifier (`verify_kernel_certs_binding`)
 //   - `receipt.json` provenance verifier, exact `#print axioms` parser, and `taut-lean` JSON checker
 
-import taut_kernel
+import taut_audit
 import std.encoding.json
 import std.text
 import taut_verify_pure
@@ -831,7 +831,7 @@ pure fn build_signed_kernel_cert_bundle(
         .set("obligation_id", json.JStr(obls[i].id))
         .set("proposition_sha256", json.JStr(obl_prop_shas[i]))
         steps.push(step_integrity)
-        let cert = taut_kernel.ReceiptAuditor.build_signed_cert(
+        let cert = taut_audit.ReceiptAuditor.build_signed_cert(
             i,
             obls[i].theorem_name,
             "L0Fast",
@@ -840,7 +840,7 @@ pure fn build_signed_kernel_cert_bundle(
         certs.push(cert)
         i = d_inc(i)
     }
-    Ok(taut_kernel.ReceiptAuditor.build_kernel_bundle_json(certs))
+    Ok(taut_audit.ReceiptAuditor.build_kernel_bundle_json(certs))
 }
 
 /// Strictly verifies `#print axioms` output from official `lean`: rejects `sorryAx` /

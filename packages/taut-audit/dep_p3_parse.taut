@@ -4,6 +4,7 @@
 
 import std.encoding.json
 import std.text
+import taut_kernel as tk
 
 pub record P3CtorMeta {
     pub name        Text
@@ -25,10 +26,10 @@ pub record P3IndMeta {
 
 pub record P3ParseEnv {
     pub local_names List[Text]
-    pub local_fvs   List[FVarId]
+    pub local_fvs   List[tk.FVarId]
     pub ind_metas   List[P3IndMeta]
     pub cur_ind     Text
-    pub cur_lvs     List[LevelId]
+    pub cur_lvs     List[tk.LevelId]
 }
 
 impl P3ParseEnv {
@@ -42,12 +43,12 @@ impl P3ParseEnv {
         }
     }
 
-    pure fn push_local(inout self, name Text, fv FVarId) {
+    pure fn push_local(inout self, name Text, fv tk.FVarId) {
         self.local_names.push(name)
         self.local_fvs.push(fv)
     }
 
-    pure fn lookup_local(self, name Text) Option[FVarId] {
+    pure fn lookup_local(self, name Text) Option[tk.FVarId] {
         var i = self.local_names.len() - 1
         while i >= 0 {
             if i < self.local_names.len() && i < self.local_fvs.len() && self.local_names[i] == name {
@@ -64,7 +65,7 @@ impl P3ParseEnv {
             if self.ind_metas[i].name == name {
                 return Some(self.ind_metas[i])
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         None
     }
@@ -158,7 +159,7 @@ pure fn p3_parse_small_nat(s Text) Option[int] {
             return None
         }
         acc = acc * 10 + d
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
     Some(acc)
 }
@@ -184,7 +185,7 @@ impl P3TokCursor {
     pure fn bump(inout self) Text {
         if self.pos >= 0 && self.pos < self.toks.len() {
             let t = self.toks[self.pos]
-            self.pos = step_inc(self.pos)
+            self.pos = tk.step_inc(self.pos)
             t
         } else {
             ""
@@ -193,7 +194,7 @@ impl P3TokCursor {
 
     pure fn eat(inout self, expected Text) bool {
         if self.peek() == expected {
-            self.pos = step_inc(self.pos)
+            self.pos = tk.step_inc(self.pos)
             true
         } else {
             false
@@ -201,23 +202,23 @@ impl P3TokCursor {
     }
 }
 
-pure fn p3_parse_level(inout kernel DepKernel, inout cur P3TokCursor, depth int) Result[LevelId, KernelErr] {
+pure fn p3_parse_level(inout kernel tk.DepKernel, inout cur P3TokCursor, depth int) Result[tk.LevelId, tk.KernelErr] {
     if depth > 32 {
-        return Err(KernelErr.new(InvalidFormat, "universe expression nesting too deep"))
+        return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "universe expression nesting too deep"))
     }
     let tok = cur.peek()
     if tok == "max" || tok == "imax" {
         let kw = cur.bump()
         if !cur.eat("(") {
-            return Err(KernelErr.new(InvalidFormat, "expected `(` after `" ++ kw ++ "`"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "expected `(` after `" ++ kw ++ "`"))
         }
-        let a = p3_parse_level(kernel, cur, step_inc(depth))?
+        let a = p3_parse_level(kernel, cur, tk.step_inc(depth))?
         if !cur.eat(",") {
-            return Err(KernelErr.new(InvalidFormat, "expected `,` in `" ++ kw ++ "`"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "expected `,` in `" ++ kw ++ "`"))
         }
-        let b = p3_parse_level(kernel, cur, step_inc(depth))?
+        let b = p3_parse_level(kernel, cur, tk.step_inc(depth))?
         if !cur.eat(")") {
-            return Err(KernelErr.new(InvalidFormat, "expected `)` after `" ++ kw ++ "`"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "expected `)` after `" ++ kw ++ "`"))
         }
         return if kw == "max" { Ok(kernel.levels.mk_max(a, b)) } else { Ok(kernel.levels.mk_imax(a, b)) }
     }
@@ -226,17 +227,17 @@ pure fn p3_parse_level(inout kernel DepKernel, inout cur P3TokCursor, depth int)
         Some(k) => {
             discard cur.bump()
             if k > 32 {
-                return Err(KernelErr.new(InvalidFormat, "universe level literal too large"))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "universe level literal too large"))
             }
             var i = 0
             while i < k {
                 base = kernel.levels.succ(base)
-                i = step_inc(i)
+                i = tk.step_inc(i)
             }
         }
         None => {
             if tok.len() == 0 || !p3_is_ident_start(tok.byte_at(0)) {
-                return Err(KernelErr.new(InvalidFormat, "invalid universe level `" ++ tok ++ "`"))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "invalid universe level `" ++ tok ++ "`"))
             }
             let uname = cur.bump()
             base = kernel.levels.param(uname)
@@ -247,73 +248,73 @@ pure fn p3_parse_level(inout kernel DepKernel, inout cur P3TokCursor, depth int)
         let rhs = cur.bump()
         let delta = match p3_parse_small_nat(rhs) {
             Some(d) => d
-            None => { return Err(KernelErr.new(InvalidFormat, "expected integer offset in universe `" ++ rhs ++ "`")) }
+            None => { return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "expected integer offset in universe `" ++ rhs ++ "`")) }
         }
         if delta > 32 {
-            return Err(KernelErr.new(InvalidFormat, "universe offset too large"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "universe offset too large"))
         }
         var j = 0
         while j < delta {
             base = kernel.levels.succ(base)
-            j = step_inc(j)
+            j = tk.step_inc(j)
         }
-        ops = step_inc(ops)
+        ops = tk.step_inc(ops)
     }
     Ok(base)
 }
 
-pure fn p3_nat_lit(inout kernel DepKernel, k int) Result[TermId, KernelErr] {
+pure fn p3_nat_lit(inout kernel tk.DepKernel, k int) Result[tk.TermId, tk.KernelErr] {
     if k < 0 || k > 64 {
-        return Err(KernelErr.new(InvalidFormat, "Nat literal out of kernel unfolding bound (0..64)"))
+        return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "Nat literal out of kernel unfolding bound (0..64)"))
     }
     let nat_s = kernel.terms.mk_c("Nat.succ")
     var acc = kernel.terms.mk_c("Nat.zero")
     var i = 0
     while i < k {
         acc = kernel.terms.mk_app(nat_s, acc)
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
     Ok(acc)
 }
 
 pure fn p3_parse_term(
-    inout kernel DepKernel,
+    inout kernel tk.DepKernel,
     env P3ParseEnv,
     inout cur P3TokCursor,
     depth int
-) Result[TermId, KernelErr] {
+) Result[tk.TermId, tk.KernelErr] {
     if depth > 64 {
-        return Err(KernelErr.new(InvalidFormat, "proof term nesting too deep"))
+        return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "proof term nesting too deep"))
     }
-    let lhs = p3_parse_rel(kernel, env, cur, step_inc(depth))?
+    let lhs = p3_parse_rel(kernel, env, cur, tk.step_inc(depth))?
     if cur.eat("->") {
-        let rhs = p3_parse_term(kernel, env, cur, step_inc(depth))?
+        let rhs = p3_parse_term(kernel, env, cur, tk.step_inc(depth))?
         return Ok(kernel.terms.mk_arrow(lhs, rhs))
     }
     Ok(lhs)
 }
 
 pure fn p3_parse_rel(
-    inout kernel DepKernel,
+    inout kernel tk.DepKernel,
     env P3ParseEnv,
     inout cur P3TokCursor,
     depth int
-) Result[TermId, KernelErr] {
-    let lhs = p3_parse_add(kernel, env, cur, step_inc(depth))?
+) Result[tk.TermId, tk.KernelErr] {
+    let lhs = p3_parse_add(kernel, env, cur, tk.step_inc(depth))?
     if cur.eat("==") {
-        let rhs = p3_parse_add(kernel, env, cur, step_inc(depth))?
+        let rhs = p3_parse_add(kernel, env, cur, tk.step_inc(depth))?
         let u0 = kernel.levels.zero()
         let eq_c = kernel.terms.mk_const("Eq", [u0])
         let nat_c = kernel.terms.mk_c("Nat")
         return Ok(kernel.terms.mk_apps(eq_c, [nat_c, lhs, rhs]))
     }
     if cur.eat("<") {
-        let rhs = p3_parse_add(kernel, env, cur, step_inc(depth))?
+        let rhs = p3_parse_add(kernel, env, cur, tk.step_inc(depth))?
         let lt_c = kernel.terms.mk_c("Nat.lt")
         return Ok(kernel.terms.mk_apps(lt_c, [lhs, rhs]))
     }
     if cur.eat("<=") {
-        let rhs = p3_parse_add(kernel, env, cur, step_inc(depth))?
+        let rhs = p3_parse_add(kernel, env, cur, tk.step_inc(depth))?
         let le_c = kernel.terms.mk_c("Nat.le")
         return Ok(kernel.terms.mk_apps(le_c, [lhs, rhs]))
     }
@@ -321,16 +322,16 @@ pure fn p3_parse_rel(
 }
 
 pure fn p3_parse_add(
-    inout kernel DepKernel,
+    inout kernel tk.DepKernel,
     env P3ParseEnv,
     inout cur P3TokCursor,
     depth int
-) Result[TermId, KernelErr] {
-    var acc = p3_parse_mul(kernel, env, cur, step_inc(depth))?
+) Result[tk.TermId, tk.KernelErr] {
+    var acc = p3_parse_mul(kernel, env, cur, tk.step_inc(depth))?
     var ops = 0
     while ops < 64 && (cur.peek() == "+" || cur.peek() == "-") {
         let op = cur.bump()
-        let rhs = p3_parse_mul(kernel, env, cur, step_inc(depth))?
+        let rhs = p3_parse_mul(kernel, env, cur, tk.step_inc(depth))?
         if op == "+" {
             let add_c = kernel.terms.mk_c("Nat.add")
             acc = kernel.terms.mk_apps(add_c, [acc, rhs])
@@ -338,73 +339,73 @@ pure fn p3_parse_add(
             let sub_c = kernel.terms.mk_c("Nat.sub")
             acc = kernel.terms.mk_apps(sub_c, [acc, rhs])
         }
-        ops = step_inc(ops)
+        ops = tk.step_inc(ops)
     }
     Ok(acc)
 }
 
 pure fn p3_parse_mul(
-    inout kernel DepKernel,
+    inout kernel tk.DepKernel,
     env P3ParseEnv,
     inout cur P3TokCursor,
     depth int
-) Result[TermId, KernelErr] {
-    var acc = p3_parse_atom(kernel, env, cur, step_inc(depth))?
+) Result[tk.TermId, tk.KernelErr] {
+    var acc = p3_parse_atom(kernel, env, cur, tk.step_inc(depth))?
     var ops = 0
     while ops < 64 && cur.eat("*") {
-        let rhs = p3_parse_atom(kernel, env, cur, step_inc(depth))?
+        let rhs = p3_parse_atom(kernel, env, cur, tk.step_inc(depth))?
         let mul_c = kernel.terms.mk_c("Nat.mul")
         acc = kernel.terms.mk_apps(mul_c, [acc, rhs])
-        ops = step_inc(ops)
+        ops = tk.step_inc(ops)
     }
     Ok(acc)
 }
 
 pure fn p3_parse_arg_list(
-    inout kernel DepKernel,
+    inout kernel tk.DepKernel,
     env P3ParseEnv,
     inout cur P3TokCursor,
     close_tok Text,
     depth int
-) Result[List[TermId], KernelErr] {
-    var args List[TermId] = []
+) Result[List[tk.TermId], tk.KernelErr] {
+    var args List[tk.TermId] = []
     var ops = 0
     while ops < 64 && !cur.at_eof() && cur.peek() != close_tok {
-        let a = p3_parse_term(kernel, env, cur, step_inc(depth))?
+        let a = p3_parse_term(kernel, env, cur, tk.step_inc(depth))?
         args.push(a)
         if !cur.eat(",") {
             break
         }
-        ops = step_inc(ops)
+        ops = tk.step_inc(ops)
     }
     if !cur.eat(close_tok) {
-        return Err(KernelErr.new(InvalidFormat, "expected `" ++ close_tok ++ "` in proof term"))
+        return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "expected `" ++ close_tok ++ "` in proof term"))
     }
     Ok(args)
 }
 
 pure fn p3_parse_atom(
-    inout kernel DepKernel,
+    inout kernel tk.DepKernel,
     env P3ParseEnv,
     inout cur P3TokCursor,
     depth int
-) Result[TermId, KernelErr] {
+) Result[tk.TermId, tk.KernelErr] {
     let tok = cur.peek()
     if tok == "-" {
         discard cur.bump()
         let nxt = cur.bump()
         return Err(
-            KernelErr.new(
-                InvalidFormat,
+            tk.KernelErr.new(
+                tk.KernelErrCode.InvalidFormat,
                 "negative integer literal `-" ++ nxt
                     ++ "` is not a valid unbounded `Nat` (truncated subtraction satisfies `0 - 1 == 0`)"
             )
         )
     }
     if cur.eat("(") {
-        let inner = p3_parse_term(kernel, env, cur, step_inc(depth))?
+        let inner = p3_parse_term(kernel, env, cur, tk.step_inc(depth))?
         if !cur.eat(")") {
-            return Err(KernelErr.new(InvalidFormat, "expected `)` in proof term"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "expected `)` in proof term"))
         }
         return Ok(inner)
     }
@@ -418,10 +419,10 @@ pure fn p3_parse_atom(
     if tok == "fn" {
         discard cur.bump()
         if !cur.eat("(") {
-            return Err(KernelErr.new(InvalidFormat, "expected `(` after `fn`"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "expected `(` after `fn`"))
         }
-        let param_tys = p3_parse_arg_list(kernel, env, cur, ")", step_inc(depth))?
-        let ret_ty = p3_parse_term(kernel, env, cur, step_inc(depth))?
+        let param_tys = p3_parse_arg_list(kernel, env, cur, ")", tk.step_inc(depth))?
+        let ret_ty = p3_parse_term(kernel, env, cur, tk.step_inc(depth))?
         var res = ret_ty
         var pi = param_tys.len() - 1
         while pi >= 0 {
@@ -440,9 +441,9 @@ pure fn p3_parse_atom(
     if tok == "Type" {
         discard cur.bump()
         if cur.eat("[") {
-            let u = p3_parse_level(kernel, cur, step_inc(depth))?
+            let u = p3_parse_level(kernel, cur, tk.step_inc(depth))?
             if !cur.eat("]") {
-                return Err(KernelErr.new(InvalidFormat, "expected `]` after `Type[...]`"))
+                return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "expected `]` after `Type[...]`"))
             }
             let su = kernel.levels.succ(u)
             return Ok(kernel.terms.mk_sort(su))
@@ -454,28 +455,28 @@ pure fn p3_parse_atom(
     if tok == "Sort" {
         discard cur.bump()
         if !cur.eat("[") {
-            return Err(KernelErr.new(InvalidFormat, "expected `[` after `Sort`"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "expected `[` after `Sort`"))
         }
-        let u = p3_parse_level(kernel, cur, step_inc(depth))?
+        let u = p3_parse_level(kernel, cur, tk.step_inc(depth))?
         if !cur.eat("]") {
-            return Err(KernelErr.new(InvalidFormat, "expected `]` after `Sort[...]`"))
+            return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "expected `]` after `Sort[...]`"))
         }
         return Ok(kernel.terms.mk_sort(u))
     }
     if tok.len() == 0 || !p3_is_ident_start(tok.byte_at(0)) {
-        return Err(KernelErr.new(InvalidFormat, "unexpected token `" ++ tok ++ "` in proof term"))
+        return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "unexpected token `" ++ tok ++ "` in proof term"))
     }
     let name = cur.bump()
-    var args List[TermId] = []
+    var args List[tk.TermId] = []
     if cur.eat("[") {
-        args = p3_parse_arg_list(kernel, env, cur, "]", step_inc(depth))?
+        args = p3_parse_arg_list(kernel, env, cur, "]", tk.step_inc(depth))?
     }
     if cur.eat("(") {
-        let call_args = p3_parse_arg_list(kernel, env, cur, ")", step_inc(depth))?
+        let call_args = p3_parse_arg_list(kernel, env, cur, ")", tk.step_inc(depth))?
         var ci = 0
         while ci < call_args.len() {
             args.push(call_args[ci])
-            ci = step_inc(ci)
+            ci = tk.step_inc(ci)
         }
     }
 
@@ -509,12 +510,12 @@ pure fn p3_parse_atom(
 
     match env.lookup_ind(name) {
         Some(meta) => {
-            var lvs List[LevelId] = []
+            var lvs List[tk.LevelId] = []
             var li = 0
             while li < meta.level_params.len() {
                 let u0 = kernel.levels.zero()
                 lvs.push(u0)
-                li = step_inc(li)
+                li = tk.step_inc(li)
             }
             let head = kernel.terms.mk_const(name, lvs)
             return Ok(kernel.terms.mk_apps(head, args))
@@ -524,12 +525,12 @@ pure fn p3_parse_atom(
 
     match kernel.find_entry(name) {
         Some(d) => {
-            var lvs List[LevelId] = []
+            var lvs List[tk.LevelId] = []
             var li = 0
             while li < d.level_params.len() {
                 let u0 = kernel.levels.zero()
                 lvs.push(u0)
-                li = step_inc(li)
+                li = tk.step_inc(li)
             }
             let head = kernel.terms.mk_const(name, lvs)
             return Ok(kernel.terms.mk_apps(head, args))
@@ -537,104 +538,102 @@ pure fn p3_parse_atom(
         None => {}
     }
 
-    Err(KernelErr.new(UnknownConst, "unknown proof constant or variable `" ++ name ++ "`"))
+    Err(tk.KernelErr.new(tk.KernelErrCode.UnknownConst, "unknown proof constant or variable `" ++ name ++ "`"))
 }
 
-impl DepKernel {
-    pure fn p3_parse_term_str(inout self, env P3ParseEnv, src Text) Result[TermId, KernelErr] {
-        var cur = P3TokCursor.new(src)
-        let t = p3_parse_term(self, env, cur, 0)?
-        if !cur.at_eof() {
-            return Err(KernelErr.new(InvalidFormat, "trailing token `" ++ cur.peek() ++ "` in `" ++ src ++ "`"))
-        }
-        Ok(t)
+pure fn p3_parse_term_str(inout kernel tk.DepKernel, env P3ParseEnv, src Text) Result[tk.TermId, tk.KernelErr] {
+    var cur = P3TokCursor.new(src)
+    let t = p3_parse_term(kernel, env, cur, 0)?
+    if !cur.at_eof() {
+        return Err(tk.KernelErr.new(tk.KernelErrCode.InvalidFormat, "trailing token `" ++ cur.peek() ++ "` in `" ++ src ++ "`"))
     }
+    Ok(t)
+}
 
-    pure fn p3_infer_sort(inout self, sort_text Text, level_params List[Text]) Result[TermId, KernelErr] {
-        let trimmed = sort_text.trim()
-        if trimmed.len() == 0 {
-            if level_params.len() > 0 {
-                let p = self.levels.param(level_params[0])
-                let sp = self.levels.succ(p)
-                return Ok(self.terms.mk_sort(sp))
-            }
-            let u0 = self.levels.zero()
-            let u1 = self.levels.succ(u0)
-            return Ok(self.terms.mk_sort(u1))
+pure fn p3_infer_sort(inout kernel tk.DepKernel, sort_text Text, level_params List[Text]) Result[tk.TermId, tk.KernelErr] {
+    let trimmed = sort_text.trim()
+    if trimmed.len() == 0 {
+        if level_params.len() > 0 {
+            let p = kernel.levels.param(level_params[0])
+            let sp = kernel.levels.succ(p)
+            return Ok(kernel.terms.mk_sort(sp))
         }
-        var cur = P3TokCursor.new(trimmed)
-        let env = P3ParseEnv.new([])
-        p3_parse_term(self, env, cur, 0)
+        let u0 = kernel.levels.zero()
+        let u1 = kernel.levels.succ(u0)
+        return Ok(kernel.terms.mk_sort(u1))
     }
+    var cur = P3TokCursor.new(trimmed)
+    let env = P3ParseEnv.new([])
+    p3_parse_term(kernel, env, cur, 0)
+}
 
-    // =========================================================================
-    // Nat Disjoint Constructor Discrimination Proof Synthesizer (`0 != succ(k)`)
-    // =========================================================================
+// =========================================================================
+// Nat Disjoint Constructor Discrimination Proof Synthesizer (`0 != succ(k)`)
+// =========================================================================
 
-    pure fn p3_is_nat_zero(self, tid TermId) bool {
-        let nd = self.terms.node(tid)
-        (nd.tag == TermTag.Const || nd.tag == TermTag.Ctor) && nd.name == "Nat.zero"
+pure fn p3_is_nat_zero(kernel tk.DepKernel, tid tk.TermId) bool {
+    let nd = kernel.terms.node(tid)
+    (nd.tag == tk.TermTag.Const || nd.tag == tk.TermTag.Ctor) && nd.name == "Nat.zero"
+}
+
+pure fn p3_split_nat_succ(kernel tk.DepKernel, tid tk.TermId) Option[tk.TermId] {
+    let nd = kernel.terms.node(tid)
+    if nd.tag == tk.TermTag.App {
+        let fn_nd = kernel.terms.node(nd.t0)
+        if (fn_nd.tag == tk.TermTag.Const || fn_nd.tag == tk.TermTag.Ctor) && fn_nd.name == "Nat.succ" {
+            return Some(nd.t1)
+        }
     }
+    None
+}
 
-    pure fn p3_split_nat_succ(self, tid TermId) Option[TermId] {
-        let nd = self.terms.node(tid)
-        if nd.tag == TermTag.App {
-            let fn_nd = self.terms.node(nd.t0)
-            if (fn_nd.tag == TermTag.Const || fn_nd.tag == TermTag.Ctor) && fn_nd.name == "Nat.succ" {
-                return Some(nd.t1)
-            }
-        }
-        None
+/// Given `eq_pf : Eq.{1} Nat a b`, synthesizes a constructive zero-axiom proof of `False`
+/// whenever WHNF(a) and WHNF(b) have disjoint `Nat` constructor heads.
+pure fn p3_prove_nat_ne_false(
+    inout kernel tk.DepKernel,
+    a tk.TermId,
+    b tk.TermId,
+    eq_pf tk.TermId,
+    depth int
+) Result[tk.TermId, tk.KernelErr] {
+    if depth > 32 {
+        return Err(tk.KernelErr.new(tk.KernelErrCode.TypeMismatch, "Nat discrimination depth limit exceeded"))
     }
-
-    /// Given `eq_pf : Eq.{1} Nat a b`, synthesizes a constructive zero-axiom proof of `False`
-    /// whenever WHNF(a) and WHNF(b) have disjoint `Nat` constructor heads.
-    pure fn p3_prove_nat_ne_false(
-        inout self,
-        a TermId,
-        b TermId,
-        eq_pf TermId,
-        depth int
-    ) Result[TermId, KernelErr] {
-        if depth > 32 {
-            return Err(KernelErr.new(TypeMismatch, "Nat discrimination depth limit exceeded"))
-        }
-        let lctx = LocalCtx.new()
-        let wa = self.whnf(lctx, a, 128)?
-        let wb = self.whnf(lctx, b, 128)?
-        if self.p3_is_nat_zero(wa) {
-            match self.p3_split_nat_succ(wb) {
-                Some(k) => {
-                    let zns = self.terms.mk_c("Nat.zero_ne_succ")
-                    return Ok(self.terms.mk_apps(zns, [k, eq_pf]))
-                }
-                None => {}
-            }
-        }
-        if self.p3_is_nat_zero(wb) {
-            match self.p3_split_nat_succ(wa) {
-                Some(k) => {
-                    let snz = self.terms.mk_c("Nat.succ_ne_zero")
-                    return Ok(self.terms.mk_apps(snz, [k, eq_pf]))
-                }
-                None => {}
-            }
-        }
-        match self.p3_split_nat_succ(wa) {
-            Some(a_inner) => {
-                match self.p3_split_nat_succ(wb) {
-                    Some(b_inner) => {
-                        let sinj = self.terms.mk_c("Nat.succ_inj")
-                        let next_pf = self.terms.mk_apps(sinj, [a_inner, b_inner, eq_pf])
-                        return self.p3_prove_nat_ne_false(a_inner, b_inner, next_pf, step_inc(depth))
-                    }
-                    None => {}
-                }
+    let lctx = tk.LocalCtx.new()
+    let wa = kernel.whnf(lctx, a, 128)?
+    let wb = kernel.whnf(lctx, b, 128)?
+    if p3_is_nat_zero(kernel, wa) {
+        match p3_split_nat_succ(kernel, wb) {
+            Some(k) => {
+                let zns = kernel.terms.mk_c("Nat.zero_ne_succ")
+                return Ok(kernel.terms.mk_apps(zns, [k, eq_pf]))
             }
             None => {}
         }
-        Err(KernelErr.new(TypeMismatch, "Nat index expressions are not provably disjoint"))
     }
+    if p3_is_nat_zero(kernel, wb) {
+        match p3_split_nat_succ(kernel, wa) {
+            Some(k) => {
+                let snz = kernel.terms.mk_c("Nat.succ_ne_zero")
+                return Ok(kernel.terms.mk_apps(snz, [k, eq_pf]))
+            }
+            None => {}
+        }
+    }
+    match p3_split_nat_succ(kernel, wa) {
+        Some(a_inner) => {
+            match p3_split_nat_succ(kernel, wb) {
+                Some(b_inner) => {
+                    let sinj = kernel.terms.mk_c("Nat.succ_inj")
+                    let next_pf = kernel.terms.mk_apps(sinj, [a_inner, b_inner, eq_pf])
+                    return p3_prove_nat_ne_false(kernel, a_inner, b_inner, next_pf, tk.step_inc(depth))
+                }
+                None => {}
+            }
+        }
+        None => {}
+    }
+    Err(tk.KernelErr.new(tk.KernelErrCode.TypeMismatch, "Nat index expressions are not provably disjoint"))
 }
 
 // =========================================================================
@@ -653,7 +652,7 @@ pure fn p3_json_str_list(obj json.JsonValue, key Text) List[Text] {
                             Some(s) => { out.push(s) }
                             None => {}
                         }
-                        i = step_inc(i)
+                        i = tk.step_inc(i)
                     }
                 }
                 None => {}
@@ -679,7 +678,7 @@ pure fn p3_json_named_tys(obj json.JsonValue, key Text) (List[Text], List[Text])
                             names.push(nm)
                             tys.push(ty)
                         }
-                        i = step_inc(i)
+                        i = tk.step_inc(i)
                     }
                 }
                 None => {}
@@ -695,7 +694,7 @@ pure fn p3_split_eq_hyp(hyp Text) Option[(Text, Text)] {
     var strips = 0
     while strips < 32 && s.len() >= 2 && s.byte_at(0) == b'(' && s.byte_at(s.len() - 1) == b')' {
         s = p3_safe_slice(s, 1, s.len() - 1).trim()
-        strips = step_inc(strips)
+        strips = tk.step_inc(strips)
     }
     let n = s.len()
     var i = 0
@@ -743,7 +742,7 @@ pure fn p3_split_ty_app(ty_str Text) (Text, List[Text]) {
     {
         let ch = inner.byte_at(j)
         if ch == b'[' || ch == b'(' {
-            depth = step_inc(depth)
+            depth = tk.step_inc(depth)
         } else if ch == b']' || ch == b')' {
             if depth > 0 { depth = depth - 1 }
         } else if ch == b',' && depth == 0 {

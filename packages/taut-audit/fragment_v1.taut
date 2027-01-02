@@ -9,6 +9,7 @@ import std.encoding.json
 import std.ffi
 import std.os.fs
 import std.text
+import taut_kernel as tk
 
 pub const FRAG_V1_SCHEMA_VERSION int = 1
 
@@ -117,8 +118,8 @@ impl FragCheckOptions {
         FragCheckOptions { strict_no_sorry = self.strict_no_sorry, allow_axioms }
     }
 
-    pub pure fn to_dep_policy(self) DepAxiomPolicy {
-        DepAxiomPolicy { strict_no_sorry = self.strict_no_sorry, allow_axioms = self.allow_axioms }
+    pub pure fn to_dep_policy(self) tk.DepAxiomPolicy {
+        tk.DepAxiomPolicy { strict_no_sorry = self.strict_no_sorry, allow_axioms = self.allow_axioms }
     }
 }
 
@@ -252,7 +253,7 @@ impl FragBatchReport {
             invariant i >= 0
         {
             ritems.push(self.results[i].to_json_val())
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         json.JsonValue.object()
         .set("format", json.JStr(CIC_FRAGMENT_FORMAT))
@@ -292,7 +293,7 @@ impl FragBatchReport {
                 b.push(r.format_line())
                 b.push("\n")
             }
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         b.finish()
     }
@@ -333,7 +334,7 @@ impl FragBatchReport {
                     tb.push_byte(10)
                     tb.push(r.format_line())
                 }
-                i = step_inc(i)
+                i = tk.step_inc(i)
             }
         }
         tb.finish()
@@ -357,7 +358,7 @@ pure fn frag_sort_texts(xs List[Text]) List[Text] {
     var i = 0
     while i < xs.len() {
         arr.push(xs[i])
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
     var a = 1
     while a < arr.len() {
@@ -365,18 +366,18 @@ pure fn frag_sort_texts(xs List[Text]) List[Text] {
         var j = a
         while j > 0 && arr[j - 1] > key {
             arr[j] = arr[j - 1]
-            j = step_dec(j)
+            j = tk.step_dec(j)
         }
         arr[j] = key
-        a = step_inc(a)
+        a = tk.step_inc(a)
     }
     arr
 }
 
-pure fn frag_map_kernel_err(ke KernelErr) FragError {
-    if ke.code == KernelErrCode.ForbiddenAxiom {
+pure fn frag_map_kernel_err(ke tk.KernelErr) FragError {
+    if ke.code == tk.KernelErrCode.ForbiddenAxiom {
         FragError.new(FragErrKind.FragForbiddenAxiom, ke.format())
-    } else if ke.code == KernelErrCode.DigestMismatch {
+    } else if ke.code == tk.KernelErrCode.DigestMismatch {
         FragError.new(FragErrKind.FragTamperedHash, ke.format())
     } else {
         FragError.new(FragErrKind.FragKernelRejected, ke.format())
@@ -397,12 +398,12 @@ pure fn frag_parse_str_list(v json.JsonValue, label Text) Result[List[Text], Fra
             return Err(FragError.new(FragErrKind.FragBadSchema, "empty string entry in `" ++ label ++ "`"))
         }
         out.push(s)
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
     Ok(out)
 }
 
-pure fn frag_parse_level(inout kernel DepKernel, v json.JsonValue, depth int) Result[LevelId, FragError]
+pure fn frag_parse_level(inout kernel tk.DepKernel, v json.JsonValue, depth int) Result[tk.LevelId, FragError]
     ensures match result { Ok(_) => depth <= 64, Err(_) => true }
 {
     if depth > 64 {
@@ -426,7 +427,7 @@ pure fn frag_parse_level(inout kernel DepKernel, v json.JsonValue, depth int) Re
     let tag = entries[0].entry_key()
     let body = entries[0].entry_val()
     if tag == "Succ" {
-        let inner = frag_parse_level(kernel, body, step_inc(depth))?
+        let inner = frag_parse_level(kernel, body, tk.step_inc(depth))?
         return Ok(kernel.levels.succ(inner))
     }
     if tag == "Param" {
@@ -445,14 +446,14 @@ pure fn frag_parse_level(inout kernel DepKernel, v json.JsonValue, depth int) Re
         if arr.len() != 2 {
             return Err(FragError.new(FragErrKind.FragBadSchema, "Level." ++ tag ++ " must have exactly 2 elements"))
         }
-        let a = frag_parse_level(kernel, arr[0], step_inc(depth))?
-        let b = frag_parse_level(kernel, arr[1], step_inc(depth))?
+        let a = frag_parse_level(kernel, arr[0], tk.step_inc(depth))?
+        let b = frag_parse_level(kernel, arr[1], tk.step_inc(depth))?
         return Ok(if tag == "Max" { kernel.levels.mk_max(a, b) } else { kernel.levels.mk_imax(a, b) })
     }
     Err(FragError.new(FragErrKind.FragOutOfFragment, "out-of-fragment Level construct `" ++ tag ++ "`"))
 }
 
-pure fn frag_parse_term(inout kernel DepKernel, v json.JsonValue, depth int) Result[TermId, FragError]
+pure fn frag_parse_term(inout kernel tk.DepKernel, v json.JsonValue, depth int) Result[tk.TermId, FragError]
     ensures match result { Ok(_) => depth <= 128, Err(_) => true }
 {
     if depth > 128 {
@@ -466,7 +467,7 @@ pure fn frag_parse_term(inout kernel DepKernel, v json.JsonValue, depth int) Res
     }
     let tag = entries[0].entry_key()
     let body = entries[0].entry_val()
-    let d1 = step_inc(depth)
+    let d1 = tk.step_inc(depth)
     if tag == "Sort" {
         let lv = frag_parse_level(kernel, body, 0)?
         return Ok(kernel.terms.mk_sort(lv))
@@ -500,11 +501,11 @@ pure fn frag_parse_term(inout kernel DepKernel, v json.JsonValue, depth int) Res
         let larr = json_as_array_strict(arr[1]) ?? return Err(
             FragError.new(FragErrKind.FragBadSchema, "Const requires level array")
         )
-        var lvs List[LevelId] = []
+        var lvs List[tk.LevelId] = []
         var i = 0
         while i < larr.len() {
             lvs.push(frag_parse_level(kernel, larr[i], 0)?)
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         return Ok(kernel.terms.mk_const(cname, lvs))
     }
@@ -558,27 +559,27 @@ pure fn frag_parse_term(inout kernel DepKernel, v json.JsonValue, depth int) Res
 /// as `FragOutOfFragment` while leaving negative occurrences (`(Bad -> Prop) -> Bad`) to
 /// `DepKernel` (`NonPositiveInductive`), matching `taut-lean/lean_fragment/translator.taut`.
 pure fn frag_reject_reflexive_or_nested_field(
-    inout kernel DepKernel,
-    ctx LocalCtx,
+    inout kernel tk.DepKernel,
+    ctx tk.LocalCtx,
     ind_name Text,
-    fdom TermId
+    fdom tk.TermId
 ) Result[bool, FragError] {
     if !kernel.terms.contains_const(fdom, ind_name, 0) {
         return Ok(true)
     }
-    let fuel = if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
+    let fuel = if kernel.max_fuel > 0 { kernel.max_fuel } else { tk.DEP_DEFAULT_FUEL }
     let w = match kernel.whnf(ctx, fdom, fuel) {
         Ok(t) => t
         Err(_) => { return Ok(true) }
     }
     let wnd = kernel.terms.node(w)
-    if wnd.tag == Pi {
+    if wnd.tag == tk.TermTag.Pi {
         var cur = w
         var cur_ctx = ctx
         var steps = 0
         while steps < 64 {
             let cnd = kernel.terms.node(cur)
-            if cnd.tag != Pi {
+            if cnd.tag != tk.TermTag.Pi {
                 break
             }
             if kernel.terms.contains_const(cnd.t0, ind_name, 0) {
@@ -593,7 +594,7 @@ pure fn frag_reject_reflexive_or_nested_field(
                 Ok(t) => t
                 Err(_) => { return Ok(true) }
             }
-            steps = step_inc(steps)
+            steps = tk.step_inc(steps)
         }
         let (hd, _) = kernel.terms.split_app(cur)
         match kernel.terms.as_named_ref(hd) {
@@ -616,7 +617,7 @@ pure fn frag_reject_reflexive_or_nested_field(
             if hnm != ind_name {
                 match kernel.find_entry(hnm) {
                     Some(ent) => {
-                        if ent.kind == DeclInd {
+                        if ent.kind == tk.DepDeclKind.DeclInd {
                             return Err(FragError.new(
                                     FragErrKind.FragOutOfFragment,
                                     "nested inductive `" ++ ind_name ++ "` under `" ++ hnm
@@ -634,13 +635,13 @@ pure fn frag_reject_reflexive_or_nested_field(
 }
 
 pure fn frag_check_inductive_in_fragment(
-    inout kernel DepKernel,
-    decl DepIndInput
+    inout kernel tk.DepKernel,
+    decl tk.DepIndInput
 ) Result[bool, FragError] {
-    let fuel = if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
+    let fuel = if kernel.max_fuel > 0 { kernel.max_fuel } else { tk.DEP_DEFAULT_FUEL }
     var ci = 0
     while ci < decl.ctors.len() {
-        var cctx = LocalCtx.new()
+        var cctx = tk.LocalCtx.new()
         var ccur = decl.ctors[ci].ty
         var pi = 0
         while pi < decl.num_params {
@@ -649,12 +650,12 @@ pure fn frag_check_inductive_in_fragment(
                 Err(_) => { break }
             }
             let pnd = kernel.terms.node(cw)
-            if pnd.tag != Pi { break }
+            if pnd.tag != tk.TermTag.Pi { break }
             let fv = kernel.fresh_fvar()
             cctx.push_var(fv, pnd.name, pnd.t0)
             let fv_t = kernel.terms.mk_fvar(fv)
             ccur = kernel.terms.subst(pnd.t1, 0, fv_t, 0)
-            pi = step_inc(pi)
+            pi = tk.step_inc(pi)
         }
         var fg = 0
         while fg < 128 {
@@ -663,27 +664,27 @@ pure fn frag_check_inductive_in_fragment(
                 Err(_) => { break }
             }
             let fnd = kernel.terms.node(cw)
-            if fnd.tag != Pi { break }
+            if fnd.tag != tk.TermTag.Pi { break }
             discard frag_reject_reflexive_or_nested_field(kernel, cctx, decl.name, fnd.t0)?
             let fv = kernel.fresh_fvar()
             cctx.push_var(fv, fnd.name, fnd.t0)
             let fv_t = kernel.terms.mk_fvar(fv)
             ccur = kernel.terms.subst(fnd.t1, 0, fv_t, 0)
-            fg = step_inc(fg)
+            fg = tk.step_inc(fg)
         }
-        ci = step_inc(ci)
+        ci = tk.step_inc(ci)
     }
     Ok(true)
 }
 
-pure fn frag_parse_ctor(inout kernel DepKernel, v json.JsonValue) Result[DepCtorInput, FragError]
+pure fn frag_parse_ctor(inout kernel tk.DepKernel, v json.JsonValue) Result[tk.DepCtorInput, FragError]
     ensures match result { Ok(c) => c.name.len() >= 0, Err(_) => true }
 {
     let entries = frag_as_entries(v) ?? return Err(
         FragError.new(FragErrKind.FragBadSchema, "Inductive ctor must be a JSON object")
     )
     var name = ""
-    var ty = TermId.from(0)
+    var ty = tk.TermId.from(0)
     var seen = 0
     var i = 0
     while i < entries.len()
@@ -700,15 +701,15 @@ pure fn frag_parse_ctor(inout kernel DepKernel, v json.JsonValue) Result[DepCtor
         } else {
             return Err(FragError.new(FragErrKind.FragBadSchema, "unknown field `" ++ k ++ "` in ctor"))
         }
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
     if seen != 3 { return Err(FragError.new(FragErrKind.FragBadSchema, "ctor requires `name` and `ty`")) }
     if name.len() == 0 { return Err(FragError.new(FragErrKind.FragBadSchema, "ctor requires non-empty `name`")) }
-    Ok(DepCtorInput { name, ty })
+    Ok(tk.DepCtorInput { name, ty })
 }
 
 pure fn frag_replay_inductive(
-    inout kernel DepKernel,
+    inout kernel tk.DepKernel,
     body json.JsonValue
 ) Result[int, FragError]
     ensures match result { Ok(k) => k == 1, Err(_) => true }
@@ -719,8 +720,8 @@ pure fn frag_replay_inductive(
     var name = ""
     var lps List[Text] = []
     var num_params = 0
-    var ty = TermId.from(0)
-    var ctors List[DepCtorInput] = []
+    var ty = tk.TermId.from(0)
+    var ctors List[tk.DepCtorInput] = []
     var seen = 0
     var i = 0
     while i < entries.len()
@@ -750,20 +751,20 @@ pure fn frag_replay_inductive(
                 invariant ci >= 0
             {
                 ctors.push(frag_parse_ctor(kernel, carr[ci])?)
-                ci = step_inc(ci)
+                ci = tk.step_inc(ci)
             }
         } else {
             return Err(FragError.new(FragErrKind.FragBadSchema, "unknown field `" ++ k ++ "` in Inductive"))
         }
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
     if seen != 31 || name.len() == 0 || num_params < 0 {
         return Err(FragError.new(FragErrKind.FragBadSchema, "Inductive missing required fields or negative num_params"))
     }
     let np_nn = if num_params >= 0 { num_params } else { 0 }
-    let ind_in = DepIndInput.new(name, lps, np_nn, ty, ctors)
+    let ind_in = tk.DepIndInput.new(name, lps, np_nn, ty, ctors)
     discard frag_check_inductive_in_fragment(kernel, ind_in)?
-    match DepIndVerifier.add_inductive(kernel, ind_in) {
+    match tk.DepIndVerifier.add_inductive(kernel, ind_in) {
         Ok(_) => {}
         Err(ke) => return Err(frag_map_kernel_err(ke))
     }
@@ -771,7 +772,7 @@ pure fn frag_replay_inductive(
 }
 
 pure fn frag_replay_def(
-    inout kernel DepKernel,
+    inout kernel tk.DepKernel,
     body json.JsonValue,
     is_fragment_v1 bool
 ) Result[int, FragError]
@@ -782,8 +783,8 @@ pure fn frag_replay_def(
     )
     var name = ""
     var lps List[Text] = []
-    var ty = TermId.from(0)
-    var val_t = TermId.from(0)
+    var ty = tk.TermId.from(0)
+    var val_t = tk.TermId.from(0)
     var is_thm = false
     var seen = 0
     var i = 0
@@ -810,13 +811,13 @@ pure fn frag_replay_def(
         } else {
             return Err(FragError.new(FragErrKind.FragBadSchema, "unknown field `" ++ k ++ "` in Def"))
         }
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
     let req_ok = if is_fragment_v1 { seen == 31 } else { (seen & 15) == 15 }
     if !req_ok || name.len() == 0 {
         return Err(FragError.new(FragErrKind.FragBadSchema, "Def missing required fields"))
     }
-    match kernel.add_def(DepDefInput.new(name, lps, ty, val_t, is_thm)) {
+    match kernel.add_def(tk.DepDefInput.new(name, lps, ty, val_t, is_thm)) {
         Ok(_) => {}
         Err(ke) => return Err(frag_map_kernel_err(ke))
     }
@@ -824,9 +825,9 @@ pure fn frag_replay_def(
 }
 
 pure fn frag_replay_axiom(
-    inout kernel DepKernel,
+    inout kernel tk.DepKernel,
     body json.JsonValue,
-    policy DepAxiomPolicy,
+    policy tk.DepAxiomPolicy,
     inout used_axioms List[Text]
 ) Result[int, FragError]
     ensures match result { Ok(k) => k == 1, Err(_) => true }
@@ -836,7 +837,7 @@ pure fn frag_replay_axiom(
     )
     var name = ""
     var lps List[Text] = []
-    var ty = TermId.from(0)
+    var ty = tk.TermId.from(0)
     var seen = 0
     var i = 0
     while i < entries.len()
@@ -856,12 +857,12 @@ pure fn frag_replay_axiom(
         } else {
             return Err(FragError.new(FragErrKind.FragBadSchema, "unknown field `" ++ k ++ "` in Axiom"))
         }
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
     if seen != 7 || name.len() == 0 {
         return Err(FragError.new(FragErrKind.FragBadSchema, "Axiom missing required fields"))
     }
-    if policy.strict_no_sorry && is_forbidden_dep_axiom(name) {
+    if policy.strict_no_sorry && tk.is_forbidden_dep_axiom(name) {
         return Err(FragError.new(
                 FragErrKind.FragForbiddenAxiom,
                 "forbidden sorry/escape axiom `" ++ name ++ "` rejected in no-sorry mode"
@@ -871,7 +872,7 @@ pure fn frag_replay_axiom(
         Ok(_) => {}
         Err(ke) => return Err(frag_map_kernel_err(ke))
     }
-    if !text_list_contains(used_axioms, name) { used_axioms.push(name) }
+    if !audit_text_list_contains(used_axioms, name) { used_axioms.push(name) }
     Ok(1)
 }
 
@@ -938,7 +939,7 @@ pure fn frag_validate_envelope(root json.JsonValue) Result[FragEnvelopeMeta, Fra
         } else {
             return Err(FragError.new(FragErrKind.FragBadSchema, "unknown top-level key `" ++ k ++ "`"))
         }
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
 
     let is_frag_v1 = fmt == CIC_FRAGMENT_FORMAT
@@ -1022,16 +1023,16 @@ fn frag_collect_json_files_rec(dir Text, depth int, inout out List[Text]) Result
     {
         let name = entries[i]
         if name == "." || name == ".." {
-            i = step_inc(i)
+            i = tk.step_inc(i)
             continue
         }
         let child = dir ++ "/" ++ name
         if fs.is_dir(child) {
-            discard frag_collect_json_files_rec(child, step_inc(depth), out)?
+            discard frag_collect_json_files_rec(child, tk.step_inc(depth), out)?
         } else if name.ends_with(".json") {
             out.push(child)
         }
-        i = step_inc(i)
+        i = tk.step_inc(i)
     }
     Ok(true)
 }
@@ -1067,17 +1068,17 @@ impl FragV1Checker {
             invariant ai >= 0
         {
             let ax = self.opts.allow_axioms[ai]
-            if self.opts.strict_no_sorry && is_forbidden_dep_axiom(ax) {
+            if self.opts.strict_no_sorry && tk.is_forbidden_dep_axiom(ax) {
                 return Err(FragError.new(
                         FragErrKind.FragForbiddenAxiom,
                         "forbidden sorry/escape axiom `" ++ ax ++ "` in no-sorry mode"
                 ))
             }
-            ai = step_inc(ai)
+            ai = tk.step_inc(ai)
         }
 
         let policy = self.opts.to_dep_policy()
-        var kernel = DepKernel.new()
+        var kernel = tk.DepKernel.new()
         var inds = 0
         var defs = 0
         var thms = 0
@@ -1098,20 +1099,20 @@ impl FragV1Checker {
             let dbody = dentries[0].entry_val()
             if dtag == "Inductive" {
                 discard frag_replay_inductive(kernel, dbody)?
-                inds = step_inc(inds)
+                inds = tk.step_inc(inds)
             } else if dtag == "Def" {
                 let is_t = frag_replay_def(kernel, dbody, is_fragment_v1)?
-                if is_t == 1 { thms = step_inc(thms) } else { defs = step_inc(defs) }
+                if is_t == 1 { thms = tk.step_inc(thms) } else { defs = tk.step_inc(defs) }
             } else if dtag == "Axiom" {
                 discard frag_replay_axiom(kernel, dbody, policy, used_axioms)?
-                axs = step_inc(axs)
+                axs = tk.step_inc(axs)
             } else {
                 return Err(FragError.new(
                         FragErrKind.FragOutOfFragment,
                         "out-of-fragment declaration construct `" ++ dtag ++ "` (not in taut-cic-fragment-v1)"
                 ))
             }
-            di = step_inc(di)
+            di = tk.step_inc(di)
         }
         let d_len = if decls.len() >= 0 { decls.len() } else { 0 }
         let inds_nn = if inds >= 0 { inds } else { 0 }
@@ -1185,18 +1186,18 @@ impl FragV1Checker {
 
     /// Bridges a `FragFileReport` to `AuditReport` so `DepBundleCodec` / `taut-kernel verify`
     /// enforces identical fail-closed `taut-cic-fragment-v1` rules!
-    pub pure fn audit_fragment_root(root json.JsonValue, policy DepAxiomPolicy) AuditReport
+    pub pure fn audit_fragment_root(root json.JsonValue, policy tk.DepAxiomPolicy) AuditReport
         ensures result.total >= 0 && result.verified >= 0
     {
         let meta = match frag_validate_envelope(root) {
             Ok(m) => m
             Err(e) => {
                 let res = if e.kind == FragErrKind.FragTamperedHash {
-                    CheckResult.tampered(e.detail)
+                    tk.CheckResult.tampered(e.detail)
                 } else if e.kind == FragErrKind.FragEmptyDecls {
-                    CheckResult.rejected(KernelErrCode.EmptyCertificate, e.detail)
+                    tk.CheckResult.rejected(tk.KernelErrCode.EmptyCertificate, e.detail)
                 } else {
-                    CheckResult.rejected(KernelErrCode.InvalidFormat, e.detail)
+                    tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, e.detail)
                 }
                 return AuditReport.fail(CIC_FRAGMENT_FORMAT, 0, 0, res)
             }
@@ -1209,13 +1210,13 @@ impl FragV1Checker {
             Ok(sum) => AuditReport.ok(meta.fmt, sum.decls_checked, sum.decls_checked)
             Err(e) => {
                 let res = if e.kind == FragErrKind.FragTamperedHash {
-                    CheckResult.tampered(e.detail)
+                    tk.CheckResult.tampered(e.detail)
                 } else if e.kind == FragErrKind.FragForbiddenAxiom {
-                    CheckResult.rejected(KernelErrCode.ForbiddenAxiom, e.detail)
+                    tk.CheckResult.rejected(tk.KernelErrCode.ForbiddenAxiom, e.detail)
                 } else if e.kind == FragErrKind.FragEmptyDecls {
-                    CheckResult.rejected(KernelErrCode.EmptyCertificate, e.detail)
+                    tk.CheckResult.rejected(tk.KernelErrCode.EmptyCertificate, e.detail)
                 } else {
-                    CheckResult.rejected(KernelErrCode.InvalidFormat, e.format())
+                    tk.CheckResult.rejected(tk.KernelErrCode.InvalidFormat, e.format())
                 }
                 AuditReport.fail(meta.fmt, 0, 0, res)
             }
@@ -1266,22 +1267,22 @@ impl FragV1Checker {
         {
             let rep = self.check_file(files[i])?
             if rep.accepted {
-                accepted = step_inc(accepted)
+                accepted = tk.step_inc(accepted)
             } else {
-                rejected = step_inc(rejected)
+                rejected = tk.step_inc(rejected)
             }
             match rep.expected {
-                FragExpected.ExpAccept => { exp_acc = step_inc(exp_acc) }
-                FragExpected.ExpReject => { exp_rej = step_inc(exp_rej) }
+                FragExpected.ExpAccept => { exp_acc = tk.step_inc(exp_acc) }
+                FragExpected.ExpReject => { exp_rej = tk.step_inc(exp_rej) }
                 FragExpected.ExpUnspecified => {}
             }
             if rep.parity_ok {
-                p_ok = step_inc(p_ok)
+                p_ok = tk.step_inc(p_ok)
             } else {
-                p_bad = step_inc(p_bad)
+                p_bad = tk.step_inc(p_bad)
             }
             results.push(rep)
-            i = step_inc(i)
+            i = tk.step_inc(i)
         }
         Ok(FragBatchReport {
                 target, is_dir, total = results.len(), accepted, rejected,
